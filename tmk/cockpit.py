@@ -2601,8 +2601,9 @@ class Cockpit:
         return f"{cmd} -> ok{more}"
 
     def _front(self):
-        """A window that this turn opens comes to the front and takes the keys: the user's own act (a typed line, a click) made it come, and no web text shaped the turn."""
-        return self._own and self._cur >= Trust.MODEL and not self._causes
+        """A window that this turn opens comes to the front and takes the keys: the user's own act (a typed line, a click) made it come, and no web text shaped the turn.
+        Only on the thread of that turn: `_own` is stale between turns and on any other thread (a service, a clock)."""
+        return self._turn_thread == threading.get_ident() and self._own and self._cur >= Trust.MODEL and not self._causes
 
     def _install_app(self, name, defn, by, web=False, focus=False):
         """Make or replace an app with its suggested key, the first time only (the layer maps it only when nobody has said anything of it). `focus`: see `_front`.

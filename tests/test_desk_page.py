@@ -1388,11 +1388,12 @@ def test_a_press_in_the_frame_of_a_window_that_another_covers_raises_it_and_give
     until(page, "the key in the app", lambda: w.win(a)["frame"]["face"]["state"]["s"] == "7")
 
 
-def meta(page, *between):
-    """The Windows key pressed, then `between` (keys typed while it is down), then let go, as the browser gets them: the press carries the Meta modifier, the release does not."""
+def meta(page, *between, hold=0.0):
+    """The Windows key pressed, then `between` (keys typed while it is down), held `hold` seconds, then let go, as the browser gets them: the press carries the Meta modifier, the release does not."""
     page.call("Input.dispatchKeyEvent", type="rawKeyDown", key="Meta", code="MetaLeft", windowsVirtualKeyCode=91, modifiers=4)
     for k in between:
         page.key(k, mods=("meta",))
+    page.pump(hold)
     page.call("Input.dispatchKeyEvent", type="keyUp", key="Meta", code="MetaLeft", windowsVirtualKeyCode=91, modifiers=0)
 
 
@@ -1400,7 +1401,7 @@ LAUNCHER = "!!document.querySelector('#launcher')"
 
 
 def test_the_windows_key_pressed_and_let_go_alone_opens_the_apps_view_and_with_another_key_it_does_not(live, page):
-    w, ui = live
+    _, ui = live
     desk_page(page, ui)
     assert page.eval(LAUNCHER) is False
     meta(page, "a")      # Meta with a key is that key's chord
@@ -1421,8 +1422,19 @@ def test_the_windows_key_pressed_and_let_go_alone_opens_the_apps_view_and_with_a
     page.wait(LAUNCHER, what="the apps view by Ctrl+Shift+O")
 
 
+def test_the_windows_key_held_for_longer_than_a_tap_is_the_window_managers_chord_and_opens_nothing(live, page):
+    """On Hyprland a SUPER + drag (or a SUPER bind that leaves the focus where it is) gives the page a Meta press and release with nothing between: only the time tells it from a tap."""
+    _, ui = live
+    desk_page(page, ui)
+    meta(page, hold=0.6)
+    page.pump(0.3)
+    assert page.eval(LAUNCHER) is False
+    meta(page, hold=0.1)      # a quick one opens it
+    page.wait(LAUNCHER, what="the apps view on a quick press of Meta")
+
+
 def test_a_key_that_the_desktops_own_table_takes_ends_a_lone_press_of_the_windows_key(live, page):
-    w, ui = live
+    _, ui = live
     desk_page(page, ui)
     page.eval("document.activeElement.blur()")      # (the prefix is not armed in a field)
     page.key("a", mods=("ctrl",))      # the prefix: the next key is a command of the desktop, and its table consumes it (and stops the event: only a listener of the window before theirs sees it)
@@ -1464,6 +1476,30 @@ def test_the_windows_key_alone_works_with_the_keys_in_a_face_too(live, face_page
     page.wait(LAUNCHER, what="the apps view by a lone press of Meta typed in a face")
 
 
+def test_the_windows_key_typed_in_a_face_long_after_the_last_click_still_opens_the_apps_view_and_a_forged_release_does_not(live, face_page):
+    """In Chromium a Meta press gives no user activation (and its release never does): once the click's has run out (5 s) the lone press is still the person's."""
+    page = face_page
+    w, ui = live
+    w.ui.put_app("under", face_of("Under"), "user")
+    wid = opened(page, w, ui, "under", front=True)
+    page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
+    at = visible_point(page, f"#win-tmk-{wid} iframe.face")
+    page.click(at["x"], at["y"])
+    page.wait("document.activeElement.matches('iframe.face')", what="the keys in the frame")
+    page.pump(6.0)
+    assert page.eval("navigator.userActivation.isActive") is False
+    meta(page)
+    page.wait(LAUNCHER, what="the apps view by a lone press of Meta, with the click long past")
+    assert "tried to act" not in page.eval(LOG)      # and the page does not blame the app for it
+    meta(page)
+    page.wait(f"!({LAUNCHER})", what="the next press to close it")
+    assert "tried to act" not in page.eval(LOG)
+    # a release that no forwarded press came before opens nothing (a face may forge the message, as it may forge a key)
+    in_face(page, "parent.postMessage({tmk: 'up', key: 'Meta', code: 'MetaLeft', release: true}, '*')")
+    page.pump(0.4)
+    assert page.eval(LAUNCHER) is False
+
+
 @pytest.fixture
 def brain_site(world):
     """A page on a cockpit whose brain answers each line with the next reply."""
@@ -1484,7 +1520,7 @@ def brain_site(world):
 
 
 def test_an_app_a_brain_makes_for_a_line_the_user_typed_opens_on_top_with_the_keys(brain_site, page):
-    w, ui = brain_site({"kind": "app", "name": "habits", "def": {"title": "Habits", "view": [{"type": "text", "text": "hello"}]}})
+    _w, ui = brain_site({"kind": "app", "name": "habits", "def": {"title": "Habits", "view": [{"type": "text", "text": "hello"}]}})
     desk_page(page, ui)
     page.click_on("#win-tmk-console [aria-label=Maximize]")      # a Terminal as big as the page: a window that opened under it would not be seen
     page.pump(0.5)
@@ -1570,6 +1606,7 @@ def test_a_question_brings_back_the_terminal_that_is_minimized_or_closed_and_kee
     hold(w, "echo A")
     page.wait(f"{LOG}.includes('echo A')", what="the question")
     page.wait(f"{TOP} === 'Terminal' && !document.querySelector('#win-tmk-console[data-hidden]')", 5, "the Terminal back, in front")
+    page.pump(0.5)      # (the manager's own focus change may come after the call that raised it: it takes nothing)
     assert page.eval("document.activeElement.matches('iframe.face')")      # the keys did not move
     shot(page, "question-raises-terminal")
     page.type("ab")      # (they go to the Form, not to the prompt)
@@ -1583,4 +1620,21 @@ def test_a_question_brings_back_the_terminal_that_is_minimized_or_closed_and_kee
     hold(w, "echo B")
     page.wait("document.getElementById('win-tmk-console')", 5, "the Terminal to open for the question")
     page.wait(f"{LOG}.includes('echo B')", what="the second question")
+    page.pump(0.5)      # (a Terminal that opens new: its focus callback comes with the window, whenever the manager makes it)
     assert page.eval("document.activeElement.matches('iframe.face')")
+
+
+def test_a_question_said_again_does_not_bring_the_terminal_back_over_what_the_person_put_in_front(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    hold(w, "echo A")
+    page.wait(f"{LOG}.includes('echo A')", what="the question")
+    q = [e for e in w.ck.events(0) if e["type"] == "ask"][-1]
+    page.click_on("#win-tmk-console [aria-label=Minimize]")
+    page.wait("document.querySelector('#win-tmk-console[data-hidden]')", what="the Terminal out of sight")
+    w.ck._emit("ask", **{k: v for k, v in q.items() if k not in ("id", "turn", "type", "beside")})      # the same question (the same number), as the server says it again
+    page.pump(0.6)
+    assert page.eval("!!document.querySelector('#win-tmk-console[data-hidden]')")
+    w.ck._end_question()
+    hold(w, "echo B")      # another question is another matter: the Terminal comes back
+    page.wait("!document.querySelector('#win-tmk-console[data-hidden]')", 5, "the Terminal back for a new question")

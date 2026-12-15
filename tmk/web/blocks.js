@@ -586,7 +586,8 @@ document.addEventListener("visibilitychange", () => { for (const fc of faces) fa
 // What stays open: a face that forges the gesture message can act as often as it likes while the page has the browser's transient user activation (a few seconds after any
 // press) and the frame has the focus, that is, after a person has pressed something in that frame and has not left it for another focus.
 const GESTURE_MS = 2000;
-const hasFocus = (fc) => !!(navigator.userActivation && navigator.userActivation.isActive) && document.activeElement === fc.iframe;
+const inFrame = (fc) => document.activeElement === fc.iframe;
+const hasFocus = (fc) => !!(navigator.userActivation && navigator.userActivation.isActive) && inFrame(fc);
 for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { for (const fc of faces) fc.armed = 0; }, true);
 
 /** A press in a face's frame (the bridge says `down` at a real pointerdown: the page never sees the pointer there) raises its window and leaves the keys in the frame, as a press on any
@@ -655,9 +656,18 @@ function fromFace(fc, d) {
   } else if (d.tmk === "up" && typeof d.key === "string") {
     // A shortcut of the desktop typed in the frame, seen by the page as if it had been typed outside: only a chord (alt, meta, ctrl or an F key), and the focus is the
     // frame's own (`hasFocus`), so the keys of the app of another window cannot be reached.
-    const release = d.release === true && d.key === "Meta";      // the Windows key let go (a lone press is a key of the desktop: bridge.ts)
-    if (!(release || d.alt === true || d.meta === true || d.ctrl === true || /^F\d{1,2}$/.test(d.key)) || d.key.length > 12 || !spend(fc)) return;
-    if (release) { document.dispatchEvent(new KeyboardEvent("keyup", { key: "Meta", code: typeof d.code === "string" ? d.code.slice(0, 16) : "", bubbles: true, cancelable: true })); return; }
+    // The Windows key alone is the exception: Chromium gives a modifier's press no user activation and its release never (crbug 709765), so a lone press typed after the click's few seconds
+    // would be refused and blamed on the app. Its press and the release that follows a forwarded press need only the frame's focus, and are never noted. A face that forges them can open
+    // no more than what `keys.meta` names, which a forged F key opens as well, and only while it holds the frame's focus.
+    if (d.key === "Meta") {
+      const up = d.release === true, was = fc.metaDown;
+      fc.metaDown = !up;
+      if (!inFrame(fc) || (up && !was)) return;
+      document.dispatchEvent(new KeyboardEvent(up ? "keyup" : "keydown", { key: "Meta", metaKey: !up, ctrlKey: !up && d.ctrl === true, altKey: !up && d.alt === true, shiftKey: !up && d.shift === true, code: typeof d.code === "string" ? d.code.slice(0, 16) : "", bubbles: true, cancelable: true }));
+      return;
+    }
+    fc.metaDown = false;
+    if (!(d.alt === true || d.meta === true || d.ctrl === true || /^F\d{1,2}$/.test(d.key)) || d.key.length > 12 || !spend(fc)) return;
     document.dispatchEvent(new KeyboardEvent("keydown", { key: d.key, ctrlKey: d.ctrl === true, altKey: d.alt === true, metaKey: d.meta === true, shiftKey: d.shift === true, code: typeof d.code === "string" ? d.code.slice(0, 16) : "", bubbles: true, cancelable: true }));
   }
 }

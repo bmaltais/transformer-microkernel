@@ -117,9 +117,9 @@ function place(w: number, hgt: number) {
 // ---- the focus: the window that the manager calls focused gets the keys, always ----
 // A click on a title bar or a dock tile gives the manager's focus and leaves the browser's in the window before (the Terminal's prompt), so both are made one: when the
 // manager's focus changes, and after every click, when the browser's is on nothing or on the chrome or another window. A field of the launcher or a menu keeps its own.
-let holding = false;      // the keys stay where they are (a question that comes while a person types in another window raises the Terminal and does not take them)
+let keep: Element | null = null;      // the keys stay where they are (a question that comes while a person types in another window raises the Terminal and does not take them): the element that has them, until the focus is elsewhere or the person presses or types in the page
 function follow(force = false) {
-	if (holding) return;
+	if (keep) { if (document.activeElement === keep) return; keep = null; }      // (not a flag that a call clears: the manager's own focus change may come after it, and takes nothing meanwhile)
 	const id = wm.focused(), root = id === CONSOLE ? consoleEl : id ? views.get(id.slice(4))?.el : undefined, at = document.activeElement;
 	if (!root || root.contains(at)) return;
 	if (!force && ((at && at !== document.body && !at.closest(".tmk-host, #dock, .wm-win")) || getSelection()?.toString())) return;
@@ -128,6 +128,7 @@ function follow(force = false) {
 	following = false;      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
 }
 document.addEventListener("pointerup", () => setTimeout(() => follow(), 0), true);
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { keep = null; }, true);      // (a press or a key that the page sees is the person's own choice of where the keys go: a title bar or a Dock tile, a key of the desktop)
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { views.forEach(rest); tellScene(true); } });      // a page seen again says how its windows are drawn (it said nothing in the background)
 
 const want = new Set<string>();      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
@@ -430,8 +431,8 @@ if (KW) { KW.errors.forEach(problem); KW.onError = problem; }
 /** The Terminal in sight for a question (opened, restored, raised). It takes the keys unless a person has them somewhere else: in a field or a window of their own. */
 function showConsole() {
 	const at = document.activeElement;
-	holding = !!at && !consoleEl.contains(at) && at.matches("input, textarea, select, [contenteditable], iframe");      // (a person typing: a field or a face; the focus on a window's frame or a Dock button is no typing)
-	try { openConsole(!holding); } finally { holding = false; }
+	keep = at && !consoleEl.contains(at) && at.matches("input, textarea, select, [contenteditable], iframe") ? at : null;      // (a person typing: a field or a face; the focus on a window's frame or a Dock button is no typing)
+	openConsole(!keep);
 }
 
 /** The buttons of the question that is open: they send its answer lines, as typing them does, once the question has been on the screen long enough to count as shown (`shownQ`). */
@@ -445,16 +446,17 @@ async function answer(q: number, text: string) {
 }
 
 /** A question of tmk's (a held list, a host): all that a question's window shows, in the Terminal, with the words that answer it and a button for each. */
+let raisedQ = 0;      // the question whose window was brought to the front: the same one said again (the server restates what is open) does not bring it back over what a person put in front
 function ask(ev: any) {
 	endAnswers();
-	if (!ev.q) { if (asking) say("note", WORDS.askOver); asking = null; shownQ = 0; clearTimeout(armTimer); return; }
+	if (!ev.q) { if (asking) say("note", WORDS.askOver); asking = null; shownQ = 0; raisedQ = 0; clearTimeout(armTimer); return; }
 	asking = ev;
 	clearTimeout(armTimer);      // a question that replaces another waits its own half second, and the old one's number stays meanwhile (the server refuses it)
 	const buttons = (ev.answers || []).map(([label, text]: string[]) => h("button", { type: "button", class: "tmk-answer", text: label, disabled: true, onclick: () => void answer(ev.q, text) })) as HTMLButtonElement[];
 	armTimer = setTimeout(() => { shownQ = ev.q; if (asking === ev && !answerButtons.length) { answerButtons = buttons; for (const b of buttons) b.disabled = false; } }, ASK_ARM_MS);
 	say("ask", `${WORDS.asked} ${ev.why}`, h("ul", {}, ...(ev.brief || []).map((b: string) => h("li", { text: b }))), h("pre", { text: ev.details }),
 		h("div", {}, (ev.answers || []).map(([label, text]: string[]) => WORDS.answer(label, text)).join("    ")), h("div", { class: "tmk-answers" }, buttons));
-	showConsole();
+	if (ev.q !== raisedQ) { raisedQ = ev.q; showConsole(); }
 }
 
 /** The output of a command, with its cmd, tokens and seconds under it. A page that a brain fetched is its raw material, not the answer: a closed summary of one line, the text one click away. */
@@ -493,7 +495,7 @@ function takeToken(changed: boolean) {
 	token = next;
 	sessionStorage.setItem("tmk-token", token);
 	if (!changed) return;      // at load there is nothing of an old server yet
-	last = 0; gen = 0; queue = []; ready = false; held = asking = null; shownQ = 0; clearTimeout(armTimer);
+	last = 0; gen = 0; queue = []; ready = false; held = asking = null; shownQ = raisedQ = 0; clearTimeout(armTimer);
 	for (const win of [...views.keys()]) closeRec(win);
 	log.replaceChildren();
 	setBusy(false);

@@ -343,6 +343,20 @@ def test_a_card_drawn_for_the_users_own_line_says_so_and_one_drawn_by_a_clock_do
     assert "own" not in [e for e in w.ck.events() if e["type"] == "ui"][-1]
 
 
+def test_a_window_comes_to_the_front_only_in_a_turn_on_the_calling_thread(world):
+    """`_own` is stale between turns and on another thread (a service, a clock): `_front` itself looks at the thread, as `_emit_ui` does for `own`."""
+    w = world()
+    w.ck._cur = Trust.MODEL
+    w.ck._own, w.ck._turn_thread = True, None      # no turn holds the lock
+    assert not w.ck._front()
+    w.ck._turn_thread = threading.get_ident() + 1      # another thread's turn
+    assert not w.ck._front()
+    w.ck._turn_thread = threading.get_ident()
+    assert w.ck._front()
+    w.ck._causes = ["a page was fetched in this turn"]
+    assert not w.ck._front()
+
+
 def test_a_window_that_a_web_shaped_turn_opens_does_not_take_the_front(world):
     brain = FakeBrain("b", [reply({"kind": "open_app", "name": "keep"})])
     w = world(brain)
