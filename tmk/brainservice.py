@@ -460,14 +460,14 @@ class BrainService:
                 raise _Refused(str(e)) from None
             except BrainError as e:
                 job.check()
-                return why_not(brain.name, fail, str(e))      # a compile error is not lost to a timeout of its repair
+                return why_not(brain.name, self.gate.scrub(fail), self.gate.scrub(str(e)))      # an error (and a fetch's url) may hold a key; a compile error is not lost to a timeout of its repair
             job.check()
             raw = ans.raw
             fail, more = self._carry(job, ans, ran)
             if fail:
                 repairs += 1
                 if repairs > REPAIRS:
-                    return why_not(brain.name, fail)
+                    return why_not(brain.name, self.gate.scrub(fail))      # what the app and the log read
             elif more and rounds < REQUEST_ROUNDS:
                 rounds += 1
             else:
@@ -516,7 +516,7 @@ class BrainService:
             raise _Fail(NO_NET if access is None else f"the network is off: {self.gate.net_problem() or 'there is none in this session'}")
         if access is not None and access.closed:
             raise _Fail(CLOSED_NET)
-        verdict = self.gate.judge(Action("fetch", {"url": url}), job.request.trust)
+        verdict = self.gate.judge(Action("fetch", {"url": url}), job.trust())      # the lowered trust: a page or a web-labelled file read before makes this web-shaped
         if verdict.kind != "ok":
             raise _Fail(f"fetch refused: {verdict.why}")
         host = url_host(url)

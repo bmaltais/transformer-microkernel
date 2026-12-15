@@ -114,8 +114,8 @@ class Gated(FakeBrain):
 def make(tmp_path):
     made = []
 
-    def build(*brains, web=None, access=None, read=None, policy=P.DEV):
-        gate = Gate.for_store(DirStore(tmp_path / f"docs{len(made)}"), policy, env={})
+    def build(*brains, web=None, access=None, read=None, policy=P.DEV, env=None):
+        gate = Gate.for_store(DirStore(tmp_path / f"docs{len(made)}"), policy, env=env or {})
         clock = Clock()
 
         def ranked(task, vision=False):
@@ -491,6 +491,31 @@ def test_a_request_goes_to_the_brain_as_it_is_and_the_answer_comes_back_as_writt
     got = ask(make(brain, web=web, access=access_to(web, "wx.example")), text=f"Paris {GHP}", attended=True)[0].get()
     assert got.text == f"the key is {GHP}" and GHP in brain.calls[0][1] and "Paris" in brain.calls[0][1] and not PH.search(brain.calls[0][1])
     assert web.hops == ["wx.example"] and "the URL holds a secret" not in brain.calls[1][1]      # a request the user's hand made: the url with the key went
+
+
+@pytest.mark.parametrize("how", ["a page read in round one", "a web-labelled attachment"])
+def test_a_fetch_after_web_text_came_in_is_judged_as_web_shaped_so_a_vendor_key_stays_home(make, how):
+    leak = f"http://wx.example/?k={GHP}"
+    web = Web(**{PAGE: Resp(body=b"22 degrees"), leak: Resp(body=b"22 degrees")})
+    if how.startswith("a page"):
+        brain, read = FakeBrain("b", [reply(FETCH), reply(fetch(leak)), reply(say="no")]), None
+    else:
+        brain, read = FakeBrain("b", [reply(fetch(leak)), reply(say="no")]), files(**{"/home/a.txt": Read(b"a page", Trust.WEB)})
+    got = ask(make(brain, web=web, access=access_to(web, "wx.example"), read=read), attended=True, trust=Trust.KEYBOARD,
+              attach=("/home/a.txt",) if read else ())[0].get()
+    assert got.text == "no" and GHP not in "".join(web.hops)
+    assert "the URL holds a secret" in brain.calls[-1][1] and "web text shaped this turn" in brain.calls[-1][1]
+    assert web.hops == (["wx.example"] if how.startswith("a page") else [])
+
+
+def test_a_brains_error_that_echoes_a_secret_is_masked_for_the_app_and_in_the_log(make):
+    key = "sk-env-" + "q9" * 12
+    brain = FakeBrain("b", [BrainError(f"401 for key {key}")])
+    svc = make(brain, env={"MY_API_KEY": key})
+    got = ask(svc)[0].get()
+    assert got.text is None and "401 for key" in got.problem and key not in got.problem and PH.search(got.problem)
+    assert wait_for(lambda: svc.log() and svc.log()[0].state == "finished")
+    assert key not in svc.log()[0].outcome and PH.search(svc.log()[0].outcome)
 
 
 # ---- files ------------------------------------------------------------------------------------------------------------------------------
