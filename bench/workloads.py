@@ -3,8 +3,8 @@
 Speed here is counted in generated tokens (about 5 per executed instruction), and a kernel's token count is the same on every run and machine.
 A change that makes a command dearer shows up as a count, long before anyone times it. Another clang makes another kernel, so the record
 names the clang it was made with and is compared only under that one. Each workload is one batch run of a script on the
-real engine; the counts of the last accepted kernel are in bench/token_record.json. The EVENTS are the per-click costs of the app lane: one event of an app (a
-calc press, a todo add, a weather reply) on the lane kernel (build-out/lane), counted from the one `app` line it runs.
+real engine; the counts of the last accepted kernel are in bench/token_record.json. The EVENTS are the costs of the app lane: one event of an app (a
+calc press, a todo add, a weather reply, the frame of calc, of a todo and of sysmon) on the lane kernel (build-out/lane), counted from the one `app` line it runs.
 
   uv run python bench/workloads.py            # count every workload and compare with the record
   uv run python bench/workloads.py --update   # accept the counts as the new record (after a change you meant to make)
@@ -71,8 +71,8 @@ FORECAST = ('{"current":{"temperature_2m":14.2,"relative_humidity_2m":71,"weathe
             '"2026-12-19","2026-12-20","2026-12-21"],"weather_code":[3,61,2,0,1,45,95],"temperature_2m_max":[12.4,11,9.5,8,10,13,14],"temperature_2m_min":[6.1,7,3,1.5,2,5,8]}}')
 
 
-def _press(inst, label):
-    frame = inst.frame()
+def _press(inst, label, frame=None):
+    frame = frame or inst.frame()
     for b in frame["blocks"]:
         for n, it in enumerate(b.get("items", [])):
             if it.get("label") == label:
@@ -86,14 +86,16 @@ def _calc(label, before):
         inst = inst_of("calc", bundled()["calc"])
         for b in before:
             _press(inst, b)
-        return lambda: _press(inst, label)
+        frame = inst.frame()      # (drawn before: the frame is an event of its own, counted by the FRAMES below)
+        return lambda: _press(inst, label, frame)
     return run
 
 
 def _todo_add(inst_of):
     inst = inst_of("todo", TODO)
-    form = next(b["id"] for b in inst.frame()["blocks"] if b["type"] == "form")
-    return lambda: inst.event(inst.frame()["rev"], block=form, values={"text": "buy milk"})
+    frame = inst.frame()
+    form = next(b["id"] for b in frame["blocks"] if b["type"] == "form")
+    return lambda: inst.event(frame["rev"], block=form, values={"text": "buy milk"})
 
 
 def _weather_reply(inst_of):
@@ -105,12 +107,34 @@ def _weather_reply(inst_of):
     return lambda: inst.reply(forecast, FORECAST, 3)
 
 
+def _frame_of(name, defn, data=None, ticks=0):
+    """The frame of an app, drawn after `ticks` ticks over `data` (the setup events are not counted): the one `frame` event of the lane."""
+    def run(inst_of):
+        inst = inst_of(name, defn)
+        if data is not None:
+            inst.start(data)
+        for _ in range(ticks):
+            inst.tick(data or {})
+        return inst.frame
+    return run
+
+
+def _sysmon_frame(inst_of):
+    """The bundled sysmon over the sample sources (4 processes), after two ticks (the history charts hold two points). With 200 processes the frame is 37M tokens: the data's 800 numbers are the cost."""
+    from tmk.apps import SOURCES, bindings, bundled
+    defn = bundled()["sysmon"]
+    return _frame_of("sysmon", defn, {n: SOURCES[s] for n, s in bindings(defn).items()}, 2)(inst_of)
+
+
 # name -> how to set it up: a function of `inst_of(name, definition)` that gives the event to measure. The tokens of that one event in the app lane (the lane kernel, build-out/lane)
 EVENTS = {
     "click_calc_digit": _calc("7", []),
     "click_calc_equals": _calc("=", ["7", "+", "3"]),
     "click_todo_add": _todo_add,
     "reply_weather": _weather_reply,
+    "frame_calc": lambda inst_of: _frame_of("calc", __import__("tmk.apps", fromlist=["bundled"]).bundled()["calc"])(inst_of),
+    "frame_todo": lambda inst_of: _frame_of("todo", TODO)(inst_of),
+    "frame_sysmon": _sysmon_frame,
 }
 
 
