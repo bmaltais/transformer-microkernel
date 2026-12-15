@@ -423,7 +423,7 @@ class Cockpit:
         self._core_note = ""                   # why the system prompt is the shipped `core` (told once: `_system` runs every turn)
         self._outbox, self._os_folders = {}, {}     # what a line wrote to the files of the OS (osfiles.py), to apply after it (`_apply_files`); the folder of each root (`osfiles.folders`)
         self._req_depth = 0                    # how many request lines are being served around this one (`_serve_requests`)
-        self._write_gate = (False, "user", False, False)     # may the line that runs write them (the user's own act, or approved: `_perform`), who is it (`by` of the layer's change), did web text shape it, was it approved
+        self._write_gate = (False, "user", False, False, False)     # may the line that runs write them (the user's own act, or approved: `_perform`), who is it (`by` of the layer's change), did web text shape it, was it approved
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._own = False                      # the turn is the user's own act: a line they typed, or a click, key or form of a window of tmk that web text did not make (`_turn_of`)
         self._app_reader = None                          # (thread, may read) of an app's own read (`_app_read`): an app of the user's reads what the user may, one web text shaped does not
@@ -1518,7 +1518,7 @@ class Cockpit:
             return None
         self._hits += 1
         self._see = self._own      # the user's own act that asks a brain or replays a reflex: the open windows and the sources of the commands are the user's
-        self._last_ask, self._last_rx = None, text
+        self._last_ask, self._last_rx, self._brain = None, text, "reflex"      # (`_brain`: what a replayed line writes to a skill or an element is a brain's, not the person's who typed the trigger)
         self._status(f"reflex: {_clip('; '.join(cmds), 80)}  (?... asks a brain)", reflex=True)
         ran = []
         try:
@@ -2214,7 +2214,7 @@ class Cockpit:
             fx = v.fx if action.kind == "run" else None
             web = min(trust, self.gate.read_trust(fx) if fx else trust) < Trust.MODEL
             ok, writes = approved or (self._own and not web), fx.writes if fx else (P.norm(action.args["path"], self.runtime.cwd()),)
-            self._write_gate = ok, self._by() if explicit and self._brain else "user", web, approved
+            self._write_gate = ok, self._by() if explicit and self._brain else "user", web, approved, bool(fx and fx.writer) or (self._req_depth > 0 and self._write_gate[4])      # (last: a grown tool ran in this line, or in the line whose request this is)
             if any(self._touches(w, code=True) for w in writes) and (web or not self._typed):
                 raise _Denied(_CODE_RULE + ": nothing was changed")
             if not ok and any(map(self._touches, writes)):
@@ -2344,6 +2344,7 @@ class Cockpit:
                 try:
                     if self._unfree and act.kind == "fetch":
                         raise _Hold(act, trust, self._unfree_why())
+                    self._write_gate = saved[2]      # (each request is judged on the outer line's own, not on a request before it)
                     self._perform(act, trust)
                 except _Hold as h:
                     held.append(h.action)
@@ -2375,7 +2376,7 @@ class Cockpit:
     def _apply_files(self, wrote):
         """After the line (or a `persist`): what it wrote to the files of the OS ({path: bytes, None for a removed file}) is one change of the layer for each folder (an undo row, the layer's
         checks), all checked before any is made, then one `sync` of the desktop. A wrong write, or one the line had no right to, changes nothing and fails the line (exit 1: an app's `failed` handler runs)."""
-        ok, by, web, approved = self._write_gate
+        ok, by, web, approved, grown = self._write_gate      # grown: a grown tool is a brain's code and may write anywhere (a request line it wrote too): not even a line the person typed lets it change a skill or an element
         web = web or self._res < Trust.MODEL      # (what the line read while it ran too: a window, a skill that web text made)
         todo = {}
         try:
@@ -2385,7 +2386,6 @@ class Cockpit:
             if not ok:
                 raise ValueError("only your own typed line or click changes it (or what you approve): nothing was changed")
             for root, files in todo.items():
-                grown = getattr(self._fx, "writer", False)      # a grown tool is a brain's code and may write anywhere: not even a line the person typed lets it change a skill or an element
                 if self._os_folders[root].code and (web or not self._typed or grown):
                     raise ValueError(_CODE_RULE + ": nothing was changed" if not grown or web or not self._typed else f"a command grown here ran in this line and may write anywhere, so it does not write {', '.join(sorted(f'{root}/{f}' for f in files))}: type the redirect, echo, cp or rm yourself: nothing was changed")
                 if web and not approved and root in _LOOK_ROOTS:

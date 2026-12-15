@@ -162,7 +162,7 @@ def test_a_clock_or_an_answer_is_held_and_the_users_own_click_is_not(ck, own):
 
 def test_a_line_the_gate_could_not_read_ahead_writes_nothing_when_it_is_not_the_users_act(ck):
     """A grown command may write anywhere: `_perform` cannot hold what it cannot see, so the seam refuses the write afterwards."""
-    ck._write_gate = (False, "user", False, False)      # (what `_perform` leaves for a line that is not the user's own act and was not approved)
+    ck._write_gate = (False, "user", False, False, False)      # (what `_perform` leaves for a line that is not the user's own act and was not approved)
     with pytest.raises(C._Fail, match="only your own"):
         ck._apply_files({"/etc/style/theme": b"dark"})
     assert ck.desktop.style.doc.get("theme") is None and ck._exit == 1
@@ -440,7 +440,7 @@ def test_a_read_of_the_root_is_no_web_read_where_the_line_cannot_see_sys_ui(ck):
 
 def test_the_seam_judges_what_the_line_read_while_it_ran_not_only_what_the_gate_saw_ahead(ck):
     """The gate cannot see what a grown command reads: the web text that lowered the result of the line (`_res`) is judged after it."""
-    ck._write_gate, ck._typed, ck._res = (True, "user", False, False), "a line", Trust.WEB
+    ck._write_gate, ck._typed, ck._res = (True, "user", False, False, False), "a line", Trust.WEB
     with pytest.raises(C._Fail, match="read web text"):      # the look and the keys: the person can type the line themselves
         ck._apply_files({"/etc/style/theme": b"dark"})
     with pytest.raises(C._Fail, match="never made from text the web shaped"):
@@ -448,7 +448,7 @@ def test_the_seam_judges_what_the_line_read_while_it_ran_not_only_what_the_gate_
     assert ck.desktop.style.doc.get("theme") is None and "switch" in ck.desktop.components.elements()
     ck._apply_files({"/sys/ui/calc/definition": json.dumps(WEBDEF).encode()})      # a definition is kept, with its tag
     assert ck.desktop.ui.apps()["calc"].web
-    ck._write_gate = (True, "user", False, True)
+    ck._write_gate = (True, "user", False, True, False)
     ck._apply_files({"/etc/style/theme": b"dark"})      # what the user approved is theirs
     assert ck.desktop.style.doc["theme"] == "dark"
 

@@ -132,6 +132,7 @@ def test_a_brains_write_to_core_is_denied_whether_it_persists_runs_or_asks_the_o
     assert ck.skills.skills()["tip"].trust == Trust.MODEL      # (any other skill is still a brain's to write: a typed turn)
 
 
+REQ_WRITER = WRITER.replace("wcore", "wreq").replace('fopen("/skills/core/skill.md", 1)', 'fopen("/sys/req", 1)')
 SIDE_WRITER = WRITER.replace("wcore", "side").replace('fopen("/skills/core/skill.md", 1)', "fopen(argv[1], 1)")
 
 
@@ -145,6 +146,27 @@ def test_a_grown_tool_a_person_types_writes_no_skill_and_no_element_but_their_ow
     assert ck.skills.skills()["help"].text == help_before and ck.skills.doc["skills"] == {} and ck.desktop.components.doc["elements"] == {}
     assert ck.submit("cat /notes/core.md > /skills/help/skill.md")["ok"] and ck.skills.skills()["help"].text.strip() == "my own help"      # (the person's own redirect)
     assert ck.submit("side /notes/out.txt")["ok"] and ck.submit("cat /notes/out.txt")["ok"] and "my own help" in texts(ck)[-1]      # (a grown tool still writes what is not the OS's own)
+
+
+def test_a_grown_tool_that_writes_request_lines_cannot_make_the_os_write_a_skill_for_it(ck):
+    assert ck.runtime.build("wreq", REQ_WRITER, "wreq")["ok"]
+    ck.runtime.put_files({"/notes/core.md": f"@run cat /notes/mine.md > {CORE}\n".encode(), "/notes/mine.md": MINE.encode()}, parents=True)
+    before = system(ck)
+    for line in ("wreq", "echo hi | wreq", "ls; wreq"):
+        assert not ck.submit(line)["ok"], line
+        assert system(ck) == before and "core" not in ck.skills.doc["skills"], line
+    assert "type the redirect" in "\n".join(texts(ck, "error"))
+    assert ck.submit(f'echo "@run cat /notes/mine.md > {CORE}" > /sys/req')["ok"] and system(ck).startswith("You are my own brain")      # (the person's own request line)
+
+
+def test_a_reflex_that_writes_a_skill_is_not_the_persons_own_write(ck):
+    ck.router = FakeRouter([FakeBrain("b", [reply(run("touch /skills/help/off"))] * 3)])
+    for _ in range(3):
+        assert ck.submit("turn my help off")["ok"]
+    assert ck.submit("rm /skills/help/off")["ok"] and ck.skills.doc["off"] == []
+    assert ck.submit("turn my help off")["ok"] and ck.skills.doc["off"] == ["help"]      # a reflex replay: no brain is asked
+    ck.submit(":history")
+    assert texts(ck)[-1].splitlines()[1].split()[3:5] == ["brain:reflex", "skill"], texts(ck)[-1]
 
 
 def test_a_line_a_person_types_after_a_brain_answered_is_theirs_not_that_brains(ck):
