@@ -211,7 +211,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :rm-app NAME   remove an app and its keys        :key F7 app:NAME|pin:NAME|none|default   what a function key (F2 to F9) opens
 :layout desktop|split   how the page lays out the windows    :style [KEY VALUE]   the look (alone: what is set)    :undo-ui   go back one change of ui.tmk, style.tmk or components.tmk
 :skill         the skills a brain gets when a request needs them (alone: the list)    :skill NAME   show one    :skill on|off NAME   turn one on or off    :skill undo   go back one change
-:component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME    :component undo   go back one change
+:component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME   turn one on or off    :component undo   go back one change
 :pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
 :net [on|off]  the network, the hosts a brain may fetch and where each came from; on or off for this session
