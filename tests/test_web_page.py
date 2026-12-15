@@ -1794,7 +1794,7 @@ def test_the_security_window_is_orange_modal_answers_nothing_at_first_refuses_on
     page.key("Escape")
     page.wait("!document.getElementById('ask').open", what="the window to close")
     for _ in range(100):
-        if not w.ck._held:
+        if not w.ck._held and not w.ck._running:      # (the refusing turn drops the list at its start: a line sent before it ends is Busy)
             break
         time.sleep(0.05)
     assert not w.ck._held and "rm victim" not in w.rt.calls
