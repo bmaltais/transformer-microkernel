@@ -1169,7 +1169,8 @@ WALLPAPER_ENDS = [(0x0b, 0x10, 0x30), (0xd9, 0x71, 0x4c)]      # the darkest and
 @pytest.mark.parametrize("scheme", ["", "light", "dark"])
 @pytest.mark.parametrize("a_line_of", ["note", "in", "out", "err"])
 def test_the_terminals_text_holds_4_5_to_1_on_its_glass_over_the_darkest_and_the_brightest_of_the_wallpaper(live, page, scheme, a_line_of):
-    _, ui = live
+    w, ui = live
+    files_world(w)      # (the line writes /etc/style as a mounted folder takes it)
     desk_page(page, ui)
     if scheme:
         send_line(page, f"echo {'paper' if scheme == 'light' else 'nord'} > /etc/style/theme")
@@ -1187,7 +1188,8 @@ def test_the_terminals_text_holds_4_5_to_1_on_its_glass_over_the_darkest_and_the
 
 
 def test_a_person_who_asks_for_less_transparency_gets_a_solid_terminal(live, page):
-    _, ui = live
+    w, ui = live
+    files_world(w)
     page.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-transparency", "value": "reduce"}])
     desk_page(page, ui)
     assert rgba(page, page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backgroundColor"))[3] == 1.0
