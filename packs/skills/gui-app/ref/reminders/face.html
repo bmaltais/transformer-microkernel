@@ -1,0 +1,12 @@
+<style>:root{--hue:258}.done .t{color:var(--dim);text-decoration:line-through}</style>
+<div class="split"><nav class="side" id="side"></nav><main class="col"><div class="tools" id="tools"></div><div id="list" class="list grow" style="overflow:auto"></div>
+<form data-call="add" class="row"><input name="text" placeholder="New reminder" aria-label="New reminder" required><button class="primary">Add</button></form></main></div>
+<script>
+const L=[["Today","M7 3v4M17 3v4M4 9h16M5 5h14v15H5z"],["Work","M4 8h16v11H4zM9 8V5h6v3"],["Home","M4 11l8-7 8 7v9H4z"],["Someday","M12 3v18M3 12h18M6 6l12 12M18 6L6 18"]];
+const ic=d=>html`<svg data-line viewBox="0 0 24 24"><path d="${d}"/></svg>`;
+tmk.on(s=>{const mine=s.items.filter(i=>i[2]===s.list),open=mine.filter(i=>!i[3]),show=s.only?open:mine;
+tmk.draw("#side",html`<h3>My lists</h3>${L.map(([n,d])=>html`<button data-call="pick" data-l="${n}" aria-pressed="${n===s.list}">${ic(d)}${n}<span class="num">${s.items.filter(i=>i[2]===n&&!i[3]).length||""}</span></button>`)}`);
+tmk.draw("#tools",html`<h1>${s.list}</h1><span class="chip num">${open.length} open</span><label class="row tight">Open only <input type="checkbox" class="switch" id="only" ${s.only&&"checked"}></label>`);
+tmk.draw("#list",show.length?html`${show.map(i=>html`<label id="i${i[0]}" class="${i[3]?"done":""}"><input type="checkbox" data-i="${i[0]}" ${i[3]&&"checked"}><span class="t grow">${i[1]}</span></label>`)}`:html`<p class="empty">Nothing to do here. Add the first thing below.</p>`)});
+addEventListener("change",e=>{const t=e.target;if(t.id==="only")tmk.set({only:t.checked});else if(t.dataset.i)tmk.set({items:tmk.state.items.map(i=>i[0]===t.dataset.i?[i[0],i[1],i[2],t.checked]:i)})});
+</script>

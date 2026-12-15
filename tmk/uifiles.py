@@ -3,7 +3,8 @@
   screen     the text of the window, from the newest frame (runs shortened: `. x40`); `screen.N` is block N alone.
   definition the app as stored (compact JSON).
 A window is there only for the apps `Cockpit._seeing` allows; the cockpit and desktop come in through callbacks.
-/sys/cmd/NAME is the Tiny C source of a grown command (`sources`)."""
+/sys/cmd/NAME is the Tiny C source of a grown command (`sources`).
+/skills/NAME/skill.md and /skills/NAME/ref/... are the skills that are on (`skills`)."""
 
 from __future__ import annotations
 
@@ -190,3 +191,19 @@ def mount(vfs, see, source, note, known=frozenset, definition=None):
 def sources(vfs, get):
     """The folder /sys/cmd for `vfs`: a file for each name of `get()`, {grown command: its text}, as it is when the file is opened."""
     return _Dir(vfs, lambda: sorted(get()), lambda name: _File(vfs, lambda: (get().get(name, ""), None), lambda low: None))
+
+
+def skills(vfs, get, note=lambda low, name: None):
+    """The folder /skills for `vfs`: a folder for each skill of `get()`, {name: (files, trust)} with `files` {"skill.md": text, "ref/dir/file": text} (read-only, as
+    they are when the file is opened); `note(trust, name)` is called when a file made at a trust (not None) gives its text to a reader."""
+    def made(name):
+        return get().get(name, ({}, None))
+
+    def folder(name, prefix=""):
+        def child(kid):
+            path = prefix + kid
+            if path in made(name)[0]:
+                return _File(vfs, lambda: (made(name)[0].get(path, ""), made(name)[1]), lambda low: note(low, name))
+            return folder(name, path + "/")
+        return _Dir(vfs, lambda: sorted({p[len(prefix):].split("/")[0] for p in made(name)[0] if p.startswith(prefix)}), child)
+    return _Dir(vfs, lambda: sorted(get()), folder)

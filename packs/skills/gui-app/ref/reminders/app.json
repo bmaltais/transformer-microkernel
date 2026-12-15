@@ -1,0 +1,3 @@
+{"title":"Reminders","icon":"check","window":{"w":680,"h":460},"state":{"list":"Today","only":false,"n":7,"items":[]},
+"on":{"pick":{"args":["l"],"do":[{"set":{"list":"=l"}}]},
+"add":{"args":["text"],"do":[{"if":"=strip(text) != \"\"","then":[{"set":{"items":"=push(items, [str(n), strip(text), list, 0], 200)","n":"=n + 1"}}]}]}}}
