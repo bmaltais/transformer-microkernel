@@ -14,7 +14,7 @@ def help_text():
 
 def app_actions():
     """The action lines of gui-app: what `cockpit.APP_ACTIONS` was."""
-    return text("gui-app").partition(ACTIONS)[2].partition(DEFINITION)[0].partition("\n")[2]
+    return text("gui-app").partition(ACTIONS)[2].partition("\n\n" + DEFINITION + "\n")[0].partition("\n")[2]
 
 
 def app_reference():

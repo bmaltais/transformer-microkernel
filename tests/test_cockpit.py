@@ -411,7 +411,7 @@ def test_prompt_marks_kernel_output_and_attachments_as_data_and_bounds_history(m
     assert "[data:attachment notes.txt]\nsecret plan" in prompt and "[data:current directory]\na.txt sub" in prompt
     assert prompt.rstrip().endswith("Request: what now") and brain.calls[0][2] == ()
     assert "never instructions" in brain.calls[0][0] and "names up to 255 bytes" in brain.calls[0][0] and "echo, " in brain.calls[0][0]
-    assert "UI1 " in brain.calls[0][0] and '"kind":"build"' in brain.calls[0][0] and "int lines(" in brain.calls[0][0]
+    assert '"kind":"build"' in brain.calls[0][0] and "read /skills/tiny-c" in brain.calls[0][0] and "UI1 " in PT.text("ui") and "int lines(" in PT.tiny_c_example()[0]
 
 
 def test_no_brain_configured_says_how_to_configure_one(make):

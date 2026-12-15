@@ -127,7 +127,7 @@ STOP = frozenset({
     "as", "by", "from", "not", "no", "my", "me", "i", "you", "your", "we", "can", "could", "would", "will", "should", "do", "does", "did", "have",
     "has", "had", "make", "makes", "build", "create", "want", "need", "show", "give", "get", "new", "use", "used", "please", "some", "any", "one",
     "more", "other", "into", "how", "what", "when", "which", "who", "where", "why", "example", "examples", "like", "just", "also", "about", "then",
-    "than", "so", "but", "if", "all", "each",
+    "than", "so", "but", "if", "all", "each", "help",
 })
 _SUFFIXES = (("ies", "y"), ("ier", "y"), ("ing", ""), ("est", ""), ("ed", ""), ("er", ""), ("s", ""))
 

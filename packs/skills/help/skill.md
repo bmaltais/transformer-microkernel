@@ -1,6 +1,6 @@
 ---
 name: help
-when: questions about tmk itself: its :verbs, keys, files, undo, approval and settings (not about making something new)
+when: questions about tmk itself: its :verbs, keys, undo, approval and pins (not about making something new)
 ---
 :approve       run what was held because web text shaped it (shown above); any other line drops it, and so does :no
 :trust PATH    the file, folder, note or pin at PATH and under it is yours again (it was labelled as from the web)
