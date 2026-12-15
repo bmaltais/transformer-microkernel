@@ -396,11 +396,13 @@ def test_the_first_waiting_line_sleeps_through_the_wait_for_a_brain_and_does_not
     real = ck._beside_why_typed
     ck._beside_why_typed = lambda *a: (tries.append(a[0]), real(*a))[1]
     thread, box = waits(ck, LINE)      # it needs a brain: refused beside the turn
+    start = time.monotonic()
     time.sleep(0.2)      # (less than a sleep of the line: it does not look again meanwhile)
     for _ in range(20):      # a click that may run beside is never refused for the line that waits
         assert ck.app_event("run", "ls", Trust.MODEL, "tally")["ok"]
     time.sleep(0.8)
-    assert 1 <= len([t for t in tries if t == LINE]) <= 3, len(tries)      # (the first look, and one each 0.5 s)
+    looks = 1 + int((time.monotonic() - start) / 0.5) + 1      # the first look, one each 0.5 s, and one at the edge (a loaded machine makes the clicks slow)
+    assert 1 <= len([t for t in tries if t == LINE]) <= looks, (len(tries), looks)      # a spin would be hundreds
     assert thread.is_alive() and rt.calls == ["ls"] * 20
     ck.cancel()
     thread.join(LIMIT)
