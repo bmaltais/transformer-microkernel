@@ -63,6 +63,7 @@ from . import apps as appdefs
 from . import appspec, bar, composer, dialect, introspect, packs, ui_schema, uifiles
 from . import netaccess as NA
 from . import policy as P
+from . import skills as skilllib
 from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brainlog import REQUEST, shown
@@ -114,6 +115,7 @@ _META = (":approve", ":no", ":trust PATH", ":layers", ":explain NAME", ":policy"
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
          ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]", ":history",
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
+         ":skill [NAME]", ":skill on NAME", ":skill off NAME", ":skill undo",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST",
          ":requests [stop [APP]]", ":bar [on|off]")
 _MEMORY_KINDS = ("remember", "recall", "forget")
@@ -198,6 +200,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :app DIR       make or update an app from its spec folder on this computer, after its checks and tests (the guide: examples/apps/README.md)
 :rm-app NAME   remove an app and its keys        :key F7 app:NAME|pin:NAME|none|default   what a function key (F2 to F9) opens
 :layout desktop|split   how the page lays out the windows    :style [KEY VALUE]   the look (alone: what is set)    :undo-ui   go back one change of ui.tmk or style.tmk
+:skill         the skills a brain gets when a request needs them (alone: the list)    :skill NAME   show one    :skill on|off NAME   turn one on or off    :skill undo   go back one change
 :pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
 :net [on|off]  the network, the hosts a brain may fetch and where each came from; on or off for this session
@@ -465,6 +468,7 @@ class Cockpit:
         self._causes = []                      # in words, what lowered the trust of this turn (a hold says it)
         self._fx, self._ui_trust = None, {}
         self.desktop = None                    # the live windows (tmk/desktop.py): made by open_cockpit, None in a bare cockpit
+        self.skills = None                     # skills.tmk (tmk/skills.py): made by open_cockpit, None in a bare cockpit
         self.brain_service = BrainService(self.gate, self._brains, self._system, lambda: (self.net, self.access), self._read_attached)     # what apps ask the brain through
         self.reflexes, self.memory, self.trace, self.evolution = reflexes, memory, trace, evolution
         self._rec = None                       # this turn's trace record while it is built: line, cwd (from before), commands, brain; None = none
@@ -510,6 +514,7 @@ class Cockpit:
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
         self._meta.update({"apps": self._m_apps, "app": self._m_app, "rm-app": self._m_rm_app, "close": self._m_close, "key": self._m_key,
                            "layout": self._m_layout, "style": self._m_style, "undo-ui": self._m_undo_ui})
+        self._meta["skill"] = self._m_skill
         self._meta.update({"net": self._m_net, "net-allow": self._m_net_allow, "net-deny": self._m_net_deny, "requests": self._m_requests,
                            "bar": self._m_bar})
         self._raw = {"evolve": self._m_evolve, "compile": self._m_compile, "pack": self._m_pack}   # these take the rest of the line as typed
@@ -1865,6 +1870,9 @@ class Cockpit:
             parts.append(_data("notes you saved earlier", "\n".join(shown), 2000))
         if facts:
             parts.append(_data("facts the user asked you to remember", g.scrub("\n".join(t for _, t in facts)), FACTS_CHARS))
+        for sk in (() if follow else self._skills_for(text)):      # the whole text of a skill the request needs: no extra round (a conversation holds it after the first)
+            parts.append(f"Skill {sk.name} (this request needs it, so it is here; no need to read it):\n{g.scrub(sk.text)}")
+            low = min(low, sk.trust)
         parts += [attachment_part(a, g.scrub) for a in (() if follow else atts)]
         if ran:
             parts.append("Already done in this turn; do not repeat it:\n" + _data("actions", "\n".join(ran), ACTIONS_MAX))     # stored scrubbed
@@ -1876,7 +1884,7 @@ class Cockpit:
             parts.append("You asked to see the results: they are above. Answer with one JSON object holding what is left to do.")
         parts += [windows] * bool(windows)
         parts.append(REQUEST + g.scrub(text))
-        return g.scrub("\n\n".join(self._layer_lines() + parts)), low, causes
+        return g.scrub("\n\n".join(self._layer_lines() + self._skill_lines() + parts)), low, causes
 
     def _layer_lines(self):
         """One line per layer that holds no private data (name and summary), packs left out: their text is an outsider's. The data layers
@@ -1885,10 +1893,34 @@ class Cockpit:
         [] when this runtime has no state dir."""
         try:
             infos = [i for i in introspect.layers(self.runtime.state)
-                     if not (i.private or i.name.startswith(introspect.PACKS + "/") or i.name in ("ui", "style", "net"))]      # ui, style and net exist only once used
+                     if not (i.private or i.name.startswith(introspect.PACKS + "/") or i.name in ("ui", "style", "net", "skills"))]      # ui, style, net and skills exist only once used
         except Exception:   # noqa: BLE001 - a prompt without the layer list beats no prompt
             return []
         return ["Layers of this system, bottom to top:\n" + "\n".join(f"{i.name}: {i.manifest.summary if i.manifest else i.note}" for i in infos)]
+
+    def _skills_on(self):
+        """{name: Skill} of the skills that are on; {} in a bare cockpit. A prompt without skills beats no prompt."""
+        try:
+            return self.skills.skills() if self.skills is not None else {}
+        except Exception:   # noqa: BLE001
+            return {}
+
+    def _skill_lines(self):
+        """One line per skill that is on (name and when), in every request: a brain reads the whole skill when its own judgement says the request needs it."""
+        on = self._skills_on()
+        return ["Skills (know-how: `cat /skills/NAME/skill.md` when a request needs it; more files in /skills/NAME/ref/):\n" + "\n".join(f"{n}: {s.when}" for n, s in on.items())] if on else []
+
+    def _skills_for(self, text):
+        """The skills that are on whose words the typed request has (`skilllib.needed`): chosen on this machine, with no brain."""
+        return skilllib.needed(text, self._skills_on().values())
+
+    def _skill_files(self):
+        """{name: (files, trust)} of the skills that are on, for the /skills folder: a trust only where it is below the user's own (a brain wrote it)."""
+        return {n: (s.files(), None if s.trust >= Trust.KEYBOARD else s.trust) for n, s in self._skills_on().items()}
+
+    def _skills_trust(self, names):
+        """(the lowest trust of the skills a read shows, its name): the user's and tmk's own skills are not web text, a brain's are MODEL."""
+        return min(((s.trust, n) for n, s in self._skills_on().items() if s.trust < Trust.KEYBOARD and (not names or n in names)), default=(Trust.KEYBOARD, ""))
 
     def _named_tools(self, line, turns, had, earlier=True):
         """The grown commands (of `had`) this line names, else (`earlier`) those the newest typed line of `turns` names (it may be a reply like "yes, that
@@ -2381,10 +2413,13 @@ class Cockpit:
     def _window_trust(self, path):
         """(the lowest trust of the windows a read of `path` shows, its name): web text in a window lowers the turn that reads it like a web file."""
         parts = path.strip("/").split("/")
+        if parts[:1] == ["skills"]:
+            return self._skills_trust(parts[1:2])
         if parts[:2] != ["sys", "ui"] and parts not in ([""], ["sys"]):
             return Trust.KEYBOARD, ""
         names = frozenset(parts[2:3]) if parts[:2] == ["sys", "ui"] and len(parts) > 2 else self._seeing()
-        return min(((t, n) for n in names & self._seeing() if (t := self.desktop.seen(n)[2]) is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
+        shown = min(((t, n) for n in names & self._seeing() if (t := self.desktop.seen(n)[2]) is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
+        return min(shown, self._skills_trust(())) if parts == [""] else shown      # a line that reads everything may read a skill too
 
     def _do_remove_app(self, name):
         return self._ui_change(f"app {name} removed", lambda: self._desk().remove_app(name, self._by()), "remove_app")
@@ -2829,6 +2864,35 @@ class Cockpit:
         desk.restyle(style.parse_setting(args[0], " ".join(args[1:])), "user")
         self._say_out(f"{args[0].lower()} set", ":style")
 
+    def _skills_layer(self):
+        if self.skills is None:
+            raise ValueError("this session has no skills layer")
+        return self.skills
+
+    def _m_skill(self, args):
+        """`:skill` lists the skills, `:skill NAME` shows one, `:skill on|off NAME` and `:skill undo` change skills.tmk."""
+        layer = self._skills_layer()
+        if args[:1] in (["on"], ["off"]):
+            self._say_out(layer.switch(self._one(args[1:], f":skill {args[0]} NAME"), args[0] == "on", "user"), ":skill")
+        elif args == ["undo"]:
+            self._say_out(layer.undo("user"), ":skill")
+        elif args and args[0] in ("on", "off", "undo"):
+            raise ValueError("usage: :skill [NAME]; :skill on NAME; :skill off NAME; :skill undo")
+        else:
+            every = layer.skills(only_on=False)
+            if args:
+                name = self._one(args, ":skill [NAME]")
+                if name not in every:
+                    raise ValueError(f"there is no skill called {name}: :skill lists them")
+                sk = every[name]
+                files = "".join(f"\n  /skills/{name}/ref/{p} ({len(t)} characters)" for p, t in sorted(sk.ref.items()))
+                self._say_out(f"{name}: {'on' if sk.on else 'off'}, {'your own' if sk.own else 'ships with tmk-os'}\nwhen: {sk.when}\n\n{sk.text}"
+                              + (f"\n\nreference files:{files}" if files else ""), ":skill", None if sk.trust >= Trust.KEYBOARD else sk.trust)
+                return
+            rows = [(n, "on" if s.on else "off", "own" if s.own else "shipped", s.when) for n, s in every.items()]
+            self._say_out(_grid(("skill", "", "from", "when"), rows) if rows else "no skills", ":skill",
+                          min((s.trust for s in every.values() if s.trust < Trust.KEYBOARD), default=None))
+
     def _m_undo_ui(self, args):
         self._say_out(self._desk().undo("user"), ":undo-ui")
 
@@ -3232,6 +3296,8 @@ class Cockpit:
             pool = set(self.pins())
         elif words[0] in (":evolve", ":devolve", ":rm-cmd", ":mv-cmd") and len(words) == 2:
             pool = set(self.runtime.tools())
+        elif words[0] == ":skill" and len(words) in (2, 3) and self.skills is not None:
+            pool = set(self.skills.skills(only_on=False)) | ({"on", "off", "undo"} if len(words) == 2 else set())
         elif words[0] in (":app", ":rm-app", ":close") and len(words) == 2 and self.desktop is not None:
             pool = {a["name"] for a in self.desktop.apps()} | ({"all"} if words[0] == ":close" else set())
         elif words[0] == ":mv-cmd" and len(words) == 3:
@@ -3309,9 +3375,12 @@ def open_cockpit(opts):
     ck.access, ck.policy_dir = access, (runtime.state, abi)
     ck.evolution = evolution = Evolution(runtime, brains, router, trace, runtime.state, abi, ck._system, gate)
     from .desktop import Desktop
+    from .skills import SkillLayer
     from .style import StyleLayer
     from .uilayer import UILayer
     ck.desktop = Desktop(ck, UILayer(runtime.state, abi), StyleLayer(runtime.state, abi))
+    ck.skills = SkillLayer(runtime.state, abi)
+    runtime.mount("/skills", lambda vfs: uifiles.skills(vfs, ck._skill_files, ck._window_note))      # what a brain reads of the skills that are on (`cat /skills/NAME/skill.md`)
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)
     runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition))      # what a brain reads of every open window on a line the user typed (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust
