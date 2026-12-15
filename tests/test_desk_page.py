@@ -167,7 +167,7 @@ def test_the_shortcuts_and_menus_hold_only_what_works_and_a_field_keeps_its_keys
     assert [e for e in page.errors if e] == []
 
 
-def test_a_line_beside_a_waiting_turn_runs_and_one_that_may_not_is_refused_and_kept(waiting_site, page):
+def test_a_line_beside_a_waiting_turn_runs_and_one_that_may_not_is_queued_and_dropped_by_stop(waiting_site, page):
     w, ui, brain = waiting_site      # the server decides, the page shows the answer and keeps the busy state
     page.goto(desk_url(ui), 1100, 700)
     page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
@@ -182,12 +182,12 @@ def test_a_line_beside_a_waiting_turn_runs_and_one_that_may_not_is_refused_and_k
     send("ls")      # needs no brain: its answer comes, the page stays busy (what is typed next is not wiped when the answer of this one returns)
     page.wait(f"{log}.includes('ran ls')", what="the listing of the line beside")
     assert page.eval("!document.querySelector('.tmk-stop').hidden")
-    send("cd /tmp")      # may change the folder the waiting turn goes on in: refused, with the reason, and kept
-    page.wait(f"{log}.includes('cannot run beside it')", what="the reason")
-    assert page.eval("document.querySelector('.tmk-line').value") == "cd /tmp" and page.eval("!document.querySelector('.tmk-stop').hidden")
+    send("cd /tmp")      # may change the folder the waiting turn goes on in: queued behind it, and the transcript says so
+    page.wait(f"{log}.includes('queued: cd /tmp')", what="the note that it is queued")
+    assert page.eval("document.querySelector('.tmk-line').value") == "" and page.eval("!document.querySelector('.tmk-stop').hidden")
     page.eval("document.querySelector('.tmk-stop').click()")
     page.wait("document.querySelector('.tmk-stop').hidden", what="the end of the turn after Stop")
-    assert "Cancelled." in page.eval(log) and w.ck.telemetry()["busy"] is False
+    assert "Cancelled." in page.eval(log) and "dropped 1 queued line" in page.eval(log) and w.ck.telemetry()["busy"] is False
 
 
 def _picture():

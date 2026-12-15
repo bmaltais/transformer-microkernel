@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -143,6 +144,14 @@ def parked(ck, brain, line="please do it"):
     return Turn(ck, line, brain)
 
 
+def settle(ck):
+    """Waits until no turn runs, the queue of typed lines is empty and the thread that runs it has ended."""
+    deadline = time.monotonic() + LIMIT
+    while ck._running or ck._queued or ck._draining:
+        assert time.monotonic() < deadline, "the queued lines never ran"
+        time.sleep(0.01)
+
+
 def texts(ck, type_="output"):
     return [e["text"] for e in ck.events() if e["type"] == type_]
 
@@ -218,16 +227,15 @@ def test_the_events_of_a_line_beside_say_so_and_the_waiting_turn_keeps_its_own_i
     assert ck.submit("pwd")["turn"] > done["turn"]       # ids only grow
 
 
-def test_a_second_line_beside_while_one_runs_is_busy_and_so_is_every_line_while_the_actions_of_an_answer_run(mk):
+def test_a_second_line_beside_while_one_runs_is_queued_and_every_line_is_busy_while_the_actions_of_an_answer_run(mk):
     brain = Waiting("b", [reply(run("echo one"))])
     ck, rt = mk(brain)
     turn = parked(ck, brain)
     rt.hold = True
     first = Turn(ck, "ls")
     assert rt.inside.wait(LIMIT)
-    with pytest.raises(C.Busy, match="already running beside the turn"):
-        ck.submit("ls")
-    assert "already running beside" in ck.beside_problem("ls")
+    assert ck.submit("cat a.txt") is None and ck.beside_problem("cat a.txt") == ""      # a turn waits for a brain: the line is kept, and runs after it
+    assert any("queued: cat a.txt" in t for t in texts(ck, "status")) and next(iter(ck._queued))[0] == "cat a.txt"
     rt.hold = False
     rt.leave.set()
     first.end()
@@ -240,6 +248,8 @@ def test_a_second_line_beside_while_one_runs_is_busy_and_so_is_every_line_while_
     assert ck.beside_problem(":stats") == "a turn is already running"
     rt.leave.set()
     assert turn.end()["ok"] and rt.most == 1
+    settle(ck)
+    assert rt.calls == ["ls", "echo one", "cat a.txt"]      # the queued line ran after the turn that waited, as a turn of its own
 
 
 # ---- the one decision ---------------------------------------------------------------------------------------------------------------
@@ -254,19 +264,37 @@ REFUSED = [
 
 
 @pytest.mark.parametrize(("line", "why"), REFUSED)
-def test_a_line_that_may_not_run_beside_is_busy_with_the_reason_and_leaves_nothing_behind(mk, line, why):
+def test_a_line_that_may_not_run_beside_is_queued_with_a_note_and_runs_nothing_now(mk, line, why):
     brain = Waiting("b", [reply(run("echo one"))])
     ck, rt = mk(brain)
     turn = parked(ck, brain)
     n, calls = len(ck.events()), list(rt.calls)
-    sent = ck.beside_problem(line)
+    sent = ck._preview(lambda: ck._beside_why_typed(line, ()))      # the decision of what runs beside the turn: this line does not
     assert sent.startswith("a turn is waiting for a brain, and this line cannot run beside it: ") and why in sent
-    with pytest.raises(C.Busy) as busy:
-        ck.submit(line)
-    assert str(busy.value) == sent                                           # the frontends and the cockpit give the same answer
-    assert len(ck.events()) == n and rt.calls == calls and len(brain.prompts) == 1 and ck.history[-1:] != [line]      # not an event, not a run, not a history line
+    assert ck.beside_problem(line) == ""                                     # and a frontend need not keep it in the prompt: the cockpit queues it
+    assert ck.submit(line) is None
+    notes = [e["text"] for e in ck.events()[n:]]
+    assert len(notes) == 1 and notes[0].startswith("queued: ") and "runs after the turn that waits for a brain" in notes[0]      # the transcript says so, and nothing else
+    assert rt.calls == calls and len(brain.prompts) == 1 and ck.history[-1:] != [line] and len(ck._queued) == 1      # not a run, not a history line
+    assert ck.cancel() is True                                               # Stop drops what was queued, and says so
+    assert not ck._queued and any("dropped 1 queued line" in t for t in texts(ck, "status"))
     brain.go.set()
-    assert turn.end()["ok"] and rt.calls[-1] == "echo one"
+    assert turn.end()["cancelled"] and rt.calls == calls
+
+
+def test_lines_typed_while_a_turn_waits_for_a_brain_run_in_the_order_they_came_after_it_and_each_is_a_turn_of_its_own(mk):
+    brain = Waiting("b", [reply(run("echo one"), say="done")])
+    ck, rt = mk(brain)
+    turn = parked(ck, brain)
+    assert ck.submit("cd /a") is None and ck.submit("cd /b") is None and ck.submit("cd /c") is None      # none runs beside the turn: the folder is the waiting answer's
+    assert rt.calls == [] and [q[0] for q in ck._queued] == ["cd /a", "cd /b", "cd /c"]
+    assert [t for t in texts(ck, "status") if t.startswith("queued: ")][-1].endswith("(3 lines queued)")
+    brain.go.set()
+    assert turn.end()["ok"]
+    settle(ck)
+    assert rt.calls == ["echo one", "cd /a", "cd /b", "cd /c"]      # after the waiting turn, in order
+    ins = [(e["text"], e.get("beside")) for e in ck.events() if e["type"] == "input"]
+    assert ins == [("please do it", None), ("cd /a", None), ("cd /b", None), ("cd /c", None)]      # each has its own input, none is marked as beside
 
 
 def test_attachments_are_refused_beside_and_the_looks_and_the_commands_that_need_no_brain_are_not(mk):
@@ -274,9 +302,9 @@ def test_attachments_are_refused_beside_and_the_looks_and_the_commands_that_need
     ck, _rt = mk(brain)
     turn = parked(ck, brain)
     att = [Attachment("a.txt", "text/plain", b"hi")]
-    assert "attachments" in ck.beside_problem("ls", att)
-    with pytest.raises(C.Busy, match="attachments"):
-        ck.submit("ls", att)
+    assert "attachments" in ck._preview(lambda: ck._beside_why_typed("ls", att))
+    assert ck.submit("ls", att) is None and ck.beside_problem("ls", att) == ""      # queued: it runs as a turn of its own after the waiting one
+    ck.cancel()
     for line in ("ls", "ls -l", "pwd", "cat a.txt", "echo hi > f", "rm f", "!ls", "cd .", ":stats", ":brains", ":help", ":layers", ":explain base", ":memory", ":reflexes", ":recall x", ":recall",
                  ":pins", ":notes", ":apps", ":requests", ":requests stop", ":requests stop app", "help"):
         assert ck.beside_problem(line) == "", line
@@ -328,7 +356,7 @@ def test_a_reflex_that_changes_the_folder_waits(mk):
     ck, _rt = mk(brain)
     teach(ck, "go somewhere", ("cd /sub",))
     turn = parked(ck, brain)
-    assert "folder" in ck.beside_problem("go somewhere")
+    assert "folder" in ck._preview(lambda: ck._beside_why_typed("go somewhere", ()))
     assert ck.reflexes.lookup("go somewhere", "/", ck.runtime.reflex_commands(), reinforce=False) == ["cd /sub"]      # asking changed nothing
     brain.go.set()
     turn.end()
@@ -355,13 +383,15 @@ def test_a_grown_command_that_writes_does_not_run_beside_because_it_may_move_the
     ck, rt = mk(brain)
     rt.grown, rt.cmds, rt.writes = {"roll", "stamp"}, rt.cmds | {"roll", "stamp"}, {"stamp"}
     turn = parked(ck, brain)
-    assert "move or remove the folder" in ck.beside_problem("stamp x") and "move or remove the folder" in ck.beside_problem("ls | stamp")
-    with pytest.raises(C.Busy, match="move or remove the folder"):
-        ck.submit("stamp x")
-    assert rt.calls == [] and ck.beside_problem("roll 6") == ""
+    def why(line):
+        return ck._preview(lambda: ck._beside_why_typed(line, ()))
+    assert "move or remove the folder" in why("stamp x") and "move or remove the folder" in why("ls | stamp")
+    assert ck.submit("stamp x") is None      # it does not run beside the turn: it is queued
+    assert rt.calls == [] and why("roll 6") == ""
     brain.go.set()
     turn.end()
-    assert ck.submit("stamp x")["ok"]       # a turn of its own: the same line runs when nothing waits
+    settle(ck)
+    assert rt.calls == ["stamp x"]       # and ran as a turn of its own when the waiting one was over
 
 
 # ---- clicks and apps ----------------------------------------------------------------------------------------------------------------
@@ -592,7 +622,7 @@ def test_trap_11_a_cancel_with_no_line_running_does_not_cancel_the_next_one(mk):
     assert ck.cancel() is False and ck.submit("ls")["ok"] and not ck.submit("ls")["cancelled"]
 
 
-def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_is_taken_once_or_refused(mk):
+def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_is_taken_once_queued_once_or_refused(mk):
     brain = Waiting("b", [reply(run("echo one"))])
     ck, rt = mk(brain)
     turn = parked(ck, brain)
@@ -600,9 +630,10 @@ def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_is_take
 
     def racer(n):
         start.wait(LIMIT)
-        for i in range(25):
+        for i in range(8):
             try:
-                results.append(("ran", ck.submit(f"echo {n}.{i}").get("beside")))      # None: it waited for the turn's own retake of the lock and went on as a turn after it
+                done = ck.submit(f"echo {n}.{i}")
+                results.append(("queued", None) if done is None else ("ran", done.get("beside")))      # None beside: it waited for the turn's own retake of the lock and went on as a turn after it
             except C.Busy as e:
                 results.append(("busy", str(e)))
         if n == 0:
@@ -614,18 +645,23 @@ def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_is_take
     for t in threads:
         t.join(LIMIT)
     done = turn.end()
-    assert done["ok"] and len(results) == 200 and rt.most == 1             # never two lines in the kernel at once
+    settle(ck)
+    assert done["ok"] and len(results) == 64 and rt.most == 1             # never two lines in the kernel at once
     ran = [r for r in results if r[0] == "ran" and r[1]]
     assert len(ran) >= 1
     ins = [e["text"] for e in ck.events() if e["type"] == "input" and e.get("beside")]
     dones = [e for e in ck.events() if e["type"] == "done" and e.get("beside")]
     assert len(ins) == len(dones) == len(ran) >= 1 and len(set(ins)) == len(ins)
     assert rt.calls.count("echo one") == 1 and not ck._running and ck._parked is None
-    assert {r[1] for r in results if r[0] == "busy"} <= {"a turn is already running", "a line is already running beside the turn that waits for a brain"}
+    assert {r[1] for r in results if r[0] == "busy"} <= {"a turn is already running"}      # (while the answer's actions run; a line that comes while a turn waits is queued)
+    queued = [e["text"] for e in ck.events() if e["type"] == "input" and not e.get("beside") and e["text"].startswith("echo ")]
+    ran_lines = [c for c in rt.calls if c != "echo one"]
+    assert len(ran_lines) == len(set(ran_lines)) == len(results) - sum(r[0] == "busy" for r in results)      # each line that was not refused ran exactly once: beside, or after, in the queue
+    assert len(queued) == sum(r[0] == "queued" for r in results) + sum(r[0] == "ran" and not r[1] for r in results)
 
 
 # ---- the list of fields -----------------------------------------------------------------------------------------------------------------
-SHARED = {"bar_on", "_beside_on", "_brain_calls", "_closed", "_held", "_held_named", "_held_see", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_qid", "_qlines", "_qseq", "_running", "_seq", "_talks", "_trace_timer",
+SHARED = {"_draining", "bar_on", "_beside_on", "_brain_calls", "_closed", "_held", "_held_named", "_held_see", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_qid", "_qlines", "_qseq", "_running", "_seq", "_talks", "_trace_timer",
           "_ui_n", "_parked", "_turn_n"}      # what the cockpit keeps across turns: a line beside may leave it as it finds it (it never touches the held list or the question) or it is the turn's own to change
 
 
@@ -752,8 +788,8 @@ def test_a_line_that_waited_for_a_quiet_read_and_finds_a_turn_waiting_for_a_brai
     if second == "ls":
         assert b_box["done"]["beside"] is True and rt.calls == ["ls"]
     else:
-        assert isinstance(b_box.get("error"), C.Busy) and "cannot run beside it" in str(b_box["error"]) and rt.calls == []
-    assert ck.cancel() is True                               # Stop reaches A
+        assert b_box["done"] is None and rt.calls == [] and len(ck._queued) == 1      # decided again: it needs a brain (or more) that waits, so it is queued, never a turn beside
+    assert ck.cancel() is True                               # Stop reaches A (and drops the queue)
     a.join(LIMIT)
     assert a_box["done"]["cancelled"] is True and not ck._running and ck._turn_over.is_set()
 
@@ -788,15 +824,10 @@ def test_a_line_waits_a_moment_for_a_quiet_read_beside_a_waiting_turn_and_is_ref
     reader.join(LIMIT)
     b.join(LIMIT)
     assert box["done"]["beside"] is True and rt.calls == ["ls"]      # waited, then ran: not "already running beside"
-    proxy.held, proxy.waiting, proxy.let = "P", threading.Event(), threading.Event()
     reader = quiet_read(ck, rt)
-    p, answer = on_thread("P", lambda: ck.beside_problem("ls"))      # the question of a frontend waits a moment for the read too
-    assert proxy.waiting.wait(LIMIT)
-    proxy.let.set()
+    assert ck.beside_problem("ls") == "" and ck.beside_problem(LINE) == ""      # the question of a frontend takes no lock: every typed line is taken (it runs beside the turn or is queued)
     rt.apart_hold.set()
     reader.join(LIMIT)
-    p.join(LIMIT)
-    assert answer["done"] == ""
     brain.go.set()
     turn.end()
 

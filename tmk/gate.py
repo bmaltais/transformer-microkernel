@@ -348,7 +348,7 @@ class Gate:
             elif k == "ui":
                 need = ["show"]
             elif k == "component" and trust < Trust.MODEL:       # an element is code in every face: refused (not held) when web text shaped the answer
-                raise P.Denied("an element of the look runs in every app face, so it is never made from text the web shaped: type the request yourself")
+                raise P.Denied("an element of the look runs in every app face, so it is never made from text the web shaped")
             elif k in UI_KINDS:
                 if k in ("app", "desk", "style", "component") and self.credential(json.dumps(a.get("def", a.get("set", a.get("edit"))))):     # ui.tmk, style.tmk and components.tmk are not private
                     raise P.Denied("it holds what looks like a credential, and the layer that would keep it is not private; nothing was changed")

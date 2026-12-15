@@ -222,9 +222,10 @@ def test_busy_rules_are_the_main_prompts_a_line_beside_a_waiting_turn_only_when_
     t.start()
     assert brain.asked.wait(5)
     until(lambda: w.ck._parked is not None, "the turn to wait for the brain")
-    st, _, d = typed(w, ui, win, "hello again")      # needs the brain too: refused, as in the main prompt
-    assert st == 409 and "wait" in d["error"].lower()
-    assert state(w, win)["out"] == "" and w.ck.history == ["think about it"]
+    st = typed(w, ui, win, "hello again")[0]      # needs the brain too: queued behind the waiting turn, as in the main prompt
+    assert st == 202
+    until(lambda: "queued: hello again" in state(w, win)["out"], "the note that the line is queued")
+    assert w.ck.history == ["think about it"]
     assert typed(w, ui, win, "pwd")[0] == 202      # a look beside it goes
     until(lambda: "ran pwd" in state(w, win)["out"], "the line beside")
     w.ck.cancel()

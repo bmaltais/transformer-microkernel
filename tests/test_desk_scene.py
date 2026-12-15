@@ -360,3 +360,28 @@ def test_a_page_error_and_a_window_with_web_text_are_in_the_file_and_the_page_sa
         w.desk._scenes.clear()                                                                           # a server that forgot what the page said
     page.eval("Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
     scene_text(w, lambda x: any(y.startswith('webby "[web] Webby"') for y in x), "the page to say it again when it is seen again")
+
+
+@web
+def test_a_window_a_brain_opens_on_the_users_own_click_is_in_front_and_focused_in_the_desktop_file(world, page):
+    """The user's own click in an app asks a brain, which opens another app: that window comes to the front and has the keys (as one opened from the launcher does), and the
+    file the next brain reads says so. """
+    brain = FakeBrain("b", [reply({"kind": "open_app", "name": "tiny"}, say="opened")])
+    w = world(brain)
+    w.ui.put_app("tiny", tiny("Tiny"), "user")
+    w.ui.put_app("asker", {"title": "Asker", "window": {"w": 600, "h": 400}, "on": {"go": {"do": [{"ask": "open the tiny app"}]}},
+                           "view": [{"type": "button", "label": "B", "on_click": {"on": "go"}}]}, "user")
+    ui = webui.WebUI(w.ck, port=0)
+    ui.heartbeat = 0.5
+    ui.start()
+    try:
+        desk_page(page, ui, (1100, 700))
+        opened(page, w, "asker")
+        scene_text(w, lambda x: any(y.startswith("asker") for y in x), "the asker window to be there")
+        w.press(next(x["win"] for x in w.desk.snapshot()["windows"] if x["name"] == "asker"), "B")
+        got = scene_text(w, lambda x: any(y.startswith("tiny") and "focused" in y for y in x), "the new window to be focused")
+        tiny_line = next(y for y in got if y.startswith("tiny"))
+        assert 'tiny "Tiny"' in tiny_line and "covered" not in tiny_line
+        assert "tiny is in front" in "\n".join(str(e.get("text", "")) for e in w.ck.events() if e["type"] == "output")      # and the brain is told so, as the page drew it
+    finally:
+        ui.stop()

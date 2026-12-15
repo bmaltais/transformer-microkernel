@@ -48,7 +48,7 @@ TOOL_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,14}")   # a grown tool that exi
 _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",),
            "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to"),
            "app": ("name", "def"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "style": ("set",), "use": ("name",), "component": ("name", "set")}
-UI_KINDS = ("app", "remove_app", "open_app", "desk", "style", "use", "component")      # the apps, the keys and the look: the effect `ui`, and only on a line the user typed
+UI_KINDS = ("app", "remove_app", "open_app", "desk", "style", "use", "component")      # the apps, the keys and the look: the effect `ui`, and only on the user's own act (a typed line, or a click in a window of tmk that web text did not make)
 _OBJECTS = ("payload", "def", "set", "edit")
 _PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 _OPTIONAL = {"build": ("usage",)}

@@ -715,7 +715,7 @@ class Desktop:
             w.fails, w.touched = 0, time.monotonic_ns()
         else:
             held["effects"] += effects
-        self._after(w, effects, hand=held is None, named=None if held is None else held["named"])
+        self._after(w, effects, hand=held is None, named=None if held is None else held["named"], own=held is None)
         if held is not None:
             held["use"].late()
 
@@ -921,7 +921,7 @@ class Desktop:
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
         w.touched = time.monotonic_ns()
-        self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True)
+        self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True, own=True)
 
     def resize(self, win, cols, rows, temp=False):
         """The room of a window's body in characters (columns, text rows), from the frontend that draws it: the one place both frontends report to. Only the newest
@@ -954,12 +954,12 @@ class Desktop:
                 w.sizing, w.want = False, None
             raise
 
-    def _apply(self, w, effects, first=False, budget=None, named=None):
+    def _apply(self, w, effects, first=False, budget=None, named=None, own=False):
         """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made
         before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone. `first`: these are the reads of a `start`, which
         an app with no clock has no other chance to make: one that was dropped is made up for (`_later`). `budget`: what is left for the quiet reads
         of this call, shared with the calls their answers lead to: [reads (READS_MAX), the end of the CPU time]. `named` (a list: a brain's `use`, `_Using`): what is not a
-        quiet read is put in it and not made."""
+        quiet read is put in it and not made. `own`: the effects are the user's own click, key or form in this window (`event`, `call`), not a clock's or an answer's: their turns are the user's own act (`Cockpit.app_event`)."""
         visible, budget = [], budget or [READS_MAX, deadline()]      # eight reads are not eight events
         for fx in effects:
             if not w.inst.live(fx.epoch):
@@ -978,11 +978,11 @@ class Desktop:
                 except ValueError as e:
                     self._note(f"{w.name}: {e}")
             elif fx.kind == "close":      # what the app asked before is still its own: the last turn's guard closes the window once it passes
-                return self._visible(w, visible, close=True) if visible else self._close(w)
+                return self._visible(w, visible, close=True, own=own) if visible else self._close(w)
             else:
                 visible.append(fx)
         if visible:
-            self._visible(w, visible)
+            self._visible(w, visible, own=own)
 
     def _read(self, w, fx, first, budget, named=None):
         """A quiet line at the trust of the effect. The answer goes back with the epoch it was asked for, and with its trust, in one step: what the
@@ -1015,7 +1015,7 @@ class Desktop:
             w.redo, w.due = fx, self._mono() + RETRY * 2 ** max(0, RETRIES - 1 - w.tries)
         self._wake.set()
 
-    def _visible(self, w, effects, close=False):
+    def _visible(self, w, effects, close=False, own=False):
         """The turns of an app's effects, in order, at the trust each had when it was made. Each starts only while its app is as it was: a turn that
         replaced the app (a brain's answer) ends the ones after it. With `close`, the window closes where the last turn's guard passes (under the
         turn lock), not before: a close grows the epoch, which is what the guards ask."""
@@ -1023,7 +1023,7 @@ class Desktop:
         if close:
             last = guards[-1]
             guards[-1] = lambda: last() and (self._close(w) or True)
-        self._turns(w, [functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g) for fx, g in zip(effects, guards, strict=True)])
+        self._turns(w, [functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g, own) for fx, g in zip(effects, guards, strict=True)])
 
     # ---- requests: the brain as a service (tmk/brainservice.py) ------------------------------------------------------------------------
     def _request(self, w, fx):
@@ -1153,12 +1153,13 @@ class Desktop:
                     return self._note(f"{w.name}: {type(e).__name__}: {e}")
         threading.Thread(target=go, name=f"tmk-desktop-{w.id}", daemon=True).start()
 
-    def _after(self, w, effects, first=False, hand=False, named=None):
+    def _after(self, w, effects, first=False, hand=False, named=None, own=False):
         """What an app asked for after a call of its own (an event, a tick, a reload that started it anew, a reset), then its new frame. One window's
         failure is a note, never the end of the others' ticks. While a brain's `use` works the window, what comes of its clock and its answers is named (`using`);
-        the user's own `hand` is made. `named`: the list a brain's press named for these effects (`_Using.hold`), which holds whether or not the `use` is still there."""
+        the user's own `hand` is made. `named`: the list a brain's press named for these effects (`_Using.hold`), which holds whether or not the `use` is still there.
+        `own`: these effects are the user's own click, key or form (never a chain, a clock or an answer): what they ask of a brain is the user's own act (`Cockpit.app_event`)."""
         try:
-            self._apply(w, effects, first, named=named if named is not None else None if hand or w.using is None else w.using.named)
+            self._apply(w, effects, first, named=named if named is not None else None if hand or w.using is None else w.using.named, own=own)
         except Exception as e:   # noqa: BLE001 - one window must not stop the clock of the others
             self._note(f"{w.name}: {type(e).__name__}: {e}")
         self._frame(w)
