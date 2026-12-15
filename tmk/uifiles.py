@@ -177,7 +177,7 @@ def desktop(view):
     body, foot = "\n".join(lines or ["(no window)"]), "\n".join(tail)
     if len(body) > (room := SCREEN_MAX - len(head) - len(foot) - 100):      # (the page, the Dock and the errors are the part that a long list of windows must not cut)
         body = body[:max(room, 0)] + f"\n(cut: the list of {len(lines)} windows is longer than a file holds)"
-    return _cut("\n".join([head, body, foot])) + "\n", low, app
+    return _cut(f"{head}\n{body}\n{foot}") + "\n", low, app
 
 
 def _share_in(rect, page):
