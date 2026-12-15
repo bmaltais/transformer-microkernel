@@ -190,7 +190,7 @@ static int ialloc(int parent, const char *name, int n, int type) {
  * goes to the host and the ramfs is not touched. The kernel keeps what an open file needs: the ftab entry, and a 16 KiB buffer of its own at
  * fdata_of space (unused then). vcall() stores the request in vfs[], emits 0x06 like getc_in emits 0x05 and takes the host's byte as the value of
  * a store8: the engine stops there, the host peeks vfs[] (and paths, data), pokes the answer (no tokens) and says go. 1 = served; 0 = nobody
- * answers, so every call is -1. Ops: 1 open 2 read 3 write 4 mkdir 5 unlink 6 stat 7 readdir 8 path 9 rename 10 pipe (a b c d in, r r2 out).
+ * answers, so every call is -1. Ops: 1 open 2 read 3 write 4 mkdir 5 unlink (b = 1: the folder with all it holds) 6 stat 7 readdir 8 path 9 rename 10 pipe (a b c d in, r r2 out).
  * Small reads fill the buffer, small writes collect in it, a transfer of 4 KiB or more goes straight between the host and the caller's buffer.
  * Dirty buffers are flushed at close, when full, and before any other host call, so the host sees every write in order; the first write into an
  * empty buffer and a flush drop the read buffers of the node (a loop of getc and putc on two files costs one call per 16 KiB, not per byte). A failed write sticks in file.err: the next write, the close and the shell's message report it. */
@@ -492,14 +492,25 @@ static int k_mkdir(const char *path) {
     return 0;
 }
 
-static int k_unlink(const char *path) {
-    if (vfs[0]) { int r = hc(V_UNLINK, (int)path, 0, 0, cwd); return r < -2 ? -1 : r; }   /* -2 not empty; the other reasons are in verr */
-    int ino = namei(path, 0);
-    if (ino <= 0) return -1;
-    int i;
-    for (i = 1; i < NINODE; i++) if (itab[i].type != T_FREE) if (itab[i].parent == ino) return -2; /* not empty */
+/* The ramfs side of rm: a folder, or with rec (rm -r) a folder and every inode below it, found by the parent chain. Out of line: the frame of syscall stays as it was. */
+__attribute__((noinline)) static int ram_unlink(int ino, int rec) {
+    int i, j;
+    for (i = 1; i < NINODE; i++) {
+        if (itab[i].type == T_FREE) continue;
+        if (!rec) { if (itab[i].parent == ino) return -2; continue; }   /* not empty */
+        for (j = i; j > 0 && j != ino; j = itab[j].parent) ;
+        if (j == ino) itab[i].type = T_FREE;
+    }
     itab[ino].type = T_FREE;
     return 0;
+}
+
+/* rec: a folder goes with all it holds (rm -r), all or none: the host checks every path before it removes the first */
+static int k_unlink(const char *path, int rec) {
+    if (vfs[0]) { int r = hc(V_UNLINK, (int)path, rec, 0, cwd); return r < -2 ? -1 : r; }   /* -2 not empty; the other reasons are in verr */
+    int ino = namei(path, 0);
+    if (ino <= 0) return -1;
+    return ram_unlink(ino, rec);
 }
 
 /* stat: st[0]=type st[1]=size st[2]=ino */
@@ -595,7 +606,7 @@ static int syscall(int nr, int a, int b, int c) {
     case SYS_OPEN:    return k_open((const char *)a, b);
     case SYS_CLOSE:   return k_close(a);
     case SYS_MKDIR:   return k_mkdir((const char *)a);
-    case SYS_UNLINK:  return k_unlink((const char *)a);
+    case SYS_UNLINK:  return k_unlink((const char *)a, b);
     case SYS_STAT:    return k_stat((const char *)a, (int *)b);
     case SYS_READDIR: return k_readdir(a, (char *)b, c);
     case SYS_PIPE:    return k_pipe((int *)a);
@@ -850,7 +861,7 @@ ABI __attribute__((export_name("tmk_readdir"))) int tmk_readdir(int fd, char *bu
     if (!in_ram((unsigned)buf, n)) return -1;
     return k_readdir(fd, buf, n);
 }
-ABI __attribute__((export_name("tmk_unlink"))) int tmk_unlink(const char *path) { if (!path) return -1; return k_unlink(path); }
+ABI __attribute__((export_name("tmk_unlink"))) int tmk_unlink(const char *path) { if (!path) return -1; return k_unlink(path, 0); }
 ABI __attribute__((export_name("tmk_mkdir"))) int tmk_mkdir(const char *path) { if (!path) return -1; return k_mkdir(path); }
 ABI __attribute__((export_name("tmk_rename"))) int tmk_rename(const char *old, const char *nw) { if (!old) return -1; if (!nw) return -1; return k_rename(old, nw); }
 static int to_console(int fd) {
@@ -932,7 +943,8 @@ static int run_cmd(void) {
         return rc;
     }
     if (seq(c, "rm")) {
-        for (i = 1; i < argc; i++) { int r = syscall(SYS_UNLINK, (int)argv[i], 0, 0); if (r < 0) { err("rm", r == -2 ? "directory not empty" : "no such file", argv[i]); rc = 1; } }
+        int rec = argc > 1 && seq(argv[1], "-r");   /* rm -r: a folder goes with all it holds */
+        for (i = 1 + rec; i < argc; i++) { int r = syscall(SYS_UNLINK, (int)argv[i], rec, 0); if (r < 0) { err("rm", r == -2 ? "directory not empty" : "no such file", argv[i]); rc = 1; } }
         return rc;
     }
     if (seq(c, "touch")) {

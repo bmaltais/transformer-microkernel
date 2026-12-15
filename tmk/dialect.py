@@ -27,7 +27,7 @@ class Intent:
 
 
 # What the kernel's builtins really accept (kernel/builtins/*.c, run_cmd in microkernel.c): at most this many arguments, and no
-# flags at all (a leading dash is read as a file name) except `head -n N`. A line that gives a builtin more than that, or names
+# flags at all (a leading dash is read as a file name) except `head -n N` and `rm -r`. A line that gives a builtin more than that, or names
 # a file "the" or "me", is a sentence that happens to start with a command name ("head over to the tmp folder", "rm the old
 # files"). None = any number. grep, tr and echo take free text, so only their count (and echo never) is checked.
 _MAXARGS = {"ls": 1, "cd": 1, "pwd": 0, "wc": 1, "grep": 2, "tr": 3, "ps": 0, "uname": 0, "help": 0, "wait": 0,
@@ -48,6 +48,8 @@ def _fits(cmd, args):
     limit = _MAXARGS[cmd]
     if cmd == "head" and args[:1] == ["-n"]:
         args, limit = args[1:], 2
+    if cmd == "rm" and args[:1] == ["-r"]:
+        args = args[1:]
     if limit is not None and len(args) > limit:
         return False
     if any(len(a) > 1 and a[0] == "-" for a in args):

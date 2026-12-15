@@ -65,8 +65,8 @@ class K:
     def mkdir(self, path, cwd=0):
         return self.call(V.MKDIR, self.at(path, PATH_A), 0, 0, cwd)[0]
 
-    def unlink(self, path, cwd=0):
-        return self.call(V.UNLINK, self.at(path, PATH_A), 0, 0, cwd)[0]
+    def unlink(self, path, cwd=0, rec=0):
+        return self.call(V.UNLINK, self.at(path, PATH_A), rec, 0, cwd)[0]
 
     def stat(self, path, cwd=0):
         return self.call(V.STAT, self.at(path, PATH_A), 0, 0, cwd)
@@ -423,6 +423,57 @@ def test_unlink(k):
     assert k.unlink("/home/nodir/x") == -1 and k.unlink("/home/..") == -1 and k.unlink("/.") == -1 and k.unlink("") == -1
 
 
+# ------------------------------------------------------------------ rm -r: UNLINK with b = 1
+def tree(k):
+    for d in ("/home/d", "/home/d/a", "/home/d/a/b", "/home/d/empty"):
+        assert k.mkdir(d) == 0
+    k.make("/home/d/f", b"f")
+    k.make("/home/d/a/g", b"gg")
+    k.make("/home/d/a/b/h", b"hhh")
+    k.make("/home/keep", b"k")
+
+
+def test_unlink_with_b_1_removes_a_folder_and_all_it_holds_and_without_it_refuses_a_full_one(k):
+    tree(k)
+    assert k.unlink("/home/d") == -2 and k.unlink("/home/d/a") == -2 and k.stat("/home/d/a/b/h")[1] == 3      # the plain call is as it was
+    assert k.unlink("/home/d/empty") == 0 and k.unlink("/home/d/f", rec=1) == 0                              # a file or an empty folder: either way
+    assert k.unlink("/home/d", rec=1) == 0 and k.stat("/home/d") == (-1, 0) and k.stat("/home/d/a/b/h")[0] == -1
+    assert k.stat("/home/keep")[1] == 1 and k.v.folders() == ["/home", "/tmp"] and k.v.count == 3 and k.v.total == 1
+    assert k.unlink("/home/d", rec=1) == -1 and k.unlink("/", rec=1) == -1 and k.stat("/home/keep")[1] == 1
+
+
+def test_rm_r_asks_the_scope_and_the_hook_for_every_path_and_one_no_removes_nothing(k):
+    tree(k)
+    seen, v = [], k.v
+    v.begin()
+
+    def refuse_one(path):
+        seen.append(path)
+        if path == "/home/d/a/b/h":
+            raise RuntimeError("no")
+    state0 = state(v)
+    v.on_remove = refuse_one
+    assert k.unlink("/home/d", rec=1) == V.E_POLICY and state(v) == state0              # the last path of the tree said no: nothing is gone
+    seen.clear()
+    v.on_remove = seen.append
+    assert k.unlink("/home/d", rec=1) == 0 and set(seen) == {"/home/d", "/home/d/a", "/home/d/a/b", "/home/d/a/b/h", "/home/d/a/g", "/home/d/empty", "/home/d/f"}
+    assert seen.index("/home/d/a/b/h") < seen.index("/home/d/a/b") < seen.index("/home/d/a") < seen.index("/home/d")      # what a folder holds is asked first
+    v.on_remove = None
+    v.rollback()                                                                       # an undo puts a folder back before what is in it
+    assert state(v) == state0 and k.stat("/home/d/a/b/h")[1] == 3
+
+
+def test_rm_r_outside_the_write_scope_removes_nothing(k):
+    tree(k)
+    before = state(k.v)
+    for scope in (("/home/d/a",), ("/home/keep",), ("/tmp",), ()):
+        with k.v.scoped(("/",), scope):
+            assert k.unlink("/home/d", rec=1) == V.E_POLICY and k.unlink("/home", rec=1) == V.E_POLICY and k.unlink("/", rec=1) == V.E_POLICY, scope
+        assert state(k.v) == before
+    with k.v.scoped(("/",), ("/home/d",)):                                           # a scope that holds the folder holds all under it
+        assert k.unlink("/home/d", rec=1) == 0 and k.stat("/home/keep")[1] == 1
+
+
 # ------------------------------------------------------------------ rollback
 def state(v):
     fs = v.snapshot()
@@ -580,7 +631,7 @@ def test_on_write_is_called_once_per_path_before_the_change(store):
     k.put(n, 0, b"z")
     assert [p for p, _ in seen] == ["/tmp/g"]
     k.rename("/tmp/g", "/tmp/h")
-    assert [p for p, _ in seen] == ["/tmp/g", "/tmp/h"]                        # both ends of a rename
+    assert [p for p, _ in seen] == ["/tmp/g", "/tmp/h"]                        # the new name of a rename is a write (g was written above); the old one is a removal (on_remove)
     v.begin()
     seen.clear()
     p = k.call(V.PIPE)[0]
@@ -590,13 +641,27 @@ def test_on_write_is_called_once_per_path_before_the_change(store):
     assert seen == []                                                           # pipes and reads are not writes
 
 
+def test_a_removal_goes_to_on_remove_every_time_and_never_to_on_write(store):
+    seen, wrote = [], []
+    v = V.VFS(None, store, on_write=wrote.append, on_remove=seen.append)
+    k = K(v)
+    k.make("/tmp/a", b"x")
+    k.make("/tmp/d", b"")
+    v.begin()
+    wrote.clear()
+    assert k.unlink("/tmp/a") == 0 and k.make("/tmp/a", b"y") is not None and k.unlink("/tmp/a") == 0
+    assert seen == ["/tmp/a", "/tmp/a"] and wrote == ["/tmp/a"]                  # the second removal is told too; the new file is the one write
+    v.remove("/tmp/d")
+    assert seen[-1] == "/tmp/d" and wrote == ["/tmp/a"]                          # the host's remove is a removal as well
+
+
 def test_an_exception_in_on_write_denies_the_op(store):
     deny = set()
 
     def hook(path):
         if path in deny:
             raise RuntimeError("no")
-    v = V.VFS(None, store, on_write=hook)
+    v = V.VFS(None, store, on_write=hook, on_remove=hook)
     k = K(v)
     n = k.make("/tmp/ok", b"data")
     k.make("/tmp/old", b"o")
@@ -644,13 +709,13 @@ def test_on_move_is_told_a_rename_before_anything_changes_and_an_exception_in_it
         seen.append(("move", old, new, v.exists(old), v.exists(new)))
         if new in deny:
             raise RuntimeError("a label that cannot be stored")
-    v = V.VFS(None, store, on_write=lambda p: seen.append(("write", p)), on_move=move)
+    v = V.VFS(None, store, on_write=lambda p: seen.append(("write", p)), on_move=move, on_remove=lambda p: seen.append(("remove", p)))
     k = K(v)
     n = k.make("/tmp/a", b"data")
     v.begin()
     seen.clear()
     assert k.rename("/tmp/a", "/tmp/b") == 0
-    assert seen == [("move", "/tmp/a", "/tmp/b", True, False), ("write", "/tmp/a"), ("write", "/tmp/b")]         # told first, then the paths, then it happens
+    assert seen == [("move", "/tmp/a", "/tmp/b", True, False), ("remove", "/tmp/a"), ("write", "/tmp/b")]       # told first, then the paths (the old name is a removal), then it happens
     seen.clear()
     assert k.rename("/tmp/nope", "/tmp/c") == -1 and k.rename("/tmp/b", "/tmp/b") == 0 and seen == []             # nothing renamed, nothing to tell
     deny.add("/tmp/d")
@@ -809,6 +874,8 @@ def test_host_helpers(store):
 
 
 def test_a_mounted_node_is_reached_through_the_same_calls(store):
+    listed = []        # every time a mount is asked for its children
+
     class Fixed(V.Node):
         """A read-only file system of one folder with two files."""
         kind = V.DIR
@@ -826,6 +893,7 @@ def test_a_mounted_node_is_reached_through_the_same_calls(store):
             return self.files.get(name)
 
         def names(self, after=0):
+            listed.append(after)
             return [(n, f) for n, f in self.files.items() if f.id > after]
 
         def remove(self, name):
@@ -848,6 +916,9 @@ def test_a_mounted_node_is_reached_through_the_same_calls(store):
     assert k.names(k.stat("/mnt/ro")[0]) == [(1, "one"), (1, "two")] and k.stat("/mnt/ro")[1] == -1
     assert k.unlink("/mnt/ro") == -1 and k.rename("/mnt/ro", "/mnt/rw") == -1 and k.mkdir("/mnt/ro") == -1
     assert k.open("/mnt/ro/three", 1)[0] == -1                                # a node that cannot create says no
+    listed.clear()
+    assert k.unlink("/mnt", rec=1) == -1 and k.unlink("/mnt/ro", rec=1) == -1 and k.stat("/mnt/ro/two")[1] == 2      # rm -r never takes a mount, or the folder above it
+    assert not listed                                                         # and never walks into one to see what it holds (a mount's children may be made on the way)
     assert k.unlink("/mnt/ro/one") == 0 and k.names(k.stat("/mnt/ro")[0]) == [(1, "two")]
     assert v.folders() == ["/home", "/mnt", "/tmp"] and "/mnt/ro" not in v.snapshot().entries
     with pytest.raises(ValueError):

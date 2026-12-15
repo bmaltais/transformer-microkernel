@@ -633,7 +633,7 @@ Freestanding C (no libc), compiling to about 26k lowered WASM instructions:
 - **ramfs:** (the batch engine and a session without a state dir; with one the files are on the host, see docs/ARCHITECTURE.md, Files) inode table (32 inodes, up to 128 KiB/file) with directories, files, and `/`, `.`, `..`, and cwd-relative path resolution
 - **syscalls:** `read`, `write`, `open`, `close`, `mkdir`, `unlink`, `stat`, `readdir`, `pipe`, `chdir`, `getpid`, `uname`
 - **processes & pipes:** process table, per-process fd tables, pipeline stages spawned as separate PIDs (`ps`), 128 KiB buffered pipes (up to 4 stages, none empty)
-- **shell builtins:** `help`, `uname`, `ls`, `mkdir`, `cd`, `pwd`, `echo`, `cat`, `wc`, `rm`, `grep`, `head`, `tr`, `touch`, `stat`, `ps`, `wait`, plus `;`/newline separators, `&&`/`||` on the exit status of the command before, `|` pipelines, `>`/`>>`/`<` redirection, `"quoted args"`, `#` comments, and `cmd &` jobs. Builtins live in `kernel/builtins/<name>.c` (registered via `builtins.txt`).
+- **shell builtins:** `help`, `uname`, `ls`, `mkdir`, `cd`, `pwd`, `echo`, `cat`, `wc`, `rm` (`rm -r` removes a folder and all it holds), `grep`, `head`, `tr`, `touch`, `stat`, `ps`, `wait`, plus `;`/newline separators, `&&`/`||` on the exit status of the command before, `|` pipelines, `>`/`>>`/`<` redirection, `"quoted args"`, `#` comments, and `cmd &` jobs. Builtins live in `kernel/builtins/<name>.c` (registered via `builtins.txt`).
 
 ### Compilation & Inference Pipeline
 

@@ -42,7 +42,7 @@ BUILTIN_USAGE = {
     "echo": ("echo hello > /home/note.txt", "prints its words; with > or >> it writes or appends a file"),
     "cat": ("cat /home/note.txt", "prints a file"),
     "wc": ("wc /home/note.txt", "counts lines, words and bytes of a file or of its input"),
-    "rm": ("rm /home/note.txt", "removes files and empty folders"),
+    "rm": ("rm /home/note.txt", "removes files and empty folders; rm -r /home/docs removes a folder and all it holds"),
     "grep": ("grep hello /home/note.txt", "prints the lines that contain a text"),
     "head": ("head -n 3 /home/note.txt", "prints the first lines of a file or of its input"),
     "tr": ("tr el ip /home/note.txt", "replaces each character of the first set by the one in the same place of the second"),
