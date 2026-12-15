@@ -18,32 +18,28 @@ from .security import Trust
 class Folder(NamedTuple):
     names: Callable | None     # the paths of its files (None: /sys/ui, a mount of its own)
     text: Callable | None      # (text, trust) of a path
-    apply: Callable            # ({path: text, None for a removed file}, who, dry): change the layer or ValueError; `dry` only checks
+    apply: Callable            # ({path: text, None for a removed file}, who, dry, web): change the layer or ValueError; `dry` only checks; `web`: web text shaped the line
     code: bool = False         # runs in every face or is read as instructions: never from web text
 
 
-def _blank(text):
-    """A removed file, an empty one and `default` are the same: the default."""
-    return text is None or text.strip() in ("", "default")
-
-
 def _style(desk) -> Folder:
-    def apply(writes, by, dry):
+    def apply(writes, by, dry, web):
         if patch := style.patch_of({k: t for k, t in writes.items() if k != "accent"}):
             desk.style.configure(patch, by, dry)
         if "accent" in writes:
-            word = "default" if _blank(writes["accent"]) else writes["accent"].strip().lower()
-            desk.components.set_accent(None if word == "default" else int(word) if word.isascii() and word.isdigit() else word, by, dry)
+            word = None if style.blank(writes["accent"]) else writes["accent"].strip()
+            hue = int(word) if word and word.isascii() and word.isdigit() else word      # (the layer says what a hue is)
+            desk.components.change(lambda doc: doc.pop("accent", None) if hue is None else doc.__setitem__("accent", hue), by, f"style: accent {'default' if hue is None else hue}", dry=dry)
 
     def text(name):
-        hue = desk.components.accent()
-        return (style.value(desk.style.doc, name) if name != "accent" else "default" if hue is None else str(hue)) + "\n", None
+        desk.components.poll()
+        return (style.value(desk.style.doc, name) if name != "accent" else str(desk.components.doc.get("accent", "default"))) + "\n", None
     return Folder(lambda: [*style.SETTINGS, "accent"], text, apply)
 
 
 def _keys(desk) -> Folder:
-    def apply(writes, by, dry):
-        desk.ui.configure({"keys": {k: None if _blank(t) else t.strip() for k, t in writes.items()}}, by, dry)
+    def apply(writes, by, dry, web):
+        desk.ui.configure({"keys": {k: None if style.blank(t) else t.strip() for k, t in writes.items()}}, by, dry)
     return Folder(lambda: sorted(desk.ui.keys()), lambda name: (desk.ui.keys().get(name, "none") + "\n", None), apply)
 
 
@@ -62,7 +58,7 @@ def _named(items, layer, key, label, parse, view=lambda o: o) -> Folder:
         got = files(o).get(path) if (o := items().get(name)) else None
         return None if got is None else (got, None if view(o).trust >= Trust.KEYBOARD else view(o).trust)
 
-    def apply(writes, by, dry):
+    def apply(writes, by, dry, web):
         groups, now = {}, items()
         for path, t in writes.items():
             name, _, rest = path.partition("/")
@@ -90,13 +86,13 @@ def _named(items, layer, key, label, parse, view=lambda o: o) -> Folder:
 
 
 def _apps(desk) -> Folder:
-    def apply(writes, by, dry):
+    def apply(writes, by, dry, web):
         for path, t in writes.items():
             name, _, rest = path.partition("/")
             try:
                 if rest != "definition" or t is None:
                     raise ValueError(f"an app is its file /sys/ui/NAME/definition (:rm-app removes one), not {path}")
-                desk.ui.put_app(name, json.loads(t), by, dry=dry)
+                desk.ui.put_app(name, json.loads(t), by, web, dry=dry)
             except json.JSONDecodeError:
                 raise ValueError(f"/sys/ui/{name}/definition is not JSON") from None
     return Folder(None, None, apply)

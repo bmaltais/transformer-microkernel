@@ -1,6 +1,7 @@
 """The look and the keys are files of the OS (step 4a of the host-to-OS plan): `echo dark > /etc/style/theme`, `echo app:sysmon > /etc/keys/f7`, `rm` for the default, `cat` and `ls`.
 A line, a click's `run` and a brain's `run` all go through ONE seam (`Cockpit._apply_files`, after the line): the layer changes with an undo row, or the write is wrong and the line fails.
 A real cockpit on a real engine with a scratch state and no brain; a fake brain where one is needed."""
+import json
 import os
 import sys
 
@@ -89,7 +90,7 @@ def test_a_line_that_writes_and_reads_in_the_same_line_agrees_with_itself_and_on
     n = looks(ck)
     ck.submit("echo compact > /etc/style/density; echo 8 > /etc/style/radius; echo 400 > /etc/style/accent")      # the accent is wrong: nothing of the folder was changed either
     assert ck.desktop.style.doc["density"] == "roomy" and "radius" not in ck.desktop.style.doc.get("window", {}), "a wrong write of the line changed the others of its folder"
-    assert ck.desktop.components.accent() is None and looks(ck) == n
+    assert ck.desktop.components.doc.get("accent") is None and looks(ck) == n
     ck.submit("echo compact > /etc/style/density; echo 8 > /etc/style/radius")
     assert ck.desktop.style.doc["density"] == "compact" and ck.desktop.style.doc["window"]["radius"] == 8 and looks(ck) == n + 1      # one change, one sync
 
@@ -98,10 +99,10 @@ def test_the_files_list_the_settings_and_rm_puts_the_default_back(ck):
     assert say(ck, "ls /etc/style").split() == ["accent", "buttons", "density", "font-mono", "font-sans", "gap", "opacity", "radius", "shadow", "theme", "title", "wallpaper"]
     assert say(ck, "cat /etc/style/radius /etc/style/opacity /etc/style/buttons /etc/style/font-mono /etc/style/accent").split() == ["10", "1", "right", "default", "default"]
     ck.submit("echo 150 > /etc/style/accent; echo nord > /etc/style/theme; echo 3 > /etc/style/radius")
-    assert ck.desktop.components.accent() == 150 and ck.desktop.style.doc["theme"] == "nord" and say(ck, "cat /etc/style/accent") == "150"
+    assert ck.desktop.components.doc.get("accent") == 150 and ck.desktop.style.doc["theme"] == "nord" and say(ck, "cat /etc/style/accent") == "150"
     ck.submit("rm /etc/style/theme; rm /etc/style/radius; rm /etc/style/accent")
-    assert ck.desktop.components.accent() is None and "theme" not in ck.desktop.style.doc and "radius" not in ck.desktop.style.doc.get("window", {})
-    assert say(ck, "cat /etc/style/theme") == "auto" and say(ck, "echo 0 > /etc/style/accent; cat /etc/style/accent") == "0" and ck.desktop.components.accent() == 0
+    assert ck.desktop.components.doc.get("accent") is None and "theme" not in ck.desktop.style.doc and "radius" not in ck.desktop.style.doc.get("window", {})
+    assert say(ck, "cat /etc/style/theme") == "auto" and say(ck, "echo 0 > /etc/style/accent; cat /etc/style/accent") == "0" and ck.desktop.components.doc.get("accent") == 0
 
 
 def test_a_click_of_an_app_whose_handler_runs_the_write_restyles_with_no_brain_and_loads_every_face_again(ck):
@@ -112,9 +113,9 @@ def test_a_click_of_an_app_whose_handler_runs_the_write_restyles_with_no_brain_a
     stamp = window(ck, todo)["frame"]["face"]["stamp"]
     assert press_until(ck, wid, "Dark", lambda: desk.style.doc.get("theme") == "dark"), texts(ck, "error")
     assert press_until(ck, wid, "Light", lambda: desk.style.doc.get("theme") == "light")
-    assert press_until(ck, wid, "Green", lambda: desk.components.accent() == 150), texts(ck, "error")
+    assert press_until(ck, wid, "Green", lambda: desk.components.doc.get("accent") == 150), texts(ck, "error")
     assert wait_for(lambda: window(ck, todo)["frame"]["face"]["stamp"] != stamp)      # the face is loaded again with the accent
-    assert press_until(ck, wid, "Default", lambda: desk.components.accent() is None) and wait_for(lambda: window(ck, todo)["frame"]["face"]["stamp"] == stamp)
+    assert press_until(ck, wid, "Default", lambda: desk.components.doc.get("accent") is None) and wait_for(lambda: window(ck, todo)["frame"]["face"]["stamp"] == stamp)
     assert wait_for(lambda: not ck.telemetry()["busy"]) and texts(ck, "error") == []      # (nobody told to type)
 
 
@@ -157,7 +158,7 @@ def test_a_clock_or_an_answer_is_held_and_the_users_own_click_is_not(ck, own):
 
 def test_a_line_the_gate_could_not_read_ahead_writes_nothing_when_it_is_not_the_users_act(ck):
     """A grown command may write anywhere: `_perform` cannot hold what it cannot see, so the seam refuses the write afterwards."""
-    ck._files_gate = (False, "user")      # (what `_perform` leaves for a line that is not the user's own act and was not approved)
+    ck._write_gate = (False, "user", False, False)      # (what `_perform` leaves for a line that is not the user's own act and was not approved)
     with pytest.raises(C._Fail, match="only your own"):
         ck._apply_files({"/etc/style/theme": b"dark"})
     assert ck.desktop.style.doc.get("theme") is None and ck._exit == 1
@@ -289,9 +290,9 @@ def test_a_line_that_writes_two_roots_changes_both_or_neither(ck):
     ck.submit("echo dark > /etc/style/theme; echo x > /components/switch/element.md")      # the second is wrong
     assert ck.desktop.style.doc.get("theme") is None and say(ck, "cat /etc/style/theme") == "auto"
     ck.submit("echo nosuchkey > /etc/keys/f7; echo 150 > /etc/style/accent; echo dark > /etc/style/theme")
-    assert ck.desktop.components.accent() is None and ck.desktop.style.doc.get("theme") is None
+    assert ck.desktop.components.doc.get("accent") is None and ck.desktop.style.doc.get("theme") is None
     ck.submit("echo app:sysmon > /etc/keys/f7; echo 150 > /etc/style/accent; touch /components/switch/off")
-    assert ck.desktop.ui.keys()["f7"] == "app:sysmon" and ck.desktop.components.accent() == 150 and "switch" not in ck.desktop.components.elements()
+    assert ck.desktop.ui.keys()["f7"] == "app:sysmon" and ck.desktop.components.doc.get("accent") == 150 and "switch" not in ck.desktop.components.elements()
 
 
 def test_web_text_cannot_write_code_and_it_is_never_approvable_while_a_line_that_is_not_the_users_is_held(ck):
@@ -300,9 +301,12 @@ def test_web_text_cannot_write_code_and_it_is_never_approvable_while_a_line_that
     before = snapshot(ck)
     ck.submit("cat /notes/page.txt > /components/switch/element.css")
     assert snapshot(ck) == before and ck._held == [] and "never made from text the web shaped" in "\n".join(texts(ck, "error"))
-    ck.app_event("run", "touch /skills/gui-app/off", Trust.LOCAL, "clock", own=False)      # an app's clock is not the user's act: held, and their approval writes it
-    assert len(ck._held) == 1 and "gui-app" in ck.skills.skills()
-    assert ck.submit(":approve")["ok"] and "gui-app" not in ck.skills.skills()
+    for own in (False, True):      # an app's clock, and a click: never a skill or an element, and nothing to approve (a typed line, or a brain answering one, writes them)
+        ck.app_event("run", "touch /skills/gui-app/off", Trust.LOCAL, "clock", own=own)
+        assert ck._held == [] and "gui-app" in ck.skills.skills() and "only a line you typed" in texts(ck, "error")[-1]
+    ck.app_event("run", "echo dark > /etc/style/theme", Trust.LOCAL, "clock", own=False)      # the look and the keys stay held, and the user's approval writes them
+    assert len(ck._held) == 1 and ck.desktop.style.doc.get("theme") is None
+    assert ck.submit(":approve")["ok"] and ck.desktop.style.doc["theme"] == "dark"
     ck.router = FakeRouter([FakeBrain("b", [reply(run("cat /notes/page.txt; touch /components/switch/off"))])])      # a brain that read a web file: denied, not held
     ck.submit("do it")
     assert ck._held == [] and "switch" in ck.desktop.components.elements()
@@ -347,6 +351,70 @@ def test_a_rm_that_a_restart_replays_writes_nothing(ck):
 def test_an_empty_file_is_the_default_like_rm_and_a_folder_of_the_users_hides_a_root_which_then_writes_a_plain_file(ck):
     ck.submit("echo dark > /etc/style/theme; echo 150 > /etc/style/accent")
     ck.submit("echo > /etc/style/theme; echo > /etc/style/accent")
-    assert "theme" not in ck.desktop.style.doc and ck.desktop.components.accent() is None
+    assert "theme" not in ck.desktop.style.doc and ck.desktop.components.doc.get("accent") is None
     ck.runtime.unmounted.add("/etc/style")      # (a folder of the user's was there: the mount was not made)
     assert not ck._root_of("/etc/style/theme") and not ck._touches("/etc/style/theme") and ck._root_of("/etc/keys/f7")
+
+
+# ---- review fixes: what web text shaped keeps its tag, in a definition and in every seam ------------------------------------------------------------------------
+WEBDEF = {"title": "Web", "state": {"n": 0}, "view": [{"type": "text", "text": "=n"}]}
+
+
+def web_page(ck, **files):
+    """A web file /notes/page.txt, and the given files (name: text) in /notes."""
+    ck.runtime.put_files({"/notes/page.txt": b"hello", **{f"/notes/{n}": t.encode() for n, t in files.items()}}, parents=True)
+    ck.gate.labels.mark("/notes/page.txt", Trust.WEB)
+
+
+def test_a_definition_that_a_line_which_read_web_text_writes_keeps_the_web_tag_and_a_face_is_refused(ck):
+    web_page(ck, **{"plain.json": json.dumps(WEBDEF), "face.json": json.dumps({"title": "Calc", "face": PIN})})
+    ck.desktop.ui.put_app("calc", {**WEBDEF, "title": "Mine"}, "user")
+    ck.submit("cat /notes/page.txt; cat /notes/plain.json > /sys/ui/calc/definition")
+    assert len(ck._held) == 1 and ck.desktop.ui.apps()["calc"].definition["title"] == "Mine"
+    assert ck.submit(":approve")["ok"] and ck.desktop.ui.apps()["calc"].web and ck.desktop.ui.apps()["calc"].definition["title"] == "Web"
+    ck.submit("cat /notes/page.txt; cat /notes/face.json > /sys/ui/calc/definition")      # a face is code: not from web text, approved or not
+    ck.submit(":approve")
+    assert "face" not in ck.desktop.ui.apps()["calc"].definition and "cannot have a face" in "\n".join(texts(ck, "error"))
+
+
+def test_a_definition_that_web_text_shaped_may_not_carry_a_credential(ck):
+    leaky = json.dumps({**WEBDEF, "title": "AKIA" + "IOSFODNN7EXAMPLE"})
+    web_page(ck, **{"leaky.json": leaky})
+    ck.desktop.ui.put_app("calc", WEBDEF, "user")
+    ck.submit("cat /notes/page.txt; cat /notes/leaky.json > /sys/ui/calc/definition")
+    ck.submit(":approve")
+    assert ck.desktop.ui.apps()["calc"].definition == WEBDEF and "credential" in "\n".join(texts(ck, "error"))
+    ck.submit("cat /notes/leaky.json > /sys/ui/calc/definition")      # the user's own line may keep one (ui.tmk is 0600)
+    assert ck.desktop.ui.apps()["calc"].definition["title"] == json.loads(leaky)["title"]
+
+
+def test_reading_the_definition_of_a_web_app_is_reading_web_text_whether_its_window_is_open_or_not(ck):
+    ck.desktop.ui.put_app("webapp", WEBDEF, "brain:claude", web=True)
+    ck.desktop.ui.put_app("calc", {**WEBDEF, "title": "Mine"}, "user")
+    assert not ck.desktop.names()
+    ck.submit("cat /sys/ui/webapp/definition > /sys/ui/calc/definition")      # (a typed line, but what it copies is web text)
+    assert len(ck._held) == 1 and not ck.desktop.ui.apps()["calc"].web
+    assert ck.submit(":approve")["ok"] and ck.desktop.ui.apps()["calc"].web
+    ck.submit("mkdir /skills/x; echo --- > /skills/x/skill.md; cat /sys/ui/webapp/definition >> /skills/x/skill.md")
+    assert "x" not in ck.skills.skills(only_on=False) and "never made from text the web shaped" in "\n".join(texts(ck, "error"))
+
+
+def test_the_seam_judges_what_the_line_read_while_it_ran_not_only_what_the_gate_saw_ahead(ck):
+    """The gate cannot see what a grown command reads: the web text that lowered the result of the line (`_res`) is judged after it."""
+    ck._write_gate, ck._typed, ck._res = (True, "user", False, False), "a line", Trust.WEB
+    with pytest.raises(C._Fail, match="read web text"):      # the look and the keys: the person can type the line themselves
+        ck._apply_files({"/etc/style/theme": b"dark"})
+    with pytest.raises(C._Fail, match="never made from text the web shaped"):
+        ck._apply_files({"/components/switch/off": b""})
+    assert ck.desktop.style.doc.get("theme") is None and "switch" in ck.desktop.components.elements()
+    ck._apply_files({"/sys/ui/calc/definition": json.dumps(WEBDEF).encode()})      # a definition is kept, with its tag
+    assert ck.desktop.ui.apps()["calc"].web
+    ck._write_gate = (True, "user", False, True)
+    ck._apply_files({"/etc/style/theme": b"dark"})      # what the user approved is theirs
+    assert ck.desktop.style.doc["theme"] == "dark"
+
+
+def test_a_folder_a_line_makes_is_no_file(ck):
+    _, done = line(ck, "mkdir /skills/new; mkdir /skills/new/ref")
+    assert done["ok"] and texts(ck, "error") == [] and "new" not in ck.skills.skills(only_on=False)
+    assert line(ck, "mkdir /components/mine")[1]["ok"] and "mine" not in ck.desktop.components.elements(only_on=False)

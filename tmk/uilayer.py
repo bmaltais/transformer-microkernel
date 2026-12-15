@@ -242,7 +242,7 @@ class UILayer(LiveLayer):
 
     # ---- changing --------------------------------------------------------------------------------------------------------------
     def put_app(self, name, defn, by, web=False, key=None, dry=False):
-        """Add or replace an app. It must validate and its trial must pass. `key` (f2..f9) is mapped to the app in the same change, when nobody has said
+        """Add or replace an app. It must validate and its trial must pass. `key` (one of /etc/keys that has no default) is mapped to the app in the same change, when nobody has said
         anything of it: it has no default and the config does not name it (one step, so the key is free when it is taken, and one undo gives both back)."""
         if not isinstance(name, str) or not APP_NAME.fullmatch(name):
             raise UILayerError("an app name is a lowercase letter and up to 15 letters, digits or _")

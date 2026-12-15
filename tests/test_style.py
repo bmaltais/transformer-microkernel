@@ -263,7 +263,7 @@ def test_parse_setting_names_the_known_keys_for_an_unknown_one():
         S.parse_setting("colour", "red")
     for k in S.SETTINGS:
         assert k in str(e.value)
-    for key, value in (("radius", "big"), ("radius", "1.5"), ("opacity", "x"), ("radius", "")):
+    for key, value in (("radius", "big"), ("radius", "1.5"), ("opacity", "x")):
         with pytest.raises(S.StyleError):
             S.parse_setting(key, value)
 

@@ -163,22 +163,18 @@ def _text(v):
     return v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'" else v
 
 
-def _whole(key):
+def _number(key, kind=float, what="a number"):
     def parse(v):
         try:
-            return int(v)
+            return kind(v)
         except ValueError:
-            raise StyleError(f"{key} takes a whole number, not {one_line(v, 30)!r}") from None
+            raise StyleError(f"{key} takes {what}, not {one_line(v, 30)!r}") from None
     return parse
 
 
-def _number(key):
-    def parse(v):
-        try:
-            return float(v)
-        except ValueError:
-            raise StyleError(f"{key} takes a number, not {one_line(v, 30)!r}") from None
-    return parse
+def blank(text):
+    """The one rule of the files of the OS for "the default": a removed file, an empty one (`echo >`) and the word `default`."""
+    return text is None or _text(text).lower() in ("", "default")
 
 
 # typed key -> (where in the document, how its text is read, what it takes)
@@ -186,22 +182,19 @@ SETTINGS = {"theme": (("theme",), lambda v: _text(v).lower(), "auto, light, dark
             "density": (("density",), _text, " | ".join(DENSITY)),
             "font-mono": (("font", "mono"), _text, "a font name"),
             "font-sans": (("font", "sans"), _text, "a font name"),
-            **{k: (("window", k), _whole(k), f"{lo} to {hi}") for k, (lo, hi) in WINDOW.items() if k != "opacity"},
+            **{k: (("window", k), _number(k, int, "a whole number"), f"{lo} to {hi}") for k, (lo, hi) in WINDOW.items() if k != "opacity"},
             "opacity": (("window", "opacity"), _number("opacity"), "0.6 to 1"),
             **{k: (("window", k), _text, " | ".join(w)) for k, w in WORDS.items()}}
 
 
 def parse_setting(key, value):
-    """The patch for the file /etc/style/KEY holding VALUE. StyleError names the known keys for an unknown one. A value of `default` takes the setting out.
+    """The patch for the file /etc/style/KEY holding VALUE. StyleError names the known keys for an unknown one. A `blank` value takes the setting out.
     The range is checked when the patch is applied, in one place (the layer)."""
     key = str(key).strip().lower()
     if key not in SETTINGS:
         raise StyleError(f"there is no style setting {one_line(key, 30)!r}; the settings are {', '.join(SETTINGS)}")
     path, read, _ = SETTINGS[key]
-    value = _text(str(value))
-    if not value:
-        raise StyleError(f"{key} needs a value: {SETTINGS[key][2]}")
-    v = None if value.lower() == "default" else read(value)
+    v = None if blank(value) else read(_text(value))
     patch = v
     for part in reversed(path):
         patch = {part: patch}
@@ -222,7 +215,7 @@ def patch_of(writes):
     """The one patch for what lines wrote to the files of /etc/style: {key: text, or None for a removed file (the default)}."""
     patch = {}
     for key, text in writes.items():
-        part, here = parse_setting(key, text if text and text.strip() else "default"), patch
+        part, here = parse_setting(key, text), patch
         while len(part) == 1 and isinstance(next(iter(part.values())), dict):      # (a key of a section: merged with the others of it)
             k = next(iter(part))
             here, part = here.setdefault(k, {}), part[k]

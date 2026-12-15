@@ -51,29 +51,34 @@ def test_auto_goes_back_to_the_omarchy_or_system_look_and_an_unknown_name_lists_
         layer.configure(S.parse_setting("theme", "paperish"), "user")
 
 
+def accent(layer, hue):
+    """What the file /etc/style/accent does to the layer (osfiles.py): a hue, or None for the faces' own."""
+    return layer.change(lambda doc: doc.pop("accent", None) if hue is None else doc.__setitem__("accent", hue), "user", "style: accent")
+
+
 # ---- (b) the accent --------------------------------------------------------------------------------------------------------------------
 def test_the_accent_is_one_more_style_after_every_element_that_beats_a_face_that_pins_its_own_hue(tmp_path):
     layer = K.ComponentLayer(U.StateDir(str(tmp_path)), H)
     plain = layer.bundle()
-    assert not any(n == K.ACCENT_PART for n, _, _ in plain.parts) and layer.accent() is None
-    assert layer.set_accent(150, "user") is True
+    assert not any(n == K.ACCENT_PART for n, _, _ in plain.parts) and layer.doc.get("accent") is None
+    assert accent(layer, 150) is True
     bundle = layer.bundle()
     assert bundle.parts[-1] == (K.ACCENT_PART, ":root{--hue:150!important}", None) and bundle.digest != plain.digest      # every face is loaded again with it
     html = face.document("<!doctype html>", PIN, bundle.parts)
     assert html.index('data-element="tokens"') < html.index('data-element="_accent"') < html.index(PIN)      # (the face's own pin comes later, and `!important` wins over it)
-    assert layer.set_accent(150, "user") is False and layer.bundle().digest == bundle.digest
-    assert layer.set_accent(None, "user") is True and layer.bundle().digest == plain.digest and "accent" not in layer.doc
+    assert accent(layer, 150) is False and layer.bundle().digest == bundle.digest
+    assert accent(layer, None) is True and layer.bundle().digest == plain.digest and "accent" not in layer.doc
 
 
 def test_the_accent_is_kept_in_the_file_and_only_a_hue_goes_in(tmp_path):
     state = U.StateDir(str(tmp_path))
-    K.ComponentLayer(state, H).set_accent(20, "user")
-    assert K.ComponentLayer(state, H).accent() == 20      # (a new session reads it back)
+    accent(K.ComponentLayer(state, H), 20)
+    assert K.ComponentLayer(state, H).doc.get("accent") == 20      # (a new session reads it back)
     layer = K.ComponentLayer(state, H)
     for bad in (361, -1, "red", 1.5, True, "50;}"):
         with pytest.raises(K.ComponentsError, match="hue"):
-            layer.set_accent(bad, "user")
-    assert layer.accent() == 20
+            accent(layer, bad)
+    assert layer.doc.get("accent") == 20
 
 
 # ---- (d) a button is a line of the OS ---------------------------------------------------------------------------------------------------
@@ -88,10 +93,10 @@ def test_a_settings_press_changes_the_look_with_no_brain_and_the_accent_loads_ev
     w.press(wid, "Light")
     assert wait_for(lambda: w.style.doc.get("theme") == "light")
     w.press(wid, "Green")
-    assert wait_for(lambda: w.components.accent() == 150), texts(w.ck, "error")
+    assert wait_for(lambda: w.components.doc.get("accent") == 150), texts(w.ck, "error")
     assert wait_for(lambda: w.win(todo)["frame"]["face"]["stamp"] != stamp)      # the face is loaded again with the accent
     w.press(wid, "Default")
-    assert wait_for(lambda: w.components.accent() is None) and wait_for(lambda: w.win(todo)["frame"]["face"]["stamp"] == stamp)
+    assert wait_for(lambda: w.components.doc.get("accent") is None) and wait_for(lambda: w.win(todo)["frame"]["face"]["stamp"] == stamp)
     assert wait_for(lambda: not w.ck.telemetry()["busy"]) and w.ck.router.brains[0].calls == [] and texts(w.ck, "error") == []      # (no brain asked, nobody told to type)
 
 
@@ -102,7 +107,7 @@ def test_a_button_runs_the_look_and_the_accent_only_and_says_what_it_refused(wor
     w.ui.put_app("settings", settings_app(), "brain:claude")
     wid = w.desk.open("settings")
     w.press(wid, "Green")      # (something to undo)
-    assert wait_for(lambda: w.components.accent() == 150)
+    assert wait_for(lambda: w.components.doc.get("accent") == 150)
     before = (w.style.doc, w.components.doc)
     w.press(wid, button)
     assert wait_for(lambda: texts(w.ck, "error")), "nothing was said"

@@ -123,6 +123,9 @@ SHOW_MAX = 20_000                  # characters of a fetched page shown as one o
 _PIN = PIN_NAME      # (fullmatch)
 _SAFE_PATH = re.compile(r"^[\w./-]*$")
 _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.IGNORECASE)
+_CODE_RULE = ("an element or a skill is read as code and instructions in every app, so it is never made from text the web shaped, and only a line you typed (or a brain's answer to one) writes it, "
+              "not a click, an app's clock or a mini-app")
+_LOOK_ROOTS = ("/etc/style", "/etc/keys")      # the roots of the OS (osfiles.py) where a line that read web text is held, as a write to code is denied
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _META = (":approve", ":no", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":trace",
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
@@ -522,7 +525,7 @@ class Cockpit:
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._exit = 0                         # the exit status of the last line this turn ran (`done` says it)
         self._outbox, self._os_folders = {}, {}     # what a line wrote to the files of the OS (osfiles.py), to apply after it (`_apply_files`); the folder of each root (`osfiles.folders`)
-        self._write_gate = (False, "user", False)     # may the line that runs write them (the user's own act, or approved: `_perform`), who is it (`by` of the layer's change), and may it write code (no web text)
+        self._write_gate = (False, "user", False, False)     # may the line that runs write them (the user's own act, or approved: `_perform`), who is it (`by` of the layer's change), did web text shape it, was it approved
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._own = False                      # the turn is the user's own act: a line they typed, or a click, key or form of a window of tmk that web text did not make (`_turn_of`)
         self._app_reader = None                          # (thread, may read) of an app's own read (`_app_read`): an app of the user's reads what the user may, one web text shaped does not
@@ -2297,9 +2300,9 @@ class Cockpit:
             fx = v.fx if action.kind == "run" else None
             web = min(trust, self.gate.read_trust(fx) if fx else trust) < Trust.MODEL
             ok, writes = approved or (self._own and not web), fx.writes if fx else (P.norm(action.args["path"], self.runtime.cwd()),)
-            self._write_gate = ok, self._by() if explicit and self._brain else "user", not web
-            if any(self._touches(w, code=True) for w in writes) and web:
-                raise _Denied("an element or a skill is read as code and instructions in every app, so it is never made from text the web shaped: nothing was changed")
+            self._write_gate = ok, self._by() if explicit and self._brain else "user", web, approved
+            if any(self._touches(w, code=True) for w in writes) and (web or not self._typed):
+                raise _Denied(_CODE_RULE + ": nothing was changed")
             if not ok and any(map(self._touches, writes)):
                 raise _Hold(action, trust, "it would change the look, the keys, an element, a skill or an app, which only your own typed line or click does (or what you approve)")
         self._acted = self._acted or not self._pure_read(action, v.fx)
@@ -2378,7 +2381,7 @@ class Cockpit:
             self._window_read = None
             for note in self.gate.end(began, self.runtime.absent, self.runtime.folders):
                 self._status(note)
-            wrote = dict(self._outbox)
+            wrote = {p: b for p, b in self._outbox.items() if not p.endswith("/")}      # (a folder a line made is no file)
             self._outbox.clear()
         self._res = min(self._cur, read, self._res)      # its output is as trusted as the files it read, and the windows it read
         if self._res < Trust.MODEL and why:
@@ -2407,17 +2410,25 @@ class Cockpit:
     def _apply_files(self, wrote):
         """After the line (or a `persist`): what it wrote to the files of the OS ({path: bytes, None for a removed file}) is one change of the layer for each folder (an undo row, the layer's
         checks), all checked before any is made, then one `sync` of the desktop. A wrong write, or one the line had no right to, changes nothing and fails the line (exit 1: an app's `failed` handler runs)."""
-        ok, by, plain = self._write_gate
+        ok, by, web, approved = self._write_gate
+        web = web or self._res < Trust.MODEL      # (what the line read while it ran too: a window, a skill that web text made)
         todo = {}
         try:
             for path, data in wrote.items():
                 root = self._root_of(path)
                 todo.setdefault(root, {})[path[len(root) + 1:]] = None if data is None else data.decode()
-            if not ok or not plain and any(self._os_folders[r].code for r in todo):
-                raise ValueError("only your own typed line or click changes it (or what you approve), and never an element or a skill from web text: nothing was changed")
+            if not ok:
+                raise ValueError("only your own typed line or click changes it (or what you approve): nothing was changed")
+            for root, files in todo.items():
+                if self._os_folders[root].code and (web or not self._typed):
+                    raise ValueError(_CODE_RULE + ": nothing was changed")
+                if web and not approved and root in _LOOK_ROOTS:
+                    raise ValueError("the line read web text, and the look and the keys are not changed by it: type the line yourself, or approve it")
+                if web and root == "/sys/ui" and any(t and self.gate.vault.hard_leaks(t) for t in files.values()):
+                    raise ValueError("web text shaped this line and the definition holds a credential (a vendor key, a PEM block, a secret environment value), which it must not copy into a layer")
             for dry in (True, False):
                 for root, files in todo.items():
-                    self._os_folders[root].apply(files, by, dry)
+                    self._os_folders[root].apply(files, by, dry, web)
         except ValueError as e:      # (a layer's refusal, and a file that is not text)
             self._exit = 1
             raise _Fail(f"{', '.join(sorted(todo))}: {e}") from None
@@ -2789,6 +2800,8 @@ class Cockpit:
             return self._desk_trust()
         names = frozenset(parts[2:3]) if parts[:2] == ["sys", "ui"] and len(parts) > 2 else self._seeing()
         shown = min(((t, n) for n in names & self._seeing() if (t := self.desktop.seen(n)[2]) is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
+        if len(parts) < 4 or parts[3] == "definition":      # the definition of an app that web text shaped is web text, whether its window is open or not
+            shown = min([shown, *((Trust.WEB, n) for n, e in self.desktop.ui.apps().items() if e.web and (len(parts) < 3 or parts[2] == n))])
         if len(parts) < 3 or parts[:2] != ["sys", "ui"]:      # (a listing, or a read of everything, may read the desktop file too)
             shown = min(shown, self._desk_trust())
         return min(shown, self._lowest(self._skills_on(False), ()), self._lowest(self._elements_on(False), ())) if parts == [""] else shown      # a line that reads everything may read a skill or an element too

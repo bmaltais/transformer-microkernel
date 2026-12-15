@@ -21,7 +21,7 @@ throws leaves the others), then the page itself (`document`, tmk/face.py).
 
 An element is code that runs in every face, so it comes from tmk, the user or a brain on the user's own act (a typed line, or a click in a window of tmk), never from the web (the cockpit refuses a change
 made in a turn that web text shaped). The CSS may not load anything or leave its tag (`css_fault`), the JS may not leave its script (`js_fault`), and the sizes are
-capped. The manifest offers one rule per element of the user's, with the `:component` line that shows it, never its text."""
+capped. The manifest offers one rule per element of the user's, with the file `/components/NAME/` that shows it, never its text."""
 
 from __future__ import annotations
 
@@ -140,7 +140,7 @@ def _element(name, e):
 def _check(doc):
     keys_in("the document", doc, ("subtype", "version", "elements", "off", "accent"))
     if "accent" in doc and not (type(doc["accent"]) is int and 0 <= doc["accent"] <= 360):
-        raise ValueError("accent is a whole hue from 0 to 360")
+        raise ValueError("the accent is a hue: a whole number from 0 to 360 (258 blue, 150 green, 55 orange, 300 purple, 20 red), or default")
     elements, off = doc.get("elements"), doc.get("off")
     if not isinstance(elements, dict) or len(elements) > MAX_ELEMENTS or not isinstance(off, list) or len(off) > 2 * MAX_ELEMENTS:
         raise ValueError(f"the document needs elements (an object of at most {MAX_ELEMENTS}) and off (a list of names)")
@@ -236,23 +236,6 @@ class ComponentLayer(LiveLayer):
         digest = hashlib.sha256("\0".join(f"{n}\1{c}\1{j or ''}" for n, c, j in parts).encode()).hexdigest()[:12]
         return Bundle(parts, digest)
 
-    def accent(self):
-        """The person's accent hue (0 to 360), or None: the faces' own."""
-        self.poll()
-        with self._lock:
-            return self._doc.get("accent")
-
-    def set_accent(self, hue, by, dry=False):
-        """The accent colour of every face (a whole hue 0 to 360), or None to give it back to the faces. Error for anything else."""
-        check_hue(hue)
-        return self.change(lambda doc: doc.pop("accent", None) if hue is None else doc.__setitem__("accent", hue), by, "style: accent " + ("default" if hue is None else str(hue)), dry=dry)
-
-
-def check_hue(hue):
-    """ComponentsError unless `hue` is None (the faces' own) or a whole hue from 0 to 360."""
-    if hue is not None and not (type(hue) is int and 0 <= hue <= 360):
-        raise ComponentsError("the accent is a hue: a whole number from 0 to 360 (258 blue, 150 green, 55 orange, 300 purple, 20 red), or default")
-
 
 def fill(text, elements) -> str:
     """`text` with `MARKER` replaced by one line for each element of `elements` ({name: Element}), `- NAME: use`: the one list of the elements that a skill shows."""
@@ -266,7 +249,7 @@ def unfill(text, elements) -> str:
 
 def fill_skill(skill, elements):
     """`skill` with its marker filled (`fill`). A brain's element is MODEL text, so a filled skill is worth no more than its lowest part: `by` becomes the
-    one of the first element a brain wrote (a skill that is a brain's own already is MODEL). The one place that fills a skill, for the prompt, `cat` and `:skill`."""
+    one of the first element a brain wrote (a skill that is a brain's own already is MODEL). The one place that fills a skill, for the prompt and for `cat /skills/NAME/skill.md`."""
     if MARKER not in skill.text:
         return skill
     by = skill.by if skill.trust < Trust.KEYBOARD else next((e.by for e in elements.values() if e.trust < Trust.KEYBOARD), skill.by)
