@@ -827,7 +827,7 @@ def sent(site, monkeypatch):
     """The lines the page submits. The cockpit is not asked, so a test sees only the page."""
     w, _ = site
     calls = []
-    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(): calls.append(line) or {"type": "done"})
+    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), ask=None: calls.append(line) or {"type": "done"})
     return calls
 
 
@@ -1071,7 +1071,7 @@ def test_a_paste_that_was_taken_out_is_not_sent_and_the_rest_is(site, page, sent
 def test_what_is_typed_while_a_send_is_on_its_way_stays_in_the_prompt(site, page, monkeypatch):
     w, ui = site
     calls, go = [], threading.Event()
-    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(): calls.append(line) or go.wait(5) and {"type": "done"})
+    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), ask=None: calls.append(line) or go.wait(5) and {"type": "done"})
     load(page, ui)
     for n, (then, left) in enumerate((("first and more", " and more"), ("other", "other"), ("first", "")), 1):      # typed on, typed anew, nothing
         go.clear()
