@@ -292,8 +292,8 @@ replaces it). A quiet read of a web file lowers the window for good: the trust i
 fresh. The instance owns its trust and an `epoch` (it grows at every replace, reset, `:forget` and close); an effect carries both from the moment it was made and is judged by them,
 and what the host asks of the world for the app (a reading, a quiet line) comes back with its epoch: anything of an older one is dropped, and a turn asks the cockpit again, under
 the turn lock where `:forget` runs, whether its app is still the one that asked. A visible `run` or `ask` goes through `Cockpit.app_event` with the trust it was made with, so it is held for
-`:approve` like any other; an `ask` reaches a brain as data of an app, not as the user's words. `host.*` data is in no prompt of its own accord: an app that binds it cannot hold an `ask` or a
-visible `run`, and a reload that drops the binding starts its state anew. A brain sees it only when it reads that window (a `use`, or `cat /sys/ui/NAME/screen`) on a line the user typed.
+`:approve` like any other; an `ask` reaches a brain as data of an app, not as the user's words. `host.*` data is in no prompt of its own accord: an app that binds it, or has a `line` (what a typed line read lands in its state), cannot hold an `ask`, a request or a
+visible `run`, and a reload that drops the binding or the `line` starts its state anew. A brain sees it only when it reads that window (a `use`, or `cat /sys/ui/NAME/screen`) on a line the user typed.
 
 **What each side may do.** The user changes the layers with a typed line (`:app` with a name or a spec folder, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`) and with the chrome of a frontend
 (launcher, dock, a window's menu). A brain may make, replace or remove an app, open one, and set the keys, layout and look, through the actions `app remove_app open_app desk style use`,

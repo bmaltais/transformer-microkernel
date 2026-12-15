@@ -91,6 +91,22 @@ def test_the_brains_asked_are_kept_in_order_only_when_there_were_several_and_sur
     assert T.Trace(st, H).records() == t.records() and T.Trace(st, H).records()[0]["tried"] == ["a", "b"]
 
 
+def test_a_line_typed_in_an_apps_bar_names_the_app_and_survives_a_restart(st):
+    t = T.Trace(st, H)
+    t.add("one line", "/", ["ls"], "", True, T.KEYBOARD, via="term")
+    add(t, "two line")
+    recs = t.records()
+    assert recs[0]["via"] == "term" and "via" not in recs[1] and t.save()
+    assert T.Trace(st, H).records() == recs
+
+
+@pytest.mark.parametrize("via", ["", "x" * 17, 5, None])
+def test_a_malformed_via_makes_the_file_damaged(st, via):
+    write_doc(st, _doc(via=via))
+    t = T.Trace(st, H)
+    assert t.records() == [] and t.note
+
+
 def _doc(**extra):
     rec = {"id": 0, "line": "show it", "cwd": "/", "cmds": ["ls"], "brain": "b", "ok": True, "corrected": False, "trust": 3, "slept": False, **extra}
     return {"next": 1, "records": [rec]}

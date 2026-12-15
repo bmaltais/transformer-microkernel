@@ -16,7 +16,7 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   was made), else `ready` as for run; a failure through `failed` (the reason, then its values), else as an error in the window; a new request with the same
   into replaces the one out) | {"open": app} | {"close": true}. `{name}` is a state variable or argument; in `run` its value may not carry shell characters.
   In `tick`, `start`, `resized`, a trigger's handler and a reply or failed handler only set, if, run with into and requests; in `ready` (which takes the variable's name,
-  or nothing) only set, if and requests. No `ask` and no request in an app that binds host.* data (a visible line is in the next prompt, and host data must not be there).
+  or nothing) only set, if and requests. No `ask` and no request in an app that binds host.* data or has a `line` (a visible line is in the next prompt, and host data or a typed line's output must not be there).
   `start` runs at open (else `tick` does). `resized` takes two values, `cols` and `rows`, the room of the window's body in characters (its width in columns and its
   height in text rows, what is left for blocks: no title bar, border or scroll bar); the frontend measures it and the host calls it after `start` when it has the size
   of a new window, and each time the size changes (`Instance.resized`: the same size twice is one call, a size is a whole number from 1 to 1,000). A trigger is {"at": "open"} (once, after start), {"every": "15m"} (text of a number and s, m or h, 5m to 24h; a late
@@ -187,7 +187,8 @@ def _jtype(v):
 
 
 def _host(defn) -> set:
-    return {s for s in bindings(defn).values() if s.startswith("host.")}
+    """What makes an app one that may not ask a brain: the host.* sources it binds, and `line` (what a person's typed line read lands in its state)."""
+    return {s for s in bindings(defn).values() if s.startswith("host.")} | ({"line"} if isinstance(defn, dict) and "line" in defn else set())
 
 
 def bindings(defn) -> dict:
@@ -223,7 +224,7 @@ class _Check:
         self.d = d
         self.state, self.data, self.on = d.get("state", {}), d.get("data", {}), d.get("on", {})
         self.names = {*self.state, *self.data, "now"}
-        self.host = any(isinstance(s, str) and s.startswith("host.") for s in self.data.values())
+        self.host = bool(_host(d))      # host data, or a typed line's output in the state: neither may reach a brain or a visible line of the app's own accord
         self.into = set()
 
     def expr(self, v, names, where):
@@ -305,7 +306,7 @@ class _Check:
                         self.steps(s.get(part), names, f"{w}.{part}", mode, depth + 1, count)
             elif kind in ("run", "ask"):
                 if self.host and (kind == "ask" or "into" not in s):     # a visible line is in the next prompt: host data must never be
-                    _fail(w, f"an app that binds host data cannot {'ask a brain' if kind == 'ask' else 'run a visible line (only a quiet read, with into)'}")
+                    _fail(w, f"an app that binds host data or has a line cannot {'ask a brain' if kind == 'ask' else 'run a visible line (only a quiet read, with into)'}")
                 self.message(s[kind], names, f"{w}.{kind}") if request else self.template(s[kind], names, f"{w}.{kind}")
                 if "into" in s:
                     if not isinstance(s["into"], str) or s["into"] not in self.state:
@@ -1026,7 +1027,7 @@ class Instance:
     def replace(self, defn, trust=None, keep=True) -> bool:
         """Hot reload, with the entry's new `trust`. A state variable keeps its value when the new definition has it with the same JSON type; the rest
         start anew. The whole state starts anew (True: the host calls `start`) when `keep=False` asks for it (the kept state cannot be drawn by the new
-        definition: see `undrawable`) and when the old definition bound host.* data that the new one does not (such data is only ever in an app that
+        definition: see `undrawable`) and when the old definition bound host.* data or had a `line` that the new one does not (such data is only ever in an app that
         cannot ask a brain, so it must not move into one that can). The state, the data, the trust and the epoch change in one step."""
         validate_app(defn)
         with self._lock:

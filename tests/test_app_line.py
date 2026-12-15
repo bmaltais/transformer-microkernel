@@ -86,6 +86,33 @@ def test_a_line_names_a_text_state_for_a_face_and_nothing_else():
         assert why
 
 
+def test_an_app_with_a_line_is_a_host_data_app_it_cannot_ask_request_or_run_a_visible_line_of_its_own_accord():
+    """What a typed line read lands in the state: it must never reach a brain, a fetch or a visible line by itself (rule 16, Host data)."""
+    on = {"go": {"do": [{"ask": "summarize {out}", "into": "sent"}]}}
+    cases = {"trigger and ask": {**TERM, "state": {"out": "", "sent": ""}, "on": on, "triggers": [{"when": "=out != sent", "on": "go"}]},
+             "ask handler": {**TERM, "state": {"out": "", "sent": ""}, "on": on},
+             "ask with reply": {**TERM, "state": {"out": "", "r": ""}, "hosts": ["example.com"], "on": {"go": {"do": [{"ask": "x {out}", "reply": "got"}]}, "got": {"args": ["t"], "do": []}}},
+             "visible run": {**TERM, "on": {"go": {"do": [{"run": "echo {n}"}]}}}}
+    for why, defn in cases.items():
+        with pytest.raises(A.AppError, match="has a line cannot"):
+            A.validate_app(defn)
+        assert why
+    assert A.validate_app({**TERM, "state": {"out": "", "got": ""}, "on": {"go": {"do": [{"run": "ls", "into": "got"}]}}})      # a quiet read is as for host data
+
+
+def test_a_reload_from_a_line_app_to_one_that_can_request_starts_with_fresh_state():
+    inst = A.Instance("t", TERM)
+    inst.start({})
+    inst.line_out("secret the person read\n", inst.epoch, Trust.KEYBOARD)
+    asking = {"title": "T", "state": {"out": "", "n": 0}, "view": [{"type": "text", "text": "x"}], "on": {"go": {"do": [{"ask": "x", "into": "out"}]}}}
+    assert inst.replace(asking) is True and inst.state["out"] == ""      # the readings did not move into an app that can ask
+    inst = A.Instance("t", TERM)
+    inst.start({})
+    inst.line_out("kept\n", inst.epoch, Trust.KEYBOARD)
+    assert inst.replace({**TERM, "title": "T2"}) is False and inst.state["out"] == "kept\n"      # line to line keeps it
+    assert inst.replace({**TERM, "title": "T3", "state": {"out": "", "n": 0}, "line": {"into": "out"}}, keep=True) is False
+
+
 def test_an_app_that_web_text_shaped_gets_no_line_it_would_need_a_face(world):
     w = world()
     w.ui.put_app("term", TERM, "user")
@@ -202,6 +229,22 @@ def test_busy_rules_are_the_main_prompts_a_line_beside_a_waiting_turn_only_when_
     until(lambda: "ran pwd" in state(w, win)["out"], "the line beside")
     w.ck.cancel()
     t.join(5)
+
+
+def test_events_of_other_threads_while_the_turn_waits_for_a_brain_do_not_land_in_the_app(desk):
+    brain = FakeBrain("b", ["BLOCK"])
+    w, ui, win = desk(brain)
+    typed(w, ui, win, "?tell me")
+    assert brain.asked.wait(5)
+    until(lambda: w.ck._parked is not None, "the turn to wait for the brain")
+    stray = threading.Thread(target=lambda: w.ck._emit("output", text="stray from elsewhere\n"))
+    stray.start()
+    stray.join(5)
+    assert any(e.get("text") == "stray from elsewhere\n" and e["turn"] == w.ck._parked["_turn"] for e in w.ck.events())      # it did get the waiting turn's number
+    w.ck.cancel()
+    until(turn_done(w), "the turn to end")
+    until(lambda: state(w, win)["out"].startswith("$ ?tell me"), "the line in the app")
+    assert "stray" not in state(w, win)["out"]
 
 
 def test_the_line_decides_no_question_it_says_it_shows_none(desk):

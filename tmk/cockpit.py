@@ -840,7 +840,7 @@ class Cockpit:
                 else:
                     self._emit("error", text=f"{type(e).__name__}: {e}")
             if self._rec is not None and not cancelled:
-                self._record_turn(ok)
+                self._record_turn(ok, via)
             return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3), low=int(min(self._ran_low, self._turn_low)))
         finally:
             self._turn_thread, self._rec, self._answering, self._beside = None, None, None, False
@@ -922,12 +922,12 @@ class Cockpit:
         if idle is not None:
             idle.touch()
 
-    def _record_turn(self, ok):
+    def _record_turn(self, ok, via=None):
         rec, self._rec = self._rec, None
         if self.gate.credential(rec["line"], *rec["cmds"]):      # trace.tmk is not encrypted: no credential goes in
             return
         trust = min(KEYBOARD, int(self._turn_low))      # a turn that web text shaped keeps that trust: sleep and :evolve learn nothing from it
-        added = self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust, rec.get("tried", ()), rec.get("tokens", ())) is not None
+        added = self.trace.add(rec["line"], rec["cwd"], rec["cmds"], rec["brain"], ok, trust, rec.get("tried", ()), rec.get("tokens", ()), via or "") is not None
         if rec["brain"]:
             self._logged = added
         if added and self._trace_timer is None:

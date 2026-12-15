@@ -35,6 +35,9 @@ export function folded(text: string): (string | Node)[] {
 		h("pre", { text: text.slice(cut).replace(/^\n/, "") }))];
 }
 
+/** The lines typed on this page, oldest first: ONE list for the Terminal's prompt and the bar of every app window, so a line typed in either is in the other's Up-arrow (the server's `history` fills it). */
+const hist: string[] = [];
+
 /** `files: false` is the bar of an app's window: no pictures or files, and none of the page's drops and pastes (the Terminal's prompt takes those). */
 export function makePrompt(host: PromptHost, { files: withFiles = true, label = "Prompt" } = {}) {
 	const input = h("textarea", { class: "tmk-line", rows: "1", spellcheck: "false", autocomplete: "off", "aria-label": label }) as HTMLTextAreaElement;
@@ -42,7 +45,7 @@ export function makePrompt(host: PromptHost, { files: withFiles = true, label = 
 	const field = h("div", { class: "tmk-field" }, ghostEl, input, probe), chips = h("div", { class: "tmk-chips" }), hints = h("div", { class: "tmk-hints", "aria-live": "polite" });
 	const file = h("input", { type: "file", multiple: "", hidden: true }) as HTMLInputElement;
 	const attach = h("button", { type: "button", class: "tmk-attach", title: WORDS.attach, "aria-label": WORDS.attach, text: "+", onclick: () => file.click() });
-	let hist: string[] = [], hi = -1, draft = "", pending: Pending[] = [], ghost = "", barTimer: ReturnType<typeof setTimeout> | undefined, barSeq = 0, barFetch: AbortController | undefined, pasteN = 0;
+	let hi = -1, draft = "", pending: Pending[] = [], ghost = "", barTimer: ReturnType<typeof setTimeout> | undefined, barSeq = 0, barFetch: AbortController | undefined, pasteN = 0;
 	const pastes = new Map<number, string>();      // token number -> the text it stands for
 	const search = { on: false, q: "", at: 0, saved: "" };
 	const note = (t: string) => host.say("err", t);
@@ -256,7 +259,7 @@ export function makePrompt(host: PromptHost, { files: withFiles = true, label = 
 		document.addEventListener("paste", (e) => { const files = e.clipboardData && mine(e.target) ? [...e.clipboardData.files] : []; if (files.length) { e.preventDefault(); void addFiles(files); } });
 	}
 
-	return { chips, hints, row, field, file, attach, input, send, grow, dispose: () => window.removeEventListener("resize", grow), setHistory: (l: string[]) => { hist = l; }, setPrompt,
+	return { chips, hints, row, field, file, attach, input, send, grow, dispose: () => window.removeEventListener("resize", grow), setHistory: (l: string[]) => { hist.splice(0, hist.length, ...l); }, setPrompt,
 		/** The row of the prompt: the label, the field, the buttons (`...more`). */
 		build(label: HTMLElement, ...more: HTMLElement[]) { row.append(label, field, ...(withFiles ? [attach, file] : []), ...more); return row; } };
 }

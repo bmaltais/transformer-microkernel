@@ -52,7 +52,7 @@ by: a quiet read of a web file lowers it, and so does the entry's trust before a
 goes up again only when the state is fresh (the window reset by `:forget`, a hot reload that started the state anew, or a window opened again). An effect an
 app makes carries the epoch and the trust of that moment and is judged by them; what the desktop asks of the world for an app (readings, a quiet line) is
 handed back with the epoch it was asked for. The epoch grows at every replace, reset, `:forget` and close, and anything of an older one is dropped: nothing an
-app made or was told before is applied to what it is now. Host data (`host.*`) is in no prompt of its own accord: an app that binds it cannot ask or run a
+app made or was told before is applied to what it is now. Host data (`host.*`) is in no prompt of its own accord: an app that binds it, or has a `line`, cannot ask or run a
 visible line (a brain sees it only by reading that window on a line the user typed); a reload that drops such a binding starts the state anew, so the data cannot move into an app that can.
 
 Who changes the layers: the user (a typed `:line`, and the chrome of the frontend: launcher, dock, settings) and a brain on a turn of a typed line
@@ -622,20 +622,23 @@ class Desktop:
         What the Terminal log shows of the turn (outputs, a brain's words, errors, and a status that says why nothing ran) is also appended, after the line, to the app's `into` variable, the window's trust lowered by
         what the turn ran and was shown (`done["low"]`; a brain's words are no more than MODEL), in one step with the epoch check (`Instance.line_out`): an app replaced or
         reset meanwhile gets nothing. This thread takes the turn lock as a frontend's does, waiting for it (no lock of this module is held)."""
-        me, got, mine = threading.get_ident(), [], []
+        me, got, mine, lows = threading.get_ident(), [], [], []
 
         def hear(ev):
-            if ev["type"] == "input" and ev.get("via") == w.name and threading.get_ident() == me and not mine:
+            if threading.get_ident() != me:      # a thread of another source speaks for the parked turn's number while it waits for a brain: its events are not this line's
+                return
+            if ev["type"] == "input" and ev.get("via") == w.name and not mine:
                 mine.append(ev["turn"])
                 got.append(("in", f"$ {ev['text']}"))
-            elif ev["type"] == "status" and threading.get_ident() == me and not mine:      # said before the line began (it decided a question that is not shown here)
+            elif ev["type"] == "status" and not mine:      # said before the line began (it decided a question that is not shown here)
                 got.append(("status", str(ev["text"])))
             elif mine and ev["turn"] == mine[0]:
                 if ev["type"] in ("output", "error", "status") and not ev.get("q") and not ev.get("working"):      # a refusal or a cancel is a status: the person asked, so they are told
                     got.append((ev["type"], str(ev["text"])))
+                    lows.append(ev.get("low", Trust.KEYBOARD))      # an output says whose choice it shows
                 elif ev["type"] == "say":
                     got.append(("say", f"{ev.get('brain') or 'brain'}: {ev['text']}"))
-                elif ev["type"] == "ask":
+                elif ev["type"] == "ask" and ev.get("q"):      # `ask q=0` closes a question: nothing to tell
                     got.append(("ask", "(a question waits in the Terminal)"))
         unsubscribe = self.cockpit.subscribe(hear)
         try:
@@ -644,7 +647,7 @@ class Desktop:
             unsubscribe()
         if not mine:
             got.insert(0, ("in", f"$ {text}"))
-        low = Trust.KEYBOARD if done is None else Trust(done["low"])
+        low = min([Trust.KEYBOARD if done is None else Trust(done["low"]), *map(Trust, lows)])      # the turn's lowest, and each output's own
         if any(k == "say" for k, _ in got):
             low = min(low, Trust.MODEL)
         w.inst.line_out("\n".join(t for _, t in got) + "\n", epoch, low)

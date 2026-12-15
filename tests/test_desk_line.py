@@ -106,3 +106,23 @@ def test_no_message_of_a_face_makes_a_line_and_the_bar_still_does_once_a_person_
     page.pump(0.5)
     assert w.rt.calls == ["ls"] and w.ck.history == ["ls"] and len([e for e in w.ck.events() if e["type"] == "input"]) == 1
     assert next(e for e in w.ck.events() if e["type"] == "input")["via"] == "forger"
+
+
+def test_a_line_typed_in_the_bar_is_in_the_terminals_up_arrow_and_the_other_way_round(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("term", TERM, "user")
+    wid = opened(page, w, ui, "term", front=True)
+    page.wait(f"document.querySelector({bar(wid)!r})", what="the window's bar")
+    page.click_on(bar(wid))
+    page.type("ls\n")
+    until(page, "the line to run", lambda: "ran ls" in out_of(w, wid))
+    page.eval("document.querySelector('.tmk-console .tmk-line').focus()")
+    page.key("ArrowUp")
+    assert page.eval("document.querySelector('.tmk-console .tmk-line').value") == "ls"      # the Terminal's own Up gives the bar's line, with no reload
+    page.key("ArrowDown")      # back to the empty draft
+    page.type("pwd\n")
+    until(page, "the Terminal's line to run", lambda: w.ck.history == ["ls", "pwd"])
+    page.click_on(bar(wid))
+    page.key("ArrowUp")
+    assert page.eval(f"document.querySelector({bar(wid)!r}).value") == "pwd"      # and the bar's Up gives the Terminal's

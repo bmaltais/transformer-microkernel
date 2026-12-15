@@ -91,7 +91,6 @@ function paintLine(v: View, frame: Frame) {
 	if (!v.bar) {
 		const bar = makePrompt({ api, say: (_cls, text) => { bar.hints.textContent = text; }, busy: () => busy, stop: () => { api("/api/cancel", {}).catch(warn); }, refuse: () => null,
 			submit: (line) => api("/api/desk_line", { win: v.id, epoch: v.epoch, line }) }, { files: false, label: WORDS.lineLabel(v.title) });
-		api("/api/state").then((s) => bar.setHistory(s.history || [])).catch(() => {});
 		v.bar = { el: h("div", { class: "tmk-bar" }, bar.hints, bar.build(h("label", { class: "tmk-ps", text: WORDS.lineMark }))), input: bar.input, dispose: bar.dispose };
 		v.el.append(v.bar.el);
 	}

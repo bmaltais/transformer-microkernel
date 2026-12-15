@@ -13,6 +13,7 @@ code,pre,kbd{font-family:var(--mono);font-size:.93em}
 svg{display:block;max-width:100%}svg[data-line]{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 button,input,select,textarea{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+[hidden]{display:none!important}      /* a class that sets display (.empty, a flex row) must not show what `hidden` hides */
 /* layout */
 .row{display:flex;align-items:center;gap:var(--gap);min-width:0}.row>.grow,.grow{flex:1 1 0;min-width:0;min-height:0}
 .col{display:flex;flex-direction:column;gap:var(--gap);min-width:0}
