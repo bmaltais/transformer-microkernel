@@ -35,7 +35,7 @@ a request that waits for the user's word about a host TRY-takes the turn lock ev
      before a change, a tick's, is never sent after the frame that carried the change). Taken under 1 and 2 only (never under 3 to 9); it takes the leaves 7 and 8 and calls
      the subscribers, which only queue; no other window's order lock is wanted while it is held
   2c. the state writer    (`_Writer`: one thread, one FIFO of jobs) the only thread that waits for the runtime's own lock (outside this list: held for one kernel operation) for the files of an app's state, so no click, tick or open ever waits for
-     a run or a build. Everyone else only queues a job (`Save`, `Load`, `Forget`: a queue's own lock, a leaf, taken under any lock above) or, on `open`, tries one read without waiting. Its jobs take the sync lock to hand what they read to a window (`Load`),
+     a run or a build. Everyone else only queues a job (`Save`, `Load`, `Forget`, `Erase`: a queue's own lock, a leaf, taken under any lock above) or, on `open`, tries one read without waiting. Its jobs take the sync lock to hand what they read to a window (`Load`),
      and nothing under the sync lock waits for the writer; `shutdown` is the one that does, with no lock held
   3. a layer's lock (UILayer, StyleLayer)    held for one change or one poll: a stat, a trial and a write
   4. Sources._lock    held while a source is read (one reader at a time); a reader of `tmk.*` calls the cockpit's data lock (telemetry) or `_mlock` (stats)
@@ -98,6 +98,7 @@ from .userfs import quote
 
 MAX_WINDOWS = 16
 SCENE_PAGES = 8             # the pages whose account of their desktop (`scene`) is kept: the one that said it last is the one a brain reads
+LOADING = "Loading its saved state: clicks and keys wait until it is in."      # the one line of a window that opened while the files could not be read (its `Load` is not done)
 POLL = 1.0                  # seconds between two looks at the files of ui.tmk and style.tmk
 SLOW = 0.2                  # seconds a tick may take before the app is slowed down
 NOTES_KEPT = 20
@@ -155,7 +156,7 @@ class _Win:
         self.using = None                              # while a brain's `use` works the window: its `_Using` (`named` is the list of what the app asks, `_apply`), else None
         self.lines, self.held = [], []                 # visible lines whose steps wait for them (`Effect.then`), from the click to the end of their turn; the one that the cockpit holds for :approve (both under Desktop._rlock)
         self.kept, self.failed = {}, None              # the text of each state file as last read or written (the state writer's); the state a refused save could not write (told once, not tried again until it changes)
-        self.loading = False                           # opened while the state writer or a run had the files: its `Load` has not taken them yet, and it saves nothing before
+        self.loading = False                           # opened while the state writer or a run had the files: its `Load` has not taken them yet; it saves nothing, takes no input and runs no clock before
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
 
     @property
@@ -400,7 +401,7 @@ class _Using:
 
 class _Job(NamedTuple):
     """A job of the state writer. `save`: the state of `win`, `arg` its last one when the window is gone, else its newest when the job runs (a click that came meanwhile is never lost,
-    nor written before an older one). `load`: the state of a window that opened while its files could not be read. `forget`: `arg` says which files hold a forgotten text."""
+    nor written before an older one). `load`: the state of a window that opened while its files could not be read. `forget`: `arg` says which files hold a forgotten text. `erase`: `arg` is the name of an app that was removed: its state goes."""
     kind: str
     win: object = None
     arg: object = None
@@ -463,7 +464,7 @@ class Desktop:
     """`cockpit`: peek, app_event, brain_service, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer; `components`: a ComponentLayer.
     `runtime`: the kernel's files (details, read_file, put_files, run, absent), or None for a desktop that keeps no state: an app's state is read from /apps/NAME/state when its window opens and written
     there, the variables that changed, after every call that changed one, one file per variable (`A.VAR`) of an app (`A.NAME`). All of it is the state writer's (`_Writer`): a click, a tick, an open or a
-    close only queues a job, so none waits for a run or a build that has the runtime; a window that opens while it is busy shows the app as it starts and takes its state when the writer has read it.
+    close only queues a job, so none waits for a run or a build that has the runtime; a window that opens while it is busy shows the app as it starts and takes its state when the writer has read it (until then it says so in its one line, refuses input and runs no clock: `loading`).
     `clock` is epoch seconds (what an app's `now` is), `monotonic` drives the ticks; `thread=False` leaves the ticking to `tick_once()`."""
 
     def __init__(self, cockpit, ui, style, components, sources=None, clock=time.time, monotonic=time.monotonic, thread=True, runtime=None):
@@ -482,7 +483,7 @@ class Desktop:
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
-        self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg)},
+        self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
                                self._note) if runtime is not None else None      # (what each kind of job does, on the writer's thread)
         cockpit.brain_service.on_change = self._busy_changed
         if thread:
@@ -660,6 +661,7 @@ class Desktop:
         win.loading = saved is None
         if win.loading:
             self._note(f"{name}: its saved state is read when the run or build that has the files is done")
+            inst.waiting(LOADING)
         win.kept = {k: t for k, (t, _) in (saved or {}).items()}
         effects = self._resumed(inst, saved or {})
         win.due = self._mono() + (win.tick or 0) / 1000
@@ -819,7 +821,14 @@ class Desktop:
             w = self._wins.get(win)
         if w is None or w.kind != "app" or "face" not in w.defn:
             raise ValueError("that window is not open, or it is not an app with a face")
+        self._ready(w)
         return w
+
+    @staticmethod
+    def _ready(w):
+        """ValueError for a window that is still loading its saved state: a click, key, form or call now would be overwritten by the load, so none is taken (the window says so)."""
+        if w.loading:
+            raise ValueError(f"{w.name} is loading its saved state: try again in a moment")
 
     def _pressing(self, w, press, page, epoch):
         """The press of a brain's `use` that a call or set of the page `page` tagged with `press` belongs to (`_Using.hold`: it lowers the app to the turn's trust), None for an ordinary one
@@ -1046,6 +1055,7 @@ class Desktop:
             return
         if w.kind == "card":
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
+        self._ready(w)
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
         w.touched = time.monotonic_ns()
         self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True, own=True)
@@ -1406,7 +1416,11 @@ class Desktop:
         """Queue the state of a window for the state writer, which writes what changed: nothing here waits. `final`: the window is closing, so its last state goes with the job
         (a window that is loading has none of its own yet, and writes nothing)."""
         if self.runtime is not None and w.kind == "app" and not w.loading:
-            self._writer.put(_Job("save", w, w.inst.keep() if final else None))
+            try:
+                keep = w.inst.keep() if final else None
+            except Exception as e:   # noqa: BLE001 - a state that cannot be read must not keep its window open
+                return self._note(f"{w.name}: its last state is not saved ({type(e).__name__}: {e})")
+            self._writer.put(_Job("save", w, keep))
 
     def _write(self, w, keep):
         """The state variables of `w` that differ from what was last written for it, as one `put_files` call (one batch, one fsync). A refused save is told once and is not tried again
@@ -1442,8 +1456,10 @@ class Desktop:
             if self._writer.waiting("forget"):
                 self._writer.put(_Job("load", w))
                 return
+            w.inst.waiting(None)
             effects = self._resumed(w.inst, saved, True)
             w.kept, w.loading = {k: t for k, (t, _) in saved.items()}, False
+        self._wake.set()      # (its clock and timers were left out while it loaded)
         self._after(w, effects, True)
 
     def _remove(self, drawn):
@@ -1453,6 +1469,8 @@ class Desktop:
             apps = [e["name"] for e in self.runtime.details("/apps") if e["type"] == "dir"]
         except OSError:      # no /apps, or the policy does not let the session see it
             return
+        except (RuntimeError, Held) as e:      # the runtime is closed or went to a run
+            return self._note(f"forget: the state files were not looked at ({e})")
         gone = []
         for name in apps:
             for var, (text, _) in self._read_state(name).items():
@@ -1470,6 +1488,18 @@ class Desktop:
             if (w := self._named(name)) is not None:      # an open window's file is gone: its variable is written again
                 w.kept.pop(var, None)
                 self._save(w)
+
+    def _erase(self, name):
+        """`:rm-app`: the files of the removed app's state go, so an app that comes later with its name does not inherit them."""
+        where = f"/apps/{name}/state"
+        try:
+            gone = [e["name"] for e in self.runtime.details(where)]
+        except OSError:      # no state, or the policy does not let the session see it
+            return
+        if (res := self.runtime.run(f"rm -r {quote(where)}"))["aborted"] or res["exit"]:
+            self._note(f"{name}: its state files were not removed (the kernel refused or stopped the removal)")
+        for var in gone:
+            self.cockpit.gate.unwritten(f"{where}/{var}", self.runtime.absent)
 
     def _draw(self, w):
         """Send the window's frame when it, or the mark of its trust, changed since the last one sent: an app that turned web-shaped and draws the same
@@ -1513,9 +1543,10 @@ class Desktop:
             self._synced = now
             self.sync()
         with self._lock:
-            due = [w for w in self._wins.values() if w.tick and w.due <= now]
-            again = [w for w in self._wins.values() if w.redo is not None and w.due <= now]
-            timed = [(w, t) for w in self._wins.values() for t in w.timers if t[2] <= now]
+            wins = [w for w in self._wins.values() if not w.loading]      # (a window that waits for its state runs no handler: what it did would be overwritten by the load, which wakes the clock)
+            due = [w for w in wins if w.tick and w.due <= now]
+            again = [w for w in wins if w.redo is not None and w.due <= now]
+            timed = [(w, t) for w in wins for t in w.timers if t[2] <= now]
         for w in again:
             self._restart(w)
         for w, t in timed:
@@ -1537,7 +1568,8 @@ class Desktop:
                 gap, after = max(w.tick / 1000, 10 * cost) if cost > SLOW else w.tick / 1000, self._mono()
                 w.due = w.due + gap if w.due + gap > after else after + gap       # a late tick is skipped, never queued
         with self._lock:
-            nxt = min([w.due for w in self._wins.values() if w.tick or w.redo is not None] + [t[2] for w in self._wins.values() for t in w.timers] + [self._synced + POLL])
+            wins = [w for w in self._wins.values() if not w.loading]
+            nxt = min([w.due for w in wins if w.tick or w.redo is not None] + [t[2] for w in wins for t in w.timers] + [self._synced + POLL])
         return max(0.0, nxt - self._mono())
 
     def _restart(self, w):
@@ -1676,6 +1708,8 @@ class Desktop:
                     del cfg["layout"]
         self.ui.change(edit, by, f"removed {name}")
         self.sync()
+        if self.runtime is not None:      # (after the sync: the window's last save is queued first) a later app of this name, from web text say, starts from nothing
+            self._writer.put(_Job("erase", arg=name))
 
     def configure(self, patch, by):
         changed = self.ui.configure(patch, by)

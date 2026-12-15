@@ -514,6 +514,22 @@ def test_a_reader_that_must_not_wait_is_told_the_runtime_is_held(rt):
     rt.run("rm /tmp/h")
 
 
+def test_a_reader_that_must_not_wait_never_runs_the_refresh_a_long_context_is_due(rt, monkeypatch):
+    rt.put_files({"/tmp/r": b"1\n"})
+    rt.run("pwd")                                        # (a context that has grown since the open)
+    refreshes = rt.stats()["refreshes"]
+    monkeypatch.setattr(RT, "REFRESH_TOKENS", 0)         # a sync and a reopen are due: that is the next operation's, never a quick reader's
+    for call in (lambda: rt.details("/tmp", wait=False), lambda: rt.read_file("/tmp/r", 9, wait=False)):
+        with pytest.raises(Held):
+            call()
+    assert rt.stats()["refreshes"] == refreshes and rt._lock.acquire(blocking=False)      # (it ran no refresh and let the runtime go)
+    rt._lock.release()
+    assert rt.read_file("/tmp/r", 9) == b"1\n" and rt.stats()["refreshes"] == refreshes + 1      # a reader that waits does it
+    monkeypatch.undo()
+    assert rt.read_file("/tmp/r", 9, wait=False) == b"1\n"
+    rt.run("rm /tmp/r")
+
+
 def test_a_batch_of_put_files_is_one_row_that_a_torn_write_keeps_whole_or_not_at_all(tmp_path):
     p, scopes = Pending(str(tmp_path / "pending.json")), (("/",), ("/",))
     p.put("t1", {"/a": b"1\n", "/b": b"2\n"}, scopes)

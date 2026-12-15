@@ -543,15 +543,17 @@ class Runtime:
             return min(cap, room)
         return min(self._budget_cap(), room)
 
-    def _refresh(self, extra=0):
+    def _refresh(self, extra=0, wait=True):
         """Sync and open a fresh engine on the state dir when the context has grown past REFRESH_TOKENS, when the coming
         operation (`extra` tokens) would not fit in what is left of the session, or when the engine died (then the pending lines
-        bring the session back)."""
+        bring the session back). `wait=False`: Held when one is due (a thread that must answer within a moment never runs a sync and a replay)."""
         sh = self.shell.sh
         grown = self._ctx - self._base_ctx
         dead = sh.dead
         if not dead and (grown <= 0 or (grown <= REFRESH_TOKENS and self._ctx + extra <= SESSION_TOKENS)):
             return   # nothing grown (a fresh session cannot do better), or there is room for what is coming
+        if not wait:
+            raise Held("refresh")
         if dead:
             self._note("the engine had stopped; the session was restored from the saved files and the commands run since")
         else:
@@ -1052,11 +1054,11 @@ class Runtime:
     def details(self, path=".", wait=True):
         """[{"name", "type": "dir"|"file", "size"}] of a folder, or one entry for a file, from the host's files (no kernel line, no
         tokens), under the scopes the session's lines run under: the refusal is the kernel's (PermissionError "denied by policy").
-        FileNotFoundError for a missing path. `wait=False`: Held when another operation has the runtime."""
+        FileNotFoundError for a missing path. `wait=False`: Held when another operation has the runtime, or when the session is due a refresh (a sync and a reopen)."""
         if not _ANY_PATH.fullmatch(path):
             raise ValueError(f"path {path!r}: at most 200 characters, no control characters")
         with self._op("details", wait):
-            self._refresh()
+            self._refresh(wait=wait)
             sh = self.shell.sh
             full = path if path.startswith("/") else sh.cwd_path().rstrip("/") + "/" + path
             try:
@@ -1075,11 +1077,11 @@ class Runtime:
         """The bytes of a file of the kernel's own files, from the host's side (no kernel line, no tokens), under the scopes the session's lines run
         under. The caller judged the read (`Gate.judge` of a `cat`); this is what it needs to do it. FileNotFoundError for a missing path,
         IsADirectoryError for a folder, PermissionError ("denied by policy"), ValueError when the file is over `limit` bytes (it is not read).
-        `wait=False`: Held when another operation has the runtime."""
+        `wait=False`: Held when another operation has the runtime, or when the session is due a refresh (a sync and a reopen)."""
         if not _ANY_PATH.fullmatch(path):
             raise ValueError(f"path {path!r}: at most 200 characters, no control characters")
         with self._op("read_file", wait):
-            self._refresh()
+            self._refresh(wait=wait)
             vfs = self.shell.sh.vfs
             try:
                 found = vfs.stat(path)

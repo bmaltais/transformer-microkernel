@@ -12,8 +12,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeRouter
 from test_desktop import Clock, Sources
 
+from tmk import apps as A
 from tmk import cockpit as C
 from tmk import desktop as D
+from tmk import runtime as RT
 from tmk.components import ComponentLayer
 from tmk.kernel import KERNEL_BIN
 from tmk.runner import ENGINE
@@ -342,7 +344,8 @@ def test_an_open_during_a_run_shows_the_window_at_once_and_takes_its_state_when_
         wid = holding(b, b.desk.open, "multi")
         assert "open" in seen and b.desk._named("multi").loading and any("saved state" in n for n in b.desk.notes)
         assert b.inst("multi").state["n"] == 0                # as it starts, until the files can be read
-        holding(b, b.click, wid, "Go")                        # (a click meanwhile is answered)
+        with pytest.raises(ValueError, match="loading"):      # (a click meanwhile is answered: refused, at once)
+            b.click(wid, "Go")
         holding(b, b.desk.tick_once)
         assert b.desk._named("multi").loading
     b.desk.flush()
@@ -350,12 +353,16 @@ def test_an_open_during_a_run_shows_the_window_at_once_and_takes_its_state_when_
     assert seen.index("open") < len(seen)
 
 
-def test_a_window_that_opens_with_no_files_during_a_run_keeps_what_was_clicked_meanwhile(box):
+def test_a_window_that_opens_with_no_files_during_a_run_takes_clicks_once_the_writer_found_none(box):
     b = box({"multi": multi()})
     with held(b):
         wid = holding(b, b.desk.open, "multi")
-        holding(b, b.click, wid, "Go")
-    assert b.cat("/apps/multi/state/n") == "1\n" and b.inst("multi").state["n"] == 1      # there was nothing to take: the click stands
+        with pytest.raises(ValueError, match="loading"):
+            b.click(wid, "Go")
+    b.desk.flush()
+    assert not b.desk._named("multi").loading and b.inst("multi").state["n"] == 0      # there was nothing to take: it starts as it was
+    b.press(wid, "Go")
+    assert b.cat("/apps/multi/state/n") == "1\n" and b.inst("multi").state["n"] == 1
 
 
 def test_a_window_that_opens_before_the_last_save_of_its_app_is_written_takes_that_state(box):
@@ -490,3 +497,113 @@ def test_files_that_are_no_variable_of_the_app_do_not_lower_its_trust(box):
     b.ck.gate.mark_file("/apps/multi/state/stray", Trust.WEB)
     b = restart(b)
     assert b.open("multi")[1].trust >= Trust.LOCAL
+
+
+def ticker():
+    """`multi` with a clock (every second `t` counts) and a face."""
+    app = multi()
+    app["state"]["t"], app["tick"], app["face"] = 0, 1000, "<p>x</p>"
+    app["on"]["tick"] = {"do": [{"set": {"t": "=t + 1"}}]}
+    return app
+
+
+def error_of(b, wid):
+    return next(w for w in b.desk.snapshot()["windows"] if w["win"] == wid)["frame"]["error"]
+
+
+def test_a_window_that_is_loading_refuses_input_says_so_and_runs_no_clock_until_its_state_lands(box):
+    b = box({"multi": ticker()})
+    wid, _ = b.open("multi")
+    b.press(wid, "Go")
+    b.press(wid, "Go")
+    b = restart(b, {"multi": ticker()})
+    b.desk.subscribe(lambda m: None)
+    with held(b):
+        wid = holding(b, b.desk.open, "multi")
+        assert error_of(b, wid) == D.LOADING                  # the window's own line, in the web desk and the terminal
+        rev = next(w for w in b.desk.snapshot()["windows"] if w["win"] == wid)["frame"]["rev"]
+        for refused in (lambda: b.click(wid, "Go"), lambda: b.desk.event(wid, rev, key="x"), lambda: b.desk.call(wid, "go", {}, 0)):
+            with pytest.raises(ValueError, match="loading its saved state"):
+                refused()
+        started = dict(b.inst("multi").state)                 # (an app with no `start` runs its tick handler as it starts: t is 1)
+        b.desk._mono.now += 5
+        holding(b, b.desk.tick_once)
+        assert b.inst("multi").state == started and started["n"] == 0      # no click, no tick: nothing the load would write over
+        assert holding(b, b.desk.tick_once) is not None
+    b.desk.flush()
+    assert not b.desk._named("multi").loading and not error_of(b, wid)
+    assert b.inst("multi").state["n"] == 2                    # the files, as they were
+    b.press(wid, "Go")
+    assert b.inst("multi").state["n"] == 3 and b.cat("/apps/multi/state/n") == "3\n"
+    b.desk._mono.now += 5
+    b.desk.tick_once()
+    assert b.inst("multi").state["t"] > started["t"]          # its clock runs again
+
+
+def test_an_open_when_a_refresh_is_due_runs_none_on_the_calling_thread_and_the_writer_takes_the_state(box, monkeypatch):
+    b = box({"multi": multi()})
+    wid, _ = b.open("multi")
+    b.press(wid, "Go")
+    b.press(wid, "Go")
+    b = restart(b)
+    b.rt.run("pwd")                                           # (a context that has grown since the open)
+    refreshed, real = [], b.rt._refresh
+
+    def spy(*a, **k):
+        before = b.rt.stats()["refreshes"]
+        try:
+            return real(*a, **k)
+        finally:
+            if b.rt.stats()["refreshes"] > before:
+                refreshed.append(threading.get_ident())
+    monkeypatch.setattr(b.rt, "_refresh", spy)
+    monkeypatch.setattr(RT, "REFRESH_TOKENS", 0)              # a sync and a reopen are due
+    loading = []
+    b.desk.subscribe(lambda m: loading.append(b.desk._named(m["win"]["name"]).loading) if m["type"] == "open" else None)
+    t0 = time.monotonic()
+    b.desk.open("multi")                                      # the calling thread, as the UI's, under the sync lock
+    assert time.monotonic() - t0 < 2 and loading == [True]    # (the window opened loading)
+    assert threading.get_ident() not in refreshed
+    b.desk.flush()
+    assert refreshed and threading.get_ident() not in refreshed      # the writer's own thread did it
+    assert not b.desk._named("multi").loading and b.inst("multi").state["n"] == 2
+
+
+def test_rm_app_removes_the_state_files_so_a_later_app_of_that_name_starts_from_nothing(box):
+    b = box({"multi": multi()})
+    wid, _ = b.open("multi")
+    b.press(wid, "Go")
+    with held(b):                                             # the last save of the closing window is queued first, the removal behind it
+        holding(b, b.click, wid, "Go")
+        holding(b, b.desk.remove_app, "multi", "user")
+    b.desk.flush()
+    with pytest.raises(OSError):
+        b.rt.details("/apps/multi/state")
+    b.desk.ui.put_app("multi", multi(), "user")               # an app of this name that came later
+    assert b.open("multi")[1].state == multi()["state"]
+
+
+def test_a_state_that_cannot_be_read_at_close_is_a_note_and_the_window_still_closes(box, monkeypatch):
+    b = box({"multi": multi()})
+    b.open("multi")
+
+    def boom(self):
+        raise RuntimeError("no state")
+    monkeypatch.setattr(A.Instance, "keep", boom)
+    assert b.desk.close("multi") and b.desk._named("multi") is None
+    assert any("not saved" in n and "no state" in n for n in b.desk.notes)
+
+
+@pytest.mark.parametrize("raised", [RuntimeError("runtime is closed"), RT.Held("details")])
+def test_a_forget_that_finds_the_runtime_closed_or_held_is_a_note_and_not_the_writers_catch_all(box, monkeypatch, raised):
+    b = box({"multi": multi()})
+    real = b.rt.details
+
+    def details(path=".", wait=True):
+        if path == "/apps":
+            raise raised
+        return real(path, wait)
+    monkeypatch.setattr(b.rt, "details", details)
+    b.scrub(["pineapple"])
+    assert any(n.startswith("forget:") and "not looked at" in n for n in b.desk.notes)
+    assert not any(n.startswith("state:") for n in b.desk.notes)

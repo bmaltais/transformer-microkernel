@@ -2703,8 +2703,9 @@ class Cockpit:
 
     def _hide_apps(self, fx):
         """The state of the apps is real files, so what an app that web text shaped may not read of it (as of /sys/ui) is decided on the paths the line names: any under /apps, or
-        "/" (a grown tool or a recursive read may open them)."""
-        if self._app_hits is not None and self._app_reader == (threading.get_ident(), False) and fx and (fx.opaque or any(p == "/" or p == "/apps" or p.startswith("/apps/") for p in fx.reads)):
+        "/" (a grown tool or a recursive read may open them) when it reads; a listing (`ls`, `stat`) of /apps or below it shows the names and sizes of the state, so it is denied as well (`ls /` is not)."""
+        if self._app_hits is not None and self._app_reader == (threading.get_ident(), False) and fx and (
+                fx.opaque or any(p in ("/", "/apps") or p.startswith("/apps/") for p in fx.reads) or any(p == "/apps" or p.startswith("/apps/") for p in fx.listed)):
             self._app_hits.add("/apps")
 
     @contextlib.contextmanager

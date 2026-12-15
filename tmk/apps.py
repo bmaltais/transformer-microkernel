@@ -1048,6 +1048,12 @@ class Instance:
             self.lower(trust)
             self._show(why)
 
+    def waiting(self, why) -> None:
+        """The window says `why` (one line, shown where an error is) while it waits for its saved state; None takes that line away (and no other)."""
+        with self._lock:
+            if why is not None or self._error_from == "loading":
+                self.error, self._error_from, self._dirty = why, "loading" if why else "", True
+
     def reset(self) -> None:
         """Start again from the definition: its state, no data, no error, and a fresh state has touched nothing. The host calls `start` next."""
         with self._lock:

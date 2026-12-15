@@ -294,7 +294,7 @@ no `open`, no `close`.
   ```
 
   then `:app ~/tmk-apps/laps`. Any earlier version installs again this way, however long ago it was.
-- **Remove it:** `:rm-app laps` (and `:undo-ui` if you did not mean it). The folder stays.
+- **Remove it:** `:rm-app laps` (and `:undo-ui` if you did not mean it: the app comes back, its saved state does not). The folder stays.
 
 ## Tables
 

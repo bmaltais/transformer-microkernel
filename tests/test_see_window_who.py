@@ -100,6 +100,16 @@ def test_an_app_that_web_text_shaped_does_not_read_the_state_of_the_apps_as_it_d
     assert mine.data == b"milk\n" and not mine.problem
 
 
+def test_an_app_that_web_text_shaped_may_not_list_or_stat_the_state_of_the_apps_either(world):  # noqa: F811
+    w = pad_world(world, FakeBrain("b", []))
+    kernel_lines(w)
+    for line in ("ls /apps", "ls /apps/notes/state", "stat /apps/notes/state/items", "ls /apps/./notes"):
+        quiet = w.ck.peek(line, Trust.WEB)
+        assert quiet.text is None and quiet.problem.startswith("denied") and "/apps" in quiet.problem, line
+    assert w.ck.peek("ls /", Trust.WEB).problem == ""      # (control: a listing beside /apps runs)
+    assert w.ck.peek("ls /apps/notes/state", Trust.MODEL).problem == ""      # (and the user's own app lists it)
+
+
 def test_a_web_shaped_apps_line_that_walks_into_the_windows_by_itself_is_denied_whatever_its_words(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", []))
     kernel_lines(w, walks="/sys/ui")      # a line whose words name no window folder, as a grown tool's
