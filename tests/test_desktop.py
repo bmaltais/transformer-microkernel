@@ -647,7 +647,7 @@ class Turns:
     def __init__(self):
         self.started, self.each = [], None
 
-    def __call__(self, kind, text, trust, app, current=None):
+    def __call__(self, kind, text, trust, app, current=None, own=False):
         if current is not None and not current():
             return None
         self.started.append((kind, text, int(trust)))

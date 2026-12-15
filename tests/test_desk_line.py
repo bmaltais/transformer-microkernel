@@ -70,7 +70,7 @@ def test_a_line_that_writes_goes_through_the_bar_as_through_the_prompt(live, fac
     until(page, "its echo in the app", lambda: "$ echo hi > out.txt" in out_of(w, wid))
 
 
-def test_a_busy_cockpit_refuses_the_line_in_the_bar_and_the_bar_says_so_and_keeps_the_text(waiting_site, face_page):
+def test_a_line_typed_in_the_bar_while_a_turn_waits_for_a_brain_is_queued_and_the_app_says_so(waiting_site, face_page):
     page = face_page
     w, ui, brain = waiting_site
     w.ui.put_app("term", TERM, "user")
@@ -81,8 +81,8 @@ def test_a_busy_cockpit_refuses_the_line_in_the_bar_and_the_bar_says_so_and_keep
     assert brain.asked.wait(5)
     page.click_on(bar(wid))
     page.type("hello there\n")
-    until(page, "the bar's hint", lambda: "wait" in page.eval(f"document.querySelector('#win-tmk-{wid} .tmk-hints').textContent").lower())
-    assert page.eval(f"document.querySelector({bar(wid)!r}).value") == "hello there" and out_of(w, wid) == ""      # kept, not run
+    until(page, "the note that the line is queued", lambda: "queued: hello there" in out_of(w, wid))
+    assert page.eval(f"document.querySelector({bar(wid)!r}).value") == "" and w.ck.history == ["think about it"]      # taken, not run yet
     w.ck.cancel()
     t.join(5)
 
