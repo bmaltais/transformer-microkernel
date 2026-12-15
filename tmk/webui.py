@@ -61,10 +61,11 @@ _MIME = re.compile(r"^[A-Za-z0-9][\w.+-]*/[\w.+-]+$")
 _WIN = re.compile(r"w\d{1,9}")
 _APP = re.compile(rf"{APP_NAME.pattern}|pin:{PIN_NAME.pattern}|ui:u\d{{1,9}}")      # what a window is opened by: an app, a pin, a drawn UI
 _KEYNAME = re.compile(r"[!-~]{1,16}")
+_FRAME_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 
 PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; "
             "base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'")
-DESK_CSP = PAGE_CSP.replace("img-src", "font-src 'self'; img-src")      # the new desktop's own fonts, and nothing more
+DESK_CSP = PAGE_CSP.replace("img-src", "manifest-src 'self'; font-src 'self'; img-src")      # the manifest and the desktop's own fonts
 # What a mini-app may do: run its own inline script and style, show data: images, talk to nobody.
 FRAME_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; "
              "webrtc 'block'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
@@ -193,6 +194,7 @@ class WebUI:
         self._want_port, self._server, self._thread, self._unsub, self._desk_unsub = port, None, None, None, None
         self._clients, self._lock, self._stopped = [], threading.Lock(), threading.Event()
         self._frames = OrderedDict()
+        self._tui_frames = OrderedDict()
         self.bar = _BarAnswers(cockpit)
         # The look is built on first use: its first poll runs `omarchy font current`, which must not slow the constructor.
         self._theme_lock, self._look, self._theme_at, self._theme = threading.Lock(), None, 0.0, ("", "")
@@ -294,11 +296,27 @@ class WebUI:
         return {"stamp": stamp, "dark": None if self._look.theme is None else self._look.theme.dark}
 
     def add_frame(self, html):
+        return self._add_frame(html)
+
+    def add_tui_frame(self, html, uid, block):
+        if not isinstance(html, str) or not html or len(html) > 256 * 1024:
+            raise ValueError("html must be a string of at most 256 KB")
+        if not isinstance(uid, str) or not re.fullmatch(r"u\d{1,9}", uid):
+            raise ValueError("ui must be a UI id")
+        if not isinstance(block, int) or isinstance(block, bool) or not 0 <= block <= 10_000:
+            raise ValueError("block must be a non-negative index")
+        fid = self._add_frame(html, (uid, block))
+        return f"http://127.0.0.1:{self.port}/tui/{fid}#token={self.token}"
+
+    def _add_frame(self, html, tui_ref=None):
         fid = secrets.token_urlsafe(16)
         with self._lock:
             self._frames[fid] = html
+            if tui_ref is not None:
+                self._tui_frames[fid] = tui_ref
             while len(self._frames) > MAX_FRAMES:
-                self._frames.popitem(last=False)
+                expired, _ = self._frames.popitem(last=False)
+                self._tui_frames.pop(expired, None)
         return fid
 
     def start_turn(self, fn, *args):
@@ -326,10 +344,21 @@ class WebUI:
             raise HTTPError(500, "The turn failed; see the terminal for details.")
 
 
-def serve(cockpit, port=8765):
-    """Prints the URL (opens nothing) and blocks until Ctrl+C."""
+def serve(cockpit, port=8765, window=False):
+    """Starts the web frontend and blocks until Ctrl+C; a browser window is optional."""
     ui = WebUI(cockpit, port).start()
-    print(f"tmk-os web UI: {ui.url}\n(only this machine can reach it; Ctrl+C to stop)", flush=True)
+    if window:
+        from .window import open_window
+
+        mode, reason = open_window(ui.url, cockpit.runtime.state.path)
+        if mode == "app":
+            print("tmk-os web UI opened in an app window; closing it leaves tmk-os running; Ctrl+C to stop.", flush=True)
+        elif mode == "tab":
+            print(f"tmk-os: {reason}; opened a browser tab; closing it leaves tmk-os running; Ctrl+C to stop.", flush=True)
+        else:
+            print(f"tmk-os: cannot open a browser window ({reason}); open this URL manually: {ui.url}", flush=True)
+    else:
+        print(f"tmk-os web UI: {ui.url}\n(only this machine can reach it; Ctrl+C to stop)", flush=True)
     try:
         while True:
             time.sleep(0.5)
@@ -413,6 +442,35 @@ class _Handler(BaseHTTPRequestHandler):
             raise HTTPError(404, "Not found.")
         self._send(200, f.read_bytes(), DESK_TYPES[f.suffix], [("Content-Security-Policy", DESK_CSP), ("X-Frame-Options", "DENY")])
 
+    def _manifest(self):
+        self.ui.theme(force=True)
+        look = self.ui._look
+        color = look.theme.ink["bg"] if look is not None and look.theme is not None else "#111111"
+        manifest = {
+            "id": "/desk/",
+            "name": "tmk",
+            "short_name": "tmk",
+            "start_url": "/desk/",
+            "scope": "/desk/",
+            "display": "standalone",
+            "background_color": color,
+            "theme_color": color,
+            "icons": [{"src": "/app-icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+        }
+        self._send(200, json.dumps(manifest).encode(), "application/manifest+json", [
+            ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"), ("Cross-Origin-Resource-Policy", "same-origin")])
+
+    def _tui_page(self, fid):
+        with self.ui._lock:
+            if fid not in self.ui._tui_frames or fid not in self.ui._frames:
+                raise HTTPError(404, "No such mini-app.")
+        page = (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                f'<title>tmk mini-app</title><link rel="stylesheet" href="/tui-app.css"></head><body>'
+                f'<iframe sandbox="allow-scripts" src="/frame/{fid}" title="tmk mini-app"></iframe>'
+                f'<p id="error" role="alert" aria-live="polite" hidden></p><script defer src="/tui-app.js"></script></body></html>')
+        self._send(200, page.encode(), "text/html; charset=utf-8", [("Content-Security-Policy", PAGE_CSP), ("X-Frame-Options", "DENY"),
+                                                                    ("Cross-Origin-Resource-Policy", "same-origin")])
+
     def _check_token(self):
         got = self.headers.get("X-TMK-Token", "")
         if not hmac.compare_digest(got.encode(), self.ui.token.encode()):
@@ -444,11 +502,27 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(302, b"", "text/plain", [("Location", "/desk/")])
             if method == "GET" and path == BLOCKS:
                 return self._send(200, (WEB / "blocks.js").read_bytes(), JS, [("Content-Security-Policy", PAGE_CSP), ("X-Frame-Options", "DENY")])
+            if method == "GET" and path == "/manifest.webmanifest":
+                return self._manifest()
+            if method == "GET" and path == "/app-icon.svg":
+                return self._send(200, (WEB / "app-icon.svg").read_bytes(), "image/svg+xml", [
+                    ("Content-Security-Policy", "default-src 'none'; style-src 'none'; sandbox"), ("Cross-Origin-Resource-Policy", "same-origin")])
+            if method == "GET" and path == "/tui-app.js":
+                return self._send(200, (WEB / "tui-app.js").read_bytes(), JS, [
+                    ("Content-Security-Policy", PAGE_CSP), ("Cross-Origin-Resource-Policy", "same-origin")])
+            if method == "GET" and path == "/tui-app.css":
+                return self._send(200, (WEB / "tui-app.css").read_bytes(), "text/css; charset=utf-8", [
+                    ("Content-Security-Policy", PAGE_CSP), ("Cross-Origin-Resource-Policy", "same-origin")])
             if method == "GET" and path == "/desk/theme.css":     # the look on unkernel's variables (nothing secret; the page asks for it again with the stamp)
                 return self._send(200, self.ui.desk_theme().encode(), "text/css; charset=utf-8", [
                     ("Content-Security-Policy", DESK_CSP), ("X-Frame-Options", "DENY"), ("Cross-Origin-Resource-Policy", "same-origin")])
             if method == "GET" and path.startswith("/desk/"):
                 return self._static_desk(path[6:] or "index.html")
+            if method == "GET" and path.startswith("/tui/"):
+                fid = path[5:]
+                if not _FRAME_ID.fullmatch(fid):
+                    raise HTTPError(404, "No such mini-app.")
+                return self._tui_page(fid)
             if method == "GET" and path.startswith("/frame/"):
                 html = self.ui._frames.get(path[7:])
                 if html is None:
@@ -457,7 +531,8 @@ class _Handler(BaseHTTPRequestHandler):
             if not path.startswith("/api/"):
                 raise HTTPError(404, "Not found.")
             self._check_origin()
-            self._check_token()
+            if path != "/api/bootstrap":
+                self._check_token()
             route = getattr(self, "api_" + path[5:], None) if re.fullmatch(r"[a-z_]+", path[5:]) else None
             if route is None:
                 raise HTTPError(404, "Not found.")
@@ -543,6 +618,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     api_state.method = "GET"
 
+    def api_bootstrap(self, q):
+        # A same-origin page may recover its current token after an installed app is relaunched; browsers cannot read this across origins.
+        self._send(200, json.dumps({"token": self.ui.token}).encode(), extra=[("Cross-Origin-Resource-Policy", "same-origin")])
+
+    api_bootstrap.method = "GET"
+
     def api_complete(self, q):
         text = q.get("text", [""])[0][:MAX_LINE]
         self._json({"candidates": list(self.ui.cockpit.complete(text))})
@@ -589,6 +670,20 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"id": self.ui.add_frame(html)})
 
     api_frame.method = "POST"
+
+    def api_tui_event(self, body):
+        fid = self._word(body, "frame", _FRAME_ID, "a mini-app frame id")
+        name = body.get("name")
+        if not isinstance(name, str) or not 0 < len(name) <= 24:
+            raise HTTPError(400, "name must be the name of a handler.")
+        with self.ui._lock:
+            ref = self.ui._tui_frames.get(fid) if fid in self.ui._frames else None
+        if ref is None:
+            raise HTTPError(404, "No such mini-app.")
+        self.ui.start_turn(self.ui.cockpit.ui_event, *ref, name, self._values(body.get("values")))
+        self._json({"started": True}, 202)
+
+    api_tui_event.method = "POST"
 
     # ---- the windows of the desktop ---------------------------------------------------------------------------------------------
     # A page names a window by its id and sends no command, expression or handler name. Everything is checked here for type and size; the desktop

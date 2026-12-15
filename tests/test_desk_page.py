@@ -88,6 +88,27 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
     assert [e for e in page.errors if e] == []         # and the content policy refused nothing
 
 
+def test_installed_start_url_bootstraps_and_recovers_the_current_token(site):
+    _, ui, browser = site
+    page = browser.page(1280, 800)
+    page.goto(f"http://127.0.0.1:{ui.port}/desk/", 1280, 800)
+    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
+    page.wait(f"sessionStorage.getItem('tmk-token') === '{ui.token}'", what="the installed app token")
+    assert page.eval("location.hash") == ""
+    manifest = page.call("Page.getAppManifest")
+    assert manifest["manifest"]["display"] == "kStandalone" and not manifest["errors"]
+    assert page.call("Page.getInstallabilityErrors")["installabilityErrors"] == []
+
+    page.eval("sessionStorage.setItem('tmk-token', 'stale')")
+    page.call("Page.reload")
+    page.wait(f"sessionStorage.getItem('tmk-token') === '{ui.token}'", what="the refreshed token")
+    page.eval("document.querySelector('.tmk-line').focus()")
+    page.type("ls\n")
+    page.wait("document.querySelector('.tmk-log').innerText.includes('tmp/')", what="a command from the installed app")
+    assert page.errors == []
+    browser.drop(page)
+
+
 def test_a_repaint_keeps_the_text_the_caret_and_the_scroll_of_a_window(live, page):
     w, ui = live
     rows = [{"id": str(i), "cells": [f"row {i}"]} for i in range(60)]
@@ -882,7 +903,7 @@ def test_an_ordinary_line_goes_whatever_the_page_shows(live, page):
     back()
 
 
-def test_a_restarted_server_is_said_and_a_new_address_in_the_same_tab_is_taken(live, page):
+def test_a_restarted_server_bootstraps_its_new_token_in_the_same_tab(live, page):
     w, ui = live
     desk_page(page, ui)
     w.ck._emit("input", text="a long one", trust=Trust.KEYBOARD, attachments=[])
@@ -893,10 +914,11 @@ def test_a_restarted_server_is_said_and_a_new_address_in_the_same_tab_is_taken(l
     ui2.heartbeat = 0.5
     ui2.start()
     try:
-        page.wait(f"{LOG}.includes('No access')", 10, "the 401 to be said")      # no endless retry in silence, and the busy state ends
+        page.wait(f"sessionStorage.getItem('tmk-token') === {ui2.token!r}", 10, "the refreshed token")
+        assert page.eval("location.hash") == ""
+        w.ck._emit("done", ok=True, cancelled=False, seconds=0.1)
+        page.wait("document.querySelector('.tmk-stop').hidden", what="the completed turn")
         assert page.eval("document.querySelector('.tmk-stop').hidden")
-        page.goto(desk_url(ui2), 1100, 700)
-        page.wait(f"sessionStorage.getItem('tmk-token') === {ui2.token!r} && location.hash === ''", 10, "the new token")      # taken, and out of the address bar
         out(w, "after the restart")
         page.wait(f"{LOG}.includes('after the restart')", 10, "the stream with the new token")
     finally:

@@ -829,11 +829,11 @@ def test_run_py_closes_the_cockpit_when_a_frontend_raises_and_runs_both_frontend
         def stop(self):
             log.append("web stop")
 
-    def tui(cockpit, notice="", close=None):
+    def tui(cockpit, notice="", close=None, web=None):
         log.append("tui")
-        assert "#token=t" in notice and callable(close)    # the URL goes on the TUI's own screen, not to stderr
+        assert "#token=t" in notice and callable(close) and web is not None   # the URL goes on the TUI's own screen, not to stderr
         raise KeyboardInterrupt
-    monkeypatch.setitem(sys.modules, "tmk.webui", SimpleNamespace(WebUI=Web, serve=lambda c, port: log.append(f"serve {port}")))
+    monkeypatch.setitem(sys.modules, "tmk.webui", SimpleNamespace(WebUI=Web, serve=lambda c, port, window=False: log.append(f"serve {port} window={window}")))
     monkeypatch.setitem(sys.modules, "tmk.tui", SimpleNamespace(run_tui=tui))
     ap = argparse.ArgumentParser()
     run_py.cockpit_args(ap)
@@ -843,7 +843,21 @@ def test_run_py_closes_the_cockpit_when_a_frontend_raises_and_runs_both_frontend
     assert "token" not in capsys.readouterr().err
     log.clear()
     run_py.cockpit_main(ap.parse_args(["--ui", "--ui-port", "0"]))
-    assert log == ["serve 0", "close"] and "saving..." in capsys.readouterr().err
+    assert log == ["serve 0 window=False", "close"] and "saving..." in capsys.readouterr().err
+    log.clear()
+    run_py.cockpit_main(ap.parse_args(["--ui", "--ui-port", "0", "--window"]))
+    assert log == ["serve 0 window=True", "close"]
+
+
+def test_window_option_requires_ui(monkeypatch):
+    import run as run_py
+    from tmk import hardware
+
+    monkeypatch.setattr(sys, "argv", ["run.py", "--window"])
+    monkeypatch.setattr(hardware, "set_backend", lambda *a, **kw: None)
+    with pytest.raises(SystemExit) as exc:
+        run_py.main()
+    assert exc.value.code == 2
 
 
 def test_real_router_and_real_store_keep_a_scorecard_across_cockpits(tmp_path):

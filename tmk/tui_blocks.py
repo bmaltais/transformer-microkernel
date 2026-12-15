@@ -64,6 +64,14 @@ class Activate(Message):
         self.ref, self.item, self.values, self.row, self.act, self.rev = ref, item, values, row, act, rev
 
 
+class OpenMiniApp(Message):
+    """The user asked to open an HTML block in a browser window."""
+
+    def __init__(self, ref):
+        super().__init__()
+        self.ref = ref
+
+
 # ---- text drawn for its width ------------------------------------------------------------------------------------------------------
 class Drawn(Static):
     """A block that is one rich Text for the width it has: `draw(width, paint)`. `set_block` redraws only when the block changed, and the
@@ -120,13 +128,43 @@ class TextBlock(Drawn):
 
 
 class Notice(Drawn):
-    """An image or an html mini-app: a terminal cannot show it."""
+    """An image or HTML mini-app that the terminal cannot draw."""
+
     btype = "image"
 
     def draw(self, width, p):
-        b = self.b
-        what = f"[image: {clean(b.get('alt') or 'no description')}]" if b.get("type") == "image" else "[html mini-app]"
+        what = f"[image: {clean(self.b.get('alt') or 'no description')}]" if self.b.get("type") == "image" else "[html mini-app]"
         return p(f"{what} open it with --ui")
+
+
+class HtmlNotice(Horizontal):
+    """An HTML mini-app that can be opened in a browser window."""
+
+    btype = "html"
+
+    def __init__(self, b, ref=None):
+        super().__init__(classes="blk notice -openable")
+        self.b, self.ref = b, ref
+
+    def compose(self):
+        yield Static("[html mini-app]", markup=False)
+        yield Button("Open", disabled=self.ref is None)
+
+    def accepts(self, b) -> bool:
+        return b.get("type") == self.btype
+
+    def set_block(self, b):
+        if b != self.b and self.is_attached:
+            self.query_one(Static).update("[html mini-app]")
+        self.b = b
+
+    def set_roomy(self, roomy: bool):
+        pass
+
+    def on_button_pressed(self, event: Button.Pressed):
+        event.stop()
+        if self.ref is not None:
+            self.post_message(OpenMiniApp(self.ref))
 
 
 def _figure(text: str):
@@ -874,7 +912,7 @@ def make_card(ev) -> Vertical:
 
 
 BUILDERS = {"text": TextBlock, "display": Display, "meters": Meters, "chart": Chart, "buttons": Tiles, "table": Rows, "form": Form, "button": Btn,
-            "image": image_block, "html": Notice, "tree": Tree}
+            "image": image_block, "html": HtmlNotice, "tree": Tree}
 
 CSS = """
 .blk { width: 1fr; height: auto; }
@@ -888,6 +926,9 @@ Tree { scrollbar-gutter: stable; }
 .tile.-accent { color: $tmk-accent; }
 .tile.-ok { color: $tmk-ok; }
 .tile.-warn { color: $tmk-warn; }
+.notice.-openable { height: 1; }
+.notice.-openable > Static { width: auto; content-align: left middle; }
+.notice.-openable > Button { height: 1; min-height: 1; max-height: 1; min-width: 0; padding: 0; border: none; margin: 0 0 0 1; }
 .tile.-err { color: $tmk-err; }
 .tile.-dim { color: $tmk-dim; text-style: $tmk-dim-style; }
 .tiles.-tall .tile { height: 3; }

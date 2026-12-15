@@ -105,7 +105,8 @@ def repl(a, con, tty):
 def cockpit_args(ap):
     """The cockpit options (Milestone 3). Its state is the --state-dir of --interactive, which it always uses."""
     ap.add_argument("--tui", action="store_true", help="the cockpit in the terminal (Textual)")
-    ap.add_argument("--ui", action="store_true", help="the cockpit as a local web app (loopback only; prints a URL with a token)")
+    ap.add_argument("--ui", action="store_true", help="the cockpit as a local web app (loopback only; its URL carries a token)")
+    ap.add_argument("--window", action="store_true", help="open --ui in a Chromium app window, falling back to a browser tab")
     ap.add_argument("--ui-port", type=int, default=8765, help="--ui port (0 = pick a free one)")
     ap.add_argument("--brains", default=None, help="brain registry (TOML; default <state-dir>/brains.toml, else the claude CLI if installed)")
     ap.add_argument("--net", action="store_true", help="start with the network on: the cockpit's curl, and a brain's fetch of the hosts you allow (off by default; :net, :net-allow and :net-deny change it while you work)")
@@ -136,17 +137,27 @@ def cockpit_main(a):
         if a.tui:
             from tmk.tui import run_tui
 
+            notice = f"web UI: {web.url}" if web else ""
+            if web and a.window:
+                from tmk.window import open_window
+
+                mode, reason = open_window(web.url, cockpit.runtime.state.path)
+                notice = {
+                    "app": "web UI opened in a Chromium app window",
+                    "tab": f"web UI opened in a browser tab ({reason})",
+                    "none": f"could not open web UI: {reason}",
+                }[mode]
             def close():
                 if web:
                     web.stop()
                 cockpit.close()
 
             # the URL holds the token: it goes on the TUI's own screen (the terminal is taken over), not into a cockpit event
-            run_tui(cockpit, notice=f"web UI: {web.url}" if web else "", close=close)
+            run_tui(cockpit, notice=notice, close=close, web=web)
         else:
             from tmk.webui import serve
 
-            serve(cockpit, port=a.ui_port)
+            serve(cockpit, port=a.ui_port, window=a.window)
     finally:
         if not a.tui:
             print("saving...", file=sys.stderr, flush=True)     # closing writes the files and can take seconds
@@ -302,6 +313,8 @@ def main():
         ap.error("--sleep belongs to the cockpit: add --tui or --ui")
     if a.one_shot and not (a.tui or a.ui):
         ap.error("--one-shot belongs to the cockpit: add --tui or --ui")
+    if a.window and not a.ui:
+        ap.error("--window requires --ui")
     if not 0 <= a.ui_port <= 65535:
         ap.error("--ui-port must be between 0 and 65535")
     if not (0.0 < a.min_gain < 1.0):
