@@ -799,7 +799,8 @@ static int lit_at;
  * round's own compare and jump once for 32 bytes. Measured: 19 tokens a byte as a word loop, 7.9 as folded stores, 5.7 now.
  * Tool RAM is zero from boot, and only a tool writes it (by any means: a store, a read into a buffer, a wild index). tools_ran says one was dispatched
  * before this one, so the first tool of a kernel's memory finds its RAM zero and its first tmk_ram skips the stores (a 64 KB array cost 7 ms a run).
- * The flags are kernel memory, so a peek takes them back with the writes. */
+ * The flags are kernel memory, so a peek takes them back with the writes. A tool's tmk_ram call must come before any write of its own: the first
+ * call is the one that is skipped. */
 static int tools_ran, ram_fresh;
 #define Z { *(int *)q = 0; q = q + 4; __asm__("" : "+r"(q)); }
 ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
@@ -976,12 +977,12 @@ static int run_cmd(void) {
     if (seq(c, "uname")) { char b[40]; syscall(SYS_UNAME, (int)b, 0, 0); puts_fd(1, b); putc_fd(1, '\n'); return 0; }
     if (seq(c, "help")) { puts_fd(1, TMK_HELP); return 0; }
     if (seq(c, "wait")) return 0;
-    {   /* a tool may write tool RAM: the next one must not trust it zero. A name no tool answers to leaves the flags as they were */
-        int was = tools_ran, r;
-        ram_fresh = !was; tools_ran = 1;
+    {   /* a tool may write tool RAM: the next one must not trust it zero. */
+        int r;
+        ram_fresh = !tools_ran; tools_ran = 1;
         r = ext_dispatch(c);
         if (r >= 0) return r;
-        ram_fresh = 0; tools_ran = was;
+        ram_fresh = 0;   /* a tool that returned a negative code looks the same as no tool: tools_ran stays 1 */
     }
     putc_fd(2, 21);  /* NAK: structured "command not found" marker for the host (input can't contain it) */
     err(c, "command not found", 0);

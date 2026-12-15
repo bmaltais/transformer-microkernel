@@ -214,7 +214,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   dense code, about 34 KB of ordinary code, and comments are nearly free. The largest programs take about 100M tokens (2 s) in `tc` and `tas`.
   A tool is run once in the dry run with no arguments and no input and must end within 30M tokens (a `getchar` loop that waits for
   `x` never does: refused); the same tool on a user line is cut at 35M tokens and rolled back. Tool RAM (arrays, strings, globals) is
-  128 KiB at `0x20000`, zero at every start (`tmk_ram`: the first tool of a kernel's memory, and so of a peek of a state where none has run, finds it zero from boot and stores nothing; after any tool has run it zeroes all `n` bytes). A compiled tool stores only with `tool.store8` / `tool.store` (the machine's own operations), which write each byte only inside tool
+  128 KiB at `0x20000`, zero at every start (`tmk_ram`: the first tool of a kernel's memory, and so of a peek of a state where none has run, finds it zero from boot and stores nothing; after any tool has run it zeroes all `n` bytes; so `tmk_ram` must come before any write in a tool, as tc's first call does). A compiled tool stores only with `tool.store8` / `tool.store` (the machine's own operations), which write each byte only inside tool
   RAM (a wild pointer, an index past an array, a write into `argv` change nothing; a word across an end of tool RAM writes its inside
   bytes, where `tmk_sw` drops it whole); loads are not checked. `tmk_sb`/`tmk_sw` stay in the kernel's ABI for tools saved before. The exit status
   (`return n`) is the shell's `exit_status`: `&&` and `||` chain on it (`run_chain`), the host peeks it when a line is done (`dma.status`), and `done` says it as `exit`.
