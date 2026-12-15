@@ -1,5 +1,6 @@
 """tmk/introspect.py: what the layers of a state dir are and offer, with no engine and no brain."""
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -190,7 +191,7 @@ def test_ui_and_style_are_listed_and_explained_with_no_brain(tmp_path):
     assert names(infos)[-2:] == ["ui", "style"] and all(i.type == L.LayerType.PACK and not i.private and i.note == "" for i in infos[-2:])
     assert I.find(infos, "ui.tmk") is infos[-2] and I.find(infos, "style") is infos[-1]
     table = I.table(infos)
-    assert "ui     pack" in table and "style  pack" in table and "(private)" not in table.splitlines()[-1]
+    assert re.search(r"\bui +pack", table) and re.search(r"\bstyle +pack", table) and "(private)" not in table.splitlines()[-1]
     text = I.explain(infos, "ui")
     assert "calc" in text and "adds numbers" in text and ":app calc" in text and "F7" in text and "desk layout" in text
     assert "brain:claude: added calc" in text and "user: config: keys, layout" in text and "generation 2" in text

@@ -34,7 +34,7 @@ from . import policy as P
 from .console import instruction_count
 from .evolve import EvolvingShell, LiveKernel, dry_run_ok, resplice_live
 from .history import NAME as HISTORY_NAME
-from .history import History, bare, digest
+from .history import History, attached, bare, digest, register
 from .kernel import BASE_HELP, BUILD, FCAP, KERNEL_TXT, ROOT, builtin_names, ksyms_path
 from .manifest import TEXT_MAX
 from .selfcheck import RESERVED
@@ -198,6 +198,17 @@ def _held(entries):
     return collections.Counter(_key(e) for e in entries)
 
 
+def _with_files(new, journal):
+    """`new` and, after it, the files saved with persist that `journal` has more of, by count: of a file saved three times, the copies `new` has stay
+    and the rest, the newest, are kept."""
+    room, files = collections.Counter(map(digest, new)), []
+    for e in journal:
+        room[digest(e)] -= 1
+        if room[digest(e)] < 0 and e.get("kind") == "wfs":
+            files.append(e)
+    return [*new, *files]
+
+
 def link_or_copy(src, dst):
     """A hard link when the filesystem has them (the weights are 180 MB, and files of code/ are only ever replaced, never
     written in place), else a copy."""
@@ -208,7 +219,7 @@ def link_or_copy(src, dst):
 
 
 class Runtime:
-    def __init__(self, state_dir, threads=1, turn_max_tokens=HARD_TOKENS, turn_timeout_ms=0):
+    def __init__(self, state_dir, threads=1, turn_max_tokens=HARD_TOKENS, turn_timeout_ms=0, fall_back=True):
         self.state = StateDir(state_dir)
         self.notes: list[str] = []          # things the user should know (a damaged file, a failed upgrade)
         self.threads = threads
@@ -237,9 +248,10 @@ class Runtime:
         try:
             from .shadow import sweep  # shadow.py imports this module
             sweep(self.state.cache)     # we hold the lock: what a killed trial left there belongs to nobody
-            self._open()
+            fell = self._open_or_fall_back() if fall_back else self._open()      # fall_back=False: a cache (the bar) is dropped, not walked back (#85)
             self.history = History(self.state, self.shell.base_abi)
-            for note in (self.history.note, self.history.start(self._journal())):
+            register(self.history)      # the one History of this state dir in this process: the live layers record into it too
+            for note in (self.history.note, self.history.start(self._journal(), *fell) if fell else self.history.start(self._journal())):
                 if note:
                     self._note(note)
         except BaseException:
@@ -326,6 +338,56 @@ class Runtime:
             self._sync()
         self._base_ctx = self._ctx
         self._scan(sh)
+
+    def _open_or_fall_back(self):
+        """_open, and when the newest state does not open (#85): the last good one, the tool journal of before the newest tool change that history.tmk
+        keeps, then the original system, the Base ROM with only the files saved with persist. code/ is rebuilt from the Base ROM and that journal by the
+        recovery of a killed swap (the splicing marker). None, or (the reason the history records for the tools it went back to, the newest journal):
+        the change is recorded with the text of the newest tools, so :undo brings them back. When nothing opens, the newest journal is put back (and
+        the marker left: the next start rebuilds it) and the first error is raised."""
+        try:
+            self._open()
+            return None
+        except Exception as e:  # noqa: BLE001 - whatever stops the newest state from opening: the start goes on with an older one
+            first = e
+        st, path = self.state, os.path.join(self.state.code_dir, "ext_tools.json")
+        self._kill_partial()
+        newest = _read_json(path) if os.path.exists(path) else []
+        h = History(st, L.compute_base_abi_hash(KERNEL_TXT))
+        tries = []
+        c = next((c for c in reversed(h.changes()) if not c["undone"] and not c["layer"]), None)
+        if c is not None and (old := h.entries(c["before"], newest)) is not None:
+            tries.append((f"the tools of before change {c['n']}", _with_files(old, newest)))
+        tries.append(("the original system (the Base ROM and the files saved with persist)", [e for e in newest if e.get("kind") == "wfs"]))
+        for what, entries in tries:
+            if entries == newest:      # the same state again: it would fail the same way (a damaged engine, a start limit)
+                continue
+            self._reset_tools(entries)
+            try:
+                self._open()
+            except Exception:  # noqa: BLE001
+                self._kill_partial()
+                continue
+            self._note(f"the newest tools did not start ({type(first).__name__}: {str(first)[:200]}); started with {what} instead. "
+                       ":history lists the changes, :undo brings the newer tools back")
+            return f"the newest tools did not start: went back to {what}", newest
+        self._reset_tools(newest)
+        raise first
+
+    def _reset_tools(self, entries):
+        """code/ is to be rebuilt from the Base ROM and these journal entries at the next open: the journal written, the splicing marker set."""
+        st = self.state
+        L.atomic_write(os.path.join(st.code_dir, "ext_tools.json"), json.dumps(entries).encode())
+        with open(st.marker, "w") as f:
+            f.write("splicing\n")
+            f.flush()
+            os.fsync(f.fileno())
+
+    def _kill_partial(self):
+        if self.shell is not None:
+            with contextlib.suppress(Exception):
+                self.shell.sh.kill()
+            self.shell = None
 
     def _announce(self, mounted, shell):
         """Notes in plain words for what the open found."""
@@ -868,21 +930,48 @@ class Runtime:
             swap = self._swap(new, by, reason or grown.reason(journal, edits), renamed=[e[1:] for e in edits if e[0] == "rename"])
             return {"ok": swap["ok"], "stage": "done" if swap["ok"] else "swap", "error": swap["error"], "post": swap["post"], "aborted": None}
 
-    def undo(self, n=None, by="user"):
-        """Take back change `n` of history.tmk and every change after it, or the newest one not taken back: the tools of before it come back in one
-        swap, checked cold like any other. {"ok", "error", "text", "edits"}: `edits` are what the cockpit follows (a rename back, a tool gone, a tool changed)."""
+    def undo(self, n=None, by="user", layers=None):
+        """Take back change `n` of history.tmk and every change after it that is not taken back, or the newest one, whatever it changed (#85): the
+        grown tools or a live layer (ui.tmk, style.tmk, components.tmk, skills.tmk). `layers`: only the newest change of these (names, "" for the
+        tools). Newest first, in steps: a run of tool changes is one swap, checked cold like any other; a layer change is one write through the layer.
+        Each step is recorded on its own, so a failure (or a kill) between two steps leaves a real earlier point of the history.
+        {"ok", "error", "text", "edits", "layers"}: `edits` are what the cockpit follows (a rename back, a tool gone, a tool changed), `layers` the
+        layers that were taken back. On a failure, `text` says what was taken back before it."""
+        with self._op("undo"):
+            self.history.record(self._journal(), "host", "the tools changed outside the history")      # a change nobody recorded is the newest: it is never swept away
+        steps, why = self.history.plan(n, layers)
+        out = {"ok": True, "error": why, "text": "", "edits": [], "layers": []}
+        if steps is None:
+            return {**out, "ok": False}
+        texts = []
+        for c in steps:
+            if c["layer"]:
+                layer = attached(self.state, c["layer"])
+                try:
+                    if layer is None:
+                        raise ValueError(f"{c['layer']} is not open in this session")
+                    layer.take_back(c, by if by in ("user", "host") or by.startswith("brain:") else "host")
+                except ValueError as e:      # (a LiveError is a ValueError)
+                    return {**out, "ok": False, "error": f"change {c['n']} could not be taken back ({e}); {c['layer']} is as it was", "text": "\n".join(texts)}
+                texts.append(f"took back change {c['n']}: {c['why']} ({c['layer']})")
+                out["layers"].append(c["layer"])
+            else:
+                r = self._undo_tools(c["n"], by)
+                if not r["ok"]:
+                    return {**out, "ok": False, "error": r["error"], "text": "\n".join(texts)}
+                texts.append(r["text"])
+                out["edits"] += r["edits"]
+        return {**out, "error": "", "text": "\n".join(texts)}
+
+    def _undo_tools(self, n, by):
+        """Take back tool change `n` and every later tool change not taken back, in one swap."""
         with self._op("undo"):
             journal = self._journal()
-            self.history.record(journal, "host", "the tools changed outside the history")      # a change nobody recorded is the newest: it is never swept away
             c, new, why = self.history.restore(journal, n)
             if c is None:
                 return {"ok": False, "error": why, "text": "", "edits": []}
-            gone = [x for x in reversed(self.history.changes()) if x["n"] >= c["n"] and not x["undone"]]
-            room, files = collections.Counter(map(digest, new)), []
-            for e in journal:      # by count: of a file saved three times, the copies the restored list has stay and the rest, the newest, are kept
-                room[digest(e)] -= 1
-                if room[digest(e)] < 0 and e.get("kind") == "wfs":
-                    files.append(e)
+            gone = [x for x in reversed(self.history.changes()) if x["n"] >= c["n"] and not x["undone"] and not x["layer"]]
+            files = _with_files(new, journal)[len(new):]
             new += files      # a file saved with persist stays: dropping it from the weights would lose it (the cold check refuses that too)
             swap = self._swap(new, by, f"took back change {c['n']}: {c['why']}"[:TEXT_MAX], undo=c["n"])
             if not swap["ok"]:

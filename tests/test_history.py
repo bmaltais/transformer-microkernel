@@ -297,6 +297,7 @@ class Journal(Tools):
 
     _op = staticmethod(lambda name: contextlib.nullcontext())
     undo = Runtime.undo
+    _undo_tools = Runtime._undo_tools
 
     def __init__(self, history, *names):
         super().__init__(*names)
@@ -385,7 +386,7 @@ def test_a_change_a_brain_made_on_a_line_that_named_nothing_is_said_and_each_kin
 
 def test_no_change_yet_is_said_in_plain_words(cockpit):
     ck, _ = cockpit()
-    assert ck.submit(":history")["ok"] and said(ck)[-1] == "no change to a tool yet"
+    assert ck.submit(":history")["ok"] and said(ck)[-1] == "no change yet"
     assert ck.submit(":undo")["ok"] and said(ck)[-1] == "no change to take back"
 
 
