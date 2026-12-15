@@ -146,7 +146,7 @@ static inline __attribute__((always_inline)) int tas_blank(unsigned c) { return 
 #define TAS_STR(t) do { const char *q_ = (t); while (*q_) { TAS_PUT(*q_); q_++; } } while (0)
 #define TAS_NUM(n) do { char nb_[12]; int m_ = fmt_int(nb_, (n)), j_; for (j_ = 0; j_ < m_; j_++) TAS_PUT(nb_[j_]); } while (0)
 static inline __attribute__((always_inline)) void tas_frame(int direct, int ni, int nrel) {
-    char *ob = tas_ob, *o = ob, *lim = ob + TAS_OBSZ - 64;   /* a line is at most 31 bytes, the first and the last at most 46 */
+    char *ob = tas_ob, *o = ob, *lim = ob + TAS_OBSZ - 64;   /* a line is at most 31 bytes, the first at most 34 (header), the last at most 28 (END) */
     unsigned char *wb = (unsigned char *)&tas_w;
     unsigned char *po = tas_op;
     int *pi = tas_imm, *pr = tas_ref, i, k, s1 = 0, s2 = 0;

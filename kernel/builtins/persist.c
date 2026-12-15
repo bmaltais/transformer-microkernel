@@ -17,15 +17,15 @@ static const char tmk_hx[513] =
     "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf"
     "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff";
 static inline __attribute__((always_inline)) void tmk_hex2(char *o, unsigned x) { *(short *)o = *(const short *)(tmk_hx + x + x); }
-/* A frame goes to stdout in chunks (tas, persist). The console takes a byte per output op; the kernel's write loop spends 12 instructions on each, eight
- * bytes per round take 4.5. */
+/* A frame goes to stdout in chunks (persist; tas writes byte by byte to the console and in 16 KB chunks only to a pipe or a file). The console takes a
+ * byte per output op; the kernel's write loop spends 12 instructions on each, eight bytes per round take 4.5. */
 /* one byte out and the pointer on: a step is 1 instruction, where b[k] is 3 (an offset becomes a constant and an add) */
-#define OUT1 putchar(*b); b++; __asm__("" : "+r"(b));
+#define OUT1 do { putchar(*b); b++; __asm__("" : "+r"(b)); } while (0)
 static void out_flush(const char *b, int n) {
     int f = cur->fd[1];
     if (f >= 0 && ftab[f].kind == F_CONS) {
         const char *e = b + n;
-        while (b + 8 <= e) { OUT1 OUT1 OUT1 OUT1 OUT1 OUT1 OUT1 OUT1 }
+        while (b + 8 <= e) { OUT1; OUT1; OUT1; OUT1; OUT1; OUT1; OUT1; OUT1; }
         while (b < e) { putchar(*b); b++; }
     } else write(1, b, n);
 }
