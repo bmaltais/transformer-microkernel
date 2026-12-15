@@ -243,6 +243,8 @@ FOCUSED = "document.querySelector('.wm-win[data-focused] .wm-name')?.textContent
 DOCK = "[...document.querySelectorAll('#dock .dock-tile')].map((e) => e.getAttribute('aria-label'))"
 LOG = "document.querySelector('.tmk-log').innerText"
 PROMPT = "document.querySelector('.tmk-line').value"
+IN_APP = "document.querySelector('.tmk-app').contains(document.activeElement)"      # where the keys go is the browser's focus, which moves a moment after the manager's (`follow`)
+IN_PROMPT = "document.activeElement === document.querySelector('.tmk-line')"
 
 
 def desk_page(page, ui, size=(1100, 700)):
@@ -372,23 +374,38 @@ def test_the_focused_window_gets_the_keys_after_a_launch_a_title_bar_and_a_dock_
     page.wait(tile, what="the launcher")
     r = page.eval(f"(() => {{ const r = {tile}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
     page.click(r["x"], r["y"])
-    page.wait(f"{FOCUSED} === 'Keys'", what="the focus")
+    page.wait(f"{FOCUSED} === 'Keys' && {IN_APP}", what="the focus")
     page.type("4")
     page.wait(f"{dv} === '4'", what="the key to reach the app")
     assert page.eval(PROMPT) == ""
     page.click_on("#win-tmk-console .wm-name")      # the Terminal's title bar, a line; then the app's title bar and its dock tile: the keys follow the window that looks focused
-    page.wait(f"{FOCUSED} === 'Terminal'", what="the Terminal")
+    page.wait(f"{FOCUSED} === 'Terminal' && {IN_PROMPT}", what="the Terminal and its prompt")
     page.type("ab")
     assert page.eval(PROMPT) == "ab"
     page.click_on("#win-tmk-w1 .wm-name")
+    page.wait(f"{FOCUSED} === 'Keys' && {IN_APP}", what="the focus after the title bar")
     page.type("7")
     page.wait(f"{dv} === '47'", what="the key after the title bar")
     page.click_on("#win-tmk-console .wm-name")
+    page.wait(f"{FOCUSED} === 'Terminal' && {IN_PROMPT}", what="the Terminal again")
     page.click_on("#dock [aria-label=Keys]")
+    page.wait(f"{FOCUSED} === 'Keys' && {IN_APP}", what="the focus after the dock tile")
     page.type("4")
     page.wait(f"{dv} === '474'", what="the key after the dock tile")
     page.key("Enter")      # nothing of this goes to the Terminal's line
     assert page.eval(PROMPT) == "ab" and "tmk> ab" not in page.eval(LOG)
+
+
+def test_tab_in_the_terminal_completes_and_the_focus_stays_in_the_prompt(live, page):
+    _, ui = live
+    desk_page(page, ui)
+    page.eval("document.querySelector('.tmk-line').focus()")
+    page.type(":a")
+    page.key("Tab")
+    page.wait(f"{LOG}.includes(':apps')", what="the candidates in the log")      # several: they are listed, what they share is filled in
+    assert page.eval(PROMPT).startswith(":app") and page.eval(IN_PROMPT)
+    page.pump(0.3)
+    assert page.eval(IN_PROMPT)      # (the browser would have moved it to the next control)
 
 
 def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):

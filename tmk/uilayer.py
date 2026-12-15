@@ -119,6 +119,11 @@ def _check(doc):
         raise ValueError("config must be an object")  # noqa: TRY004 - a ValueError is the sentence for the user; what a build cannot use of it is `_usable`'s business
 
 
+def _web_face(e):
+    """True for an entry that web text shaped and that holds a face: a page of HTML and JS is code, and an app made by web text gets none (no face at first)."""
+    return e["web"] and "face" in e["def"]
+
+
 def _about(e):
     return one_line(e["def"].get("about", "")) if isinstance(e["def"].get("about"), str) else ""
 
@@ -170,6 +175,8 @@ class UILayer(LiveLayer):
             seen = self._verdicts.get(n)
             if seen is None or not same_json(seen[0], e["def"]):
                 try:
+                    if _web_face(e):
+                        raise ValueError("an app that web text shaped cannot have a face")
                     _refuse(f"app {n}", validate, e["def"])
                     seen = (e["def"], "", Entry(copy.deepcopy(e["def"]), e["by"], e["web"]))
                 except ValueError as err:
@@ -192,8 +199,10 @@ class UILayer(LiveLayer):
                 raise ValueError(why)
         validate, trial = self._checkers()
         for n, e in new["apps"].items():
-            if n in old["apps"] and same_json(old["apps"][n]["def"], e["def"]):
+            if n in old["apps"] and same_json(old["apps"][n]["def"], e["def"]) and not (_web_face(e) and not _web_face(old["apps"][n])):
                 continue
+            if _web_face(e):
+                raise UILayerError(f"app {n} is refused: an app that web text shaped cannot have a face (it is code; make it with blocks, or type the request yourself)")
             _refuse(f"app {n} is refused", validate, e["def"])
             if not proven and (problems := _refuse(f"app {n} is refused", trial, e["def"])):
                 raise UILayerError(f"app {n} is refused: its trial failed ({one_line(problems[0], 300)})")

@@ -3,7 +3,7 @@ its own, no host name in it; the host feeds data in and carries effects out. Exp
 
 Definition (strict: an unknown key is an error, at most 64 KB):
   {"title": "=expr|text", "about"?, "icon"?, "window"?: {"w", "h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source},
-   "tick"?: 250..3600000 ms, "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {key: [handler, literal args...]}, "view": [blocks],
+   "tick"?: 250..3600000 ms, "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {key: [handler, literal args...]}, "view"?: [blocks], "face"?: "HTML",
    "hosts"?: [at most 8 host names], "triggers"?: [at most 8: {"at": "open"} | {"every": "15m"} | {"when": "=expr"}, plus "on": handler, "with"?: [values]]}
 Names are [a-z][a-z0-9_]{0,23} and may not be a function, `now`, `it`, `i` or `row`. A state value is plain JSON (at most 64 KB in all, always). A data
 name holds the latest value of a source (see SOURCES; any value may be None) and is read at open and before every tick.
@@ -23,6 +23,9 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   one is skipped) or {"when": "=expr"} (once each time it goes from false to true, looked at after every start, tick, event and reply); "on" names its handler,
   "with" gives the handler's values.
   A step that fails changes nothing: the error shows in the window.
+Face: a web page for the desktop (tmk/face.py, tmk/web/face/bridge.js): one string of HTML, CSS and JS, drawn in a frame of the window under the CSP of an html card (no network). It
+gets the state and the data by name, calls a handler of the app by name (`Instance.call`) and stores declared state (`Instance.set`); it is not a block, so `view` may be absent:
+an app has a view, a face or both (the terminal and the old page draw the view; with none, one line says the app needs the desktop). Web text never shapes one (tmk/uilayer.py).
 Keys: one printable character ("7", "+", "/"), ctrl+x, or enter backspace delete tab space up down left right home end pageup pagedown.
 View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12 or an expression that gives such a whole number (else the app
   cannot draw its frame). A block {"type": "pane", "span"?, "show"?} is a marker, not a block that draws: the blocks after it, up to the next marker, are its column (those before the first
@@ -91,7 +94,8 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 VAR = re.compile(r"[a-z][a-z0-9_]{0,23}")
 KEY = re.compile(r"[!-~]|ctrl\+[a-z]|enter|backspace|delete|tab|space|up|down|left|right|home|end|pageup|pagedown")
 RESERVED = {*FUNCS, "now", "it", "i", "row"}
-TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "hosts", "triggers"}
+TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "face", "hosts", "triggers"}
+NEEDS_DESKTOP = "This app needs the desktop: open it at /desk/ in a browser."      # the one line of an app that has a face and no view, for a frontend that draws only blocks
 ACTS = {"table": ("click", "open"), "tree": ("click", "toggle")}      # what can be done to a block (the others: click)
 TREE_CALLS = ("on_click", "on_toggle")      # a tree's callbacks: they see the item that was acted on
 CLOCKED = ("tick", "start", "resized")          # handlers of a clock (and of a size): they only read
@@ -501,7 +505,11 @@ class _Check:
 
 def validate_app(defn) -> dict:
     """The definition unchanged, or AppError with one plain sentence that says where."""
-    _only(defn, TOP, "definition", ("title", "view"))
+    _only(defn, TOP, "definition", ("title",))
+    if "view" not in defn and "face" not in defn:
+        _fail("definition", "needs 'view' (a list of blocks) or 'face' (a web page: HTML, CSS and JS in one string)")
+    if "face" in defn and not (isinstance(defn["face"], str) and defn["face"].strip()):
+        _fail("face", "must be text: the HTML, CSS and JS of the page")
     try:
         measure(defn, DEF_MAX, depth=24)
         json.dumps(defn, allow_nan=False)
@@ -540,7 +548,8 @@ def validate_app(defn) -> dict:
     c.triggers()
     c.hosts()
     c.keys()
-    c.view()
+    if "view" in defn:
+        c.view()
     return defn
 
 
@@ -862,6 +871,40 @@ class Instance:
             except ExprError as e:
                 return self._fail("event", e)
 
+    def call(self, name, values) -> list:
+        """A face's call of a handler of the definition by its name, with `values` by the names of the handler's arguments (extra ones are dropped, a missing one
+        or a value that is not plain is refused): as a click is, so its effects are the user's own. AppError says why not: the app has no face, no such
+        handler, or a value is wrong. A face only asks; what runs is the definition's."""
+        with self._lock:
+            handler = self.defn.get("on", {}).get(name) if isinstance(name, str) and "face" in self.defn else None
+            if handler is None:
+                raise AppError(f"this app has no handler {str(name)[:40]!r} for a face to call")
+            if self._closed or not isinstance(values, dict):
+                return []
+            args = []
+            for a in handler.get("args", []):
+                v = values.get(a)
+                if a not in values or not (v is None or isinstance(v, (bool, int, str)) or isinstance(v, float) and math.isfinite(v)) or isinstance(v, str) and len(v) > TEXT_MAX:
+                    raise AppError(f"{name} needs {a} as a plain value (text up to {TEXT_MAX} characters, a number, true, false or null)")
+                args.append(v)
+            return self._call(name, args, "event")
+
+    def set(self, values) -> None:
+        """A face's store of state: only variables the definition declares, any plain JSON, the whole state still at most 64 KB. Nothing runs and nothing
+        is asked of the host (a handler is for that); the next frame has it. AppError says why not."""
+        with self._lock:
+            if "face" not in self.defn:
+                raise AppError("this app has no face to set its state")
+            bad = [k for k in values if k not in self.defn.get("state", {})] if isinstance(values, dict) else []
+            if not isinstance(values, dict) or not values or bad:
+                raise AppError("tmk.set takes variables of the app's state: " + (f"{bad[0]!r} is not one" if bad else "none given"))
+            try:
+                json.dumps(values, allow_nan=False)
+                self._store({**self.state, **values})
+            except (ExprError, ValueError):
+                raise AppError(f"tmk.set: not plain JSON, or the state would pass {STATE_MAX // 1024} KB") from None
+            self._dirty = True
+
     def refuse(self, why, epoch=None, trust=None) -> None:
         """The host would not do what a step asked (a quiet line it refused): the window shows `why` until the user's next event."""
         with self._lock:
@@ -1132,7 +1175,10 @@ class Instance:
         pos = next((n for n, b in enumerate(frame["blocks"]) if b["id"] == block), None)
         if pos is None:
             return []
-        b, tpl = frame["blocks"][pos], self.defn["view"][block]
+        b, tpl = frame["blocks"][pos], self.defn.get("view", [])[block:block + 1]
+        if not tpl:      # (a face-only app's one line of text is no block of a view)
+            return []
+        tpl = tpl[0]
         if act not in ACTS.get(b["type"], ("click",)):
             return []
         payload = {"title": frame["title"], "blocks": frame["blocks"]}
@@ -1238,7 +1284,7 @@ class Instance:
         self._path = []
         try:
             blocks, closed = [], False
-            for n, tpl in enumerate(d["view"]):
+            for n, tpl in enumerate(d.get("view", [])):
                 self._path = [f"view.{n} ({tpl['type']})"]
                 if tpl["type"] == "pane":      # a marker whose `show` is false hides itself and the blocks after it, up to the next marker: they are not even evaluated
                     closed = off = "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
@@ -1251,8 +1297,10 @@ class Instance:
             self._path = []
             title = self._render(d["title"], env, fuel)
             if not blocks:
-                blocks = [{"type": "text", "text": "(nothing to show)", "id": 0}]
+                blocks = [{"type": "text", "text": NEEDS_DESKTOP if "view" not in d else "(nothing to show)", "id": 0}]
             measure(blocks, FRAME_MAX)
+            if "face" in d:
+                measure({"state": self.state, "data": self.data}, FRAME_MAX)
             ui_schema.validate_payload({"title": title, "blocks": blocks}, app=True)
             error, self._late, drawn = self.error, False, True
         except (ExprError, ui_schema.UIError) as e:
@@ -1264,6 +1312,8 @@ class Instance:
             else:
                 title, blocks = (d["title"] if not is_expr(d["title"]) else self.name), [{"type": "text", "text": error, "tone": "err", "id": 0}]
         cur = {"title": title, "blocks": blocks, "keys": sorted(d.get("keys", {})), "error": error}
+        if "face" in d:      # what the face is drawn from (the page puts it in the frame): the state and the data as they are, so a change of either is a new frame
+            cur["face"] = {"view": "view" in d, "state": self.state, "data": self.data}
         if self._cur is None or {k: self._cur[k] for k in cur} != cur:
             self._rev += 1
             self._cur = {**cur, "rev": self._rev}
@@ -1492,7 +1542,8 @@ EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys"
 
 REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-9_, 16 at most). JSON, 64 KB at most, no other key:
 {"title": text|"=expr", "about"?, "icon"?, "window"?: {"w","h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source}, "tick"?: 250..3600000 ms,
- "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"]}, "hosts"?: [names], "triggers"?: [...], "view": [blocks]}
+ "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"]}, "hosts"?: [names], "triggers"?: [...], "view": [blocks], "face"?: "HTML"}
+Something to look at and click (a tracker, a calculator) has a "face", a web page in one string, in place of "view" (a console, "in the terminal"): read skill gui-app first.
 window: pixels, 8x17 a character (420x480 if absent): all must fit, no scrolling; a row of buttons takes 2-4 lines; draw a board as 1 text, not a button a cell.
 The reply says how it was drawn: it fits, or what is wrong (fix it with a `set`); more: /sys/ui/NAME/layout, screen.
 A text starting with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and

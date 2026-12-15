@@ -60,7 +60,17 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from . import apps as appdefs
-from . import appspec, bar, composer, dialect, introspect, packs, ui_schema, uifiles
+from . import (
+    appspec,
+    bar,
+    composer,
+    dialect,
+    face,
+    introspect,
+    packs,
+    ui_schema,
+    uifiles,
+)
 from . import netaccess as NA
 from . import policy as P
 from . import skills as skilllib
@@ -284,7 +294,7 @@ If an action fails you get the exact error, and what already ran, which you must
 
 
 APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  make or replace an app of the desktop (a window that is data) and open it; see Apps below. Only on a line the user typed
- {"kind":"app","name":"tally","set":{"window.h":700,"view.1.columns":24}}   change a part of an app: paths and new values (null takes a key out)
+ {"kind":"app","name":"tally","set":{"window.h":700,"view.1.columns":24}}   change a part of an app: paths and new values (null takes a key out); of a face: "face":[["old text","new text"]], each old text in the face once
  {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   work an open app window (or open it): [Button] (field=v) {click ID} key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again: no "more". What it would run, ask or open is named only
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
@@ -2328,6 +2338,8 @@ class Cockpit:
         if bad := uifiles.problems(report, (frame or {}).get("error") or ""):
             self._again = True
             return f"; {at}: " + "; ".join(bad)
+        if (frame or {}).get("face"):
+            return "; it has a face, drawn in the desktop at /desk/ (not seen from here yet)"
         return f"; {at}, it fits" if report else ""
 
     def _do_use(self, name, do):
@@ -2862,8 +2874,23 @@ class Cockpit:
             return
         if len(args) < 2:
             raise ValueError("usage: :style [KEY VALUE]; :style alone shows the settings")
+        if args[0].lower() == "components":
+            desk.restyle({"components": self._components_file(" ".join(args[1:]))}, "user")
+            self._say_out("components set", ":style")
+            return
         desk.restyle(style.parse_setting(args[0], " ".join(args[1:])), "user")
         self._say_out(f"{args[0].lower()} set", ":style")
+
+    @staticmethod
+    def _components_file(path):
+        """`:style components FILE`: the CSS of a file of this computer (the line is the user's, as `:app DIR`), or None for `default`; the layer checks it."""
+        if path.strip().lower() == "default":
+            return None
+        try:
+            with open(os.path.expanduser(path.strip().strip("\"'")), encoding="utf-8") as f:
+                return f.read(face.COMPONENTS_MAX + 1)
+        except (OSError, UnicodeDecodeError) as e:
+            raise ValueError(f"components: cannot read {path.strip()[:80]}: {type(e).__name__}") from None
 
     def _skills_layer(self):
         if self.skills is None:

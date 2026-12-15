@@ -43,8 +43,13 @@ def rows(b):
     return [f"({t})"]
 
 
+FACE_ONLY = "this app is a face: a web page drawn in the desktop at /desk/, and it has no text. Seeing and pressing a face comes later.\n"
+
+
 def screen(frame, only=None):
-    """The text of a frame, or of block `only`; None when there is no such block."""
+    """The text of a frame, or of block `only`; None when there is no such block. A face with no view has no text to give."""
+    if frame.get("face") and not frame["face"]["view"]:
+        return FACE_ONLY if only is None else None
     blocks = [b for b in frame["blocks"] if b["type"] != "pane" and (only is None or b["id"] == only)]
     if only is not None and not blocks:
         return None
@@ -68,6 +73,8 @@ def problems(report, error=""):
 
 def layout(report, frame):
     """The text of the layout file."""
+    if frame.get("face") and not frame["face"]["view"]:
+        return FACE_ONLY
     errors, wrong = _said(report, frame.get("error"))
     if report is None:
         return "\n".join(["not drawn: no window of a frontend shows it", *errors]) + "\n"
@@ -92,6 +99,8 @@ def patched(defn, sets):
         return node, _key(node, last, path)
 
     for path, value in sets.items():
+        if path == "face" and isinstance(value, list):      # small edits of the page: [[old, new], ...], each old text found once
+            value = _edited(out.get("face"), value)
         if value is not None:
             node, k = walk(path, True)
             node[k] = value
@@ -102,6 +111,20 @@ def patched(defn, sets):
         except (ValueError, KeyError):
             pass
     return out
+
+
+def _edited(face, edits):
+    """The face text with each [old, new] of `edits` applied in order, the old text found exactly once at that point; ValueError names the edit that was not."""
+    if not isinstance(face, str):
+        raise ValueError("set face: the app has no face to edit; give the whole face as text")  # noqa: TRY004 - a ValueError is the sentence a brain is told
+    for n, edit in enumerate(edits, 1):
+        if not (isinstance(edit, list) and len(edit) == 2 and all(isinstance(t, str) for t in edit) and edit[0]):
+            raise ValueError(f'set face: edit {n} is ["old text", "new text"]')
+        found = face.count(edit[0])
+        if found != 1:
+            raise ValueError(f"set face: edit {n} ({edit[0][:40]!r}) was {'not found' if not found else f'found {found} times'}; the old text must be in the face exactly once")
+        face = face.replace(edit[0], edit[1], 1)
+    return face
 
 
 def _key(node, key, path):
@@ -171,7 +194,7 @@ def mount(vfs, see, source, note, known=frozenset, definition=None):
     the (text, trust) of its `definition`."""
     def block_ids(name):
         frame = source(name)[1]
-        return [str(b["id"]) for b in frame["blocks"] if b["type"] != "pane"] if frame else []
+        return [str(b["id"]) for b in frame["blocks"] if b["type"] != "pane"] if frame and not (frame.get("face") and not frame["face"]["view"]) else []
 
     def app(name):
         def kid(file):
