@@ -69,7 +69,7 @@ def test_control_bytes_cannot_desync_or_corrupt():
     assert fin["tokens"] == ref
     # kernel side, bypassing the host filter: raw control bytes are dropped by getc_in's caller
     raw = b"echo a\x05b\x04\r\x15\npwd\n"
-    _, ref2, out2 = reference_trace(load_program(), "", input_stream=raw)
+    _, _, out2 = reference_trace(load_program(), "", input_stream=raw)
     assert "$ echo ab\nab\n" in out2 and "$ pwd\n/\n" in out2
     assert wasmtime_stdout("", input_stream=raw) == out2
 

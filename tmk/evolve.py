@@ -518,7 +518,7 @@ def build_candidate(kernel_dir, builtins_dir, out_dir):
     t1 = time.time()
     p = subprocess.run([sys.executable, "-m", "tmk.bake", os.path.join(out_dir, "microkernel.txt"),
                         "--out", os.path.join(out_dir, "microkernel.bin"), "--stats", os.path.join(out_dir, "bake_stats.json")],
-                       cwd=out_dir, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ROOT})
+                       cwd=out_dir, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ROOT}, check=False)
     if p.returncode != 0:
         raise RuntimeError("bake failed: " + p.stderr[-500:])
     with open(os.path.join(out_dir, "bake_stats.json")) as f:

@@ -42,7 +42,7 @@ def batch(model, program, script):
     tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
     with open(tok, "w") as f:
         f.write(" ".join(input_tokens(script)))
-    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True)
+    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True, check=False)
     assert p.returncode == 0, p.stderr
     return open(tr).read().split()
 
@@ -58,9 +58,9 @@ def tas_session():
     sh.run("mkdir /src")
     sh.run("cd /src")
     sh.run("echo kept > k.txt")
-    sh.run('echo "%s" > xs.s' % SRC[0])
+    sh.run(f'echo "{SRC[0]}" > xs.s')
     for ln in SRC[1:]:
-        sh.run('echo "%s" >> xs.s' % ln)
+        sh.run(f'echo "{ln}" >> xs.s')
     ctx = sh.sh.steps[-1]["context_tokens"]
     st = sh.run("tas xs.s")
     after = [sh.run(x) for x in ("xs", "pwd", "cat k.txt")]
@@ -127,9 +127,9 @@ def test_clang_grow_after_tas_and_persist_keeps_them(monkeypatch):
     monkeypatch.setenv("TMK_MILP_CACHE", cache)
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, cooldown=0)
     src = [".tool yo", "i32.const 89", "call tmk_putc", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]
-    sh.run('echo "%s" > /tmp/yo.s' % src[0])
+    sh.run(f'echo "{src[0]}" > /tmp/yo.s')
     for ln in src[1:]:
-        sh.run('echo "%s" >> /tmp/yo.s' % ln)
+        sh.run(f'echo "{ln}" >> /tmp/yo.s')
     assert sh.run("tas /tmp/yo.s")["tas"]["pass"]
     sh.run("mkdir /tmp/w")
     sh.run("cd /tmp/w")
@@ -148,9 +148,9 @@ def test_clang_grow_after_tas_and_persist_keeps_them(monkeypatch):
 
 
 def _tas(sh, path, lines):
-    sh.run('echo "%s" > %s' % (lines[0], path))
+    sh.run(f'echo "{lines[0]}" > {path}')
     for ln in lines[1:]:
-        sh.run('echo "%s" >> %s' % (ln, path))
+        sh.run(f'echo "{ln}" >> {path}')
     return sh.run("tas " + path)
 
 
@@ -165,7 +165,7 @@ def test_b2_b4_output_rejected_putc_filters_label_line():
     # B2: tmk_putc drops control bytes (4, 5, 0x1e, 0x7f) but keeps printable, \t and \n; session stays in sync
     body = []
     for ch in (65, 4, 5, 9, 30, 127, 66, 10):
-        body += ["i32.const %d" % ch, "call tmk_putc"]
+        body += [f"i32.const {ch:d}", "call tmk_putc"]
     st = _tas(sh, "/tmp/p.s", [".tool pp"] + body + ["i32.const 0", "return"])
     assert st["tas"]["pass"], st["tas"]
     assert strip_echo(sh.run("pp")["stdout"]) == "A\tB\n"
@@ -417,7 +417,7 @@ def _assemble(sources):
     """tas on the engine for each source (lines); the text it printed: a frame, or its error."""
     from tmk.runner import run_engine
 
-    scripts = ["".join('echo "%s" %s a.s\n' % (ln, ">" if i == 0 else ">>") for i, ln in enumerate(src)) + "tas a.s\n" for src in sources]
+    scripts = ["".join(f'echo "{ln}" {">" if i == 0 else ">>"} a.s\n' for i, ln in enumerate(src)) + "tas a.s\n" for src in sources]
     res, _ = run_engine(scripts, jobs=3)
     return [r["stdout"].replace("\x1e", "").split("$ tas a.s\n")[-1] for r in res]
 

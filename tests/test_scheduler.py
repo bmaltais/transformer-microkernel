@@ -326,7 +326,7 @@ def test_a_lowered_thread_can_be_pinned_and_its_children_inherit_it():
         seen["ok"] = lower_priority(cpus=allowed[:1])
         seen["thread"] = os.sched_getaffinity(threading.get_native_id())
         out = subprocess.run(["sh", "-c", "grep Cpus_allowed_list /proc/self/status; cat /proc/self/stat | cut -d' ' -f19"],
-                             capture_output=True, text=True).stdout.split()
+                             capture_output=True, text=True, check=False).stdout.split()
         seen["child"], seen["child_nice"] = out[1], int(out[2])
 
     t = threading.Thread(target=work)
@@ -446,7 +446,7 @@ def test_connect_offload(monkeypatch):
 
 
 def _run_py(*args):
-    return subprocess.run([sys.executable, "run.py", *args], capture_output=True, text=True, timeout=60)
+    return subprocess.run([sys.executable, "run.py", *args], capture_output=True, text=True, timeout=60, check=False)
 
 
 def test_run_py_flags():

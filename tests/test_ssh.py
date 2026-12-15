@@ -126,7 +126,7 @@ def test_auth_policy_guard(tmp_path):
         check_auth_policy("0.0.0.0", authorized_keys=str(tmp_path / "missing"))
     # the CLI fails fast before binding or booting anything
     p = subprocess.run([sys.executable, os.path.join(ROOT, "run.py"), "--ssh", "--ssh-host", "0.0.0.0", "--ssh-port", "0",
-                        "--ssh-host-key", str(tmp_path / "hk")], capture_output=True, text=True, timeout=60)
+                        "--ssh-host-key", str(tmp_path / "hk")], capture_output=True, text=True, timeout=60, check=False)
     assert p.returncode == 2 and "refusing to bind" in p.stderr and not (tmp_path / "hk").exists()
     # host key: Ed25519, 0600, persisted and reused
     k1, created = load_or_create_host_key(str(tmp_path / "d" / "host_key"))
@@ -189,7 +189,7 @@ def test_ssh_pty_commands_editing_and_clean_disconnect(tmp_path):
         # OpenSSH client (exec request, no auth on loopback)
         r = subprocess.run(["ssh", "-p", str(srv.port), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                             "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "127.0.0.1", "echo via openssh"],
-                           capture_output=True, text=True, timeout=120)
+                           capture_output=True, text=True, timeout=120, check=False)
         assert r.returncode == 0 and r.stdout == "via openssh\n", r.stderr
     finally:
         rc = srv.stop()
@@ -302,7 +302,7 @@ def test_ssh_session_cap_line_cap_and_connection_cleanup(tmp_path):
     with pytest.raises(ValueError):
         SSHBridge(argparse.Namespace(), max_sessions=0, host_key=str(tmp_path / "k"))
     p = subprocess.run([sys.executable, os.path.join(ROOT, "run.py"), "--ssh", "--ssh-max-sessions", "0"],
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, timeout=60, check=False)
     assert p.returncode == 2 and "--ssh-max-sessions must be >= 1" in p.stderr
     opts = argparse.Namespace(threads=1, evolve=False, session=None, verbose=False)
 
@@ -310,7 +310,7 @@ def test_ssh_session_cap_line_cap_and_connection_cleanup(tmp_path):
         br = SSHBridge(opts, "127.0.0.1", 0, str(tmp_path / "hk"), max_sessions=1, log=lambda m: None)
         await br.start()
         try:
-            conn1, proc1, banner = await _pty(br.port)
+            conn1, proc1, _ = await _pty(br.port)
             assert br.active == 1 and len(br.connections) == 1
             # second session while the cap (1) is reached: refused cleanly
             async with asyncssh.connect("127.0.0.1", br.port, known_hosts=None, username="x") as c2:

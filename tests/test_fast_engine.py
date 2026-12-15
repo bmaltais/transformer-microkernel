@@ -21,7 +21,7 @@ def test_fast_head_parity_vs_hull(tmp_path, shift, full):                       
     subprocess.run(["g++", "-O2", "-std=c++17", f"-DFH_MAX_SHIFT={shift}", f"-DFH_FULL_COPY={full}", *INC, "-o", str(exe),
                     os.path.join(ROOT, "tests/fast_head_parity.cpp")], check=True)
     for seed in (1, 2):
-        p = subprocess.run([str(exe), str(seed)], capture_output=True, text=True)
+        p = subprocess.run([str(exe), str(seed)], capture_output=True, text=True, check=False)
         assert p.returncode == 0, p.stderr
         r = json.loads(p.stdout)
         assert r["fails"] == 0

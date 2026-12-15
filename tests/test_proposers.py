@@ -369,7 +369,7 @@ def test_non_http_schemes_rejected(tmp_path):
     import subprocess
     r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run.py"),
                         "-i", "--evolve", "--proposer", "openai", "--proposer-url", "file:///etc/passwd", "--proposer-model", "m"],
-                       capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                       capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, check=False)
     assert r.returncode == 2 and "http:// or https://" in r.stderr
 
 

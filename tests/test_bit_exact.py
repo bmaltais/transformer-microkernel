@@ -50,7 +50,7 @@ def prog():
 
 
 def test_session_bit_exact(prog):
-    n_instr, ref, ref_out = reference_trace(prog, SESSION)
+    _, ref, ref_out = reference_trace(prog, SESSION)
     res, _ = run_engine([SESSION])
     r = res[0]
     assert r["halted"]
@@ -71,7 +71,7 @@ def test_parallel_jobs_bit_exact(prog):
     assert len(plan.sessions) == 4  # parent + 3 jobs
     out, res, _, _ = run_script(PARALLEL, jobs=4, parallel=True)
     for s, r in zip(plan.sessions, res):
-        _, ref, ref_out = reference_trace(prog, s)
+        _, ref, _ = reference_trace(prog, s)
         assert r["tokens"] == ref
         assert r["stdout"] == wasmtime_stdout(s)
     # job output is in script order; the job's write to /tmp/p/g is not visible to the parent (fork semantics)

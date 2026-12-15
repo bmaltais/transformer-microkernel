@@ -166,7 +166,7 @@ class SSHBridge:
             with contextlib.suppress(Exception):
                 conn.close()
         if self.tasks:
-            done, pending = await asyncio.wait(list(self.tasks), timeout=grace)
+            _, pending = await asyncio.wait(list(self.tasks), timeout=grace)
             for t in pending:
                 t.cancel()
         for c in list(self.consoles):  # handlers that did not finish in time

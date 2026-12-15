@@ -244,7 +244,7 @@ def test_a_listing_leaves_out_what_was_made_after_the_folder_was_opened_and_cook
     later = -1 - k.open("/home")[1]                                             # another open moves nothing for the first
     assert [n for _, n in k.names(home, until)] == ["a", "b", "c"] and [n for _, n in k.names(home, later)] == ["a", "b", "c", "d"]
     monkeypatch.setattr(V, "PAGE", 6)                                           # a page of two entries ("type name NUL")
-    r, cookie, recs = k.page(home, 0, until)
+    _, cookie, recs = k.page(home, 0, until)
     assert [n for _, n in recs] == ["a", "b"] and k.unlink("/home/a") == 0 and k.unlink("/home/c") == 0
     assert [n for _, n in k.page(home, cookie, until)[2]] == []                       # c is gone, d is newer than the open
     assert [n for _, n in k.names(home, later)] == ["b", "d"]           # the later open sees it

@@ -45,7 +45,7 @@ def rt(tmp_path_factory):
     yield r
     r.close()
     for row in COSTS:
-        print("cost %-12s %3d lines: %9d tokens %6.2fs" % row)
+        print("cost {:<12} {:3d} lines: {:9d} tokens {:6.2f}s".format(*row))
 
 
 def out(rt, cmd):

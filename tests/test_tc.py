@@ -31,9 +31,9 @@ def q(s):
 
 
 def write_src(sh, path, lines):
-    sh.run('echo "%s" > %s' % (q(lines[0]), path))
+    sh.run(f'echo "{q(lines[0])}" > {path}')
     for ln in lines[1:]:
-        sh.run('echo "%s" >> %s' % (q(ln), path))
+        sh.run(f'echo "{q(ln)}" >> {path}')
 
 
 AR = ["int ar() {", "  int a = 7, b = 3;", "  puti(a + b * 2 - (a - b) / 2); putc(' ');", "  puti(-a % b); print(\" \");",
@@ -317,7 +317,7 @@ class TasRun:
         a &= 0xFFFFFFFF
         if RAM <= a < RAM + RAMSZ:
             return self.ram[a - RAM]
-        assert a < 0x10000, "bad read %x" % a
+        assert a < 0x10000, f"bad read {a:x}"
         return self.kmem[a]
 
     def cstr(self, a):
@@ -420,7 +420,7 @@ def tc_batch(sources, jobs=3):
 
     scripts = []
     for src in sources:
-        w = "".join('echo "%s" %s a.c\n' % (q(ln), ">" if i == 0 else ">>") for i, ln in enumerate(src.split("\n")))
+        w = "".join(f'echo "{q(ln)}" {">" if i == 0 else ">>"} a.c\n' for i, ln in enumerate(src.split("\n")))
         scripts.append(w + "tc a.c -o a.s\ncat a.s\n")
     res, _ = run_engine(scripts, jobs=jobs)
     out = []
@@ -437,7 +437,7 @@ def gcc_run(src, argv=(), stdin=b"", files=None):
         subprocess.run(["gcc", "-w", "-O0", "-o", d + "/n", d + "/n.c"], check=True)
         for k, v in (files or {}).items():
             open(d + "/" + k, "wb").write(v)
-        p = subprocess.run([d + "/n", *argv], input=stdin, capture_output=True, cwd=d, timeout=20)
+        p = subprocess.run([d + "/n", *argv], input=stdin, capture_output=True, cwd=d, timeout=20, check=False)
         return p.stdout, p.returncode
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -701,7 +701,7 @@ ERRORS = [
     ("int main() { return " + deep(201, "(", ")") + "; }", "too complex"),
     ("int main() {\n" + "{\n" * 401 + "}\n" * 401 + "}", "too complex"),
     ("int main() { return " + "!" * 400 + "1; }", "too complex"),
-    ("int main() { int x = 0; " + "".join("if (x == %d) x = 1; else " % i for i in range(5)) + "x = 2; return x; }" + "\n" * 3 + "int f() { return 0 }", "line 4: expected ';'"),
+    ("int main() { int x = 0; " + "".join(f"if (x == {i:d}) x = 1; else " for i in range(5)) + "x = 2; return x; }" + "\n" * 3 + "int f() { return 0 }", "line 4: expected ';'"),
     ("char b[4000] = {\n" + ("1," * 200 + "\n") * 17 + "};\nint main() { return 0; }", "program too big"),
 ]
 
@@ -714,7 +714,7 @@ def test_tc_errors_limits_and_no_output(tc_out):
 
 @GCC
 def test_tc_deep_nesting_and_else_if_chain_compile_and_run():
-    chain = "int main() { int x = 7;\n" + "".join("if (x == %d) puti(%d); else\n" % (i, i) for i in range(200)) + "puti(-1); return 0; }"
+    chain = "int main() { int x = 7;\n" + "".join(f"if (x == {i:d}) puti({i:d}); else\n" for i in range(200)) + "puti(-1); return 0; }"
     nest = "int main() { puti(" + deep(150, "(", ")") + ");\n{ { { { puti(2); } } } }\n" + "{" * 150 + "puti(3);" + "}" * 150 + "\nreturn 0; }"
     for src, (tas, err) in zip((chain, nest), tc_batch([chain, nest])):
         assert_same(src, tas)
@@ -736,7 +736,7 @@ def test_tc_uses_no_c_stack():
 
 def test_tc_negative_exit_code_becomes_1():
     """ext_dispatch reads a negative result as "no such tool": the entry stub turns it into 1 and keeps 0 and positive values."""
-    srcs = ["int main() { return %d; }" % v for v in (-1, -300, 0, 5)]
+    srcs = [f"int main() {{ return {v:d}; }}" for v in (-1, -300, 0, 5)]
     got = [TasRun(t[0][t[0].find("call F0\n"):]).run() for t in tc_batch(srcs)]
     assert got == [1, 1, 0, 5]
 
@@ -779,7 +779,7 @@ def test_tc_refuses_what_it_would_get_wrong():
 @GCC
 def test_tc_more_than_a_thousand_labels():
     """Ids are counted as text in one 4 byte word: the four-digit ones must not run into the next variable."""
-    src = "int f(int x) {\n  int n = 0;\n" + "".join("  if (x == %d) n += %d;\n" % (i, i % 7) for i in range(1300)) + "  return n;\n}\nint main() { puti(f(5)); putc(32); puti(f(998)); putc(32); puti(f(1299)); return 0; }"
+    src = "int f(int x) {\n  int n = 0;\n" + "".join(f"  if (x == {i:d}) n += {i % 7:d};\n" for i in range(1300)) + "  return n;\n}\nint main() { puti(f(5)); putc(32); puti(f(998)); putc(32); puti(f(1299)); return 0; }"
     sh = LiveShell(max_gen=200_000_000)
     fs = U.UserFS()
     fs.set_file("/tmp/l.c", src.encode())

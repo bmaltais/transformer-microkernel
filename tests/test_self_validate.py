@@ -52,7 +52,7 @@ def test_post_builtin_checksum_matches_python_port():
         assert strip_echo(st["stdout"]) == post_line(0) and post_ok(st["stdout"])
         outs = {}
         for seed in (1, 17, 2024, 4095):           # B1: host nonce folded into the checksum
-            st = sh.run("post %d" % seed)
+            st = sh.run(f"post {seed:d}")
             assert strip_echo(st["stdout"]) == post_line(seed) and post_ok(st["stdout"], seed), (seed, st["stdout"])
             outs[seed] = post_expected(seed)
         assert len(set(outs.values())) == 4 and not post_ok(st["stdout"], 17)
@@ -60,7 +60,7 @@ def test_post_builtin_checksum_matches_python_port():
 
 @pytest.mark.slow
 def test_watchdog_aborts_infinite_loop_and_restores_state_exactly():
-    live, tmp = live_copy()
+    live, _ = live_copy()
     slow = ("--no-fused",)   # the compiled circuit runs the whole 50M-token session in under a second: no wall-time budget to hit
     a = LiveShell(live.path("bin"), live.path("txt"), extra_args=slow)
     a.run("mkdir /w")
@@ -205,9 +205,9 @@ def test_zero_oracle_splice_gates_run_in_the_engine(monkeypatch):
     assert p["pass"] and p["oracle"] == "self", p
     for ln, path in (([".tool spin", "top:", "br top"], "/tmp/s.s"),
                      ([".tool yo", "i32.const 89", "call tmk_putc", "i32.const 10", "call tmk_putc", "i32.const 0", "return"], "/tmp/y.s")):
-        sh.run('echo "%s" > %s' % (ln[0], path))
+        sh.run(f'echo "{ln[0]}" > {path}')
         for x in ln[1:]:
-            sh.run('echo "%s" >> %s' % (x, path))
+            sh.run(f'echo "{x}" >> {path}')
     spin = sh.run("tas /tmp/s.s")["tas"]
     assert not spin["pass"] and "watchdog" in spin["reason"], spin      # non-terminating tool rejected in the engine
     yo = sh.run("tas /tmp/y.s")["tas"]
@@ -227,9 +227,9 @@ def test_b1_post_is_reserved_nonce_and_hash_pinned():
         assert not rec["pass"] and "reserved" in rec["reason"], rec
     assert "reserved" in sh.splice_tool("post", "POST 19e5\n")["reason"]
     src = [".tool post", "i32.const 0", "return"]
-    sh.run('echo "%s" > /tmp/p.s' % src[0])
+    sh.run(f'echo "{src[0]}" > /tmp/p.s')
     for x in src[1:]:
-        sh.run('echo "%s" >> /tmp/p.s' % x)
+        sh.run(f'echo "{x}" >> /tmp/p.s')
     st = sh.run("tas /tmp/p.s")
     assert st["tas"]["pass"] is False and "reserved" in st["tas"]["reason"], st.get("tas")
     lg = Ledger(hot_threshold=1)
@@ -288,9 +288,9 @@ def test_m3_engine_gate_catches_a_ramfs_corrupting_tas_tool():
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     src = [".tool mk", "call tmk_wbuf", "local.set 1", "local.get 1", "i32.const 47", "i32.store8 0", "local.get 1",
            "i32.const 122", "i32.store8 1", "i32.const 2", "i32.const 0", "call tmk_wfs_open", "drop", "i32.const 0", "return"]
-    sh.run('echo "%s" > /tmp/m.s' % src[0])
+    sh.run(f'echo "{src[0]}" > /tmp/m.s')
     for x in src[1:]:
-        sh.run('echo "%s" >> /tmp/m.s' % x)
+        sh.run(f'echo "{x}" >> /tmp/m.s')
     st = sh.run("tas /tmp/m.s")
     rec = st["tas"]
     assert rec["pass"] is False and "probe differs" in rec["reason"], rec    # creates /z behind the kernel's back
@@ -299,9 +299,9 @@ def test_m3_engine_gate_catches_a_ramfs_corrupting_tas_tool():
 
 
 def _tas_tool(sh, name, body):
-    sh.run('echo ".tool %s" > /tmp/m.s' % name)
+    sh.run(f'echo ".tool {name}" > /tmp/m.s')
     for x in body:
-        sh.run('echo "%s" >> /tmp/m.s' % x)
+        sh.run(f'echo "{x}" >> /tmp/m.s')
     return sh.run("tas /tmp/m.s")["tas"]
 
 

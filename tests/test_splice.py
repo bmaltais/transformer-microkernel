@@ -35,7 +35,7 @@ def engine(model, script, extra=(), program=None):
     with open(tok, "w") as f:
         f.write(" ".join(input_tokens(script)))
     args = [ENGINE, model, *extra] + (["--program", program] if program else []) + [tok, tr]
-    p = subprocess.run(args, capture_output=True, text=True)
+    p = subprocess.run(args, capture_output=True, text=True, check=False)
     assert p.returncode == 0, p.stderr
     js = [json.loads(ln) for ln in p.stdout.splitlines()]
     toks = open(tr).read().split()
@@ -76,7 +76,7 @@ def knots_equal_a_fresh_bake(prog, new):
     # fresh MILP bake of the spliced program (unmerged pairs) in its own dir
     t0 = time.time()
     p = subprocess.run([sys.executable, "-m", "tmk.bake", "spliced.txt", "--out", "milp.bin", "--no-merge", "--stats", "st.json"],
-                       cwd=tmp, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.dirname(BUILD)})
+                       cwd=tmp, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.dirname(BUILD)}, check=False)
     t_bake = time.time() - t0
     assert p.returncode == 0, p.stderr[-500:]
     a = S.TMK1(os.path.join(tmp, "spliced.bin"))
@@ -97,7 +97,7 @@ def test_zero_milp_synthesis_bit_exact_vs_milp_bake(spliced):
     prog, new = spliced
     c = S.compare_synthesis(KERNEL_BIN, ALLOC, prog)
     assert c["knots_equal"] and c["base_equal"]
-    tmp, t_rows, t_bake = knots_equal_a_fresh_bake(prog, new)
+    tmp, _, _ = knots_equal_a_fresh_bake(prog, new)
     script = "hello\nhello > /tmp/h\ncat /tmp/h\nfoo\n"
     _, ref, ref_out = reference_trace(S.to_ref(new), script)
     for model in ("spliced.bin", "milp.bin"):
@@ -109,12 +109,12 @@ def test_zero_milp_synthesis_bit_exact_vs_milp_bake(spliced):
 def test_shared_knot_merge_halves_layer2():
     prog = S.read_program(KERNEL_TXT)
     st = json.load(open(os.path.join(BUILD, "bake_stats.json")))
-    base, knots, rows = S.synthesize(prog)
+    _, knots, _ = S.synthesize(prog)
     pairs = S.pair_count(prog)
     aux = st["l2_neurons"] - len(knots)                   # merged: 1 knot per non-zero second difference + a few others
     assert 0 < aux <= 16                                  # (which ones share the layer is up to the MILP schedule)
     assert st["l2_neurons_pairs"] == pairs + aux          # MILP layout: 2 per live instruction + the same others
-    _, model, _ = engine(KERNEL_BIN, "pwd\n", ["--no-fastpath"])
+    engine(KERNEL_BIN, "pwd\n", ["--no-fastpath"])
     assert len(knots) <= len(prog) - 1 and (len(knots) + aux) / (pairs + aux) < 0.52
 
 
@@ -239,7 +239,7 @@ def test_unmerged_bin_splice_leaves_no_stale_duplicates(spliced):
     prog, new = spliced
     tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
     p = subprocess.run([sys.executable, "-m", "tmk.bake", KERNEL_TXT, "--out", "pairs.bin", "--no-merge"],
-                       cwd=tmp, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.dirname(BUILD)})
+                       cwd=tmp, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.dirname(BUILD)}, check=False)
     assert p.returncode == 0, p.stderr[-500:]
     alloc = os.path.join(tmp, "allocation.yaml")
     edits = S.splice_rows(prog, new)
@@ -343,7 +343,7 @@ def test_a_tool_that_uses_the_new_operations_splices_live_and_equals_the_referen
         assert out == "AAB00i", repr(out)
         assert sh.run("cat /f")["stdout"].endswith("kept\n\x1e")
         got = sh.close()["tokens"]
-    _, ref, ref_out = reference_trace_swaps(S.to_ref(prog), ["echo kept > /f"], [(S.to_ref(new), ["ops", "cat /f"])])
+    _, ref, _ = reference_trace_swaps(S.to_ref(prog), ["echo kept > /f"], [(S.to_ref(new), ["ops", "cat /f"])])
     assert got == ref
 
 

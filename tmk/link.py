@@ -172,7 +172,7 @@ def link_program(wasm_path):
     check_guard(final)
 
     def pc_of(fi):
-        st, en, _ = ext[fi]
+        st, _, _ = ext[fi]
         if st == s:
             return F0
         return st - n_cut if st >= e else st

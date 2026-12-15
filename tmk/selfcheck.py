@@ -35,7 +35,7 @@ def post_expected(seed=0):
 
 
 def post_line(seed=0):
-    return "POST %04x\n" % post_expected(seed)
+    return f"POST {post_expected(seed):04x}\n"
 
 
 def nonce():
@@ -43,7 +43,7 @@ def nonce():
 
 
 def post_cmd(seed):
-    return "post %d" % seed
+    return f"post {seed:d}"
 
 
 def _sha(path):

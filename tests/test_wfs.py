@@ -39,7 +39,7 @@ def batch(model, program, script):
     tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
     with open(tok, "w") as f:
         f.write(" ".join(input_tokens(script)))
-    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True)
+    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True, check=False)
     assert p.returncode == 0, p.stderr
     return open(tr).read().split()
 

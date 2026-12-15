@@ -182,7 +182,7 @@ def test_a_line_over_128_kib_is_refused_by_grep_not_cut_and_tools_that_need_a_bu
 
 
 def test_more_than_32_files_and_names_up_to_255_bytes():
-    h, sh = new()
+    _, sh = new()
     sh.run("mkdir /m")
     for i in range(40):
         sh.run(f"echo {i} > /m/f{i:02d}")
@@ -247,7 +247,7 @@ def test_a_streaming_command_stops_at_the_size_its_input_had_over_the_host_and_t
 
 
 def test_a_tool_reading_a_file_it_is_writing_sees_its_own_writes_and_a_failed_open_leaves_nothing():
-    h, sh = new()
+    _, sh = new()
     sh.run("echo one > /f")
     for _ in range(40):
         sh.run("echo a | cat > /nodir/x")
@@ -273,7 +273,7 @@ def test_four_stage_pipelines_two_pipes_alive_and_many_times():
 
 
 def test_the_working_folder_removed_and_ps():
-    h, sh = new()
+    _, sh = new()
     sh.run("mkdir /w")
     sh.run("cd /w")
     sh.run("echo x > f")
@@ -310,7 +310,7 @@ def test_errors_are_said_in_words_and_a_write_that_fails_is_never_silent():
 
 
 def test_a_stop_answered_with_end_of_input_fails_the_call_and_the_session_ends_cleanly(monkeypatch):
-    h, sh = new()
+    _, sh = new()
     monkeypatch.setattr(vfs_host, "serve_stop", lambda shell: shell.p.stdin.close())   # nobody answers: the engine reads the end of its input
     r = sh.run("cat /anything")
     assert "cat: /anything: no such file" in r["stdout"]                                # the call failed with -1
@@ -504,7 +504,7 @@ def test_the_ramfs_and_the_host_files_answer_every_command_alike():
     from tmk.shell import LiveShell
 
     ram = LiveShell()
-    h, sh = new()
+    _, sh = new()
     sh.run("mkdir /tmp")
     for ln in BATTERY:
         a, b = out(ram, ln), out(sh, ln)

@@ -128,7 +128,7 @@ def genuine(fake):
 
 
 def test_token_exact_and_cold_then_warm(fake, genuine):
-    peer, results, info, (local, linfo) = genuine
+    peer, results, info, (local, _) = genuine
     assert peer.name == "somehost" and info["host"] == "somehost" and info["model"]["circuit"] == offload._circuit_hash()
     assert [r["tokens"] for r in results] == [r["tokens"] for r in local]
     for r, ref in zip(results, local, strict=True):
@@ -153,7 +153,7 @@ def test_run_script_sends_a_batch_through_the_scheduler(fake, genuine):
 
 def test_warm_call_is_one_small_call_and_leaves_only_the_cache(fake, genuine):
     n = len(calls(fake))
-    results, info = genuine[0].run_engine(SCRIPTS[:1])   # outputs only
+    results, _ = genuine[0].run_engine(SCRIPTS[:1])   # outputs only
     assert len(calls(fake)) == n + 1 and calls(fake)[-1]["stdin"] < 20_000
     assert "tokens" not in results[0] and results[0]["stdout"] == genuine[3][0][0]["stdout"]
     assert not [e for e in cache_entries(fake) if e.startswith("run.")]
@@ -161,7 +161,7 @@ def test_warm_call_is_one_small_call_and_leaves_only_the_cache(fake, genuine):
 
 
 def test_cuda_asked_on_a_peer_without_a_gpu_still_gives_the_cpu_result(fake, genuine):
-    results, info = genuine[0].run_engine(SCRIPTS[:2], device="cuda", max_gen=50_000_000)
+    results, _ = genuine[0].run_engine(SCRIPTS[:2], device="cuda", max_gen=50_000_000)
     assert [r["stdout"] for r in results] == [r["stdout"] for r in genuine[3][0][:2]]
 
 
@@ -342,7 +342,7 @@ def test_a_real_build_on_the_peer(fake, monkeypatch):
     monkeypatch.delenv("CXX")
     monkeypatch.setenv("NVCC", "false")
     t = time.time()
-    results, info = offload.Peer("somehost").run_engine(SCRIPTS, tokens=True)
+    results, _ = offload.Peer("somehost").run_engine(SCRIPTS, tokens=True)
     local, _ = run_engine(SCRIPTS)
     assert [r["tokens"] for r in results] == [r["tokens"] for r in local]
     assert time.time() - t < 300

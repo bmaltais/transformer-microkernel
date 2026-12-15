@@ -82,7 +82,7 @@ def _engine_json(gpu: bool) -> dict:
 
     cmd = [ENGINE, "--probe", *([] if gpu else ["--device", "cpu"])]
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.SubprocessError) as e:
         raise EngineError(f"the engine {ENGINE} cannot be started ({e}); {_REBUILD}") from None
     if p.returncode < 0:
