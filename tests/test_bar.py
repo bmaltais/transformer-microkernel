@@ -13,6 +13,8 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import prompt_text as PT
+
 from tmk import bar
 from tmk import cockpit as C
 
@@ -66,7 +68,7 @@ def test_the_looks_stand_beside_the_table_of_colon_commands():
     assert C._LOOKS <= META and not C._LOOKS & {"approve", "no", "trust", "forget", "remember", "budget", "net-allow", "net-deny", "undo", "bar", "sleep", "clear"}
     assert all(bar.kind(f":{name}", view()) == "meta" for name in C._LOOKS)
     assert not [n for n in META - C._LOOKS if bar.kind(f":{n}", view())]
-    assert "bar" in META and ":bar [on|off]" in C._META and ":bar" in C.HELP
+    assert "bar" in META and ":bar [on|off]" in C._META and ":bar" in PT.help_text()
 
 
 # ---- the facts ----------------------------------------------------------------------------------------------------------------------

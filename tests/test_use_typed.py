@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import prompt_text as PT
 from test_cockpit import FakeBrain, reply, run
 from test_desktop import tiny
 from test_desktop_cockpit import texts
@@ -18,14 +19,13 @@ from test_use_room import Screen
 from test_use_window import FIXED, inst, life_world, said, use
 
 from tmk import apps as A
-from tmk import cockpit as C
 from tmk.security import Trust
 
 LINE = "test the app by using each buttons to make sure it display properly at different size"
 
 
 def test_the_press_words_a_brain_needs_are_in_the_system_text_so_it_need_not_fail_to_learn_them():
-    use_line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
+    use_line = next(x for x in PT.app_actions().splitlines() if '"kind":"use"' in x)
     for words in ("[Label] presses a button", "(Label=v) fills a field (labels, not HTML names)", "[Add #2] or (Add #2=v) is the 2nd of that label", "{click ID} is for table rows only"):
         assert words in use_line
 

@@ -11,6 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import prompt_text as PT
 from test_cockpit import FakeBrain, reply
 from test_see_window import world  # noqa: F401
 from test_use_window import LIFE, inst, life_world, said, use, wait_for
@@ -142,8 +143,7 @@ def test_the_terminal_and_the_page_both_make_the_room_and_one_that_is_smaller_do
 
 
 def test_the_prompt_line_has_the_size_and_stays_short():
-    from tmk import cockpit as C
-    line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
+    line = next(x for x in PT.app_actions().splitlines() if '"kind":"use"' in x)
     assert '"{size 40x20} | fits"' in line and len(line) <= 450
 
 

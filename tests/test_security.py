@@ -1,7 +1,6 @@
 """tmk/security.py: trust, the secret detectors and the Vault, file provenance, security.tmk. Pure: no engine, no network.
 
 Every secret below is fake and put together at run time, so that no secret scanner sees one in this file."""
-import collections
 import glob
 import json
 import os
@@ -204,15 +203,15 @@ def test_github_api_json_scrubs_to_itself():
 
 
 def test_tiny_c_sources_and_the_system_prompt_scrub_to_themselves():
-    from tmk import cockpit, ui_schema
+    import prompt_text as PT
+
+    from tmk import cockpit, skills
     files = sorted(glob.glob(os.path.join(ROOT, "tests", "tc_tools", "*")) + glob.glob(os.path.join(ROOT, "kernel", "builtins", "*")))
     assert len(files) >= 10
     texts = {f: pathlib.Path(f).read_text(encoding="utf-8", errors="replace") for f in files}
-    texts["SYSTEM"] = cockpit.SYSTEM
-    texts["TINY_C_EXAMPLE"] = cockpit.TINY_C_EXAMPLE
-    texts["WRITES_EXAMPLE"] = cockpit.WRITES_EXAMPLE
-    fill = collections.defaultdict(str, commands="cat, ls, wc", example=cockpit.TINY_C_EXAMPLE, writes=cockpit.WRITES_EXAMPLE, ui=ui_schema.__doc__.strip(), net="NOT available")
-    texts["system, as sent"] = cockpit.SYSTEM.format_map(fill)
+    for name, skill in skills.shipped().items():
+        texts[f"skill {name}"] = skill.text
+    texts["system, as sent"] = cockpit._HOLE.sub(lambda m: "cat, ls, wc" if m[1] == "commands" else "NOT available", PT.text("core")) + cockpit.GATE_RULES
     v = Vault(env={})
     for name, text in texts.items():
         assert v.scrub(text) == text, name

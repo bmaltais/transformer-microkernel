@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import prompt_text as PT
 from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, grow, reply, run
 
 from tmk import cockpit as C
@@ -641,7 +642,7 @@ def test_recall_lists_the_matching_facts_and_memory_and_reflexes_draw_tables(mk)
     assert [e for e in ck.events() if e["type"] == "ui"][-1]["payload"]["title"] == "Reflexes"
     assert {":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes"} <= set(C._META)
     assert ":remember" in ck.complete(":rem") and ":reflexes" in ck.complete(":ref") and ":memory" in ck.complete(":mem")
-    assert all(w in C.HELP for w in (":remember", ":recall", ":forget", ":memory", ":reflexes"))
+    assert all(w in PT.help_text() for w in (":remember", ":recall", ":forget", ":memory", ":reflexes"))
 
 
 @pytest.mark.parametrize("q", ["what is my editor", "What's my editor?", "who is my editor", "what is my editor ?"])

@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import prompt_text as PT
 from test_cockpit import FakeBrain, reply
 from test_desktop import tiny
 from test_desktop_cockpit import texts, web_page
@@ -337,11 +338,10 @@ def test_the_test_window_is_told_the_size_and_the_persons_keeps_theirs_a_real_wa
 
 
 def test_the_words_added_to_the_prompt_are_few():
-    from tmk import cockpit as C
-    line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
+    line = next(x for x in PT.app_actions().splitlines() if '"kind":"use"' in x)
     # 1210: the app action names the small edits of a face (`set` face: [[old, new]]), 56 characters; 1500: the component action line, about 270 characters
     # 450 and 1670: the press words a brain would otherwise learn by failing (3e, +130 characters); 1690: the hosts an app asks the user about (#141, +16)
-    assert len(line) <= 450 and len(C.APP_ACTIONS) <= 1690 and '"more"' in line      # about 106 tokens added to the system prompt
+    assert len(line) <= 450 and len(PT.app_actions()) <= 1710 and '"more"' in line      # about 106 tokens added to the gui-app skill; 1710: its pointer to the definition below (9a, +14)
 
 
 ROWS = "\n".join(f"row {n}" for n in range(60))

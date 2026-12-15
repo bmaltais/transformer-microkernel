@@ -114,6 +114,12 @@ def folders(desk, skills) -> dict[str, Folder]:
     """{root: its Folder} for the Desktop `desk` and the SkillLayer `skills`."""
     def parse_skill(name, files):      # (a skill that a brain read has the list of the elements where its marker was: the marker comes back before the checks)
         return skilllib.parse(name, {**files, "skill.md": complib.unfill(files.get("skill.md", ""), desk.components.elements())})
+    skill_folder = _named(lambda: skills.skills(only_on=False), skills, "skills", "skill", parse_skill, lambda s: complib.fill_skill(s, desk.components.elements()))
+
+    def skill_apply(writes, by, dry, web):      # `core` is the system prompt of every brain: a brain does not write its own (the person's typed line does)
+        if by.startswith("brain:") and any(p.partition("/")[0] == skilllib.CORE for p in writes):
+            raise ValueError(f"/skills/{skilllib.CORE} is the system prompt of every brain: only a line you typed changes it, not a brain's answer")
+        skill_folder.apply(writes, by, dry, web)
     return {"/etc/style": _style(desk), "/etc/keys": _keys(desk), "/etc/desk": _desk_config(desk), "/sys/ui": _apps(desk),
             "/components": _named(lambda: desk.components.elements(only_on=False), desk.components, "elements", "component", complib.parse),
-            "/skills": _named(lambda: skills.skills(only_on=False), skills, "skills", "skill", parse_skill, lambda s: complib.fill_skill(s, desk.components.elements()))}
+            "/skills": skill_folder._replace(apply=skill_apply)}

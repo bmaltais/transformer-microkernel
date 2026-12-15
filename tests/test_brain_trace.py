@@ -11,6 +11,8 @@ import pytest
 from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, reply, run
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import prompt_text as PT
+
 from tmk import cockpit as C
 from tmk import memory as M
 from tmk import policy as P
@@ -269,7 +271,7 @@ def test_a_nothing_to_forget_line_leaves_the_trace_alone(tmp_path):
 def test_the_trace_command_of_a_frontend_without_the_panel_says_where_it_is_and_a_key_may_be_mapped_to_it(tmp_path):
     ck, _ = make(tmp_path)
     assert ck.submit(":trace")["ok"]
-    assert "terminal cockpit" in [e["text"] for e in ck.events() if e["type"] == "output"][-1] and ":trace" in C.HELP
+    assert "terminal cockpit" in [e["text"] for e in ck.events() if e["type"] == "output"][-1] and ":trace" in PT.help_text()
     from tmk import uilayer
     assert "trace" in uilayer.BUILTINS and uilayer._target("trace") == "trace"
     assert "trace" in ck._meta and any(m.startswith(":trace") for m in C._META)

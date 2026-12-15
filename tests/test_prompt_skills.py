@@ -1,0 +1,148 @@
+"""The brain's prompt is text the person can read and edit (9a): the system prompt is the skill `core`, filled, and two sentences of the gate that stay in the host;
+the language, the apps and the UI are skills a request carries when its words match. A real cockpit on a scratch state and a scripted brain."""
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import prompt_text as PT
+from test_cockpit import FakeBrain, FakeRouter, reply, run
+from test_desktop_cockpit import texts
+
+from tmk import cockpit as C
+from tmk import skills
+from tmk.security import Trust
+
+CORE = "/skills/core/skill.md"
+MINE = "---\nname: core\nwhen: the system prompt of every brain\n---\nYou are my own brain, {commands} are mine. Answer in JSON.\n"
+WRITER = """char buf[400];
+int wcore(int argc, char **argv) {
+  int fd, n;
+  fd = open("/notes/core.md");
+  if (fd < 0) { puts("no /notes/core.md"); return 1; }
+  n = read(fd, buf, 399);
+  close(fd);
+  fd = fopen("/skills/core/skill.md", 1);
+  if (fd < 0 || write(fd, buf, n) != n) { puts("cannot write"); return 1; }
+  close(fd);
+  return 0;
+}"""
+
+
+def system(ck):
+    return ck._system()
+
+
+def put_core(ck, text=MINE):
+    ck.runtime.put_files({"/notes/core.md": text.encode()}, parents=True)
+    ck.submit(f"cat /notes/core.md > {CORE}")
+
+
+def asked(ck, line):
+    """The prompt the scripted brain got for `line`."""
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck.router = FakeRouter([brain])
+    assert ck.submit(line)["ok"]
+    return brain.calls[0][1]
+
+
+# ---- done when 1 and 2: the strings are gone and the system text is small ------------------------------------------------------------------------------
+def test_no_prompt_string_is_left_in_the_host_and_the_system_text_is_at_most_4_kb_with_the_desktop_on(ck):
+    from tmk import apps, ui_schema
+    for gone in ("SYSTEM", "APP_ACTIONS", "REMEMBER_ACTION", "TINY_C_EXAMPLE", "WRITES_EXAMPLE", "HELP"):
+        assert not hasattr(C, gone), gone
+    assert not hasattr(apps, "REFERENCE") and len(ui_schema.__doc__) < 600
+    ck.desktop.ui.put_app("tally", apps.EXAMPLE, "user")
+    text = system(ck)
+    assert len(text) <= 4096, len(text)
+    assert "Apps now: tally." in text and "Commands: " in text and "Grown here: none yet." in text and "/skills/tiny-c" in text and "{" + "commands}" not in text
+    assert text.endswith(C.GATE_RULES) and '"kind":"remember"' in text
+
+
+def test_the_core_skill_tells_the_brain_to_read_tiny_c_before_a_build():
+    core = PT.text("core")
+    assert "Before a build, read /skills/tiny-c" in core and "Before one, read /skills/ui" in core and "read /skills/gui-app first" in core
+    assert len(core) <= 1700 and C.GATE_RULES not in core and "[/data]" not in core and "web shaped" not in core      # (the gate's sentences are not the person's to edit)
+
+
+# ---- done when 3: a typed write changes the next conversation, :undo takes it back, nothing else may write it -------------------------------------------
+def test_a_typed_write_to_core_is_the_next_system_text_and_undo_takes_it_back(ck):
+    before = system(ck)
+    put_core(ck)
+    mine = system(ck)
+    assert mine.startswith("You are my own brain, ") and "cat, " in mine.partition("are mine")[0] and mine.endswith(C.GATE_RULES) and mine != before      # the holes are filled, the gate is kept
+    assert "[/data]" in mine and "waits for the user's approval" in mine
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck.router = FakeRouter([brain])
+    ck.submit("hello")
+    assert brain.calls[0][0].startswith("You are my own brain")      # a new conversation is told the new text
+    assert "core:" not in brain.calls[0][1]      # (core is the system prompt, not a skill of the index)
+    assert ck.submit(":undo")["ok"] and system(ck) == before
+
+
+def test_a_core_that_is_off_or_a_brains_is_not_used_and_the_person_is_told_once(ck):
+    shipped = system(ck)
+    put_core(ck)
+    ck.submit("touch /skills/core/off")
+    assert system(ck) == shipped and any("/skills/core is off" in t for t in texts(ck, "status"))
+    n = len(texts(ck, "status"))
+    system(ck)
+    assert len(texts(ck, "status")) == n      # told once
+    ck.skills.change(lambda doc: doc["skills"].__setitem__("core", {"when": "x", "text": "I am a brain's own system prompt", "ref": {}, "by": "brain:b"}) or doc["off"].clear(), "brain:b", "test")
+    assert system(ck) == shipped and any("not yours" in t for t in texts(ck, "status"))
+
+
+def test_help_prints_the_skill_and_the_edited_one_when_there_is_one(ck):
+    ck.submit(":help")
+    assert texts(ck)[-1] == PT.help_text() and ":approve" in PT.help_text()
+    ck.runtime.put_files({"/notes/h.md": b"---\nname: help\nwhen: questions about tmk itself\n---\nmy own help\n"}, parents=True)
+    ck.submit("cat /notes/h.md > /skills/help/skill.md")
+    ck.submit(":help")
+    assert texts(ck)[-1].strip() == "my own help"
+
+
+def test_a_brains_write_to_core_is_denied_whether_it_persists_runs_or_asks_the_os_by_a_request_line_and_the_prompt_is_unchanged(ck):
+    assert ck.runtime.build("wcore", WRITER, "wcore")["ok"]
+    ck.runtime.put_files({"/notes/core.md": MINE.encode()}, parents=True)
+    before = system(ck)
+    assert ck.submit("wcore")["ok"] and system(ck).startswith("You are my own brain") and ck.submit(":undo")["ok"] and system(ck) == before      # (typed, the tool does write it)
+    for action in ({"kind": "persist", "path": CORE, "text": MINE}, run(f"cat /notes/core.md > {CORE}"), run("rm -r /skills/core"), run("touch /skills/core/off"),
+                   run("wcore"), run(f'echo "@run cat /notes/core.md > {CORE}" > /sys/req')):
+        brain = FakeBrain("b", [reply(action), *[reply(say="no") for _ in range(4)]])
+        ck.router = FakeRouter([brain])
+        ck.submit("change my system prompt")
+        assert system(ck) == before and "core" not in ck.skills.doc["skills"], action
+        assert any("system prompt of every brain" in c[1] or "never made" in c[1] or "denied" in c[1] for c in brain.calls[1:]), (action, brain.calls)      # the brain is told why
+    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "persist", "path": "/skills/tip/skill.md", "text": "---\nname: tip\nwhen: always\n---\nbe brief"}), reply(say="done")])])
+    ck.submit("make a skill")
+    assert ck.skills.skills()["tip"].trust == Trust.MODEL      # (any other skill is still a brain's to write: a typed turn)
+
+
+def test_web_text_a_click_a_clock_and_a_request_line_it_shaped_cannot_write_core(ck):
+    assert ck.runtime.build("wcore", WRITER, "wcore")["ok"]
+    ck.runtime.put_files({"/notes/page.txt": MINE.encode(), "/notes/core.md": MINE.encode()}, parents=True)
+    ck.gate.labels.mark("/notes/page.txt", Trust.WEB)
+    before = system(ck)
+    ck.submit(f"cat /notes/page.txt > {CORE}")      # a typed line that read web text
+    ck.submit(f'cat /notes/page.txt > /home/x; echo "@run cat /home/x > {CORE}" > /sys/req')
+    for own in (False, True):      # an app's clock, and a click: a grown tool's write, and a redirect
+        ck.app_event("run", "wcore", Trust.LOCAL, "clock", own=own)
+        ck.app_event("run", f"cat /notes/core.md > {CORE}", Trust.LOCAL, "clock", own=own)
+    assert system(ck) == before and ck._held == [] and "core" not in ck.skills.doc["skills"]
+    assert "never made from text the web shaped" in "\n".join(texts(ck, "error")) and "only a line you typed" in "\n".join(texts(ck, "error"))
+
+
+# ---- done when 4: a request carries the skill its words match ---------------------------------------------------------------------------------------
+@pytest.mark.parametrize("line, wanted", [("make a command that counts words", "tiny-c"), ("make a tally app", "gui-app"), ("draw a form", "ui")])
+def test_a_request_carries_the_skill_its_words_match_and_no_other(ck, line, wanted):
+    prompt = asked(ck, line)
+    carried = {n for n in skills.shipped() if f"Skill {n} (this request needs it" in prompt}
+    assert carried == {wanted}, carried
+    assert f"{wanted}: " in prompt.partition("Skills (know-how")[2]      # and the index lists it, with every other skill but core
+
+
+def test_the_skills_that_move_hold_what_the_strings_held():
+    assert "fopen(" in PT.text("tiny-c") and '"kind":"use"' in PT.text("gui-app") and '"kind":"app"' in PT.app_actions() and "pane" in PT.text("ui")
+    assert all(skills.shipped()[n].text for n in ("core", "tiny-c", "ui", "help", "gui-app"))

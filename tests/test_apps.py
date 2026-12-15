@@ -14,6 +14,8 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import prompt_text as PT
+
 from tmk import apps
 from tmk import userfs as U
 from tmk.apps import (
@@ -2011,8 +2013,8 @@ def test_the_reference_says_a_span_expression_gives_a_whole_number_and_names_the
     assert "cannot draw this app" in Screen("p", d).frame["error"]
     d["view"][3]["span"] = "=6//2"
     assert Screen("p", d).frame["blocks"][3]["span"] == 3
-    assert "use // not /" in apps.REFERENCE
-    listed = re.search(r"Keys: a character, ctrl\+x, ([a-z ]+)\.", apps.REFERENCE).group(1).split()
+    assert "use // not /" in PT.app_reference()
+    listed = re.search(r"Keys: a character, ctrl\+x, ([a-z ]+)\.", PT.app_reference()).group(1).split()
     assert "enter" in listed and "pagedown" in listed and all(apps.KEY.fullmatch(k) for k in listed) and len(listed) == 13
     d = paned()
     d["keys"] = {"Return": ["add", "x"]}
@@ -2024,7 +2026,7 @@ def test_the_tree_app_a_brain_writes_from_the_reference_alone_opens_and_closes_a
     """The app a reader of REFERENCE writes for a tree: the ids of the open parents in a list changed by `toggle`, `expanded` null for a leaf (what `push(open, id, 100)` with
     `contains` did not give: it never closed, and a leaf got an `expanded` of false)."""
     for said in ('"expanded": "=contains(open, it.id)"', '{"set": {"open": "=toggle(open, id)"}}', "toggle(list,x)", "find(rows,i,x)", "null or absent: a leaf"):
-        assert said in apps.REFERENCE
+        assert said in PT.app_reference()
     items = [{"id": "docs", "label": "Docs", "depth": 0, "kids": True}, {"id": "guide", "label": "Guide", "depth": 1}, {"id": "api", "label": "Api", "depth": 1, "kids": True},
              {"id": "calls", "label": "Calls", "depth": 2}, {"id": "notes", "label": "Notes", "depth": 0}]
     defn = {"title": "Files", "state": {"items": items, "open": [], "sel": ""},

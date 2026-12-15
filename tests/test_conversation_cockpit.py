@@ -24,6 +24,8 @@ from test_cockpit import (
 from test_gate import evil, fetch, held, more
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import prompt_text as PT
+
 from tmk import cockpit as C
 from tmk import memory as M
 from tmk import policy as P
@@ -560,7 +562,7 @@ def test_brains_without_a_conversation_is_as_before(make, fake):
 
 def test_the_meta_list_and_the_help_know_clear(make):
     ck, _ = make()
-    assert ":clear" in C._META and ":clear" in C.HELP and ":clear" in ck.complete(":cl")
+    assert ":clear" in C._META and ":clear" in PT.help_text() and ":clear" in ck.complete(":cl")
 
 
 # ---- review findings ---------------------------------------------------------------------------------------------------------------------------

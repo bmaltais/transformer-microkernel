@@ -12,6 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import prompt_text as PT
 from test_cockpit import PAYLOAD, FakeBrain, FakeRouter, FakeRuntime, reply, run
 
 from tmk import cockpit as C
@@ -861,12 +862,12 @@ def test_help_and_completion_know_the_new_lines(mk):
     ck, rt = mk(FakeBrain("b", []), evolution=Evolution())
     rt.grown = {"dice"}
     for word in (":sleep", ":evolve", ":evolution", ":devolve", ":compile"):
-        assert word in C.HELP
-    assert "two examples" in C.EVOLVE_USAGE and "different outputs" in C.HELP
+        assert word in PT.help_text()
+    assert "two examples" in C.EVOLVE_USAGE and "different outputs" in PT.help_text()
     assert ck.complete(":ev") == [":evolution", ":evolve"] and ck.complete(":sl") == [":sleep"] and ck.complete(":co") == [":compile"]
     assert ck.complete(":evolve di") == ["dice"] and ck.complete(":devolve d") == ["dice"] and ck.complete(":compile sq a") == ["a.txt"]
     from tmk import panels
-    rows = panels._cockpit_rows(C.HELP)
+    rows = panels._cockpit_rows(PT.help_text())
     assert all(r[0] == "pair" for r in rows if r[1].startswith(":")) and {":sleep", ":compile NAME FILE", ":evolution"} <= {r[1] for r in rows}
 
 

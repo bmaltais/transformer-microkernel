@@ -12,6 +12,8 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import prompt_text as PT
+
 from tmk import cockpit as C
 from tmk import prompting
 from tmk.brains import Attachment, BrainError, Router
@@ -998,7 +1000,7 @@ def test_help_lists_the_commands_grown_at_run_time_below_the_kernels_own(make):
 def test_english_request_builds_a_tool_runs_it_and_it_survives_a_restart(tmp_path):
     rt_mod = pytest.importorskip("tmk.runtime")
     state = str(tmp_path / "state")
-    source = C.TINY_C_EXAMPLE
+    source = PT.tiny_c_example()[0]
     brain = FakeBrain("scripted", [reply({"kind": "build", "name": "lines", "source": source, "usage": "lines FILE"}, run("lines /f"), say="built")])
 
     def open_():
