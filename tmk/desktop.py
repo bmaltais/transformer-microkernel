@@ -807,9 +807,10 @@ class Desktop:
             while len(self._scenes) > SCENE_PAGES:
                 del self._scenes[next(iter(self._scenes))]
 
-    def scene_view(self):
+    def scene_view(self, titles=True):
         """What a brain reads of the desktop as a whole (`uifiles.desktop`): the account of the page that spoke last, how many pages have one, seconds since it was given, and what
-        the server knows of each of its windows (`known`: window id -> name, kind, title and trust, as `Instance.shown` has them, the trust with the title). None when no page said."""
+        the server knows of each of its windows (`known`: window id -> name, kind, title and trust, as `Instance.shown` has them, the trust with the title). None when no page said.
+        With `titles` off the titles are '' and no frame is drawn: all that `uifiles.desktop_trust` needs."""
         with self._lock:
             if not self._scenes:
                 return None
@@ -817,8 +818,12 @@ class Desktop:
             wins, pages = list(self._wins.values()), len(self._scenes)
         known = {}
         for w in wins:
-            frame, trust, _ = w.inst.shown() if w.kind == "app" else (self._card_frame(w), w.trust, None)
-            known[w.id] = {"name": w.name, "kind": w.kind, "title": defang(str(frame["title"])), "trust": trust}
+            if titles:
+                frame, trust, _ = w.inst.shown() if w.kind == "app" else (self._card_frame(w), w.trust, None)
+                title = defang(str(frame["title"]))
+            else:
+                trust, title = w.inst.trust if w.kind == "app" else w.trust, ""
+            known[w.id] = {"name": w.name, "kind": w.kind, "title": title, "trust": trust}
         return {**got, "pages": pages, "age": time.monotonic() - got["at"], "known": known}
 
     def last_used(self):

@@ -134,28 +134,42 @@ def _quoted(text):
     return json.dumps(text, ensure_ascii=False)
 
 
+def _person(w, known):
+    """(its name, its title, what is said after it, its trust, the app whose window it is) for the window `w` of a scene, as the server knows it (`known`: window id -> name, kind, title, trust)."""
+    if not (m := _OWN.fullmatch(w["id"])):      # (the Terminal, a window of the page's own: its title is the page's)
+        return w["id"].removeprefix("tmk-"), w["t"], "", Trust.KEYBOARD, ""
+    if (k := known.get(m[1])) is None:
+        return m[1], w["t"], " (not open any more)", Trust.WEB, ""
+    return k["name"], (WEB_LABEL + " " if k["trust"] < Trust.MODEL else "") + k["title"], "", k["trust"], k["name"] if k["kind"] == "app" else ""
+
+
+def _lowest(view, people):
+    """(the lowest trust of the windows `people` (`_person`) and of the Dock's tiles, the app whose window has it): the one rule of what reading the file does to a turn, for the text and for
+    the cockpit's check before a line runs (`desktop_trust`)."""
+    low, app = min(((p[3], p[4]) for p in people), default=(Trust.KEYBOARD, ""))
+    return (Trust.WEB, "") if any(t.startswith(WEB_LABEL) for t in view["dock"]) else (low, app)
+
+
+def desktop_trust(view):
+    """(the lowest trust of what `desktop(view)` shows, the app whose window has it) without making the text: it takes the windows and the Dock only, so a check before every read of `/`, `/sys` or
+    `/sys/ui` costs no more than a pass over the windows."""
+    return (Trust.KEYBOARD, "") if view is None else _lowest(view, (_person(w, view["known"]) for w in view["wins"]))
+
+
 def desktop(view):
     """(the text of `/sys/ui/desktop`, the lowest trust of what it shows, the name of the app whose window has it ('' when it is not one)) from `Desktop.scene_view()`, or the text that says no
     page has told. One line for each window, from the top: its name (an app's), its title in quotes (`[web]` first when web text shaped the window, as the page shows it), where it is and how big
     (x,y WxH in the page's pixels), and `minimized`, `maximized`, `focused`, `hidden` (a narrow page shows one window), `covered by NAME (N %)` for each window above it that hides a part of it
     (and the share of all of them, with more than one), `N % off the page`. Then the page's size, the Dock's tiles and the page's errors. A window that is minimized or hidden covers nothing.
     The title of a window of tmk is the server's, the page's own windows (the Terminal) are said by the page: both quoted, so no text can make a line of its own. The lowest trust is that of the
-    windows it names, and WEB for a window that is no longer open (it cannot be known) and for a Dock tile that has the web label; the page's errors are data, defanged and capped."""
+    windows it names, and WEB for a window that is no longer open (it cannot be known) and for a Dock tile that has the web label (`_lowest`). The page's errors are data, defanged and capped, and they
+    lower nothing: `KW.errors` holds only the desk page's own errors (the window `error` and `unhandledrejection` handlers of early.js; faces and html blocks run in sandboxed frames and cannot add
+    one), so an exception message must never carry frame or state data (a face's text, a window's state): nothing here would label it."""
     if view is None:
         return "not reported: no page of the desktop has said how it looks\n", Trust.KEYBOARD, ""
     order, known = list(reversed(view["wins"])), view["known"]      # (top first)
-
-    def person(w):
-        """(its name, its title, what is said after it, its trust, the app whose window it is)"""
-        if not (m := _OWN.fullmatch(w["id"])):      # (the Terminal, a window of the page's own: its title is the page's)
-            return w["id"].removeprefix("tmk-"), w["t"], "", Trust.KEYBOARD, ""
-        if (k := known.get(m[1])) is None:
-            return m[1], w["t"], " (not open any more)", Trust.WEB, ""
-        return k["name"], (WEB_LABEL + " " if k["trust"] < Trust.MODEL else "") + k["title"], "", k["trust"], k["name"] if k["kind"] == "app" else ""
-    who = {w["id"]: person(w) for w in order}
-    low, app = min(((p[3], p[4]) for p in who.values()), default=(Trust.KEYBOARD, ""))
-    if any(t.startswith(WEB_LABEL) for t in view["dock"]):
-        low, app = Trust.WEB, ""
+    who = {w["id"]: _person(w, known) for w in order}
+    low, app = _lowest(view, who.values())
     page, drawn, lines = (view["area"]["w"], view["area"]["h"]), [w for w in order if w["shown"] and not w["min"]], []
     for n, w in enumerate(order):
         name, title, after, _, _ = who[w["id"]]
@@ -172,6 +186,8 @@ def desktop(view):
                 notes.append(f"{_pct(out)} % off the page")
         lines.append(f"{name} {_quoted(title)}{after} at {w['x']},{w['y']} {w['w']}x{w['h']}" + "".join(f"; {x}" for x in notes))
     head = f"windows, top first (the desktop as page {view['page']} said it {int(view['age'])} s ago" + (f", the newest of {view['pages']} pages" if view["pages"] > 1 else "") + "):"
+    # (the page's errors lower no trust: KW.errors holds only the desk page's own errors, from early.js's `error` and `unhandledrejection`; faces and html blocks are sandboxed. An exception message of the
+    # page must never carry frame or state data, for nothing here labels it.)
     tail = [*["focus: no window"] * (not view["focused"]), f"page {page[0]}x{page[1]} px" + ("; narrow: one window shows at a time" if view["compact"] else ""),
             "dock: " + (", ".join(_quoted(t) for t in view["dock"]) or "empty"), *([f"page error: {_quoted(e)}" for e in view["errors"]] or ["page errors: none"])]
     body, foot = "\n".join(lines or ["(no window)"]), "\n".join(tail)
@@ -330,8 +346,8 @@ class _Dir(Node):
 def mount(vfs, see, source, note, known=frozenset, definition=None, desk=None):
     """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame, trust) of an open window, `note(trust, name)`
     called when a file gives its text to a reader, `known()` the installed apps (one that is not open has the files too, saying how to open it), `definition(name)`
-    the (text, trust) of its `definition`. `desk()` is `desktop(...)`, the (text, trust, app) of the file `desktop`, or None while no line may read it: then there is no such file, and an
-    app of that name is not shown (`DESKTOP` is the file's)."""
+    the (text, trust) of its `definition`. `desk()` is None while no line may read the file `desktop`: then there is no such file, and an app of that name is not shown (`DESKTOP` is the file's);
+    else a function that gives its (text, trust, app) as `desktop(...)` has them, called when the file is read."""
     def block_ids(name):
         frame = source(name)[1]
         return [str(b["id"]) for b in frame["blocks"] if b["type"] != "pane"] if frame and not (frame.get("face") and not frame["face"]["view"]) else []
@@ -353,9 +369,10 @@ def mount(vfs, see, source, note, known=frozenset, definition=None, desk=None):
         who = [""]
 
         def make():
-            got = desk()
-            if got is None:
+            got = desk and desk()
+            if not got:
                 return "the desktop is not open to this line\n", None
+            got = got()
             who[0] = got[2]
             return got[0], got[1]
         return _File(vfs, make, lambda low: note(low, who[0]))

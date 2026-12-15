@@ -2446,13 +2446,13 @@ class Cockpit:
         return "Open app windows: " + ", ".join(n + " (web)" * (n in web) for n in names) + (f'. "The app" is {self.desktop.last_used()}, the one used last; ask only when two are as likely.' if len(names) > 1 else ".")
 
     def _desk_file(self):
-        """(the text of /sys/ui/desktop, its trust, the app that has it) while a line may read windows, else None: what the page that spoke last said of the desktop (`uifiles.desktop`)."""
-        return uifiles.desktop(self.desktop.scene_view()) if self._reading() and self.desktop is not None else None
+        """A function that makes (the text of /sys/ui/desktop, its trust, the app that has it) while a line may read windows, else None: what the page that spoke last said of the desktop (`uifiles.desktop`).
+        The text is made when the file is read, not when the folder is listed."""
+        return (lambda: uifiles.desktop(self.desktop.scene_view())) if self._reading() and self.desktop is not None else None
 
     def _desk_trust(self):
-        """(the lowest trust of what /sys/ui/desktop names, the app that has it) as `_window_trust` has it: none lowers when the file is not there for this line."""
-        got = self._desk_file()
-        return (got[1], got[2]) if got else (Trust.KEYBOARD, "")
+        """(the lowest trust of what /sys/ui/desktop names, the app that has it) as `_window_trust` has it: none lowers when the file is not there for this line. It does not make the text."""
+        return uifiles.desktop_trust(self.desktop.scene_view(titles=False)) if self._desk_file() else (Trust.KEYBOARD, "")
 
     def _window_note(self, low, name):
         """A file gave the text of `name` to a reader, made at the trust `low`: a line that runs takes it (`_read_window`)."""

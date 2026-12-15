@@ -20,7 +20,7 @@ from test_see_window import trust_of, with_files
 from test_webui import home, post  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 from web_fixtures import desk_page
 
-from tmk import uifiles
+from tmk import uifiles, webui
 from tmk.security import Trust
 
 browser, page, live, world = F.browser, F.page, F.live, F.world      # the fixtures of the page (`world` is the one that `site` is built on)
@@ -172,6 +172,32 @@ def test_the_route_is_in_every_list_of_routes_and_the_page_sends_it_and_a_face_h
     assert post(ui := site[1], "desk_scene", scene(), token=False)[0] == 401 and post(ui, "desk_scene", scene(), headers={"Origin": "http://evil.example"})[0] == 403
 
 
+def drop_streams(ui):
+    """The server cuts every page's event stream, as a restart or a bad network does: each page meets it again after half a second and is told `ready`."""
+    with ui._lock:
+        for c in ui._clients:
+            c.push(webui._DROP)
+
+
+@web
+def test_a_page_that_is_seen_says_its_desktop_again_to_a_server_that_it_meets_again_and_a_page_that_is_hidden_says_nothing_until_it_is_seen(live, page):
+    w, ui = live
+    w.ui.put_app("alpha", {"title": "Alpha", "view": [{"type": "text", "text": "hi"}]}, "user")
+    desk_page(page, ui, (1100, 700))
+    opened(page, w, "alpha")
+    scene_text(w, lambda x: any(y.startswith("alpha") for y in x), "alpha listed")
+    for hidden in (False, True):      # (a tab in the background does not tell the brain where its windows are: a page that is seen does, and the server's page is the newest to speak)
+        with w.desk._lock:
+            w.desk._scenes.clear()      # a server that forgot what the page said
+        page.eval(f"Object.defineProperty(document, 'hidden', {{ value: {str(hidden).lower()}, configurable: true }})")
+        drop_streams(ui)
+        if hidden:
+            F.settle(page, 2500)
+            assert w.desk.scene_view() is None, "a hidden page said its desktop"
+            page.eval("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
+        scene_text(w, lambda x: any(y.startswith("alpha") for y in x), "the page to say it again to the server it met again", seconds=8)
+
+
 # ---- who may read it, and at which trust --------------------------------------------------------------------------------------------------------------
 def with_scene(world, web):
     """A cockpit whose desktop has two windows, one with web text if `web`, and a page that has said how it looks; the files mounted as the kernel reads them. Its brain reads the file."""
@@ -224,6 +250,20 @@ def test_the_file_is_there_only_for_a_line_the_user_typed_and_a_window_that_is_c
     assert low == Trust.WEB and "Dock tile" in why
     w.desk.scene(scene(*[one(f"tmk-{i}") for i in ids], page="page-of-a-tab"))
     assert reading(w, lambda: trust_of(w, "cat /sys/ui/desktop"))[0] >= Trust.MODEL           # the same windows with a plain Dock: nothing lowered
+
+
+def test_the_trust_of_the_file_is_the_rule_of_its_text_and_is_found_without_making_the_text(cockpit_world, monkeypatch):
+    w = with_scene(cockpit_world, web=True)
+    ids = [x["win"] for x in w.desk.snapshot()["windows"]]
+    for body in (scene(*[one(f"tmk-{i}") for i in ids]), scene(*[one(f"tmk-{i}") for i in ids[1:]]), scene(*[one(f"tmk-{i}") for i in ids], one("tmk-w99")), scene(one("tmk-console")),
+                 scene(*[one(f"tmk-{i}") for i in ids[1:]], dock=["[web] Later"]), scene()):
+        w.desk.scene(body)
+        assert uifiles.desktop_trust(w.desk.scene_view(titles=False)) == uifiles.desktop(w.desk.scene_view())[1:]
+    assert uifiles.desktop_trust(None) == uifiles.desktop(None)[1:]
+    w.desk.scene(scene(*[one(f"tmk-{i}") for i in ids]))
+    monkeypatch.setattr(uifiles, "desktop", lambda view: pytest.fail("the text of the file was made to find its trust"))
+    assert reading(w, lambda: trust_of(w, "cat /sys/ui"))[0] == Trust.WEB and reading(w, lambda: trust_of(w, "cat /"))[0] == Trust.WEB
+    assert reading(w, lambda: trust_of(w, "cat /sys/ui/desktop"))[0] == Trust.WEB
 
 
 # ---- the page: a window moved over another by the mouse --------------------------------------------------------------------------------------------
