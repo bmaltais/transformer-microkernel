@@ -87,6 +87,11 @@ class World:
         self.got = []
         self.desk.subscribe(self.got.append)
 
+    def restyle(self, patch):
+        """A change of the look as the seam of the files makes it: the layer, then one sync (`Cockpit._apply_files`)."""
+        self.style.configure(patch, "user")
+        self.desk.sync()
+
     def frames(self, win=None):
         return [m for m in self.got if m["type"] == "frame" and (win is None or m["win"] == win)]
 

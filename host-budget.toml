@@ -100,6 +100,7 @@ why = "app state is OS data, one file per variable under /apps/NAME/state, writt
 "tmk/net.py" = "net"
 "tmk/netaccess.py" = "net"
 "tmk/offload.py" = "net"
+"tmk/osfiles.py" = "files"
 "tmk/packs.py" = "moving:9"
 "tmk/panels.py" = "moving:9"
 "tmk/policy.py" = "gate"

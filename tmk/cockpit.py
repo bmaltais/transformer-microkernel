@@ -307,7 +307,7 @@ APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  mak
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9 and meta: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
- {"kind":"run","cmd":"echo dark > /etc/style/theme"}         the look is a file for each setting (ls /etc/style: theme, density, fonts, window tokens, accent): your own request only, and it fails when the value is wrong
+ {"kind":"run","cmd":"echo dark > /etc/style/theme"}         look and keys are files (ls /etc/style /etc/keys): own request only
  {"kind":"component","name":"switch","edit":{"css":[["--sw:25px","--sw:34px"]]}}   change an element every app face uses (the gui-app skill lists them; cat /components/NAME/element.css): "edit" = small edits of css, js, use; "set":{"use","css","js"} makes or replaces one. Not from a mini-app or a web page's button
 """
 

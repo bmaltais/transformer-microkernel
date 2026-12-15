@@ -472,7 +472,8 @@ def test_a_key_is_any_name_of_letters_digits_plus_and_minus_but_the_four_the_des
     ui.configure({"keys": {"f11": "help", "ctrl+k": "app:calc", "a-b": "none"}}, "user")
     assert ui.keys()["f11"] == "help" and ui.keys()["ctrl+k"] == "app:calc" and ui.keys()["f2"] == "stats"
     ui.configure({"keys": {"ctrl+k": None}}, "user")
-    assert "ctrl+k" not in ui.keys()
+    now = ui.keys()
+    assert "ctrl+k" not in now
 
 
 def test_the_windows_key_is_a_key_of_the_desk_that_opens_the_apps_view_until_it_is_rebound(st):

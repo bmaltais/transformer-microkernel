@@ -178,7 +178,7 @@ def test_a_line_the_gate_could_not_read_ahead_writes_nothing_when_it_is_not_the_
 def test_a_wrong_write_fails_the_line_with_the_layers_sentence_and_leaves_every_layer_byte_for_byte(ck, cmd):
     ck.submit("echo dark > /etc/style/theme; echo app:calc > /etc/keys/f6")      # (something is in the files)
     before = snapshot(ck)
-    shown, done = line(ck, cmd)
+    _, done = line(ck, cmd)
     assert not done["ok"] and done["exit"] != 0 and texts(ck, "error"), done
     assert snapshot(ck) == before and ck.desktop.style.doc["theme"] == "dark" and say(ck, "cat /etc/style/theme") == "dark"
 
@@ -194,7 +194,7 @@ def test_a_press_that_writes_a_wrong_value_runs_the_failed_handler_and_skips_the
 
 def test_what_follows_a_wrong_write_with_and_still_runs_but_the_line_fails(ck):
     """The kernel's `$?` was 0 when the write closed, so `&&` goes on: the limit is stated in the design; the line fails after it."""
-    shown, done = line(ck, "echo nosuchtheme > /etc/style/theme && echo after")
+    _, done = line(ck, "echo nosuchtheme > /etc/style/theme && echo after")
     assert not done["ok"] and done["exit"] == 1 and ck.desktop.style.doc.get("theme") is None
 
 
@@ -213,8 +213,11 @@ def test_a_file_maps_a_key_rm_restores_the_default_and_ls_lists_them_all(ck):
     ck.submit("echo trace > /etc/keys/f6; echo pin:notes > /etc/keys/ctrl+k")      # a key is any name of letters, digits, + and -: the page honours what the config names
     assert keys.keys()["f6"] == "trace" and keys.keys()["ctrl+k"] == "pin:notes" and "ctrl+k" in say(ck, "ls /etc/keys").split()
     ck.submit("rm /etc/keys/ctrl+k")
-    assert "ctrl+k" not in keys.keys() and keys.keys()["f6"] == "trace"
-    assert say(ck, ":undo").startswith("took back") and "ctrl+k" in keys.keys()      # a change of the keys is an undo row like any other
+    now = keys.keys()
+    assert "ctrl+k" not in now and now["f6"] == "trace"
+    assert say(ck, ":undo").startswith("took back")      # a change of the keys is an undo row like any other
+    now = keys.keys()
+    assert "ctrl+k" in now
 
 
 def test_the_model_file_is_a_plain_file_still(ck):

@@ -19,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import web_fixtures as F
 from cdp_page import CHROMIUM, IN_PROCESS, Browser
 from fill_cases import app as fill_app
-from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 from test_desktop_cockpit import files_world, texts
+from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 from web_fixtures import desk_page, desk_url, opened, still, ticks
 
 from tmk import cockpit as C
