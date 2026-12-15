@@ -867,6 +867,7 @@ class Cockpit:
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._typed, self._had, self._atts, self._own, self._unfree = None, frozenset(self.runtime.tools()), (), own, {}
+            self._brain = None      # (the brain of this turn is set when one is asked: a line typed after a brain's turn, a request line too, is the person's own, not "brain:last")
             self._exit = 0
             self._see, self._again = False, False
             self._trust, self._ran_low, self._turn_low, self._causes, self._acted = trust, Trust.KEYBOARD, Trust.KEYBOARD, [], False
@@ -2389,6 +2390,9 @@ class Cockpit:
             for root, files in todo.items():
                 if self._os_folders[root].code and (web or not self._typed):
                     raise ValueError(_CODE_RULE + ": nothing was changed")
+                if self._os_folders[root].code and self._fx is not None and self._fx.writer:      # a grown tool is a brain's code, and it may write anywhere: not even a line the person typed lets it change a skill or an element
+                    raise ValueError(f"a command grown here ran in this line and it may write anywhere, so it does not write {', '.join(sorted(root + '/' + f for f in files))} (an instruction or code for every brain and app): "
+                                     "type the redirect, echo, cp or rm yourself: nothing was changed")
                 if web and not approved and root in _LOOK_ROOTS:
                     raise ValueError("the line read web text, and the look and the keys are not changed by it: type the line yourself, or approve it")
                 if web and root == "/sys/ui" and any(t and self.gate.vault.hard_leaks(t) for t in files.values()):

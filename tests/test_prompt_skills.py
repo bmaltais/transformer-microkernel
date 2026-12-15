@@ -107,17 +107,43 @@ def test_a_brains_write_to_core_is_denied_whether_it_persists_runs_or_asks_the_o
     assert ck.runtime.build("wcore", WRITER, "wcore")["ok"]
     ck.runtime.put_files({"/notes/core.md": MINE.encode()}, parents=True)
     before = system(ck)
-    assert ck.submit("wcore")["ok"] and system(ck).startswith("You are my own brain") and ck.submit(":undo")["ok"] and system(ck) == before      # (typed, the tool does write it)
+    assert not ck.submit("wcore")["ok"] and system(ck) == before and "core" not in ck.skills.doc["skills"]      # (typed too: a grown tool is a brain's code; only the person's own redirect, echo, cp or rm writes it)
+    errors = "\n".join(texts(ck, "error"))
+    assert "type the redirect" in errors and CORE in errors
     for action in ({"kind": "persist", "path": CORE, "text": MINE}, run(f"cat /notes/core.md > {CORE}"), run("rm -r /skills/core"), run("touch /skills/core/off"),
                    run("wcore"), run(f'echo "@run cat /notes/core.md > {CORE}" > /sys/req')):
         brain = FakeBrain("b", [reply(action), *[reply(say="no") for _ in range(4)]])
         ck.router = FakeRouter([brain])
         ck.submit("change my system prompt")
         assert system(ck) == before and "core" not in ck.skills.doc["skills"], action
-        assert any("system prompt of every brain" in c[1] or "never made" in c[1] or "denied" in c[1] for c in brain.calls[1:]), (action, brain.calls)      # the brain is told why
+        assert any("system prompt of every brain" in c[1] or "never made" in c[1] or "denied" in c[1] or "type the redirect" in c[1] for c in brain.calls[1:]), (action, brain.calls)      # the brain is told why
     ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "persist", "path": "/skills/tip/skill.md", "text": "---\nname: tip\nwhen: always\n---\nbe brief"}), reply(say="done")])])
     ck.submit("make a skill")
     assert ck.skills.skills()["tip"].trust == Trust.MODEL      # (any other skill is still a brain's to write: a typed turn)
+
+
+SIDE_WRITER = WRITER.replace("wcore", "side").replace('fopen("/skills/core/skill.md", 1)', "fopen(argv[1], 1)")
+
+
+def test_a_grown_tool_a_person_types_writes_no_skill_and_no_element_but_their_own_redirect_does(ck):
+    assert ck.runtime.build("side", SIDE_WRITER, "side FILE")["ok"]
+    ck.runtime.put_files({"/notes/core.md": b"---\nname: help\nwhen: questions about tmk itself\n---\nmy own help\n"}, parents=True)
+    help_before = ck.skills.skills()["help"].text
+    for path in ("/skills/help/skill.md", "/components/switch/element.css"):
+        assert not ck.submit(f"side {path}")["ok"], path
+        assert path in "\n".join(texts(ck, "error")) and "type the redirect" in texts(ck, "error")[-1], path
+    assert ck.skills.skills()["help"].text == help_before and ck.skills.doc["skills"] == {} and ck.desktop.components.doc["elements"] == {}
+    assert ck.submit("cat /notes/core.md > /skills/help/skill.md")["ok"] and ck.skills.skills()["help"].text.strip() == "my own help"      # (the person's own redirect)
+    assert ck.submit("side /notes/out.txt")["ok"] and ck.submit("cat /notes/out.txt")["ok"] and "my own help" in texts(ck)[-1]      # (a grown tool still writes what is not the OS's own)
+
+
+def test_a_line_a_person_types_after_a_brain_answered_is_theirs_not_that_brains(ck):
+    ck.router = FakeRouter([FakeBrain("b", [reply(say="hi")])])
+    assert ck.submit("hello there")["ok"]
+    ck.runtime.put_files({"/notes/core.md": MINE.encode()}, parents=True)
+    assert ck.submit(f'echo "@run cat /notes/core.md > {CORE}" > /sys/req')["ok"]      # a request line the person typed
+    assert system(ck).startswith("You are my own brain") and ck.skills.doc["skills"]["core"]["by"] == "user"
+    assert ck.submit(":undo")["ok"] and "core" not in ck.skills.doc["skills"]
 
 
 def test_web_text_a_click_a_clock_and_a_request_line_it_shaped_cannot_write_core(ck):
