@@ -524,6 +524,35 @@ def test_a_typed_fetch_request_saves_the_page_web_labelled_and_json_reads_it(ck,
     assert say(ck, "cat /sys/req") == ""      # write-only: it reads as an empty file
 
 
+def fetching_app(url, out="/home/wx.json"):
+    """What the gui-app skill teaches (ref/talk.md): JSON with no brain, a `run` step that writes a request line, and the step behind it (it waits for the line) that reads the file."""
+    return {"title": "Weather", "state": {"temp": "", "hi": "", "note": ""},
+            "on": {"get": {"do": [{"run": f'echo "@fetch {url} {out}" > /sys/req', "failed": {"on": "bad"}},
+                                  {"run": f"json {out} current.temperature_2m", "into": "temp"}, {"run": f"json {out} daily.temperature_2m_max.6", "into": "hi"}]},
+                   "bad": {"args": ["why"], "do": [{"set": {"note": "=why"}}]}},
+            "view": [{"type": "text", "text": "='now ' + strip(temp) + ' max ' + strip(hi) + ' ' + note"}, {"type": "button", "label": "Refresh", "on_click": {"on": "get"}}]}
+
+
+def test_an_app_gets_json_with_no_brain_by_a_run_step_that_writes_a_request_line_and_a_step_that_reads_the_file(ck, server):
+    desk, url = ck.desktop, f"http://127.0.0.1:{server.server_port}/v1/forecast"
+    desk.ui.put_app("wx", fetching_app(url), "brain:claude")
+    wid = desk.open("wx")
+    press(ck, wid, "Refresh")
+    assert wait_for(lambda: "now 7.4 max 10.3" in str(window(ck, wid)["frame"]["blocks"])), (window(ck, wid)["frame"]["blocks"], texts(ck, "error"))
+    assert Page.hits == ["/v1/forecast"] and not ck.brain_service.active() and ck.gate.labels.of("/home/wx.json") == Trust.WEB      # no brain asked; the file is web text
+    press(ck, wid, "Refresh")      # the window shows web text now, so what its next press writes waits for :approve (the skill says so)
+    assert wait_for(lambda: "held: it needs :approve" in str(window(ck, wid)["frame"]["blocks"])) and Page.hits == ["/v1/forecast"]
+
+
+def test_an_app_whose_fetch_fails_tells_its_failed_handler_and_the_step_behind_waits_for_nothing(ck):
+    desk = ck.desktop
+    desk.ui.put_app("wx", fetching_app("http://127.0.0.1:1/none"), "brain:claude")      # nothing listens there
+    wid = desk.open("wx")
+    press(ck, wid, "Refresh")
+    assert wait_for(lambda: "failed: cannot connect" in str(window(ck, wid)["frame"]["blocks"])), window(ck, wid)["frame"]["blocks"]      # `failed` was told why
+    assert "now  max  " in str(window(ck, wid)["frame"]["blocks"]) and not ck.brain_service.active()      # the read behind it never ran
+
+
 def test_a_request_to_open_an_app_opens_it_and_several_lines_and_writes_all_run_in_order(ck):
     assert line(ck, 'echo "@open calc" > /sys/req')[1]["ok"] and "calc" in ck.desktop.names()
     ck.submit(":close calc")

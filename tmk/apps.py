@@ -571,9 +571,7 @@ def called_by_the_system(defn, triggers=True) -> set:
 
 
 def system_handlers(defn) -> set:
-    """The handlers that only the app's own machinery calls, never a person or a face: the clock's and the ready handler, and every one a reply or a failed names
-    (a face that called a reply's handler could forge the text of an answer that the app takes for a brain's). A trigger's handler is a face's to call too: its steps
-    are the same ones a click may run (3e2: a Refresh that calls the handler the open trigger names)."""
+    """The handlers that only the app's own machinery calls, never a face: the clock's, ready and every reply's or failed's (a face could forge the text of an answer). A trigger's is a face's too."""
     return {*CLOCKED, "ready"} | called_by_the_system(defn, False)
 
 
@@ -1109,8 +1107,7 @@ class Instance:
     def keep(self) -> tuple[dict, Trust]:
         """({variable: the text of its file} (`state_text`), the trust): the state as the host saves it, with the label it is saved under, read in one step (a `:forget`
         between two reads could give web-shaped text a label that no longer says so). Nothing for an app that binds host.* or has a `line`: it starts anew at every
-        open, so nothing of it is kept. A `line`'s variable is kept like any other (with the label of what the line read): the terminal's scrollback is the person's, and the
-        app stays one that may not ask a brain."""
+        open, so nothing of it is kept (a `line`'s variable is kept, with the label of what the line read)."""
         with self._lock:
             start = self.defn.get("state", {})
             return ({} if _host(self.defn) - {"line"} else {k: state_text(v, self.state.get(k, v)) for k, v in start.items()}), self.trust
@@ -1139,12 +1136,12 @@ class Instance:
             return True
 
     def snapshot(self):
-        """What a test may change and put back (`rollback`): the state and the triggers' memory, with the epoch they belong to."""
+        """What a `use` may change, to put back (`rollback`): the state and what follows from it, with the epoch."""
         with self._lock:
             return self.epoch, copy.deepcopy((self.state, self._was, self.error, self._error_from)), self._told
 
     def rollback(self, snap) -> None:
-        """Put back what `snapshot` took: not when the instance started anew since (another state is there)."""
+        """Put back what `snapshot` took, unless the instance started anew since."""
         with self._lock:
             if snap[0] == self.epoch and not self._closed:
                 (self.state, self._was, self.error, self._error_from), self._told, self._dirty = copy.deepcopy(snap[1]), snap[2], True

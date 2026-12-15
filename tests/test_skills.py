@@ -59,7 +59,7 @@ def test_every_skill_that_ships_checks_and_gui_app_is_the_first():
     g = S.shipped()["gui-app"]
     assert not g.own and g.on and g.by == "host" and g.trust == Trust.KEYBOARD
     assert len(g.text) <= S.TEXT_MAX and "/skills/gui-app/ref/reminders" in g.text
-    assert sorted(g.ref) == ["components.md", "reminders/app.json", "reminders/face.html", "talk.md", "terminal/app.json", "terminal/face.html", "testing.md"]
+    assert sorted(g.ref) == ["components.md", "fetch.md", "reminders/app.json", "reminders/face.html", "talk.md", "terminal/app.json", "terminal/face.html", "testing.md"]
     assert g.files()["skill.md"].startswith("---\nname: gui-app\nwhen: ") and g.files()["ref/reminders/app.json"] == g.ref["reminders/app.json"]
 
 
@@ -145,7 +145,7 @@ def test_ls_and_cat_read_the_skills_that_are_on_and_the_off_file_of_one_that_is_
     put(ck.skills, "mine", own("my when", "my text", {"d/f.txt": "ref text"}))
     ls = lambda path: ck.runtime.run(f"ls {path}")["text"].split()
     cat = lambda path: ck.runtime.run(f"cat {path}")["text"]
-    assert {"gui-app/", "mine/"} <= set(ls("/skills")) and ls("/skills/gui-app") == ["ref/", "skill.md"] and ls("/skills/gui-app/ref") == ["components.md", "reminders/", "talk.md", "terminal/", "testing.md"]
+    assert {"gui-app/", "mine/"} <= set(ls("/skills")) and ls("/skills/gui-app") == ["ref/", "skill.md"] and ls("/skills/gui-app/ref") == ["components.md", "fetch.md", "reminders/", "talk.md", "terminal/", "testing.md"]
     assert ls("/skills/gui-app/ref/reminders") == ["app.json", "face.html"]
     assert cat("/skills/gui-app/skill.md").startswith("---\nname: gui-app\nwhen: ") and '"title":"Reminders"' in cat("/skills/gui-app/ref/reminders/app.json")
     assert cat("/skills/mine/ref/d/f.txt") == "ref text" and "my text" in cat("/skills/mine/skill.md")

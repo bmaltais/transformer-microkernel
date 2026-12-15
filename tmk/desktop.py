@@ -251,10 +251,8 @@ class _Using:
 
     @staticmethod
     def _why(cols, rows, at):
-        if not at[0]:
-            return "cannot be known here: no terminal or page reports how the window is drawn"
-        most = [f"{n} {w}" for n, want, w in ((at[0], cols, "columns"), (at[1], rows, "rows")) if n < want]      # (the side that fell short is the most: the brain need not guess again)
-        return f"cannot be {cols}x{rows} here: the window gets {at[0]}x{at[1]}" + f", at most {' and '.join(most)}" * bool(most)
+        most = " and ".join(f"{n} {w}" for n, want, w in ((at[0], cols, "columns"), (at[1], rows, "rows")) if n < want)      # (a side that fell short is the most there is: the brain need not guess again)
+        return f"cannot be {cols}x{rows} here: the window gets {at[0]}x{at[1]}" + f", at most {most}" * bool(most) if at[0] else "cannot be known here: no terminal or page reports how the window is drawn"
 
     def _room(self, temp, asked):
         """Tell the frontends to give the window `temp` (columns, rows) as a room beside the user's own, or to take it back (None). Each reports it as it draws, and the newest
@@ -305,19 +303,11 @@ class _Using:
         self._refuse()
         self.undo()
 
-    def restore(self):
-        """The state comes back as the person left it (not for a window that started anew meanwhile): a `use` is a test, its presses are on a scratch copy."""
+    def undo(self, tell=True):
+        """A `use` is a test: its presses were on a scratch copy, and the state comes back as the person left it. `tell`: the app hears the size the window has now (they may have resized it meanwhile)."""
         self._inst.rollback(self._snap)
-
-    def undo(self):
-        """`restore`, and the app hears the size the window has now when it is not the one its restored state was made for (the person resized it meanwhile, or no frontend could take a size back)."""
-        self.restore()
-        if self._inst.size and self.alive():
+        if tell and self._inst.size and self.alive():
             self._made(self._inst.resized(*self._inst.size))
-
-    def settle(self):
-        """The window and its files are told what the restored state is (the writer saves only what differs from the files)."""
-        self._desk._after(self._w, [], hand=True)
 
     def _refuse(self):
         """The requests named so far that have a `failed` handler and were not refused yet: refused once each (what the handler asks for is named too, never made). Also for a request
@@ -331,8 +321,8 @@ class _Using:
         """After a tagged call has run (`Desktop.call`, `Desktop.store`): when the use ended while it ran, what it named is refused now, as `end` did for the rest."""
         if self._over:
             self._refuse()
-            self.restore()
-            self.settle()
+            self.undo(False)
+            self._desk._after(self._w, [], hand=True)      # (the window and its files are told what the state is now)
 
     # ---- a face pressed: `[Label]` and `(field=value)` on the page of a face (tmk/web/face/bridge.js `pressNow`) ---------------------------------------------------------
     def screen(self):
@@ -505,7 +495,8 @@ class Desktop:
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
-        self._writer = _Writer({"save": self._save_job, "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
+        self._writer = _Writer({"save": lambda j: (j.arg or j.win.using is None) and self._write(j.win, j.arg or j.win.inst.keep()),      # (not while a brain's `use` works the window: its state is a scratch copy)
+                                "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
                                self._note) if runtime is not None else None      # (what each kind of job does, on the writer's thread)
         cockpit.brain_service.on_change = self._busy_changed
         if thread:
@@ -776,8 +767,8 @@ class Desktop:
                 gone = self._wins.pop(win.id, None)
             if gone is not None:
                 if gone.inst is not None:
-                    if gone.using is not None:      # (a brain's use is working it: its presses are not the state to keep)
-                        gone.using.restore()
+                    if gone.using is not None:      # (a brain's use works it: its presses are not the state to keep)
+                        gone.using.undo(False)
                     self._save(gone, True)
                     gone.inst.close()
                     self._drop_requests(gone)      # what it asked a brain is not wanted any more: a brain that is running is stopped
@@ -1052,7 +1043,7 @@ class Desktop:
                 use.end()
             finally:
                 w.using = None
-                use.settle()
+                self._after(w, [], hand=True)      # the window and its files are told: the writer saves only what differs from them
 
     def _send_back(self, name):
         """The layer takes an app back to its previous definition, once for each change of it made in this session (the definition it goes back to is
@@ -1447,11 +1438,6 @@ class Desktop:
             except Exception as e:   # noqa: BLE001 - a state that cannot be read must not keep its window open
                 return self._note(f"{w.name}: its last state is not saved ({type(e).__name__}: {e})")
             self._writer.put(_Job("save", w, keep))
-
-    def _save_job(self, job):
-        """A save job: not while a brain's `use` presses the window (the state is a scratch copy then; the window's own save follows the end), but a closing window's last state, which is the person's."""
-        if job.arg or job.win.using is None:
-            self._write(job.win, job.arg or job.win.inst.keep())
 
     def _write(self, w, keep):
         """The state variables of `w` that differ from what was last written for it, as one `put_files` call (one batch, one fsync). A refused save is told once and is not tried again
