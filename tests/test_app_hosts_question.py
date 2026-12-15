@@ -40,12 +40,12 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(S, "ASK_EVERY", 0.01)
     made = []
 
-    def make(*brains, web=False, free=False, **kw):
+    def make(*brains, web=False, free=False, net_on=True, **kw):
         if not free:      # (the one way an own app is asked: the user refused the host before)
             monkeypatch.setattr(C.Cockpit, "_own_host", lambda self, app, host: False)
         w = World(tmp_path, brains)
         w.ck.net = w.web = FakeWeb(Resp(body=b"12 C, sunny"))
-        w.ck.access = w.access = NA.NetAccess(w.web, w.ck.gate, NoLayer())      # a start with no --net-allow: nothing is on the list
+        w.ck.access = w.access = NA.NetAccess(w.web, w.ck.gate, NoLayer(), on=net_on)      # a start with no --net-allow: nothing is on the list
         w.ui.put_app("todo", weather(**kw), "user", web=web)
         made.append(w)
         return w
@@ -240,9 +240,17 @@ def test_an_own_app_that_lists_a_host_fetches_it_with_no_question_and_nothing_is
     wid = w.desk.open("todo")
     assert wait_for(lambda: "12 C, sunny" in shown(w, wid))      # the open trigger asked, the host was fetched, and nobody was asked
     assert asks(w) == [] and [c[0] for c in w.web.calls] == [FETCH["url"]]
-    assert not w.access.names() and not w.access.on and not w.access.standing_listed(HOST)      # the list is the user's: no session host, and the network was not turned on
+    assert not w.access.names() and not w.access.standing_listed(HOST)      # the list is the user's: no session host
     w.press(wid, "Refresh")
     assert wait_for(lambda: shown(w, wid).endswith("13 C")) and asks(w) == []
+    no_type(w, brain, wid)
+
+
+def test_with_the_network_off_an_own_apps_fetch_is_refused_in_one_sentence_and_nothing_is_asked_or_turned_on(world):
+    brain = FakeBrain("b", [reply(FETCH)] * 3)
+    w = world(brain, free=True, net_on=False)      # (off, not closed: no --net, no host of the user's)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: "the network is off" in error(w, wid)) and asks(w) == [] and w.web.calls == [] and not w.access.on and not w.access.names()
     no_type(w, brain, wid)
 
 

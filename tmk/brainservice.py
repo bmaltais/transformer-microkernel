@@ -71,6 +71,7 @@ RULES = ("Your final \"say\" is the whole answer: the window gets exactly that t
 NO_NET = "the network is not available in this session"
 ADD_HOST = " (add it under [permissions] hosts)"
 CLOSED_NET = "the network is turned off for this session"
+NET_OFF = "the network is off"
 ASK_EVERY = 0.25                   # seconds between two looks at whether the user has answered (each is one more try to put the question)
 
 
@@ -570,7 +571,10 @@ class BrainService:
                 wrong.append(f"the app has to name {host} in its hosts" + ADD_HOST)
         elif not r.attended:
             wrong.append(f"the app made this request by itself and names no hosts, so it has to name {host} in its hosts" + ADD_HOST)
-        if access is not None and not access.standing_listed(host) and (access.unaskable(host) or wrong or not self._own(job, host)):
+        own = access is not None and not wrong and not access.unaskable(host) and self._own(job, host)
+        if own and not access.on and not access.standing_listed(host):      # the user's switch is theirs: their own app's host is no reason to turn the network on, nor to ask
+            wrong.append(NET_OFF)
+        elif access is not None and not access.standing_listed(host) and not own:
             if access.unaskable(host):
                 wrong.append(f"{host} is not a host an app may be given (a private address, or not a plain host name)")
             elif wrong or not ask or r.hosts is None:      # (only a host the app itself names is asked about: one the brain picked, from a page, is the app's no more)

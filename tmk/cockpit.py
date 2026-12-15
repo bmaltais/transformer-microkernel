@@ -1293,7 +1293,7 @@ class Cockpit:
             self._end_question()
         else:
             self._held_talk = None
-        self._held = [*self._held, *((a, trust, self._brain) for a in actions)]
+        self._held.extend((a, trust, self._brain) for a in actions)      # in place: a line of an app that registered this list keeps its tie to it (`Desktop._approved` matches the list itself)
         actions = [a for a, _, _ in self._held]
         self._held_talk = talk or self._held_talk      # the conversation whose answer this is; None for a button's
         self._held_see = self._see

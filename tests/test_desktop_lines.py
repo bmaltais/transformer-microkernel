@@ -147,6 +147,21 @@ def test_the_steps_behind_a_held_line_run_when_the_line_is_approved_and_ran_once
     assert inst.state["n"] == 1
 
 
+def test_a_line_held_earlier_in_a_turn_still_resumes_when_a_second_hold_joins_its_list_and_all_are_approved(world):  # noqa: F811
+    from tmk.actions import Action
+    w = world()
+    wid, inst = open_app(w, app(*RM_THEN))
+    line_of(w, held=True)
+    w.ck._held.append((Action("run", {"cmd": "rm x"}), Trust.WEB, None))      # (what the line's own hold leaves: the fake turn does not)
+    click(w, wid)
+    assert _until(lambda: inst.state["note"] == "held: it needs :approve")
+    held = w.ck._held
+    w.ck._hold([Action("run", {"cmd": "echo two > /home/two"})], Trust.WEB, "web")      # another hold of the same turn: it joins, it does not replace
+    assert w.ck._held is held and len(held) == 2
+    w.desk.approved(held, ["rm x", "echo two > /home/two"])
+    assert _until(lambda: inst.state["note"] == "done") and inst.state["n"] == 1
+
+
 def test_a_held_line_whose_list_the_cockpit_dropped_is_not_run_by_a_later_approval_of_the_same_text(world):  # noqa: F811
     w = world()
     wid, inst = open_app(w, app(*RM_THEN))
