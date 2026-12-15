@@ -1046,8 +1046,8 @@ def test_c2_a_forget_that_comes_while_a_card_is_being_opened_reaches_the_card(wo
     w.ck.ui_payload = lambda uid: None if seen["gone"] else {"title": "plum", "blocks": [{"type": "text", "text": "x"}]}
     real, other = w.desk._card, []
 
-    def card(ref):
-        got = real(ref)
+    def card(ref, own=False):
+        got = real(ref, own)
         seen["gone"] = True
         t = threading.Thread(target=lambda: forget(w, "plum"))
         t.start()
