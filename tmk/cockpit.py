@@ -75,7 +75,14 @@ from . import netaccess as NA
 from . import policy as P
 from . import skills as skilllib
 from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
-from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
+from .assoc import (
+    distinctive,
+    hide_secret,
+    looks_like_secret,
+    mentions,
+    order_by_relevance,
+    words,
+)
 from .brainlog import REQUEST, shown
 from .brains import TRANSPORT, BrainError, classify_task
 from .brainservice import BrainService, Read
@@ -590,7 +597,7 @@ class Cockpit:
             self._said_q = "?" in fields.get("text", "")
         role = "app" if fields.get("app") else {"input": "user", "say": "assistant", "output": "kernel"}.get(type_)
         if role and record and fields.get("text"):
-            entry = (role, self.gate.scrub(fields["text"]), Trust.WEB if fields.get("app") else Trust.LOCAL if trust is None else trust)
+            entry = (role, self._for_brain(fields["text"]), Trust.WEB if fields.get("app") else Trust.LOCAL if trust is None else trust)
             self._recent.append(entry)
             if beside:
                 self._unshown.append(entry)      # the waiting turn's brain was never shown it: `_attempt` must not mark it as seen
@@ -1915,7 +1922,7 @@ class Cockpit:
         if shown:
             parts.append(_data("notes you saved earlier", "\n".join(shown), 2000))
         if facts:
-            parts.append(_data("facts the user asked you to remember", g.scrub("\n".join(t for _, t in facts)), FACTS_CHARS))
+            parts.append(_data("facts the user asked you to remember", g.scrub("\n".join(self._for_brain(t) for _, t in facts)), FACTS_CHARS))
         for sk in (() if follow else self._skills_for(text)):      # the whole text of a skill the request needs: no extra round (a conversation holds it after the first)
             parts.append(f"Skill {sk.name} (this request needs it, so it is here; no need to read it):\n{g.scrub(sk.text)}")
             low = min(low, sk.trust)
@@ -2594,6 +2601,12 @@ class Cockpit:
             if secret:
                 self._plain_note(self._status)
         return f"remember -> {told.status}"
+
+    def _for_brain(self, text):
+        """A text as a brain is shown it (a fact, a recent turn): the vault's scrub, and for one that looks like a secret that the vault left as it was (it knows
+        no short number and no plain word), what follows its label hidden too ("my bank pin is [hidden]")."""
+        out = self.gate.scrub(text)
+        return hide_secret(text) if out == text and looks_like_secret(text) else out
 
     def _plain_note(self, say):
         """Tell the user, once a session, that a secret they remembered is kept as plain text (`memory.PLAIN`)."""

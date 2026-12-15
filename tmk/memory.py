@@ -51,8 +51,8 @@ CAPABILITIES = (
     Capability("command", "what is my X", "what is my editor?", "answers from the fact whose subject is exactly that; no such fact: a brain is asked"),
 )
 SECRET = "this looks like a secret (a password, key or token): a brain keeps one only as the user typed it, so it was not stored; the user can type :remember TEXT"
-PLAIN = ("this looks like a secret: it is kept as plain text in memory.tmk on this machine (the file is private to you, not encrypted). A brain is shown it "
-         "only when a request is about it, with what the vault recognises as a secret hidden")
+PLAIN = ("this looks like a secret: it is kept as plain text in memory.tmk on this machine (the file is private to you, not encrypted). A brain is shown "
+         "the fact with what follows its label hidden (\"my bank pin is [hidden]\"), and the vault hides what it recognises as a secret in any text")
 _COPULA = re.compile(r"\s+(?:is|are)\s+|\s+=\s+", re.IGNORECASE)
 _CONDITIONS = frozenset(["when", "if", "because", "after", "before", "while", "unless"])
 _NOT_SUBJECTS = frozenset(["this", "that", "it", "there", "here", "these", "those", "they", "he", "she", "we", "you", "what", "who", "which", "how", "why"])

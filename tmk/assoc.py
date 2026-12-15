@@ -118,16 +118,30 @@ def distinctive(text):
     return {w for w in words(text) if len(w) >= 3 and w not in ARTICLES and w not in COPULAS and w not in STOP}
 
 
+def _secret_label(text):
+    """The end of the first label that shows a secret in `text` ("my bank pin is" in "my bank pin is 4821"), or None (`looks_like_secret`'s terms)."""
+    for m in _TERM.finditer(text):
+        rest = text[m.end():]
+        nxt = _NEXT.match(rest)
+        if not (nxt and nxt.group(1).lower() in _NOT_ONE) and (tail := _TAIL.match(rest)):
+            return m.end() + tail.end()
+    return None
+
+
 def looks_like_secret(text):
     """What looks like a secret, not a guarantee: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or
     plural) followed within about 6 words by is/are/was/were or : or =, unless the next word makes it another thing ("password manager",
     "token budget"); and well-known key prefixes. "my token budget is 35M" and "my pinned ui is dice" pass."""
-    for m in _TERM.finditer(text):
-        rest = text[m.end():]
-        nxt = _NEXT.match(rest)
-        if not (nxt and nxt.group(1).lower() in _NOT_ONE) and _TAIL.match(rest):
-            return True
-    return _KEYS.search(text) is not None
+    return _secret_label(text) is not None or _KEYS.search(text) is not None
+
+
+def hide_secret(text):
+    """`text` with the secret in it hidden: all that follows a label ("my bank pin is [hidden]"), and any well-known key prefix. For a text a
+    brain is shown, when the vault (which knows no short number and no plain word) left the secret in it."""
+    end = _secret_label(text)
+    if end is not None:
+        text = text[:end] + " [hidden]"
+    return _KEYS.sub("[hidden]", text)
 
 
 def feature(name):

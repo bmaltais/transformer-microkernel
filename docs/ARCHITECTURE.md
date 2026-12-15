@@ -668,7 +668,7 @@ not, never or a word ending in n't, the brain's quote must hold it too ("quote t
 and never replaces one the user said; its status line names the text it replaced. A brain's fact is a quote of the typed line when the turn has an attachment, read a file,
 fetched a page or holds web text, and else may be a paraphrase (more than half of its distinctive words are the line's). A question and a text over 400 characters are refused; so is a secret
 from a brain unless it is quoted as typed, and from the sleep pass. The user's own `:remember` and "remember that" keep a secret (it is their file: 0600, local): it is said once a session
-that it is stored as plain text, and the vault still hides it on the way to a brain. What looks like a secret: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or plural) followed within about
+that it is stored as plain text. A brain is shown such a fact with what follows its label hidden (`assoc.hide_secret`: "my bank pin is [hidden]"), unless the vault already put a placeholder for it. What looks like a secret: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or plural) followed within about
 six words by is/are/was/were or `:`/`=`, unless the next word makes it another thing (manager, budget, policy, length, limit, count,
 usage, prompt, store), and well-known key prefixes. That is what looks like a secret, not a guarantee. "X is Y" (is, are, or `=` with a
 space on both sides) has the address X, so "my editor is emacs" replaces "my editor is vim"; anything else has its whole text as

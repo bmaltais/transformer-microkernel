@@ -412,7 +412,7 @@ built dice (dice)
   editor` answers it with no brain call, and the facts go to the brain in its prompt. `:memory` and `:recall WORDS` list them;
   `forget my editor` or `:forget ID` erases a fact (by its id, its subject or its whole text; words only list candidates) from its
   files, the rollback copies and the history, and the learned lines that share a word with it. What looks like a secret (a password,
-  a key, a token) is kept too, as plain text in the private file, and you are told once; brains get it with the secret hidden (a filter, not a guarantee). A forget cannot reach text a brain already received, a pinned UI, a
+  a key, a token) is kept too, as plain text in the private file, and you are told once; a brain is shown the fact with what follows its label hidden ("my bank pin is [hidden]"; a filter, not a guarantee). A forget cannot reach text a brain already received, a pinned UI, a
   kernel file or note that holds the fact, or SSD blocks. The files (`reflex.tmk`, `memory.tmk`, mode 0600) are not encrypted.
 - **Sleep:** `:sleep` (or `--sleep MINUTES`, once you have been away that long) looks at what you typed lately: a reflex one agreeing answer
   short gets its third answer asked for, and a fact you stated in passing ("my editor is vim") is kept, only when a brain quotes it word for word

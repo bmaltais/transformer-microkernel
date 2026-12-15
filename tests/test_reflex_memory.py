@@ -831,6 +831,20 @@ def test_the_prompt_carries_the_facts_most_relevant_first_as_data_and_the_notes_
     assert [p for p, _ in ck._notes("")] == ["/memory/c.txt", "/notes/a.txt", "/notes/b.txt"]       # no request: as stored
 
 
+def test_a_remembered_secret_the_vault_does_not_know_never_reaches_a_prompt(mk):
+    """R1: the vault hides no short number and no plain words, so the facts block hides what comes after the label of a fact that looks like a secret."""
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, _ = mk(brain)
+    for f in ("my bank pin is 4821", "my wifi password is correct horse battery", "my editor is vim"):
+        ck.submit(f":remember {f}")
+    ck.submit("which pin and password and editor")
+    prompt = brain.calls[0][1]
+    block = prompt.split("[data:facts the user asked you to remember]\n")[1].split("\n[/data]")[0].splitlines()
+    assert sorted(block) == ["my bank pin is [hidden]", "my editor is vim", "my wifi password is [hidden]"]
+    assert "4821" not in prompt and "horse" not in prompt
+    assert ck.memory.count() == 3 and any(r.text == "my bank pin is 4821" for r in ck.memory.all())      # the file keeps it, as it said
+
+
 def test_a_prompt_without_facts_has_no_facts_block(mk):
     brain = FakeBrain("b", [reply(say="ok")])
     ck, _ = mk(brain)
