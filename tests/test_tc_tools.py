@@ -252,6 +252,25 @@ def test_primes_and_a_tool_in_the_old_style_still_build_and_run(rt):
     assert out(rt, "roll") == "1 4 9 16 25 \n"
 
 
+def test_divide_and_remainder_follow_c_for_every_sign_size_and_zero(rt):
+    """The integer runtime (tmk_udiv: a table of doublings, then a walk down it) against Python's C semantics: truncation, the remainder takes the
+    dividend's sign, x / 0 = 0 and x % 0 = x. Printing goes through the same divide by 10."""
+    built(rt, "divs", "int divs(int argc, char **argv) { int a = atoi(argv[1]); int b = atoi(argv[2]); puti(a / b); putc(32); puti(a % b); putc(10); return 0; }")
+
+    def c_div(a, b):
+        if b == 0:
+            return 0, a
+        q = abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
+        return q, a - q * b
+    cases = [(7, 2), (-7, 2), (7, -2), (-7, -2), (0, 5), (5, 0), (-5, 0), (1, 1), (5, 5), (4, 5), (5, 6), (100, 10), (99, 10), (101, 10), (2147483647, 1),
+             (2147483647, 2), (2147483647, 2147483647), (2147483647, 1073741824), (2147483647, 1073741823), (-2147483647, 3), (-2147483648, 7),
+             (-2147483648, 2), (-2147483648, 2147483647), (1000000000, 7), (1000000007, 97), (65536, 256), (65535, 256), (12345678, 12345678),
+             (12345678, 12345679), (12345678, 3), (3, 12345678), (-1, 1), (-1, 2), (1, -2), (31, 16), (32, 16), (33, 16), (1023, 2), (1024, 2)]
+    for a, b in cases:
+        q, r = c_div(a, b)
+        assert out(rt, f"divs {a} {b}") == f"{q} {r}\n", (a, b)
+
+
 def test_the_example_in_the_prompt_compiles_and_runs(rt):
     name = re.search(r"int (\w+)\(", TINY_C_EXAMPLE)[1]
     assert len(TINY_C_EXAMPLE) < 600 and "argv" in TINY_C_EXAMPLE

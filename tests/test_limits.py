@@ -213,14 +213,44 @@ def test_the_new_operations_run_and_a_store_outside_tool_ram_changes_nothing(ses
 
 
 @built
-def test_tmk_ram_of_all_tool_ram_costs_about_two_million_tokens(sess):
-    """A compiled tool's first act may be to zero its RAM (tc does): 32768 words. Measured against the same tool zeroing nothing."""
+def test_tmk_ram_of_all_tool_ram_costs_under_a_million_tokens(sess):
+    """A compiled tool's first act may be to zero its RAM (tc does): 32768 words, 8 to a round. Measured against the same tool zeroing nothing.
+    A loop of one word a round cost 2.5 million, and stores folded to a base and offsets (each offset an add in the lowering) 1.0 million."""
     costs = {}
     for n in (0, 131072):
         assert _tas(sess, f"ram{n}", [f".tool ram{n}", f"i32.const {n}", "call tmk_ram", "i32.const 0", "return"])["tas"]["pass"]
         st = sess.run(f"ram{n}")
         costs[n] = st["generated_tokens"]
-    assert 1_000_000 < costs[131072] - costs[0] < 3_000_000, costs
+    assert 500_000 < costs[131072] - costs[0] < 900_000, costs
+
+
+@built
+def test_tmk_ram_zeroes_exactly_the_first_n_bytes_whatever_n_is(sess):
+    """The rounds of 32 bytes, the words after them and the bytes after those each stop at n: a byte before n is zero, the byte at n is not touched."""
+    ram = _ksyms()["tool_ram"][0]
+    for n in (0, 1, 3, 4, 5, 31, 32, 33, 36, 67, 70):
+        src = [f".tool zram{n}"]
+        for i in range(72):
+            src += [f"i32.const {ram + i}", "i32.const 85", "tool.store8 0"]
+        src += [f"i32.const {n}", "call tmk_ram", "i32.const 0", "return"]
+        assert _tas(sess, f"zram{n}", src)["tas"]["pass"]
+        sess.run(f"zram{n}")
+        assert sess.sh._meta(f"peek {ram} 72")["hex"] == "00" * n + "55" * (72 - n), n
+
+
+@built
+def test_tmk_div_costs_about_170_tokens_a_bit_of_the_quotient(sess):
+    """1,000,000,000 / 7 has a 28 bit quotient: 4,842 tokens measured (173 a bit). The table of doublings with a second table of powers cost 237 a bit (a store, a load and
+    an add more in each round), a quotient made as q + q + 1 became an or, 250 tokens, and a select paid for the subtraction in every round."""
+    costs = {}
+    for n, ins in (("none", []), ("div", ["i32.const 1000000000", "i32.const 7", "call tmk_div", "drop"]),
+                   ("out", ["i32.const 1000000000", "i32.const 7", "call tmk_div", "call tmk_puti"])):
+        assert _tas(sess, f"dv{n}", [f".tool dv{n}", *ins, "i32.const 0", "return"])["tas"]["pass"]
+        st = sess.run(f"dv{n}")
+        costs[n] = st["generated_tokens"]
+        if n == "out":
+            assert strip_echo(st["stdout"]) == "142857142"
+    assert costs["div"] - costs["none"] < 5600, costs
 
 
 @built
