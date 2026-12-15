@@ -5,12 +5,11 @@ quarantine of a damaged file, poll). Every key is optional.
   {"subtype": "style", "version": 1, "theme": "auto"|NAME, "themes": {NAME: {"dark": bool, "colors": {the keys of an Omarchy colors.toml}}},
    "font": {"mono": FAMILY, "sans": FAMILY, "size": points}, "density": "compact"|"normal"|"roomy",
    "window": {"radius": 0..24, "title": 24..48, "gap": 0..32, "shadow": 0..3, "opacity": 0.6..1, "buttons": "right"|"left",
-              "wallpaper": "plain"|"gradient"|"dots"},
-   "components": CSS}
+              "wallpaper": "plain"|"gradient"|"dots"}}
 
-`components` is CSS text (32 KB at most) that goes into every face after the sheet tmk ships (tmk/face.py), so one change restyles every face: the
-parts and the look of plain tags, in one place that tmk can change and undo. It is checked by `face.components_fault` (nothing it loads, no `<`, no
-escape); it is no part of the stylesheet of the cockpit (`Look` never reads it) and no manifest or note holds it.
+The look of the app faces is no part of this layer: it is in components.tmk (tmk/components.py), the named elements that every face uses. A style.tmk
+written by the first form of faces, with a `components` CSS key, still loads: the key is ignored (never quarantined) and nothing reads it; a change that
+names it is refused.
 
 Only validated values reach CSS: `#rgb`/`#rrggbb` colours, a font family of tmk.theme.FAMILY, numbers in range (a bool is not a number, nor is
 NaN) and fixed words; the document is checked when it is written and again when it is read, so a file edited by hand cannot put anything else
@@ -28,7 +27,7 @@ import os
 import re
 from functools import cache
 
-from . import face, theme
+from . import theme
 from .livelayer import LiveError, LiveLayer, keys_in, merge, one_line, real, whole, word
 from .manifest import Capability
 
@@ -66,9 +65,7 @@ def _family(what, v):
 
 
 def _check(doc):
-    keys_in("the document", doc, ("subtype", "version", "theme", "themes", "font", "density", "window", "components"))
-    if "components" in doc and (why := face.components_fault(doc["components"])):
-        raise ValueError(why)
+    keys_in("the document", doc, ("subtype", "version", "theme", "themes", "font", "density", "window", "components"))      # (components: the old key, ignored)
     themes = doc.get("themes", {})
     if not isinstance(themes, dict) or len(themes) > MAX_THEMES:
         raise ValueError(f"themes must be an object of at most {MAX_THEMES} themes")
@@ -109,8 +106,6 @@ def _capabilities(doc):
     if win := doc.get("window"):
         k, v = next(iter(win.items()))
         caps.append(Capability("rule", "window", f":style {k} {v}", one_line("the windows: " + ", ".join(f"{k} {v}" for k, v in win.items()))))
-    if "components" in doc:
-        caps.append(Capability("rule", "components", ":style components FILE", "the CSS that every face gets after the shipped sheet"))
     return tuple(caps)
 
 
@@ -125,6 +120,8 @@ class StyleLayer(LiveLayer):
         """Lay a patch over the document: sections merge key by key, null removes a key (a setting goes back to its default). A theme that ships is
         copied in when it is named and the document has none of that name: for a typed line, a frontend's menu and a brain alike."""
         names = ", ".join(sorted(map(str, patch))) if isinstance(patch, dict) else ""
+        if isinstance(patch, dict) and "components" in patch:
+            raise self.Error("the CSS of the app faces is in components.tmk now: the component action changes an element, :component lists them")
         def edit(doc):
             merged = merge(doc, patch)   # subtype and version are in the patch's reach: the check refuses a document that lost them
             name, themes = merged.get("theme"), merged.get("themes", {})
@@ -223,11 +220,10 @@ def describe(doc):
     lines.append("font     " + (", ".join(f"{k} {v}" + ("pt" if k == "size" else "") for k, v in font.items()) or "the terminal's (Omarchy), else built in"))
     win = {**WINDOW_DEFAULTS, **doc.get("window", {})}
     lines.append("window   " + ", ".join(f"{k} {v}" for k, v in win.items()))
-    lines.append("components  " + (f"{len(doc['components'])} characters of CSS for every face" if doc.get("components") else "none"))
     lines += ["", "Set one with :style KEY VALUE (VALUE `default` takes it out):"]
     width = max(map(len, SETTINGS))
     lines += [f"  {k:<{width}}  {what}" for k, (_, _, what) in SETTINGS.items()]
-    lines.append(f"  {'components':<{width}}  a file of CSS for every face (:style components FILE), or default")
+    lines.append("The look of the app faces is in the elements: :component lists them.")
     names = sorted({*themes, *_bundled()})
     lines += ["", "Themes: auto" + "".join(f", {n}" for n in names)]
     return "\n".join(lines)

@@ -1,0 +1,18 @@
+/* The tokens: every element reads these and nothing else, so a change here (a colour, the radius, the motion) restyles every face. An app sets --hue (0-360) for a colour of its own. */
+:root{color-scheme:light dark;--hue:258;
+--bg:transparent;--card:light-dark(#ffffff73,#ffffff12);--raise:light-dark(#ffffffb8,#ffffff21);--line:light-dark(#00000017,#ffffff1c);--faint:light-dark(#0000000f,#ffffff17);
+--fg:light-dark(#1b1b1f,#f6f6f9);--dim:light-dark(#46464e,#c3c4cf);
+--accent:light-dark(oklch(.55 .2 var(--hue)),oklch(.72 .16 var(--hue)));--on-accent:light-dark(#fff,#0b0c10);--tint:color-mix(in oklab,var(--accent) 20%,transparent);
+--ok:light-dark(#107d32,#45d483);--warn:light-dark(#a35200,#f5a524);--err:light-dark(#c4161c,#ff6166);
+--c1:var(--accent);--c2:light-dark(oklch(.6 .13 calc(var(--hue) + 150)),oklch(.8 .11 calc(var(--hue) + 150)));
+--c3:light-dark(oklch(.6 .13 calc(var(--hue) + 70)),oklch(.8 .11 calc(var(--hue) + 70)));--c4:light-dark(oklch(.58 .13 calc(var(--hue) + 230)),oklch(.78 .11 calc(var(--hue) + 230)));
+--r:18px;--gap:12px;--sp1:4px;--sp2:8px;--sp3:12px;--sp4:16px;
+--t-body:14px;--t-small:12.5px;--t-head:15px;--t-title:20px;
+--dur:.18s;--ease:cubic-bezier(.2,0,0,1);--spring:cubic-bezier(.3,1.6,.5,1);
+--ring:var(--accent);
+--sans:"Geist Variable",Geist,system-ui,"Segoe UI",Roboto,"Noto Sans",sans-serif;--mono:"Geist Mono Variable","Geist Mono",ui-monospace,"DejaVu Sans Mono",monospace;
+--shine:light-dark(#fffffff2,#ffffff47);--edge:inset 0 1px 0 var(--shine),inset 0 0 0 .5px light-dark(#ffffff99,#ffffff1f),0 0 0 .5px light-dark(#00000014,#00000059);
+--lift:var(--edge),0 1px 2px light-dark(#00000014,#0003),0 6px 18px light-dark(#0000000f,#0000002e)}
+:root[data-look=dark]{color-scheme:dark}:root[data-look=light]{color-scheme:light}
+@media(prefers-reduced-transparency:reduce),(prefers-contrast:more){:root{--bg:light-dark(#f4f4f7,#1b1c21);--card:light-dark(#fff,#2a2b32);--dim:light-dark(#3a3a40,#d8d8e0);--line:light-dark(#0004,#fff5)}}
+@media(prefers-reduced-motion:reduce){:root{--dur:0s;--spring:linear}}

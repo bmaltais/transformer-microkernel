@@ -13,6 +13,7 @@ from test_gate import more
 from tmk import cockpit as C
 from tmk import desktop as D
 from tmk import uifiles
+from tmk.components import ComponentLayer
 from tmk.kernel import KERNEL_BIN
 from tmk.runner import ENGINE
 from tmk.runtime import Runtime
@@ -31,7 +32,7 @@ def test_a_quiet_wc_result_reaches_the_state_of_an_app_and_leaves_the_session_al
     try:
         rt.write_file("/f", "one two three\nfour\n")
         clock = Clock()
-        desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=clock, thread=False)
+        desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=clock, thread=False)
         ck.desktop = desk
         desk.ui.put_app("w", {"title": "W", "state": {"out": "", "seen": ""}, "tick": 500,
                               "on": {"start": {"do": [{"run": "wc /f", "into": "out"}]}, "tick": {"do": []}, "ready": {"args": ["v"], "do": [{"set": {"seen": "=v"}}]}},
@@ -55,7 +56,7 @@ def test_a_use_reads_quietly_in_the_real_engine_and_names_the_line_that_would_re
     ck = C.Cockpit(rt, FakeRouter([]), DirStore(tmp_path / "docs"))
     try:
         rt.write_file("/f", "one two\n")
-        desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
         ck.desktop = desk
         desk.ui.put_app("w", {"title": "W", "state": {"out": ""}, "on": {"look": {"do": [{"run": "wc /f", "into": "out"}]}, "wipe": {"do": [{"run": "rm /f"}]}},
                               "view": [{"type": "text", "text": "=out"}, {"type": "buttons", "items": [{"label": "Look", "on_click": {"on": "look"}}, {"label": "Wipe", "on_click": {"on": "wipe"}}]}]}, "user")
@@ -74,7 +75,7 @@ def test_a_source_and_a_definition_of_10_kb_reach_a_brain_whole_in_the_real_engi
     rt = Runtime(str(tmp_path / "state"))
     ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
     try:
-        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
         rt.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))
         rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition))
         ck.gate.windows = ck._window_trust
@@ -95,7 +96,7 @@ def test_the_users_line_that_names_no_app_uses_and_reads_the_open_window_in_the_
     ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
     try:
         rt.write_file("/f", "one two\n")
-        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
         rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition))
         ck.gate.windows = ck._window_trust
         assert rt.build("old", 'int old() { puts("x"); return 0; }', "old")["ok"]
@@ -116,7 +117,7 @@ def test_an_undo_of_a_group_that_removed_a_name_and_renamed_another_to_it_names_
     rt = Runtime(str(tmp_path / "state"))
     ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
     try:
-        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
         for name in ("old", "new1"):
             assert rt.build(name, f'int {name}() {{ puts("{name}"); return 0; }}', name)["ok"]
         for app, cmd in (("ranold", "old"), ("rannew", "new1")):

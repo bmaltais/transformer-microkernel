@@ -1,0 +1,10 @@
+/* A button is a capsule. One main button (primary) in a window; soft, ghost and icon are the quiet ones. */
+button{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:32px;padding:5px 15px;border:0;border-radius:99px;background:var(--raise);box-shadow:var(--lift);font-weight:500;white-space:nowrap;cursor:pointer;touch-action:manipulation;transition:background var(--dur),transform .25s var(--spring),box-shadow var(--dur),color var(--dur)}
+button:hover{background:color-mix(in oklab,var(--fg) 8%,var(--raise))}button:active{transform:scale(.95)}
+button:disabled{opacity:.4;pointer-events:none}
+button.primary{color:var(--on-accent);background:linear-gradient(color-mix(in oklab,var(--accent) 86%,#fff),var(--accent));box-shadow:inset 0 1px 0 #ffffff73,inset 0 0 0 .5px #ffffff2e,0 4px 14px color-mix(in oklab,var(--accent) 34%,transparent)}
+button.primary:hover{background:linear-gradient(color-mix(in oklab,var(--accent) 74%,#fff),color-mix(in oklab,var(--accent) 92%,#fff))}
+button.soft,button[aria-pressed=true]{background:var(--tint);color:var(--accent);box-shadow:inset 0 0 0 .5px color-mix(in oklab,var(--accent) 45%,transparent),inset 0 1px 0 #ffffff26}
+button.ghost{background:none;box-shadow:none;color:var(--dim)}button.ghost:hover{background:var(--faint);color:var(--fg)}
+button.icon{width:32px;padding:0}
+button svg{width:18px;height:18px}

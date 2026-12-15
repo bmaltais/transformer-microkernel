@@ -707,7 +707,7 @@ class _Handler(BaseHTTPRequestHandler):
         got = self._desk().face_of(self._win(body))
         if got is None:
             raise HTTPError(404, "That window has no face.")
-        doc = face.document(FRAME_HEAD, got["face"], got["components"], got["state"], got["keys"])
+        doc = face.document(FRAME_HEAD, got["face"], got["elements"], got["state"], got["keys"])
         self._json({"id": self.ui.add_frame(doc), "stamp": got["stamp"], "epoch": got["epoch"]})
 
     api_desk_face.method = "POST"

@@ -1,0 +1,3 @@
+/* A table: no box, hairlines, numbers aligned. */
+table{width:100%;border-collapse:collapse}th{text-align:left}th,td{padding:7px 8px 7px 0;border-bottom:1px solid var(--line)}tr:last-child td{border:0}td:last-child,th:last-child{padding-right:0}
+table tr:hover td{background:var(--faint)}

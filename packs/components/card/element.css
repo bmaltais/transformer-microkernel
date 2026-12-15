@@ -1,0 +1,2 @@
+/* A card is lighter glass on the window's glass: one layer, never glass on glass on glass. */
+.card{display:flex;flex-direction:column;gap:8px;padding:16px;background:var(--card);border-radius:var(--r);box-shadow:var(--edge);min-width:0}

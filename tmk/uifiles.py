@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import re
 
+from .livelayer import edited
 from .vfs import DIR, Node
 
 SCREEN_MAX = 6000                # bytes of one file: the rest is cut, and says so
@@ -100,7 +101,9 @@ def patched(defn, sets):
 
     for path, value in sets.items():
         if path == "face" and isinstance(value, list):      # small edits of the page: [[old, new], ...], each old text found once
-            value = _edited(out.get("face"), value)
+            if not isinstance(out.get("face"), str):
+                raise ValueError("set face: the app has no face to edit; give the whole face as text")
+            value = edited(out["face"], value, "face")
         if value is not None:
             node, k = walk(path, True)
             node[k] = value
@@ -111,20 +114,6 @@ def patched(defn, sets):
         except (ValueError, KeyError):
             pass
     return out
-
-
-def _edited(face, edits):
-    """The face text with each [old, new] of `edits` applied in order, the old text found exactly once at that point; ValueError names the edit that was not."""
-    if not isinstance(face, str):
-        raise ValueError("set face: the app has no face to edit; give the whole face as text")  # noqa: TRY004 - a ValueError is the sentence a brain is told
-    for n, edit in enumerate(edits, 1):
-        if not (isinstance(edit, list) and len(edit) == 2 and all(isinstance(t, str) for t in edit) and edit[0]):
-            raise ValueError(f'set face: edit {n} is ["old text", "new text"]')
-        found = face.count(edit[0])
-        if found != 1:
-            raise ValueError(f"set face: edit {n} ({edit[0][:40]!r}) was {'not found' if not found else f'found {found} times'}; the old text must be in the face exactly once")
-        face = face.replace(edit[0], edit[1], 1)
-    return face
 
 
 def _key(node, key, path):

@@ -1,0 +1,6 @@
+/* A switch. --sw is its height: the width, the thumb and where it slides to follow, so a bigger switch is one number. It serves <tmk-switch> and a checkbox of class switch. */
+@property --sx{syntax:"<length>";inherits:false;initial-value:0px}
+input[type=checkbox].switch,tmk-switch{--sw:25px;--sx:calc(var(--sw)*.5);appearance:none;display:inline-block;vertical-align:middle;flex:none;width:calc(var(--sw)*1.68);height:var(--sw);margin:0;border-radius:99px;cursor:pointer;
+background:radial-gradient(circle at var(--sx) 50%,#fff calc(var(--sw)*.4),#0000 calc(var(--sw)*.424)) light-dark(#0000002b,#ffffff30);box-shadow:inset 0 0 0 .5px var(--line);transition:--sx var(--dur) var(--ease),background-color var(--dur)}
+input[type=checkbox].switch:checked,tmk-switch[aria-checked=true]{--sx:calc(var(--sw)*1.18);background-color:var(--accent)}
+input[type=checkbox].switch:disabled,tmk-switch[disabled]{opacity:.4;pointer-events:none}

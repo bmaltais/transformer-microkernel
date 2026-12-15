@@ -1,0 +1,2 @@
+/* A chart drawn by tmk.chart(): lines and bars in the four chart colours, --h is its height. */
+.chart{width:100%;height:var(--h,72px);overflow:visible}.chart path{fill:none;stroke-width:1.75;stroke-linejoin:round;vector-effect:non-scaling-stroke}.chart .area{stroke:none;opacity:.22}

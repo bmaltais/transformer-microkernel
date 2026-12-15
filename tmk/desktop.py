@@ -284,11 +284,11 @@ class _Using:
 
 
 class Desktop:
-    """`cockpit`: peek, app_event, brain_service, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer.
+    """`cockpit`: peek, app_event, brain_service, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer; `components`: a ComponentLayer.
     `clock` is epoch seconds (what an app's `now` is), `monotonic` drives the ticks; `thread=False` leaves the ticking to `tick_once()`."""
 
-    def __init__(self, cockpit, ui, style, sources=None, clock=time.time, monotonic=time.monotonic, thread=True):
-        self.cockpit, self.ui, self.style = cockpit, ui, style
+    def __init__(self, cockpit, ui, style, components, sources=None, clock=time.time, monotonic=time.monotonic, thread=True):
+        self.cockpit, self.ui, self.style, self.components = cockpit, ui, style, components
         self._clock, self._mono = clock, monotonic
         self.look = Look(style)
         self._lock, self._sync_lock, self._mlock = threading.Lock(), threading.RLock(), threading.Lock()
@@ -297,7 +297,7 @@ class Desktop:
         self._metrics = None
         self.sources = sources or Sources({"tmk.telemetry": cockpit.telemetry, "tmk.stats": lambda: self._stats(), "tmk.brains": cockpit.gate.tokens.snapshot}, monotonic)
         self.notes = []
-        self._seen = (ui.generation, style.generation)
+        self._seen = (ui.generation, style.generation, components.generation)
         self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
         self._last, self._synced = "ui", 0.0
@@ -307,7 +307,7 @@ class Desktop:
         if thread:
             self._thread = threading.Thread(target=self._loop, name="tmk-desktop", daemon=True)
             self._thread.start()
-        for note in (ui.note, style.note):
+        for note in (ui.note, style.note, components.note):
             if note:
                 self._note(note)
 
@@ -576,14 +576,14 @@ class Desktop:
 
     def _view(self, w):
         """(frame, trust, definition) of an app window, as `Instance.shown` has them; the frame of a face carries the stamp of what the page loads (the face and the
-        components CSS of style.tmk), so that a change of either is a new frame."""
+        elements of components.tmk), so that a change of either is a new frame."""
         frame, trust, d = w.inst.shown()
         if "face" in frame:
-            frame["face"]["stamp"] = face.stamp(d["face"], self.style.doc.get("components", ""), frame["face"]["epoch"])
+            frame["face"]["stamp"] = face.stamp(d["face"], self.components.bundle().digest, frame["face"]["epoch"])
         return frame, trust, d
 
     def face_of(self, win):
-        """What a page needs to load the face of window `win`: {stamp, epoch, face, components, state, keys} (state: the state and the data by name, as the face sees them),
+        """What a page needs to load the face of window `win`: {stamp, epoch, face, elements, state, keys} (state: the state and the data by name, as the face sees them),
         or None for a window that is gone or has none."""
         with self._lock:
             w = self._wins.get(win)
@@ -592,7 +592,7 @@ class Desktop:
         frame, _, d = self._view(w)
         if "face" not in frame:
             return None
-        return {"stamp": frame["face"]["stamp"], "epoch": frame["face"]["epoch"], "face": d["face"], "components": self.style.doc.get("components", ""),
+        return {"stamp": frame["face"]["stamp"], "epoch": frame["face"]["epoch"], "face": d["face"], "elements": self.components.bundle().parts,
                 "state": safe({**frame["face"]["data"], **frame["face"]["state"]}), "keys": frame["keys"]}
 
     def _face_window(self, win):
@@ -1043,13 +1043,15 @@ class Desktop:
     def _sync(self):
         self.ui.poll()
         self.style.poll()
+        self.components.poll()
         todo = []
         for _ in range(3):         # a revert is a change too: look again, at most twice more
-            gen = (self.ui.generation, self.style.generation)
+            gen = (self.ui.generation, self.style.generation, self.components.generation)
             before, self._seen = self._seen, gen
             if gen[1] != before[1]:
                 self._send({"type": "look", "gen": self._next_gen()})
-                for w in self._windows():      # the components CSS is in every face: a face that has it changed is loaded again (its stamp)
+            if gen[2] != before[2]:
+                for w in self._windows():      # the elements are in every face: a face is loaded again when they changed (its stamp)
                     if w.kind == "app" and "face" in w.defn:
                         self._frame(w)
             if gen[0] != before[0]:
@@ -1060,7 +1062,7 @@ class Desktop:
                         self._reload(w, entries.get(w.name), todo)
                 self._cards()
                 self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows()), "pins": self.cockpit.pins()})
-            if gen == (self.ui.generation, self.style.generation):
+            if gen == (self.ui.generation, self.style.generation, self.components.generation):
                 break
         return todo
 
@@ -1165,20 +1167,39 @@ class Desktop:
         self.sync()
         return changed
 
-    def undo(self, by):
-        """Go back one change of the layer that was changed last in this session (else ui.tmk, then style.tmk). The sentence that says what. What it puts
-        back is no change of this session's: a window that cannot draw it is not sent back to the definition the user just left."""
+    def recompose(self, name, by, values=None, edits=None):
+        """Make or change the element `name` of components.tmk (`ComponentLayer.put`): every face is loaded again with it."""
+        changed = self.components.put(name, by, values, edits)
+        self._last = "components"
+        self.sync()
+        return changed
+
+    def switch_element(self, name, on, by):
+        """Turn an element of components.tmk on or off. The sentence that says what happened."""
+        said = self.components.switch(name, on, by)
+        self._last = "components"
+        self.sync()
+        return said
+
+    def undo(self, by, only=None):
+        """Go back one change of the layer that was changed last in this session (else ui.tmk, then style.tmk, then components.tmk), or of `only` (a layer's name).
+        The sentence that says what. What it puts back is no change of this session's: a window that cannot draw it is not sent back to the definition the user
+        just left."""
+        layers = {"ui": self.ui, "style": self.style, "components": self.components}
+        order = [only] if only else [self._last, *(n for n in layers if n != self._last)]
         with self._sync_lock:      # the undo and the note of what it undid are one step: a sync between them would call it a change
-            for layer in ((self.ui, self.style) if self._last == "ui" else (self.style, self.ui)):
+            for n in order:
                 try:
-                    said = layer.undo(by)
-                except layer.Error:
+                    said = layers[n].undo(by)
+                except layers[n].Error:
+                    if only:      # (the layer says there is nothing to go back to)
+                        raise
                     continue
                 self._track(self.ui.apps(), undone=True)
                 todo = self._sync()
                 break
             else:
-                raise self.ui.Error("there is nothing to undo in ui.tmk or style.tmk")
+                raise self.ui.Error("there is nothing to undo in ui.tmk, style.tmk or components.tmk")
         self._finish(todo)
         return said
 

@@ -1,0 +1,3 @@
+/* A bar shows a share: style="--v:40" is 40 percent, --c its colour. */
+.bar{display:block;height:7px;border-radius:99px;background:var(--faint);box-shadow:inset 0 0 0 .5px var(--line);overflow:hidden}
+.bar::after{content:"";display:block;height:100%;width:calc(var(--v,0)*1%);border-radius:inherit;background:var(--c,var(--accent));transition:width .4s var(--ease)}

@@ -1,5 +1,5 @@
 """Faces (tmk/face.py): an app whose window is a web page. The definition, what a frame holds, the document the server makes, the two calls of a face (a handler by name,
-declared state), the components CSS of style.tmk, the small edits of a face, and what the terminal and a brain read of one. The page in a browser is in tests/test_desk_page.py."""
+declared state), the elements of components.tmk in the document and the stamp, the small edits of a face, and what the terminal and a brain read of one. The page in a browser is in tests/test_desk_page.py."""
 # ruff: noqa: F811 - a fixture imported from another test file is named again as the argument that asks for it
 import json
 import sys
@@ -14,8 +14,10 @@ from test_webui import home, post, req  # noqa: F401 - `home` is an autouse fixt
 from test_webui_desktop import site  # noqa: F401 - the fixture
 
 from tmk import apps as A
+from tmk import components as complib
 from tmk import face, uifiles, webui
-from tmk.style import StyleError
+from tmk import userfs as U
+from tmk.components import ComponentLayer, ComponentsError
 from tmk.uilayer import UILayerError
 
 FACE = {"title": "Habits", "state": {"n": 0, "items": []}, "on": {"add": {"args": ["text"], "do": [{"set": {"n": "=n + 1", "items": "=push(items, text, 50)"}}]},
@@ -156,22 +158,28 @@ def test_a_value_comes_back_from_a_face_as_it_went_out_whatever_defang_did(world
 
 
 # ---- the document -----------------------------------------------------------------------------------------------------------------------
-def test_the_document_holds_the_frame_head_the_sheet_the_components_the_bridge_and_the_face_in_that_order():
-    doc = face.document("<!--head-->", "<p id=face>hi</p>", "p{color:red}", {"n": 1, "t": "</script><b>"}, ["7"])
-    order = [doc.index(x) for x in ("<!--head-->", "--hue", "p{color:red}", "window.tmk=", "<p id=face>")]
+def test_the_document_holds_the_frame_head_the_element_css_the_bridge_the_element_js_and_the_face_in_that_order():
+    parts = (("tokens", ":root{--hue:1}", None), ("zed", "p{color:red}", "tmk.define('zed',class extends tmk.Element{})"))
+    doc = face.document("<!--head-->", "<p id=face>hi</p>", parts, {"n": 1, "t": "</script><b>"}, ["7"])
+    order = [doc.index(x) for x in ("<!--head-->", "--hue:1", "p{color:red}", "window.tmk=", "tmk.define('zed'", "<p id=face>")]
     assert order == sorted(order)
+    assert '<style data-element="tokens">' in doc and '<style data-element="zed">' in doc and '<script data-element="zed">' in doc and 'data-element="tokens"></script>' not in doc      # one tag each; no script for an element without js
     assert "</script><b>" not in doc and "\\u003c/script" in doc      # the first state cannot leave its script
     assert 'state:{"n":1,' in doc and 'keys:["7"]' in doc
     assert face.stamp("a", "b") != face.stamp("a", "c") != face.stamp("b", "c") and face.stamp("a") == face.stamp("a", "")
-    for word in ("window.tmk={call,set,draw,chart,on(f)", "window.html=", "[data-call]", 'tmk:"set"', 'tmk:"call"'):      # what the gui-app skill promises is in the bridge
+    for word in ("window.tmk={call,set,draw,chart,on(f)", "window.html=", "[data-call]", 'tmk:"set"', 'tmk:"call"', "tmk.Element=", "define:"):      # what the gui-app skill promises is in the bridge
         assert word in face.bridge(), word
 
 
-def test_the_sheet_has_every_class_the_skill_names():
+def test_the_elements_have_every_class_the_skill_names(tmp_path):
     skill = (Path(__file__).parent.parent / "packs" / "skills" / "gui-app" / "skill.md").read_text()
+    layer = ComponentLayer(U.StateDir(str(tmp_path / "s")), bytes(range(32)))
+    css = "".join(e.css for e in layer.elements().values())
+    uses = " ".join(e.use for e in layer.elements().values())
     for cls in ("card", "split", "side", "tools", "seg", "switch", "list", "grid", "row", "col", "between", "grow", "chip", "bar", "cut", "empty", "primary", "soft", "ghost", "icon", "big", "num"):
-        assert f".{cls}" in face.sheet(), cls
-        assert cls in skill, cls
+        assert f".{cls}" in css, cls      # the layer styles it, the list of the elements (which the skill carries by its marker) names it, or the skill itself does
+        assert cls in skill + complib.fill(skill, layer.elements()) or cls in uses, cls
+    assert complib.MARKER in skill and all(f"- {n}: " in complib.fill(skill, layer.elements()) for n in layer.elements())
 
 
 def test_a_face_is_served_as_a_frame_with_a_fresh_state_and_a_call_runs_through_the_routes(site):
@@ -215,47 +223,39 @@ def test_the_routes_refuse_what_the_definition_does_not_have_big_values_and_a_mi
     assert post(ui, "desk_call", {"epoch": ep, "win": win, "name": "reset", "values": {}}, token=False)[0] in (401, 403)      # the token, as every call
 
 
-# ---- the components CSS -----------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("css", ["@import 'x.css';", "@ import url(x)", "a{background:url(x.png)}", "a{b:URL (x)}", "a{b:image-set('x' 1x)}", "@font-face{src: local(x)}",
-                                 "a{b:c}</style><script>1</script>", "a{content:'\\75rl(x)'}", "a{background:src(x)}", "a{background:SRC (x)}", "a{background:image(x)}", "a{background:-webkit-image (x)}", "a{b:u/**/rl(x)}", "x" * (32 * 1024 + 1),
-                                 "/* </style><script>fetch('x')</script> */",      # the HTML parser ignores CSS comments: this leaves the style and runs
-                                 'a{content:"/*"} b{background:url(https://e/x)} c{content:"*/"}'])      # a string that holds comment marks hides the url from a check of the uncommented text
-def test_the_components_check_refuses_what_loads_something_or_leaves_the_style(css):
-    assert face.components_fault(css)
+# ---- the elements of components.tmk in a face ------------------------------------------------------------------------------------------
+BIG = "switch"      # an element of the look that the tests change
 
 
-def test_the_components_css_is_kept_in_style_tmk_and_reaches_every_face_and_undo_takes_it_back(world):
+def test_the_elements_reach_every_face_a_change_reloads_them_and_undo_takes_it_back(world):
     w = world()
-    css = "button{border-radius:4px}/* a comment */h1{font-size:30px}"
-    w.desk.restyle({"components": css}, "user")
-    assert w.style.doc["components"] == css
-    caps = [c for c in w.style.capabilities if c.name == "components"] if hasattr(w.style, "capabilities") else []
-    assert all(css not in c.about for c in caps)
     w.ui.put_app("habits", FACE, "user")
     win = w.desk.open("habits")
-    assert w.desk.face_of(win)["components"] == css
+    names = [n for n, _, _ in w.desk.face_of(win)["elements"]]
+    assert names[:2] == ["tokens", "base"] and "switch" in names and names[2:] == sorted(names[2:])      # the base first, the others by name
     first = w.win(win)["frame"]["face"]["stamp"]
-    w.desk.restyle({"components": "h1{color:red}"}, "user")
+    w.desk.recompose(BIG, "user", edits={"css": [["--sw:25px", "--sw:40px"]]})
+    mine = {n: c for n, c, _ in w.desk.face_of(win)["elements"]}[BIG]
+    assert "--sw:40px" in mine
     assert w.win(win)["frame"]["face"]["stamp"] != first and [m["frame"]["face"]["stamp"] for m in w.frames(win)][-1] == w.win(win)["frame"]["face"]["stamp"]      # the page is told: it loads again
-    with pytest.raises(StyleError, match="url"):
-        w.desk.restyle({"components": "a{b:url(x)}"}, "user")
-    assert w.style.doc["components"] == "h1{color:red}"
-    w.desk.undo("user")
-    assert w.style.doc["components"] == css
+    with pytest.raises(ComponentsError, match="url"):
+        w.desk.recompose(BIG, "user", values={"css": "a{b:url(x)}"})
+    assert "--sw:40px" in w.components.elements()[BIG].css      # a refused change changes nothing
+    assert w.desk.undo("user").startswith("undid: component switch")
+    assert "--sw:25px" in {n: c for n, c, _ in w.desk.face_of(win)["elements"]}[BIG] and w.win(win)["frame"]["face"]["stamp"] == first
 
 
-def test_style_components_reads_a_file_and_default_takes_it_out(world, tmp_path):
+def test_style_components_is_gone_its_key_in_an_old_file_is_ignored_and_never_quarantined(world):
     w = world()
-    (tmp_path / "c.css").write_text("h1{color:teal}")
-    (tmp_path / "bad.css").write_text("a{b:url(x)}")
-    w.ck.submit(f":style components {tmp_path / 'c.css'}")
-    assert w.style.doc["components"] == "h1{color:teal}"
-    w.ck.submit(f":style components {tmp_path / 'bad.css'}")
-    assert w.style.doc["components"] == "h1{color:teal}" and any("url" in e["text"] for e in w.ck.events() if e["type"] == "error")
-    w.ck.submit(":style components default")
+    with pytest.raises(ValueError, match="components.tmk"):
+        w.desk.restyle({"components": "h1{color:red}"}, "user")
+    w.ck.submit(":style components x.css")
+    assert any("components.tmk" in e["text"] or ":component" in e["text"] for e in w.ck.events() if e["type"] == "error")
     assert "components" not in w.style.doc
-    w.ck.submit(":style components /nonexistent/x.css")
-    assert any("cannot read" in e["text"] for e in w.ck.events() if e["type"] == "error")
+    w.style.change(lambda doc: doc.__setitem__("components", "h1{color:red}"), "user", "an old file")      # what the first form of faces wrote
+    assert w.style.doc["components"] == "h1{color:red}" and w.style.note == ""
+    w.desk.restyle({"density": "compact"}, "user")
+    assert w.style.doc["density"] == "compact" and w.style.note == ""
 
 
 # ---- small edits of a face ------------------------------------------------------------------------------------------------------------

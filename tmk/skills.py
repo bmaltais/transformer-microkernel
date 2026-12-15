@@ -24,7 +24,7 @@ import re
 from dataclasses import dataclass
 from functools import cache
 
-from .livelayer import BY, LiveError, LiveLayer, keys_in
+from .livelayer import BY, LiveError, LiveLayer, front, keys_in, plain
 from .manifest import Capability
 from .security import Trust
 
@@ -63,16 +63,6 @@ class Skill:
 
 
 # ---- the checks: each raises ValueError with one sentence ---------------------------------------------------------------------
-def _text(what, v, limit, multi=True):
-    if not isinstance(v, str) or not v.strip():
-        raise ValueError(f"{what} must be text")
-    if len(v) > limit:
-        raise ValueError(f"{what} must be at most {limit} characters")
-    if any(c not in ("\n\t" if multi else "") and not c.isprintable() for c in v):
-        raise ValueError(f"{what} must be plain text{'' if multi else ' on one line'}")
-    return v
-
-
 def _name(v):
     if not isinstance(v, str) or not SKILL_NAME.fullmatch(v) or v in RESERVED:
         raise ValueError(f"a skill name is a lowercase letter and up to 31 letters, digits or -, and not {', '.join(RESERVED)}")
@@ -85,14 +75,14 @@ def _ref(ref):
     for path, text in ref.items():
         if not isinstance(path, str) or not REF_PATH.fullmatch(path):
             raise ValueError("a reference file is named like dir/file: letters, digits and . _ -, at most three names deep")
-        _text(f"the reference file {path}", text, REF_FILE_MAX)
+        plain(f"the reference file {path}", text, REF_FILE_MAX)
 
 
 def _skill(name, e):
     _name(name)
     keys_in(f"skill {name}", e, ("when", "text", "ref", "by"))
-    _text(f"the `when` of {name}", e.get("when"), WHEN_MAX, multi=False)
-    _text(f"the text of {name}", e.get("text"), TEXT_MAX)
+    plain(f"the `when` of {name}", e.get("when"), WHEN_MAX, multi=False)
+    plain(f"the text of {name}", e.get("text"), TEXT_MAX)
     _ref(e.get("ref", {}))
     if not (isinstance(e.get("by"), str) and BY.fullmatch(e["by"])):
         raise ValueError(f"skill {name} needs by: user, host or brain:NAME")
@@ -115,24 +105,10 @@ def _capabilities(doc):
 
 
 # ---- the skills that ship ----------------------------------------------------------------------------------------------------
-def _front(text):
-    """(the front matter's keys, the rest) of a skill.md; ValueError when it has no front matter."""
-    head, sep, rest = text.partition("\n---\n") if text.startswith("---\n") else ("", "", "")
-    if not sep:
-        raise ValueError("skill.md must begin with a front matter between --- lines")
-    keys = {}
-    for line in head[4:].split("\n"):
-        k, colon, v = line.partition(":")
-        if not colon or k.strip() in keys:
-            raise ValueError("the front matter is lines of key: value")
-        keys[k.strip()] = v.strip()
-    return keys, rest.strip("\n")
-
-
 def _folder(root, name):
     """The Skill that the folder `root/name` holds (ValueError when it is not one)."""
     with open(os.path.join(root, name, "skill.md"), encoding="utf-8") as f:
-        keys, text = _front(f.read(TEXT_MAX + 1024))
+        keys, text = front(f.read(TEXT_MAX + 1024))
     keys_in("the front matter", keys, ("name", "when"))
     if keys.get("name") != name:
         raise ValueError(f"the front matter names {keys.get('name')}, the folder {name}")
