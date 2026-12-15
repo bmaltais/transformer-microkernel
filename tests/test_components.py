@@ -160,6 +160,21 @@ def test_the_sizes_are_capped_in_all_and_in_number(layer, tmp_path):
         many.change(lambda doc: doc["off"].extend(["a", "a"]), "user", "x")
 
 
+def test_a_file_that_is_past_the_totals_with_what_ships_is_set_aside_like_any_bad_file_and_what_ships_is_within_them(tmp_path):
+    assert len(C.shipped()) < C.MAX_ELEMENTS and sum(len(e.css) + len(e.js or "") for e in C.shipped().values()) <= C.ALL_MAX - 3 * 16 * 1024      # room is left for the user's own
+    for n, own_elements in (("size", {f"e{i}": own(css="a{b:c}" * 2400) for i in range(6)}), ("count", {f"e{i}": own() for i in range(C.MAX_ELEMENTS)})):
+        state = UF.StateDir(str(tmp_path / n))      # a file the checks let in when nothing ships (a hand edit, or a build that ships less), read where the elements ship
+        C.ComponentLayer(state, H, str(tmp_path / "none")).change(lambda doc, e=own_elements: doc["elements"].update(e), "user", "x")
+        again = C.ComponentLayer(state, H)
+        assert again.doc["elements"] == {} and set(again.elements()) == set(C.shipped()) and "rejected" in again.note, n      # not used: set aside, as a bad file is
+
+
+def test_a_refused_use_says_the_limit_and_the_length_and_is_not_cut(layer):
+    with pytest.raises(C.ComponentsError, match=r"the `use` of rating must be at most 200 characters, not 250: shorten it, it is not cut"):
+        layer.put("rating", "brain:b", values={"use": "x" * 250, "css": "a{b:c}"})
+    assert "rating" not in layer.doc["elements"]
+
+
 # ---- the change: set and small edits ----------------------------------------------------------------------------------------------------
 def test_an_edit_changes_the_shipped_element_into_the_users_own_by_small_edits_each_found_once(layer):
     shipped_css = layer.elements()["switch"].css
@@ -217,7 +232,7 @@ def rt(tmp_path_factory):
     put(layer, "theirs", own("brain wrote it", "x-y{color:red}", by="brain:b"))
     noted = []
     r = Runtime(str(tmp_path_factory.mktemp("compkernel")))
-    r.mount("/components", lambda vfs: uifiles.skills(vfs, lambda: {n: (e.files(), None if e.trust >= Trust.KEYBOARD else e.trust) for n, e in layer.elements().items()},
+    r.mount("/components", lambda vfs: uifiles.folders(vfs, lambda: {n: (e.files(), None if e.trust >= Trust.KEYBOARD else e.trust) for n, e in layer.elements().items()},
                                                       lambda low, name: noted.append((low, name))))
     r.noted, r.layer = noted, layer
     yield r
@@ -371,7 +386,7 @@ def test_a_read_of_components_takes_the_trust_of_the_element_and_the_shipped_one
     put(w.components, "theirs", own(by="brain:b"))
     assert w.ck._window_trust("/components/switch/element.css") == (Trust.KEYBOARD, "")
     assert w.ck._window_trust("/components/theirs/element.css") == (Trust.MODEL, "theirs") and w.ck._window_trust("/components") == (Trust.MODEL, "theirs")
-    assert w.ck._window_trust("/") == (Trust.MODEL, "theirs")
+    assert w.ck._window_trust("/")[0] == Trust.MODEL      # (the gui-app skill lists their element, so it is MODEL too)
     w.components.switch("theirs", False, "user")
     assert w.ck._window_trust("/") == (Trust.KEYBOARD, "")
 
@@ -387,6 +402,21 @@ def test_the_gui_app_skill_lists_the_elements_that_are_on_from_the_layer_and_now
     again = prompt(w, "make me an app to track my habits")
     assert "- rating: five stars" in again and "- chip:" not in again      # an element that is added shows, one that is off does not
     assert "- rating: five stars" in w.ck._skill_files()["gui-app"][0]["skill.md"]      # and the folder of the skills reads the same list
+
+
+def test_a_skill_filled_with_the_element_of_a_brain_is_worth_no_more_than_that_brain_in_the_prompt_a_read_and_the_skill_line(world):
+    w = world(reply(say="ok"))
+    gui = lambda: w.ck._skills_on()["gui-app"]
+    assert gui().trust == Trust.KEYBOARD and w.ck._skills_trust(("gui-app",)) == (Trust.KEYBOARD, "")      # the user's elements and tmk's: as before
+    w.desk.recompose("stars", "brain:x", values={"use": "five stars, <tmk-stars></tmk-stars>", "css": "tmk-stars{color:red}"})
+    assert gui().trust == Trust.MODEL and "- stars: five stars" in gui().text and S.shipped()["gui-app"].trust == Trust.KEYBOARD
+    assert w.ck._skills_trust(("gui-app",)) == (Trust.MODEL, "gui-app") and w.ck._window_trust("/skills/gui-app/skill.md") == (Trust.MODEL, "gui-app")      # `cat`
+    text, low, _ = w.ck._compose("make me an app to track my habits", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())      # the prompt
+    assert "- stars: five stars" in text and low == Trust.MODEL
+    w.ck.submit(":skill gui-app")
+    assert "- stars: five stars" in texts(w.ck)[-1] and w.ck._recent[-1][2] == Trust.MODEL      # `:skill NAME`
+    w.components.switch("stars", False, "user")      # the element is off: nothing of it is in the skill, and the skill is the user's again
+    assert gui().trust == Trust.KEYBOARD and "- stars:" not in gui().text
 
 
 def test_the_words_that_choose_gui_app_include_the_shared_look_and_the_others_are_as_before():

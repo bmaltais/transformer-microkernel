@@ -947,6 +947,24 @@ def test_a_new_rating_element_with_js_used_by_name_changes_state_on_a_click_and_
     assert "rating" not in w.components.elements()
 
 
+SYNCS = {"title": "Syncs", "state": {"n": 0}, "face": "<h1 id=h></h1><div id=l></div><script>tmk.on(s=>{h.textContent='n='+s.n;tmk.draw('#l',html`<tmk-nosync></tmk-nosync><tmk-boom></tmk-boom><tmk-ok></tmk-ok>`)})</script>"}
+SYNCS_JS = ("tmk.define('nosync',class extends tmk.Element{});tmk.define('boom',class extends tmk.Element{sync(){throw new Error('boom')}});"
+            "tmk.define('ok',class extends tmk.Element{sync(){this.setAttribute('data-s','1')}})")
+
+
+def test_a_draw_syncs_every_element_after_it_even_when_one_has_no_sync_or_throws(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("syncs", SYNCS, "user")
+    w.desk.recompose("syncs", "user", values={"use": "three test elements", "css": "tmk-ok{display:block}", "js": SYNCS_JS})
+    opened(page, w, ui, "syncs")
+    until(page, "the face", lambda: in_face(page, "document.getElementById('h').textContent") == "n=0")
+    until(page, "the first draw", lambda: in_face(page, "document.querySelector('tmk-ok').getAttribute('data-s')") == "1")
+    # a draw takes data-s off tmk-ok, and puts it back only when the draw goes on past the elements before it (no sync of its own, and one that throws)
+    again = "(() => { tmk.draw('#l', html`<tmk-nosync></tmk-nosync><tmk-boom></tmk-boom><tmk-ok></tmk-ok>`); return document.querySelector('tmk-ok').getAttribute('data-s'); })()"
+    assert in_face(page, again) == "1"
+
+
 ALL = {"title": "All", "state": {"on": False, "view": "a", "level": 10}, "face": "<h1 id=who>all</h1><tmk-switch bind=on id=sw aria-label=on></tmk-switch>"
        "<tmk-seg bind=view id=seg><button value=a>A</button><button value=b>B</button><button value=c>C</button></tmk-seg><tmk-slider bind=level id=sl min=0 max=100 readout></tmk-slider>"}
 

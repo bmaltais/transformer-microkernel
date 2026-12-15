@@ -301,7 +301,7 @@ APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  mak
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
  {"kind":"style","set":{"density":"compact"}}                change the look (theme, font, density, window): a patch of style.tmk
- {"kind":"component","name":"switch","edit":{"css":[["--sw:25px","--sw:34px"]]}}   change an element every app face uses (the gui-app skill lists them; cat /components/NAME/element.css): "edit" = small edits of css, js, use; "set":{"use","css","js"} makes or replaces one. Typed line only
+ {"kind":"component","name":"switch","edit":{"css":[["--sw:25px","--sw:34px"]]}}   change an element every app face uses (the gui-app skill lists them; cat /components/NAME/element.css): "edit" = small edits of css, js, use; "set":{"use","css","js"} makes or replaces one (use: one line of at most 200 characters). Typed line only
 """
 
 NET_ALLOWED = ("the user has now allowed the host of your fetch. That fetch did not run, nor did the actions after it: do them now, in order, "
@@ -1917,7 +1917,8 @@ class Cockpit:
         filled with the elements that are on: the one list of them is the layer's."""
         try:
             on = self.skills.skills() if self.skills is not None else {}
-            return {n: replace(s, text=complib.fill(s.text, self._elements_on())) if complib.MARKER in s.text else s for n, s in on.items()}
+            elements = self._elements_on()
+            return {n: complib.fill_skill(s, elements) for n, s in on.items()}
         except Exception:   # noqa: BLE001
             return {}
 
@@ -2929,9 +2930,9 @@ class Cockpit:
                 name = self._one(args, ":skill [NAME]")
                 if name not in every:
                     raise ValueError(f"there is no skill called {name}: :skill lists them")
-                sk = every[name]
+                sk = complib.fill_skill(every[name], self._elements_on())
                 files = "".join(f"\n  /skills/{name}/ref/{p} ({len(t)} characters)" for p, t in sorted(sk.ref.items()))
-                self._say_out(f"{name}: {'on' if sk.on else 'off'}, {'your own' if sk.own else 'ships with tmk-os'}\nwhen: {sk.when}\n\n{complib.fill(sk.text, self._elements_on())}"
+                self._say_out(f"{name}: {'on' if sk.on else 'off'}, {'your own' if sk.own else 'ships with tmk-os'}\nwhen: {sk.when}\n\n{sk.text}"
                               + (f"\n\nreference files:{files}" if files else ""), ":skill", None if sk.trust >= Trust.KEYBOARD else sk.trust)
                 return
             rows = [(n, "on" if s.on else "off", "own" if s.own else "shipped", s.when) for n, s in every.items()]
@@ -3450,8 +3451,8 @@ def open_cockpit(opts):
     from .uilayer import UILayer
     ck.desktop = Desktop(ck, UILayer(runtime.state, abi), StyleLayer(runtime.state, abi), ComponentLayer(runtime.state, abi))
     ck.skills = SkillLayer(runtime.state, abi)
-    runtime.mount("/skills", lambda vfs: uifiles.skills(vfs, ck._skill_files, ck._window_note))      # what a brain reads of the skills that are on (`cat /skills/NAME/skill.md`)
-    runtime.mount("/components", lambda vfs: uifiles.skills(vfs, ck._component_files, ck._window_note))      # the elements that are on, as files (`cat /components/switch/element.css`)
+    runtime.mount("/skills", lambda vfs: uifiles.folders(vfs, ck._skill_files, ck._window_note))      # what a brain reads of the skills that are on (`cat /skills/NAME/skill.md`)
+    runtime.mount("/components", lambda vfs: uifiles.folders(vfs, ck._component_files, ck._window_note))      # the elements that are on, as files (`cat /components/switch/element.css`)
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)
     runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition))      # what a brain reads of every open window on a line the user typed (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust

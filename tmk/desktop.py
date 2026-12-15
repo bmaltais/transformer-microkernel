@@ -574,12 +574,12 @@ class Desktop:
                 use.hit = w.report if (w.report.get("cols"), w.report.get("rows")) == use.asked else use.hit
             self._drawn.notify_all()
 
-    def _view(self, w):
+    def _view(self, w, bundle=None):
         """(frame, trust, definition) of an app window, as `Instance.shown` has them; the frame of a face carries the stamp of what the page loads (the face and the
-        elements of components.tmk), so that a change of either is a new frame."""
+        elements of components.tmk, the `bundle` given or the one now), so that a change of either is a new frame."""
         frame, trust, d = w.inst.shown()
         if "face" in frame:
-            frame["face"]["stamp"] = face.stamp(d["face"], self.components.bundle().digest, frame["face"]["epoch"])
+            frame["face"]["stamp"] = face.stamp(d["face"], (bundle or self.components.bundle()).digest, frame["face"]["epoch"])
         return frame, trust, d
 
     def face_of(self, win):
@@ -589,10 +589,11 @@ class Desktop:
             w = self._wins.get(win)
         if w is None or w.kind != "app":
             return None
-        frame, _, d = self._view(w)
+        bundle = self.components.bundle()      # once: the stamp and the parts come from the same elements
+        frame, _, d = self._view(w, bundle)
         if "face" not in frame:
             return None
-        return {"stamp": frame["face"]["stamp"], "epoch": frame["face"]["epoch"], "face": d["face"], "elements": self.components.bundle().parts,
+        return {"stamp": frame["face"]["stamp"], "epoch": frame["face"]["epoch"], "face": d["face"], "elements": bundle.parts,
                 "state": safe({**frame["face"]["data"], **frame["face"]["state"]}), "keys": frame["keys"]}
 
     def _face_window(self, win):

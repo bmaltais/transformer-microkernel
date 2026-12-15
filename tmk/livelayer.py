@@ -79,7 +79,7 @@ def plain(what, v, limit, multi=True):
     if not isinstance(v, str) or not v.strip():
         raise ValueError(f"{what} must be text")
     if len(v) > limit:
-        raise ValueError(f"{what} must be at most {limit} characters")
+        raise ValueError(f"{what} must be at most {limit} characters, not {len(v)}: shorten it, it is not cut")
     if any(c not in ("\n\t" if multi else "") and not c.isprintable() for c in v):
         raise ValueError(f"{what} must be plain text{'' if multi else ' on one line'}")
     return v

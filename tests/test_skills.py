@@ -156,7 +156,7 @@ def rt(tmp_path_factory):
     layer.switch("gui-app", True, "user")
     noted = []
     r = Runtime(str(tmp_path_factory.mktemp("skillkernel")))
-    r.mount("/skills", lambda vfs: uifiles.skills(vfs, lambda: {n: (s.files(), None if s.trust >= Trust.KEYBOARD else s.trust) for n, s in layer.skills().items()},
+    r.mount("/skills", lambda vfs: uifiles.folders(vfs, lambda: {n: (s.files(), None if s.trust >= Trust.KEYBOARD else s.trust) for n, s in layer.skills().items()},
                                                   lambda low, name: noted.append((low, name))))
     r.noted, r.layer = noted, layer
     yield r

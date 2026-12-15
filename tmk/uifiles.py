@@ -205,8 +205,8 @@ def sources(vfs, get):
     return _Dir(vfs, lambda: sorted(get()), lambda name: _File(vfs, lambda: (get().get(name, ""), None), lambda low: None))
 
 
-def skills(vfs, get, note=lambda low, name: None):
-    """The folder /skills for `vfs`: a folder for each skill of `get()`, {name: (files, trust)} with `files` {"skill.md": text, "ref/dir/file": text} (read-only, as
+def folders(vfs, get, note=lambda low, name: None):
+    """A read-only folder for `vfs` (/skills, /components): a folder for each name of `get()`, {name: (files, trust)} with `files` {"skill.md": text, "ref/dir/file": text} (as
     they are when the file is opened); `note(trust, name)` is called when a file made at a trust (not None) gives its text to a reader."""
     def made(name):
         return get().get(name, ({}, None))

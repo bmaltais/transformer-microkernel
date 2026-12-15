@@ -24,7 +24,7 @@ function kids(a,b){
     else a.insertBefore(y,x)}
   while(x){const n=x.nextSibling;x.remove();x=n}}
 function draw(el,h){const d=document.createElement("template");d.innerHTML=str(h);el=typeof el==="string"?document.querySelector(el):el;kids(el,d.content);
-  for(const x of el.querySelectorAll("*"))if(x instanceof El)x.sync(now)}      // what a draw took off an element (an attribute its script set) is put back
+  for(const x of el.querySelectorAll("*"))if(x instanceof El)run(s=>x.sync(s))}      // what a draw took off an element (an attribute its script set) is put back
 // ---- a chart: one list of numbers or several; {max, min, bars}
 function chart(s,o={}){
   const all=(Array.isArray(s[0])?s:[s]).map(x=>x.map(v=>+v||0)),hi=o.max??Math.max(1e-9,...all.flat())*1.1,lo=o.min??0,n=Math.max(2,...all.map(x=>x.length));
@@ -49,6 +49,7 @@ class El extends HTMLElement{
     this.stop=window.tmk.on(s=>this.sync(s));(this.mo=new MutationObserver(()=>this.sync(now))).observe(this,{childList:true})}
   disconnectedCallback(){if(this.stop)this.stop();this.stop=null;if(this.mo)this.mo.disconnect()}
   attributeChangedCallback(){if(this.stop)this.sync(now)}
+  sync(){}      // a subclass paints here
   get bound(){return this.getAttribute("bind")}
   get value(){return this.bound?now[this.bound]:this.v}
   put(v){this.v=v;const c=this.getAttribute("call");if(this.bound)set({[this.bound]:v});if(c)call(c,{value:v});if(!this.bound)this.sync(now)}

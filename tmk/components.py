@@ -24,7 +24,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 
 from .livelayer import BY, LiveError, LiveLayer, edited, front, keys_in, plain
@@ -203,7 +203,16 @@ class ComponentLayer(LiveLayer):
     def __init__(self, state, base_abi, shipped_root=SHIPPED):
         self._root = shipped_root
         self._all = {}
-        super().__init__(state, base_abi, NAME, "components", {"elements": {}, "off": []}, _check, SUMMARY, _capabilities)
+        super().__init__(state, base_abi, NAME, "components", {"elements": {}, "off": []}, self._check_whole, SUMMARY, _capabilities)
+
+    def _check_whole(self, doc):
+        """The document is valid and, with the elements that ship, within the totals: a file that was edited by hand cannot go past them (it is set aside as a bad file), nor can a change."""
+        _check(doc)
+        every = self._effective(doc)
+        if len(every) > MAX_ELEMENTS:
+            raise ValueError(f"there can be at most {MAX_ELEMENTS} elements")
+        if sum(len(e.css) + len(e.js or "") for e in every.values() if e.on) > ALL_MAX:
+            raise ValueError(f"the elements that are on are at most {ALL_MAX // 1024} KB of CSS and JS in all")
 
     def _effective(self, doc):
         """{name: Element} for every element, on or off, in the order of a face: the shipped ones, each replaced by the user's own of the same name."""
@@ -226,13 +235,6 @@ class ComponentLayer(LiveLayer):
         parts = tuple((e.name, e.css, e.js) for e in self.elements().values())
         digest = hashlib.sha256("\0".join(f"{n}\1{c}\1{j or ''}" for n, c, j in parts).encode()).hexdigest()[:12]
         return Bundle(parts, digest)
-
-    def _check_change(self, old, new, proven=False):
-        every = self._effective(new)
-        if len(every) > MAX_ELEMENTS:
-            raise self.Error(f"there can be at most {MAX_ELEMENTS} elements")
-        if sum(len(e.css) + len(e.js or "") for e in every.values() if e.on) > ALL_MAX:
-            raise self.Error(f"the elements that are on are at most {ALL_MAX // 1024} KB of CSS and JS in all")
 
     def switch(self, name, on, by):
         """Turn an element on or off. The sentence that says what happened; Error for a name that no element has, and for `tokens` and `base`."""
@@ -287,3 +289,12 @@ def describe(element):
 def fill(text, elements) -> str:
     """`text` with `MARKER` replaced by one line for each element of `elements` ({name: Element}), `- NAME: use`: the one list of the elements that a skill shows."""
     return text.replace(MARKER, "\n".join(f"- {n}: {e.use}" for n, e in elements.items()))
+
+
+def fill_skill(skill, elements):
+    """`skill` with its marker filled (`fill`). A brain's element is MODEL text, so a filled skill is worth no more than its lowest part: `by` becomes the
+    one of the first element a brain wrote (a skill that is a brain's own already is MODEL). The one place that fills a skill, for the prompt, `cat` and `:skill`."""
+    if MARKER not in skill.text:
+        return skill
+    by = skill.by if skill.trust < Trust.KEYBOARD else next((e.by for e in elements.values() if e.trust < Trust.KEYBOARD), skill.by)
+    return replace(skill, text=fill(skill.text, elements), by=by)
