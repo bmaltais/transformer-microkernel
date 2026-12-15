@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 38777
+lines = 38816
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -41,6 +41,13 @@ pr = 146
 by = 14
 service = "engine"
 why = "pending lines now carry the kernel they ran on (Pending header) and are set aside, not run, on another one: a command may mean something else after a shell change"
+
+[[raise]]
+date = "2026-12-15"
+pr = 150
+by = 39
+service = "files"
+why = "rm -r: the kernel parses the flag (OS side); the VFS deletes the subtree all or none under the scope checks, a removal is judged but never labelled web, and the policy port learns the flag (files and gate are host services)"
 
 # Every tmk/**/*.py maps to one service, or to "moving:N": it goes into the OS at move N of the
 # planned moves (N orders them; see docs/HOST-BOUNDARY.md).
