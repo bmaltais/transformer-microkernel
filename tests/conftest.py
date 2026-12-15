@@ -115,9 +115,29 @@ def _copy_kernel(root):
 
 
 @pytest.fixture
-def kernel_copy(tmp_path):
-    """(live, folder): a private kernel copy for one test. Removed after a pass (tmp_path_retention_policy)."""
-    return _copy_kernel(tmp_path)
+def make_kernel_copy(tmp_path):
+    """A function that returns a new (live, folder) private kernel copy each call, for a test that needs more than one.
+    Every copy is removed at teardown, pass or fail: it is 250 MB, so it is not left to pytest's
+    `tmp_path_retention_policy = "failed"` (the test's other files stay)."""
+    roots = []
+
+    def make():
+        root = tmp_path / f"kernel_copy{len(roots)}"
+        root.mkdir()
+        roots.append(root)
+        return _copy_kernel(root)
+
+    try:
+        yield make
+    finally:
+        for root in roots:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture
+def kernel_copy(make_kernel_copy):
+    """(live, folder): a private kernel copy for one test, removed at teardown, pass or fail (see make_kernel_copy)."""
+    return make_kernel_copy()
 
 
 @pytest.fixture(scope="module")

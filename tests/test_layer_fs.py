@@ -220,14 +220,12 @@ BAD = ['int broken() {', '  return 1 +;', '}']
 
 @needs_engine
 @pytest.mark.slow
-def test_base_abi_upgrade_rebuilds_src_and_keeps_data(tmp_path):
-    from test_self_validate import live_copy
-
+def test_base_abi_upgrade_rebuilds_src_and_keeps_data(tmp_path, make_kernel_copy):
     from tmk.evolve import EvolvingShell, make_proposer
     from tmk.shell import strip_echo
 
     sd = U.StateDir(tmp_path / "state")
-    live, tmp = live_copy()
+    live, tmp = make_kernel_copy()
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, state_dir=sd)
     assert sh.upgrade["tools"] == [] and sh.upgrade["failed"] == []          # first start: stamped, nothing to build
     sh.run("mkdir /src; mkdir /src/builtins; mkdir /etc")
@@ -243,7 +241,7 @@ def test_base_abi_upgrade_rebuilds_src_and_keeps_data(tmp_path):
     # simulate a Base ROM update: user-code.tmk was built against another ROM
     old = b"\x11" * 32
     L.write_layer(sd.code_path, L.LayerType.USER_CODE, b'{"tools": [{"name": "hello", "src": "/src/hello.c"}]}', old)
-    live2, tmp2 = live_copy()
+    live2, tmp2 = make_kernel_copy()
     sh = EvolvingShell(live2, make_proposer("mock"), os.path.join(tmp2, "evo.jsonl"), hot_threshold=10**9, state_dir=sd,
                        turn_max_tokens=30_000_000)
     up = sh.upgrade
