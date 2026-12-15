@@ -304,3 +304,39 @@ def test_cat_refuses_its_own_output_file_and_a_failed_redirect_leaks_no_pipe(ses
     for _ in range(40):
         sess.run("echo a | cat > /nodir/x")
     assert strip_echo(sess.run("echo a | cat | wc")["stdout"]).split()[0] == "1"
+
+
+@built
+def test_tmk_puti_prints_every_length_and_sign_and_a_digit_costs_under_300_tokens(sess):
+    """The digits come from the top, by compares with 8, 4, 2 and 1 times a power of ten: 170 to 250 tokens a digit. A divide by ten for each digit (tmk_udiv) cost about
+    2,000 a digit."""
+    nums = [0, 5, 9, 10, 99, 100, 999, 1000, 9999, 10000, 99999, 100000, 999999, 1000000, 9999999, 10000000, 99999999, 100000000, 999999999, 1000000000,
+            1999999999, 2000000000, 2147483647, 4000000000 - (1 << 32), -1, -9, -10, -2147483648, 123456789, 876543210, 1095216660]
+    body = [x for n in nums for x in (f"i32.const {n}", "call tmk_puti", "i32.const 10", "call tmk_putc")]
+    assert _tas(sess, "putis", [".tool putis", *body, "i32.const 0", "return"])["tas"]["pass"]
+    out = sess.run("putis")
+    assert strip_echo(out["stdout"]) == "".join(f"{n}\n" for n in nums)
+    one = ["i32.const 123456", "call tmk_puti"]
+    costs = {}
+    for name, ins in (("none", []), ("one", one)):
+        assert _tas(sess, f"pu{name}", [f".tool pu{name}", *ins, "i32.const 0", "return"])["tas"]["pass"]
+        costs[name] = sess.run(f"pu{name}")["generated_tokens"]
+    assert costs["one"] - costs["none"] < 6 * 300, costs
+
+
+# the assembly of the compile workload (bench/workloads.py: p.c through tc): 47 instructions, 9 labels, 3 externs
+P_S = ["call F0", "drop", "call F2", "local.tee 0", "i32.const 0", "i32.lt_s", "br_if L1", "local.get 0", "return", "L1:", "i32.const 1", "return", ".func F1", "local.set 2",
+       "i32.const 0", "local.set 3", "L2:", "local.get 2", "i32.const 0", "i32.le_s", "br_if L3", "local.get 3", "local.get 2", "i32.add", "local.set 3", "local.addi 2,-1",
+       "br L2", "L3:", "local.get 3", "return", ".func F2", "i32.const 0", "local.set 2", "i32.const 0", "local.set 2", "L4:", "local.get 2", "i32.const 9", "i32.ge_s",
+       "br_if L5", "local.get 2", "call F1", "call tmk_puti", "i32.const 10", "call tmk_putc", "L6:", "local.addi 2,1", "br L4", "L5:", "i32.const 0", "return", ".func F0",
+       "i32.const 0", "call tmk_ram", "i32.const 0", "return", ".tool p"]
+
+
+@built
+def test_tas_costs_under_190k_tokens_for_the_47_instructions_of_the_compile_workload(sess):
+    """About 3,800 tokens an instruction. 252,000 before the divides of its numbers, the symbol hash, the scans, the opcode chain (clang made it a switch sorted
+    by value, i32.const 26th of 35) and the byte-by-byte copy of the frame were made cheaper. The frame is the same."""
+    st = _tas(sess, "pw", P_S)
+    assert st["tas"]["pass"], st["tas"]
+    assert "TMKS1 p 47 3\n" in st["stdout"]
+    assert 150_000 < st["generated_tokens"] < 190_000, st["generated_tokens"]

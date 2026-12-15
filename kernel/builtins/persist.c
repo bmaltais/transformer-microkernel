@@ -19,11 +19,13 @@ static const char tmk_hx[513] =
 static inline __attribute__((always_inline)) void tmk_hex2(char *o, unsigned x) { *(short *)o = *(const short *)(tmk_hx + x + x); }
 /* A frame goes to stdout in chunks (tas, persist). The console takes a byte per output op; the kernel's write loop spends 12 instructions on each, eight
  * bytes per round take 4.5. */
+/* one byte out and the pointer on: a step is 1 instruction, where b[k] is 3 (an offset becomes a constant and an add) */
+#define OUT1 putchar(*b); b++; __asm__("" : "+r"(b));
 static void out_flush(const char *b, int n) {
     int f = cur->fd[1];
     if (f >= 0 && ftab[f].kind == F_CONS) {
         const char *e = b + n;
-        while (b + 8 <= e) { putchar(b[0]); putchar(b[1]); putchar(b[2]); putchar(b[3]); putchar(b[4]); putchar(b[5]); putchar(b[6]); putchar(b[7]); b = b + 8; }
+        while (b + 8 <= e) { OUT1 OUT1 OUT1 OUT1 OUT1 OUT1 OUT1 OUT1 }
         while (b < e) { putchar(*b); b++; }
     } else write(1, b, n);
 }
