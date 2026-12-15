@@ -1,0 +1,11 @@
+# The kernel is freestanding wasm32 C: runtime.h is force-included, and tmk_builtins.inc is generated into build-out/gen by ./build.sh
+# (tmk/kernel.py compile_kernel). Keep in step with that clang command line.
+CompileFlags:
+  Add:
+    - --target=wasm32
+    - -ffreestanding
+    - -nostdlib
+    - -fno-builtin
+    - -I../build-out/gen
+    - -include
+    - ../vendor/transformer-vm/transformer_vm/compilation/runtime.h

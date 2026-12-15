@@ -440,3 +440,96 @@ def test_tas_assembles_local_addi_and_the_tool_stores_and_refuses_what_does_not_
     assert stores.startswith("TMKS1 t 5 0\ne1 00000000\ne2 07000000\n"), stores
     for b, got in zip(bad, outs[len(good) + 1:]):
         assert got.startswith("tas: line 2: bad arg"), (b, got)
+
+
+# ---------------------------------------------------------------- what the cheaper assembler must still do (the frame of every input is the one it always made)
+def _frame_of(text):
+    """The parsed frame of a tas output (the checksum is checked by parse_frame)."""
+    from tmk.tas import find_frame, parse_frame
+
+    return parse_frame(find_frame(text))
+
+
+def _line(op, imm=0, reloc=None):
+    from tmk.tas import OPBYTE
+
+    return f"{OPBYTE[op]:02x} {(imm & 0xFFFFFFFF).to_bytes(4, 'little').hex()}" + (f" R1:{reloc}" if reloc else "")
+
+
+def test_tas_assembles_every_mnemonic_and_each_number_form_into_the_frame_the_tables_say():
+    from tmk.splice import IMM_OPS
+    from tmk.tas import OPBYTE
+
+    plain = [op for op in OPBYTE if op not in IMM_OPS and op not in ("call", "br", "br_if", "return", "local.addi", "i32.const", "output")]
+    numbered = [op for op in OPBYTE if op in IMM_OPS or op == "i32.const"]
+    numbers = [("0", 0), ("1", 1), ("9", 9), ("10", 10), ("255", 255), ("256", 256), ("65535", 65535), ("65536", 65536), ("2147483647", 2147483647),
+               ("4294967295", 4294967295), ("4294967296", 0), ("99999999999", 99999999999), ("-0", 0), ("-1", -1), ("-255", -255), ("-2147483648", -2147483648),
+               ("0x0", 0), ("0xff", 255), ("0xFF", 255), ("0xAbCd", 0xABCD), ("0x7fffffff", 0x7FFFFFFF), ("0xffffffff", 0xFFFFFFFF), ("0x100000000", 0),
+               ("-0x10", -16), ("'a'", 97), ("'Z", 90), ("007", 7)]
+    srcs = [[".tool all", *plain, "return"]]
+    wants = [[_line(op) for op in plain] + [_line("return", ~len(plain))]]
+    for op in numbered:   # the same operand forms on every op that takes a number
+        srcs.append([".tool num", *[f"{op} {text}" for text, _ in numbers], "return"])
+        wants.append([_line(op, n) for _, n in numbers] + [_line("return", ~len(numbers))])
+    srcs.append([".tool lab", "L1:", "i32.const 5", "br_if L1", "br L2", "call ext", "L2:", ".func f", "call f", "return", "local.addi 3,-1", "output"])
+    outs = _assemble(srcs)
+    for out, want in zip(outs, wants):
+        fr = _frame_of(out)
+        got = [_line(op, imm, rel) for op, imm, rel in fr["ins"]]
+        assert got == want, (out[:200], got[:3], want[:3])
+    lab = [(op, imm & 0xFFFFFFFF, rel) for op, imm, rel in _frame_of(outs[-1])["ins"]]   # branches and calls are relative, a return is ~(pc - its function's start)
+    assert lab == [("i32.const", 5, None), ("br_if", 0xFFFFFFFE, None), ("br", 1, None), ("call", 0, "ext"), ("call", 0xFFFFFFFF, None), ("return", 0xFFFFFFFE, None),
+                   ("local.addi", 0x03FFFFFF, None), ("output", 0, None)]
+
+
+def test_tas_reports_the_same_errors_in_the_same_words():
+    """The messages and line numbers of the assembler before its scans were made cheaper (a number with nothing after it, or '0x' alone, is 0)."""
+    bad = {"bogus": "tas: line 2: bad op", "i32.const x": "tas: line 2: bad arg", "i32.add 1": "tas: line 2: bad arg", "br": "tas: line 2: bad arg",
+           ".func": "tas: line 2: syntax", ".bogus x": "tas: line 2: bad op", "local.addi 64,1": "tas: line 2: bad arg", "L" + "9" * 15 + ":": "tas: line 2: overflow"}
+    srcs = [[".tool t", line] for line in bad] + [[".tool t", "br nowhere", "return"], [".tool t", "L1:", "L1:"], [".tool t", "L1: return"], [".tool " + "n" * 16],
+                                                    ["return"], [".tool t"], [".tool t", "i32.const"], [".tool t", "i32.const 0x"]]
+    outs = _assemble(srcs)
+    want = [*(f"{msg}\n" for msg in bad.values()), "tas: line 0: undefined label\n", "tas: line 3: duplicate label\n", "tas: line 2: syntax\n", "tas: line 1: syntax\n",
+            "tas: line 1: no .tool\n", "tas: line 1: empty\n", "TMKS1 t 1 0\n41 00000000\nEND 65 325\n", "TMKS1 t 1 0\n41 00000000\nEND 65 325\n"]
+    assert [o.rstrip("\x1e") for o in outs] == want
+
+
+def _run_files(files, cmds):
+    """The stdout of each command on a shell that has the files (name -> text) in /tmp, mounted by dma: sources too long to echo."""
+    import dma_mount
+
+    from tmk import userfs as U
+
+    sh = LiveShell(KERNEL_BIN, KERNEL_TXT, checkpoint="")
+    fs = U.UserFS()
+    for name, text in files.items():
+        fs.set_file("/tmp/" + name, text.encode())
+    assert dma_mount.mount(sh, fs)["via"] == "dma"
+    outs = [sh.run(c)["stdout"].replace("\x1e", "") for c in cmds]
+    sh.close()
+    return outs
+
+
+def test_tas_finds_each_of_hundreds_of_labels_and_externs_by_name():
+    """The symbol slots are 16 bits of h * 17 + c: the labels L1... and the externs that tc writes spread over them and each is found again."""
+    n = 700
+    src = [".tool many"]
+    for k in range(1, n + 1):
+        src += [f"L{k}:", "i32.const 1", f"br_if L{n + 1 - k}", f"call ext{k % 37}"]
+    src += [f"L{n + 1}:", "return"]
+    fr = _frame_of(_run_files({"m.s": "\n".join(src) + "\n"}, ["tas /tmp/m.s"])[0])
+    ins = fr["ins"]
+    assert len(ins) == 3 * n + 1
+    for k in range(1, n + 1):
+        pc = 3 * (k - 1) + 1   # the br_if of label k: it jumps to label n + 1 - k, which sits at the const of its group
+        assert (ins[pc][0], ins[pc][1] & 0xFFFFFFFF) == ("br_if", (3 * (n - k) - pc - 1) & 0xFFFFFFFF), k
+        assert ins[pc + 1][2] == f"ext{k % 37}", k
+
+
+def test_the_frame_is_the_same_on_the_console_in_a_pipe_and_in_a_file_even_past_one_chunk():
+    """The console gets each byte as it is made; a pipe or a file gets chunks of 16 KB: 1501 instructions of 16 bytes cross one."""
+    src = [".tool bigger", *["i32.const 70000", "drop", "call tmk_putc"] * 500, "return"]
+    console, piped, _, filed = _run_files({"b.s": "\n".join(src) + "\n"}, ["tas /tmp/b.s", "tas /tmp/b.s | cat", "tas /tmp/b.s > /tmp/o.txt", "cat /tmp/o.txt"])
+    frames = [_frame_of(o) for o in (console, piped, filed)]
+    assert len(frames[0]["ins"]) == 1501 and frames[0]["text"] == frames[1]["text"] == frames[2]["text"]
+    assert len(frames[0]["text"]) > 16384   # more than one chunk of tas_ob

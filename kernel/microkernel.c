@@ -32,7 +32,7 @@
 #define ARGCAP 512                        /* the shell reads lines of at most ARGCAP - 1 = 511 bytes; see run_line for what that bounds */
 #define TAS_MAXI 16384
 #define TAS_NSYM 4096
-#define TAS_HSZ 8192                      /* symbol hash slots, a power of two */
+#define TAS_HSZ 65536                     /* symbol hash slots, a power of two: 16 bits of the hash, which the lowering takes in about 60 tokens (a mask of 13 bits costs 268) */
 
 /* ---------------------------------------------------------- memory map
  * The big buffers live at fixed addresses above the C statics, so input_base (= __heap_base) and every load/store
@@ -52,7 +52,7 @@
 #define TAS_SYM_AT (TAS_REF_AT + 4 * TAS_MAXI)
 #define TAS_VAL_AT (TAS_SYM_AT + 16 * TAS_NSYM)
 #define TAS_HASH_AT (TAS_VAL_AT + 4 * TAS_NSYM)
-#define TAS_SLOT_AT (TAS_HASH_AT + 4 * TAS_HSZ)
+#define TAS_SLOT_AT (TAS_HASH_AT + 2 * TAS_HSZ)
 #define FDATA_AT (TAS_SLOT_AT + 4 * TAS_NSYM)      /* fdata[NINODE][FCAP]: last, low inodes first, so scripts touch the low part */
 #define MAP_END (FDATA_AT + NINODE * FCAP)
 _Static_assert(MAP_END <= 0x800000, "memory map ends above 8 MiB");
@@ -643,14 +643,37 @@ static unsigned tmk_udiv(unsigned a, unsigned b) {
     return q;
 }
 __attribute__((noinline)) static unsigned dm_abs(int a) { if (a < 0) { dm_s = dm_s + 1; return 0u - (unsigned)a; } return a; }
-/* decimal text of n into o (>= 11 bytes), returns the length */
+/* One decimal digit of u, whose power of ten is P (P2, P4, P8: twice, four, eight times it): u is compared with 8P, 4P, 2P and P, and what fits is
+ * taken off. Four compares a digit, where a divide by ten walks about 14 doublings of 170 tokens: 2,000 tokens a digit. The volatile barriers keep
+ * each step a branch: clang would write selects, which always pay for the subtraction. */
+#define FMT_STEP(M, K) if (u >= (M)) { u = u - (M); d = d + (K); __asm__ volatile("" : "+r"(u), "+r"(d)); }
+#define FMT_DIGIT(P, P2, P4, P8) d = 0; FMT_STEP(P8, 8) FMT_STEP(P4, 4) FMT_STEP(P2, 2) FMT_STEP(P, 1) *o = '0' + d; o++;
+/* decimal text of n into o (>= 11 bytes), returns the length. The digits go from the top: the length is found by comparing, then the cases fall through. */
 static int fmt_int(char *o, int n) {
-    char b[12]; int i = 0, k = 0; unsigned u;
+    char *o0 = o;
+    unsigned u, d;
     dm_s = 0; u = dm_abs(n);
-    if (dm_s) { o[0] = '-'; k = 1; }
-    do { u = tmk_udiv(u, 10); b[i] = '0' + dm_r; i++; } while (u);
-    while (i) { i--; o[k] = b[i]; k++; }
-    return k;
+    if (dm_s) { *o = '-'; o++; }
+    if (u < 10) goto d1;
+    if (u < 100) goto d2;
+    if (u < 1000) goto d3;
+    if (u < 10000) goto d4;
+    if (u < 100000) goto d5;
+    if (u < 1000000) goto d6;
+    if (u < 10000000) goto d7;
+    if (u < 100000000) goto d8;
+    if (u < 1000000000) goto d9;
+    d = 0; FMT_STEP(4000000000u, 4) FMT_STEP(2000000000u, 2) FMT_STEP(1000000000u, 1) *o = '0' + d; o++;
+d9: FMT_DIGIT(100000000u, 200000000u, 400000000u, 800000000u)
+d8: FMT_DIGIT(10000000u, 20000000u, 40000000u, 80000000u)
+d7: FMT_DIGIT(1000000u, 2000000u, 4000000u, 8000000u)
+d6: FMT_DIGIT(100000u, 200000u, 400000u, 800000u)
+d5: FMT_DIGIT(10000u, 20000u, 40000u, 80000u)
+d4: FMT_DIGIT(1000u, 2000u, 4000u, 8000u)
+d3: FMT_DIGIT(100u, 200u, 400u, 800u)
+d2: FMT_DIGIT(10u, 20u, 40u, 80u)
+d1: *o = '0' + u; o++;
+    return o - o0;
 }
 static void putn_fd(int fd, int n) { char b[12]; write(fd, b, fmt_int(b, n)); }
 /* Tiny C runtime: exported for tc-compiled tools (tas extern calls); C semantics, x/0 = 0, x%0 = x */
