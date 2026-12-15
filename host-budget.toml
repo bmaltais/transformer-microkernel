@@ -152,7 +152,7 @@ why = "request lines (steps 5 and 6): the OS asks the host in the file /sys/req,
 
 [[raise]]
 date = "2026-12-15"
-pr = 0      # TODO: the coordinator sets the PR number at PR time (the test only needs the key)
+pr = 157
 by = 454
 service = "engine"
 why = "step 7a: apps' events run in the kernel (the `app` builtin), so the host gains the lane that owns its engine (applane.py, about 230: one thread, the snapshot mount of /app, the request box), the facade that turns an event into a snapshot and its lines into effects (apps.py KernelInstance, about 80), the fetch served by the brain service, Desktop.reread, and the request keys; 7c deletes the Python interpreter (-1,250)"
