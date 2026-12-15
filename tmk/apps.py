@@ -786,6 +786,13 @@ def _tidy(out, fuel):
     return out
 
 
+def _tidied(v, fuel):
+    """`_tidy` applied to every object of a rendered value, the innermost first (the lane renders; `_render` tidies as it goes)."""
+    if isinstance(v, list):
+        return [_tidied(x, fuel) for x in v]
+    return _tidy({k: _tidied(x, fuel) for k, x in v.items()}, fuel) if isinstance(v, dict) else v
+
+
 def _cleaned(text):
     """The text of a reply as the state stores it: control characters out (not line ends and tabs), cut to TEXT_MAX."""
     return _cleaned_all(text)[:TEXT_MAX]
@@ -1457,12 +1464,14 @@ class Instance:
         except ui_schema.UIError:
             return []
         if b["type"] in ("table", "form", "tree"):     # the values are computed now, from the cells, fields or item, not carried by the frame
-            call = tpl["submit" if b["type"] == "form" else which]
-            fuel = self._fuel()
-            args = [evaluate(w, names, fuel) if is_expr(w) else w for w in call.get("with", [])]
-        else:
-            args = cb.get("with", [])
-        return self._call(cb["on"], args, "event")
+            key = "submit" if b["type"] == "form" else which
+            return self._computed(cb["on"], tpl[key], names, f"view.{block}.{key}")
+        return self._call(cb["on"], cb.get("with", []), "event")
+
+    def _computed(self, name, call, names, where):
+        """The handler of a callback whose values see `names` (the row, the item, the fields): its `with` computed now."""
+        fuel = self._fuel()
+        return self._call(name, [evaluate(w, names, fuel) if is_expr(w) else w for w in call.get("with", [])], "event")
 
     def _moved(self, tree, it) -> bool:
         """True when the item `it` of a tree of an older frame is not as the frame now shows it (open or shut another way, a leaf now, or out of sight): a toggle asks to flip
@@ -1527,23 +1536,27 @@ class Instance:
             self._path.pop()
         return _tidy(out, fuel)
 
+    def _parts(self, env, fuel):
+        """(title, blocks) of the view over `env`: the blocks in sight, each with its place in the view as `id`."""
+        d, blocks, closed = self.defn, [], False
+        for n, tpl in enumerate(d.get("view", [])):
+            self._path = [f"view.{n} ({tpl['type']})"]
+            if tpl["type"] == "pane":      # a marker whose `show` is false hides itself and the blocks after it, up to the next marker: they are not even evaluated
+                closed = off = "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
+            else:
+                off = closed or "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
+            if off:
+                continue
+            b = self._render({k: x for k, x in tpl.items() if k != "show"}, env, fuel)
+            blocks.append({**b, "id": n})
+        self._path = []
+        return self._render(d["title"], env, fuel), blocks
+
     def _build(self):
         env, fuel, d = {**self.state, **self.data, "now": self._clock()}, self._fuel(), self.defn
         self._path = []
         try:
-            blocks, closed = [], False
-            for n, tpl in enumerate(d.get("view", [])):
-                self._path = [f"view.{n} ({tpl['type']})"]
-                if tpl["type"] == "pane":      # a marker whose `show` is false hides itself and the blocks after it, up to the next marker: they are not even evaluated
-                    closed = off = "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
-                else:
-                    off = closed or "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
-                if off:
-                    continue
-                b = self._render({k: x for k, x in tpl.items() if k != "show"}, env, fuel)
-                blocks.append({**b, "id": n})
-            self._path = []
-            title = self._render(d["title"], env, fuel)
+            title, blocks = self._parts(env, fuel)
             if not blocks:
                 blocks = [{"type": "text", "text": NEEDS_DESKTOP if "view" not in d else "(nothing to show)", "id": 0}]
             measure(blocks, FRAME_MAX)
@@ -1585,7 +1598,7 @@ TRIAL_WALL = 5.0          # and of a kernel app (its work is the lane's, not thi
 class KernelInstance(Instance):
     """An app whose events run in the kernel (the `app` builtin, in the lane engine: tmk/applane.py) instead of in `_exec`. The host's calls, the state, the epochs, the trust and the
     `Effect`s are the same, so the Desktop does not know which engine it has (`make_instance`): an event is posted as a snapshot of the state and the definition, and what it
-    printed and requested is turned back into the state and the effects here. The expressions of the view and the title still run in Python (`_build`)."""
+    printed and requested is turned back into the state and the effects here. The frame is rendered in the kernel too (the `frame` event, `_parts`); `_tidy`, `_rows` and `_tree` stay here, as does everything that checks the frame."""
 
     def _opening(self):
         triggers = self.defn.get("triggers")
@@ -1601,10 +1614,28 @@ class KernelInstance(Instance):
         return self._event(f"resume {rest.name} {rest.path} {json.dumps(rest.args)}", "event", rest.attended)
 
     def _call(self, name, args, origin, until=None, fuel=None):
+        return self._run(name, f"call {name} {json.dumps(args)}", origin)
+
+    def _computed(self, name, call, names, where):
+        return self._run(name, f"cb {where} {json.dumps({k: v for k, v in names.items() if k != 'now'})}", "event")
+
+    def _run(self, name, event, origin):
         if name not in self.defn.get("on", {}) and not self.defn.get("triggers"):
             self._dirty = True
             return []
-        return self._event(f"call {name} {json.dumps(args)}", origin, origin == "event", own=name in self.defn.get("on", {}))
+        return self._event(event, origin, origin == "event", own=name in self.defn.get("on", {}))
+
+    def _parts(self, env, fuel):
+        """The frame is rendered in the lane (`frame`: the template, the expressions and `each`); what drawing needs of it is done here, as `_render` does for each object: `_tidy`."""
+        from . import applane
+        now = self._clock()
+        try:
+            out = applane.lane().run(applane.snapshot(self.name, "frame", self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff))
+        except applane.LaneError as e:
+            raise Late(str(e)) from None      # (the engine's time or state is no fault of the definition: the last good frame stays)
+        if out.error:
+            raise ExprError(out.error)
+        return _tidied(out.title, fuel), _tidied(out.blocks, fuel)
 
     def _event(self, event, origin, attended, fire=False, own=False) -> list:
         """One event in the lane, as `_call`, `_fire` and `_whens` do it: the variables it set are stored, a failure (its own, or a trigger's) shown, the `when` bits kept, and what it

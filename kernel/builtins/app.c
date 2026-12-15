@@ -184,6 +184,23 @@ static int ap_divnum(int x, int y, int mode) {
     ap_bb[0] = 0;
     for (i = 0; i < AP_ND; i++) { ap_bb[i + 1] = ap_ar[y + 12 + i]; ap_rm[i] = 0; }
     ap_rm[AP_ND] = 0;
+    if (ap_nzero(AP_DG(y), 10) && ap_nzero(AP_DG(y) + AP_IP, 9)) {      /* a whole divisor under 10^8 (/ 100, // 86400): the rest is an int, one step for each digit (the long division below is 40 times dearer) */
+        int dv = 0, rem = 0, steps = mode ? AP_IP : AP_ND;
+        char b[12];
+        for (i = 10; i < AP_IP; i++) dv = (dv << 3) + (dv << 1) + ap_ar[y + 12 + i];
+        if (dv > 0) {
+            for (i = 0; i < 9; i++) ap_q[i] = 0;
+            for (i = 0; i < steps; i++) {
+                rem = (rem << 3) + (rem << 1) + a[i];
+                for (c = 0; rem >= dv; c++) rem -= dv;
+                ap_q[9 + i] = c;
+            }
+            for (i = steps; i < AP_ND; i++) ap_rm[i + 1] = a[i];             /* (// and %: the fraction of x is part of the rest; the rest is the digits of rem, then the fraction) */
+            c = fmt_int(b, rem);
+            for (i = 0; i < c; i++) ap_rm[steps + 1 - c + i] = b[i] - '0';
+            n = 0;                                                      /* (the loop below has nothing left to do) */
+        }
+    }
     for (i = 0; i < n; i++) {
         for (k = 0; k < AP_ND; k++) ap_rm[k] = ap_rm[k + 1];
         ap_rm[AP_ND] = i < AP_ND ? a[i] : 0;

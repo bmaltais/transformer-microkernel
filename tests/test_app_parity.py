@@ -1,7 +1,7 @@
 """The two engines of an app (tmk/apps.py): the Python `Instance` is the reference, `KernelInstance` runs the same events in the lane (the `app` builtin). Each app is driven
 through the same events on both, in lock step: opened, ticked, sized, every button, row, form and key its frames offer, every handler with a few sample values, every
 timer, every quiet read and request answered (or failed), every visible line run (or failed), two rounds in a row so a state that one round made is the next round's. After each
-event the state, the effects and whether an error shows are equal; numbers are equal after `round(x, 9)` (the kernel holds decimal text where Python holds floats: 0.1 + 0.2 is 0.3).
+event the state, the effects, the frame (blocks and title) and whether an error shows are equal; numbers are equal after `round(x, 9)` (the kernel holds decimal text where Python holds floats: 0.1 + 0.2 is 0.3).
 The apps: the examples of examples/apps, the bundled calc, sysmon and telemetry, and a copy of the owner's own apps made from the real state dir into a scratch one (never written; none
 is skipped when there is no such dir). A definition that fetches or uses json() is for the kernel alone: the Python engine says so."""
 import json
@@ -60,6 +60,8 @@ class Pair:
         assert norm(self.py.state) == norm(self.kn.state), f"{where}: the state differs\npython {self.py.state}\nkernel {self.kn.state}\nerror {self.py.error!r} / {self.kn.error!r}"
         assert [key(x) for x in a] == [key(x) for x in b], f"{where}: the effects differ\npython {a}\nkernel {b}"
         assert bool(self.py.error) == bool(self.kn.error), f"{where}: an error shows on one engine only: {self.py.error!r} / {self.kn.error!r}"
+        fa, fb = ({k: v for k, v in i.frame().items() if k not in ("rev", "error")} for i in (self.py, self.kn))
+        assert norm(fa) == norm(fb), f"{where}: the frames differ\npython {fa}\nkernel {fb}"
         return a, b
 
     def answer(self, a, b, left=12):
