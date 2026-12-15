@@ -48,9 +48,10 @@ from .panels import CANVAS_MAX, AppsPanel, Canvas, TextPanel, clean, fmt
 from .style import Look
 from .theme import mix
 from .tui_ask import Ask
-from .tui_blocks import MAX_CHARS, Activate, Drawn, Form, clip, make_card  # noqa: F401 - Form and make_card are part of this module's surface
+from .tui_blocks import MAX_CHARS, Activate, Drawn, Form, OpenMiniApp, clip, make_card  # noqa: F401 - Form and make_card are part of this module's surface
 from .tui_prompt import Prompt
 from .tui_windows import Desk, Main, Outbox
+from .window import open_window
 
 WIDE = 100            # columns from which the telemetry pane shows; below it one status line carries the essentials
 ROOMY = 150           # columns from which there is more padding and a panel may grow
@@ -239,11 +240,12 @@ class Tui(App):
     Screen.-compact.-open #side.-custom { width: 1fr; }
     """ + tui_blocks.CSS + tui_windows.CSS
 
-    def __init__(self, cockpit, notice="", close=None):
+    def __init__(self, cockpit, notice="", close=None, web=None):
         self.desktop = getattr(cockpit, "desktop", None)      # the windows; a cockpit without one keeps the plain screen
         self.look = Look(self.desktop.style if self.desktop else None)      # fonts are the terminal's business, not ours
         super().__init__(ansi_color=self.look.theme is None)
         self.cockpit, self.notice, self.closer, self.saving = cockpit, notice, close, False
+        self.webui, self._owns_webui = web, False
         self.open = False                # the cockpit has a turn open (its `input` came, its `done` did not), whoever started it
         self.turn = None                 # the running turn's thread
         self.pics = []                   # the attachments of the line this screen sent last: its `input` event draws the pictures among them
@@ -948,6 +950,33 @@ class Tui(App):
         m.stop()
         self.fire(m.ref, m.item, m.values)
 
+    def on_open_mini_app(self, m: OpenMiniApp):
+        m.stop()
+        uid, index = m.ref
+        ev = next((item for item in self.canvas.values() if item.get("ui") == uid), None)
+        blocks = (ev.get("payload") or {}).get("blocks", []) if ev else []
+        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(blocks) or blocks[index].get("type") != "html":
+            return self.note("this mini-app is no longer available", "warn")
+        if self.webui is None:
+            from .webui import WebUI
+
+            try:
+                self.webui = WebUI(self.cockpit, port=0).start()
+            except OSError as e:
+                return self.note(f"cannot start the mini-app server: {e.strerror or e}", "err")
+            self._owns_webui = True
+        try:
+            url = self.webui.add_tui_frame(blocks[index]["html"], uid, index)
+        except ValueError as e:
+            return self.note(f"cannot open the mini-app: {e}", "err")
+        mode, reason = open_window(url, self.cockpit.runtime.state.path)
+        if mode == "app":
+            self.note("opened the mini-app in a Chromium app window")
+        elif mode == "tab":
+            self.note(f"opened the mini-app in a browser tab ({reason})")
+        else:
+            self.note(f"cannot open the mini-app: {reason}", "err")
+
     def on_button_pressed(self, event: Button.Pressed):
         event.stop()
         b = event.button
@@ -1015,9 +1044,14 @@ class Tui(App):
         self.exit()
 
 
-def run_tui(cockpit, notice="", close=None) -> None:
+def run_tui(cockpit, notice="", close=None, web=None) -> None:
     """Runs until the user leaves. The caller owns the cockpit and closes it afterwards; `close`, when given, is called on leaving
     while the screen shows "saving...", and must be safe to call again. `notice` is a line for this screen only."""
     from .tui_images import detect
     detect()      # asks the terminal once for pictures, before the screen takes the tty; any failure means notices only
-    Tui(cockpit, notice, close).run()
+    app = Tui(cockpit, notice, close, web)
+    try:
+        app.run()
+    finally:
+        if app._owns_webui and app.webui:
+            app.webui.stop()

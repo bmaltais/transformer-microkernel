@@ -469,12 +469,34 @@ export async function stream(): Promise<void> {
 	try { await streamLoop(); } finally { streaming = false; }
 }
 
+async function bootstrapToken() {
+	const r = await fetch("/api/bootstrap", { cache: "no-store" });
+	if (!r.ok) throw new Error(`Could not connect to tmk-os (${r.status}).`);
+	const d = await r.json();
+	if (typeof d.token !== "string" || !d.token) throw new Error("tmk-os did not provide an access token.");
+	token = d.token;
+	sessionStorage.setItem("tmk-token", token);
+}
+
 async function streamLoop() {
 	let wait = 500;
+	let renewed = false;
 	for (;;) {
 		try {
+			if (!token) await bootstrapToken();
 			const r = await fetch(`/api/events?since=${last}`, { headers: { "X-TMK-Token": token, "Last-Event-ID": String(last) } });
-			if (r.status === 401 || r.status === 403) { setBusy(false); say("err", WORDS.noAccess); return; }
+			if (r.status === 401 || r.status === 403) {
+				if (!renewed) {
+					token = "";
+					sessionStorage.removeItem("tmk-token");
+					await bootstrapToken();
+					renewed = true;
+					last = 0;
+					continue;
+				}
+				setBusy(false); say("err", WORDS.noAccess); return;
+			}
+			renewed = false;
 			if (!r.ok || !r.body) throw new Error(String(r.status));
 			wait = 500;
 			const rd = r.body.getReader(), dec = new TextDecoder();

@@ -24,6 +24,7 @@ class FakeCockpit:
     def __init__(self):
         self._events, self._subs, self._seq, self._lock = [], [], 0, threading.Lock()
         self.history, self.calls, self.running = ["ls", "cat notes"], [], False
+        self.ui_calls = []
         self.numbers = []      # (ask, window) of each submit
         self.gate = None                       # set to an Event to hold a turn open
         self.refusal = ""                      # set to a text: `submit` raises Busy with it (a line that may not run beside the turn that waits for a brain)
@@ -69,6 +70,9 @@ class FakeCockpit:
     def cancel(self):
         self.calls.append(("cancel",))
         return True
+
+    def ui_event(self, ui, block, event=None, values=None):
+        self.ui_calls.append((ui, block, event, values))
 
     def complete(self, text):
         return [w for w in ("ls", "list", "cat") if w.startswith(text.split(" ")[-1])]
@@ -185,6 +189,30 @@ def test_the_old_address_goes_to_the_desk_and_blocks_js_is_served_under_the_stri
     assert ui.url == f"http://127.0.0.1:{ui.port}/desk/#token={ui.token}"
 
 
+def test_install_manifest_uses_the_style_background_and_serves_an_app_icon(ui, fake):
+    from types import SimpleNamespace
+
+    style = SimpleNamespace(doc={"theme": "test", "themes": {"test": {
+        "dark": True, "colors": {"background": "#15202b", "foreground": "#e0e0e0", "accent": "#58a6ff"}}}}, generation=0, poll=lambda: False)
+    fake.desktop = SimpleNamespace(style=style)
+    st, r, manifest = req(ui, "GET", "/manifest.webmanifest", token=False)
+    assert st == 200 and r.getheader("Content-Type") == "application/manifest+json"
+    assert manifest["name"] == manifest["short_name"] == "tmk" and manifest["display"] == "standalone"
+    assert manifest["start_url"] == "/desk/" and manifest["scope"] == "/desk/"
+    assert manifest["theme_color"] == manifest["background_color"] == "#15202b"
+    assert manifest["icons"] == [{"src": "/app-icon.svg", "sizes": "any", "type": "image/svg+xml"}]
+    st, icon, body = req(ui, "GET", "/app-icon.svg", token=False)
+    assert st == 200 and icon.getheader("Content-Type") == "image/svg+xml" and b'width="512"' in body
+
+
+def test_install_bootstrap_is_same_origin_only_uncached_and_returns_the_current_token(ui):
+    st, r, body = req(ui, "GET", "/api/bootstrap", token=False)
+    assert st == 200 and body == {"token": ui.token}
+    assert r.getheader("Cache-Control") == "no-store" and r.getheader("Cross-Origin-Resource-Policy") == "same-origin"
+    assert req(ui, "GET", "/api/bootstrap", token=False, headers={"Origin": "https://evil.example"})[0] == 403
+    assert req(ui, "GET", "/api/bootstrap", token=ui.token + "x")[0] == 200
+
+
 @pytest.mark.parametrize("path", ["/../tmk/webui.py", "/theme.css/x", "/stats", "/theme.css%2f..", "/%2e%2e/webui.py", "/web/../webui.py",
                                   "//etc/passwd", "/app.js/../../webui.py", "/..%2fwebui.py", "/static/app.js", "/index.html", "/frame/",
                                   "/frame/../app.js", "/api/../app.js", "/app.js", "/desktop.js", "/geometry.js", "/desktop.css", "/style.css", "/blocks-page.js", "/theme.css"])
@@ -201,7 +229,8 @@ def test_the_new_desktop_is_served_from_its_folder_under_the_same_policy_plus_ow
     monkeypatch.setattr(webui, "DESK", tmp_path / "desk")
     st, r, body = req(ui, "GET", "/desk/", token=False)
     csp = r.getheader("Content-Security-Policy")
-    assert st == 200 and body == b"<p>desk</p>" and "font-src 'self'" in csp and "unsafe-inline" not in csp and csp.replace("font-src 'self'; ", "") == webui.PAGE_CSP
+    assert st == 200 and body == b"<p>desk</p>" and "font-src 'self'" in csp and "manifest-src 'self'" in csp and "unsafe-inline" not in csp
+    assert csp.replace("manifest-src 'self'; font-src 'self'; ", "") == webui.PAGE_CSP
     assert req(ui, "GET", "/desk/f.woff2", token=False)[2] == b"font"
     for path in ("/desk/../secret.js", "/desk/%2e%2e/secret.js", "/desk/nothing.js", "/desk/f.exe",
                  "/desk/a%00b.js", f"/desk/{'a' * 300}.js", "/desk/" + "a/" * 3000 + "b.js"):      # a NUL byte and names that are too long are no files, not a 500
@@ -436,12 +465,47 @@ def test_html_blocks_are_served_as_a_sandboxed_frame_with_their_own_csp(ui):
     assert req(ui, "GET", "/frame/" + body["id"], token=False)[0] == 404 and req(ui, "GET", "/frame/" + fid, token=False)[0] == 200
 
 
+def test_tui_mini_app_is_sandboxed_and_callbacks_return_to_its_original_ui(ui, fake):
+    app = """<button onclick="tmk.call('go',{n:1})">go</button>"""
+    url = ui.add_tui_frame(app, "u3", 2)
+    fid = url.split("/tui/")[1].split("#", 1)[0]
+    assert url.endswith(f"/tui/{fid}#token={ui.token}")
+    st, r, page = req(ui, "GET", f"/tui/{fid}", token=False)
+    assert st == 200 and r.getheader("Content-Security-Policy") == webui.PAGE_CSP
+    assert f'src="/frame/{fid}"'.encode() in page and b'sandbox="allow-scripts"' in page and b'/tui-app.js' in page
+    assert ui.token.encode() not in page
+    st, r, frame = req(ui, "GET", f"/frame/{fid}", token=False)
+    assert st == 200 and "sandbox allow-scripts" in r.getheader("Content-Security-Policy") and app.encode() in frame
+    assert post(ui, "tui_event", {"frame": fid, "name": "go", "values": {"n": 1}})[0] == 202
+    wait_for(lambda: fake.ui_calls)
+    assert fake.ui_calls == [("u3", 2, "go", {"n": 1})]
+    assert post(ui, "tui_event", {"frame": "A" * 22, "name": "go"})[0] == 404
+    assert post(ui, "tui_event", {"frame": fid, "name": "x" * 25})[0] == 400
+
+
 def test_serve_prints_the_url_and_stops_on_ctrl_c(fake, capsys, monkeypatch):
     def interrupt(_):
         raise KeyboardInterrupt
     monkeypatch.setattr(webui.time, "sleep", interrupt)
     webui.serve(fake, port=0)
     out = capsys.readouterr().out
+    assert re.search(r"http://127\.0\.0\.1:\d+/desk/#token=\S+", out) and fake._subs == []
+
+
+def test_serve_window_explains_headless_mode_and_keeps_the_manual_url(fake, capsys, monkeypatch):
+    from types import SimpleNamespace
+
+    fake.runtime = SimpleNamespace(state=SimpleNamespace(path="/tmp"))
+    monkeypatch.setenv("DISPLAY", "")
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+
+    def interrupt(_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(webui.time, "sleep", interrupt)
+    webui.serve(fake, port=0, window=True)
+    out = capsys.readouterr().out
+    assert "cannot open a browser window (no graphical display is available)" in out
     assert re.search(r"http://127\.0\.0\.1:\d+/desk/#token=\S+", out) and fake._subs == []
 
 

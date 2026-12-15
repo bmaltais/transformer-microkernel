@@ -654,6 +654,8 @@ def intended(name: str, text: str, desktop: bool) -> str:
     text = text.replace("Enter sends, Tab completes, Ctrl+R searches history, Ctrl+C cancels, F1 help",      # the composer's hint (tmk/tui.py HELP)
                         "Enter sends, Shift+Enter newline, Tab completes, Ctrl+R searches, Ctrl+C cancels, F1 help"
                         ).replace("Enter sends, Tab completes, F1 help", "Enter sends, Shift+Enter newline, F1 help")
+    old, new = "[html mini-app] open it with --ui", "[html mini-app]  Open"
+    text = text.replace(old, new + " " * (len(old) - len(new)))
     if name == "bindings":
         return text + " f6 f7 f8 f9"
     if desktop:
