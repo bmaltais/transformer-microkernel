@@ -132,15 +132,14 @@ function openRec(rec: Rec, take = false) {
 	tell(view);
 }
 
-// "The app" for a brain is the window a person last used: a click or a focus in it, its title bar included (as the page of today). The manager's own focus (a window that closes gives it
+// "The app" for a brain is the window a person last used: a click or a focus in it, its title bar and its Dock tile included (as the page of today). The manager's own focus (a window that closes gives it
 // to the next, `follow` moves the keys to it) is not a person's act, so it says nothing.
 let following = false;
-const touched = (t: EventTarget | null) => {
-	const win = (t as Element | null)?.closest?.(".wm-win")?.id.replace(/^win-tmk-/, "");
-	if (win && views.has(win)) api("/api/desk_focus", { win }).catch(() => {});
-};
-document.addEventListener("pointerdown", (e) => touched(e.target), true);
-document.addEventListener("focusin", (e) => { if (!following) touched(e.target); });
+const touched = (win: string | undefined) => { if (win && views.has(win)) api("/api/desk_focus", { win }).catch(() => {}); };
+const inWindow = (t: EventTarget | null) => (t as Element | null)?.closest?.(".wm-win")?.id.replace(/^win-tmk-/, "");
+document.addEventListener("pointerdown", (e) => touched(inWindow(e.target)), true);
+document.addEventListener("focusin", (e) => { if (!following) touched(inWindow(e.target)); });
+document.addEventListener("click", (e) => touched(((e.target as Element | null)?.closest?.("#dock [data-win]") as HTMLElement | null)?.dataset.win?.replace(/^tmk-/, "")), true);      // a Dock tile, by mouse or key
 
 function closeRec(win: string) {
 	const v = views.get(win);
@@ -193,6 +192,13 @@ document.addEventListener("keydown", (e) => {
 	if (!win || !name || typing(focus) || !(win[1].frame?.keys || []).includes(name)) return;
 	e.preventDefault();
 	void sendEvent(win[1], { key: name });
+});
+
+/** Esc in an app's window hands the keys back to the prompt (the page of today's desktop.js `onKey`): the Terminal comes to the front if it was behind or minimized. */
+document.addEventListener("keydown", (e) => {
+	if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || ![...views.values()].some((v) => v.el.contains(document.activeElement))) return;
+	e.preventDefault();
+	openConsole();
 });
 
 // ---- the desktop's messages and its snapshot (as the page of today, tmk/web/desktop.js) ----

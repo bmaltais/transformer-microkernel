@@ -990,6 +990,49 @@ def test_a_windows_menu_removes_its_app_and_undo_brings_it_back(live, page):
     assert "keys" in w.ui.apps()
 
 
+def test_escape_in_a_window_hands_the_keys_back_to_the_prompt(live, page):
+    w, ui = live
+    w.ui.put_app("keys", KEYS, "user")
+    opened(page, w, ui, "keys")
+    page.click_on(".tmk-app")
+    page.wait(f"{FOCUSED} === 'Keys' && {IN_APP}", what="the focus in the app")
+    page.key("Escape")
+    page.wait(f"{FOCUSED} === 'Terminal' && {IN_PROMPT}", 5, "the prompt to have the keys")
+    page.type("ab")
+    assert page.eval(PROMPT) == "ab"
+    page.key("Escape")      # (in the prompt it does nothing of this)
+    assert page.eval(FOCUSED) == "Terminal" and page.eval(PROMPT) == "ab"
+
+
+DESK_FOCUS = "(window.__focus ||= [], window.__focus)"
+
+
+def spy_on_desk_focus(page):
+    page.eval("""(() => { window.__focus = []; const f = window.fetch;
+        window.fetch = (u, o) => { if (String(u).includes('desk_focus')) window.__focus.push(JSON.parse(o.body).win); return f(u, o); }; })()""")
+
+
+def test_a_dock_tile_click_says_the_window_was_used_and_the_manager_moving_the_focus_on_its_own_does_not(live, page):
+    w, ui = live
+    w.ui.put_app("keys", KEYS, "user")
+    w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
+    opened(page, w, ui, "keys")
+    w.desk.open("tiny")
+    page.wait(f"{NAMES}.includes('Tiny')", what="the second window")
+    page.pump(0.5)
+    spy_on_desk_focus(page)
+    page.click_on("#dock [aria-label=Keys]")
+    page.wait(f"{DESK_FOCUS}.includes('w1')", 5, "the dock tile click to say w1 was used")
+    page.click_on("#dock [aria-label=Tiny]")
+    page.wait(f"{DESK_FOCUS}.includes('w2')", 5, "the second tile")
+    page.pump(0.3)
+    before = page.eval(f"{DESK_FOCUS}.length")
+    w.desk.close("tiny")      # the focused window closes: the manager gives the focus to the next, `follow` moves the keys; nobody used it
+    page.wait(f"!{NAMES}.includes('Tiny')", 5, "the window to close")
+    page.pump(0.5)
+    assert page.eval(FOCUSED) in ("Keys", "Terminal") and page.eval(f"{DESK_FOCUS}.length") == before
+
+
 def test_the_pages_own_error_is_shown_in_the_terminal(live, page):
     _, ui = live
     desk_page(page, ui)
