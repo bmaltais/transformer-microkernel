@@ -371,12 +371,12 @@ def test_deny_forgets_a_kept_host_the_policy_refused_so_it_is_no_longer_listed_a
 def test_allow_says_what_is_in_force_not_what_the_line_asked(st):
     acc = access(st, flag=("flag.com",), on=True)
     [line] = acc.allow(["flag.com"])
-    assert "it may reach this machine's own network" in line and "on your own requests only" not in line      # the flag gives it that already
+    assert line == "flag.com: allowed for this session (your own network is open to it, also after web text)"      # the flag gives it that already
     [line] = acc.allow(["plain.com"])
-    assert "on your own requests only" in line
+    assert line == "plain.com: allowed for this session (on a request of yours it reaches your own network too; after web text only with --lan)"
     acc.allow([".example.com"], lan=True)
     [line] = acc.allow(["a.example.com"])
-    assert "it may reach this machine's own network" in line      # the wildcard that covers it has --lan
+    assert "your own network is open to it" in line      # the wildcard that covers it has --lan
 
 
 @pytest.mark.parametrize("flag, word", [("[::1]", "[::1]"), ("[::1]", "::1"), (".lan", ".lan"), ("host.example.", "host.example"), ("Host.Example", "HOST.example.")])

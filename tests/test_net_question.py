@@ -374,7 +374,7 @@ def test_net_allow_adds_turns_the_network_on_and_a_brain_fetches_with_no_questio
     brain = FakeBrain("b", [reply(FETCH, say="Sunny")])
     w = world(brain)
     assert "not on yet" in (w.ck.submit(":net"), texts(w.ck)[-1])[1]
-    assert w.ck.submit(":net-allow wttr.in")["ok"] and "wttr.in: allowed for this session (this machine's own network on your own requests only; --lan for any)" in texts(w.ck)[-1]
+    assert w.ck.submit(":net-allow wttr.in")["ok"] and "wttr.in: allowed for this session (on a request of yours it reaches your own network too; after web text only with --lan)" in texts(w.ck)[-1]
     assert w.access.on and w.net.allow == ("wttr.in",) and not os.path.exists(w.saved_file())
     assert w.ck.submit("weather in Paris")["ok"] and w.net.calls == [(WTTR, True, ("wttr.in",))] and w.asked() == []
     assert w.ck.submit(":net")["ok"] and "wttr.in  this session" in texts(w.ck)[-1]

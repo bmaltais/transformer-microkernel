@@ -365,7 +365,8 @@ class NetAccess:
         self._push()
         where = "kept in net.tmk" if save else "for this session"
         reach = self.lan_names()      # what is in force: the flag, or another entry, may give a host more than this line did
-        return [f"{h}: allowed {where}" + (" (it may reach this machine's own network)" if on_allowlist(h, reach) else " (this machine's own network on your own requests only; --lan for any)") for h in hosts]
+        return [f"{h}: allowed {where}" + (" (your own network is open to it, also after web text)" if on_allowlist(h, reach)
+                                                  else " (on a request of yours it reaches your own network too; after web text only with --lan)") for h in hosts]
 
     @_locked
     def deny(self, hosts, by="user"):
