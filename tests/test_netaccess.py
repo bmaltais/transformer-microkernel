@@ -16,6 +16,12 @@ from tmk.net import Net
 H = bytes(range(32))
 
 
+def test_named_hosts_are_the_names_a_text_holds_literally():
+    text = "what does https://Wttr.in/Paris?x=1 say, or nas.home. also 93.184.216.34:80, [::1] and user@e.com; not word or 3.5"
+    assert NA.named_hosts(text) >= {"wttr.in", "nas.home", "93.184.216.34", "e.com"}
+    assert "word" not in NA.named_hosts(text) and "paris" not in NA.named_hosts(text) and NA.named_hosts("") == frozenset()
+
+
 @pytest.fixture
 def st(tmp_path):
     return U.StateDir(str(tmp_path / "s"))
@@ -258,6 +264,15 @@ def test_once_is_for_one_turn_and_never_reaches_the_machines_network(st):
     acc.end_once()
     assert not acc.active and acc.net.allow == () and not os.path.exists(path(st))
     acc.end_once()      # twice is nothing
+
+
+def test_deny_takes_a_host_out_of_the_turn_that_has_it_too(st):
+    acc = access(st)
+    acc.begin_once(["wttr.in", "b.com"], "claude")
+    assert acc.names() == ("b.com", "wttr.in")
+    assert acc.deny(["wttr.in"]) == ["wttr.in: removed (this request)"]
+    assert acc.names() == ("b.com",) and acc.net.allow == ("b.com",) and not acc.listed("wttr.in")
+    assert acc.deny(["wttr.in"]) == ["wttr.in: was not on the list"]
 
 
 def test_net_off_closes_it_for_the_session_and_a_typed_allow_opens_it_again(st):

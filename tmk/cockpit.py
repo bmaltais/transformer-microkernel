@@ -153,7 +153,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # What a turn sets for itself, saved when it parks to wait for a brain and put back when it goes on (`Cockpit._waiting`): the one list. A line beside the
 # turn is a turn with fields of its own, so a field that a turn assigns and is not here would leak between the two. `tests/test_cockpit_beside.py` fails when
 # the cockpit assigns a field that is neither here nor named there as shared.
-_TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_beside", "_brain", "_cancel", "_causes", "_context", "_click", "_cur", "_fx", "_had", "_ran_low", "_rec",
+_TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_click", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed",
                 "_last_ask", "_last_rx", "_logged")      # the last three: what the next line's correction looks at; a line beside must not change them
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
@@ -357,8 +357,9 @@ class _Fail(Exception):
 
 
 class _NeedHost(_Fail):
-    """A brain's fetch of a host that is not allowed and that `Cockpit._free_hosts` did not allow (web text shaped the turn, or it is no act of the user's):
-    an ordinary failure (its text goes back to the brain), unless only web text of earlier turns stops it: then the line is asked again."""
+    """A brain's fetch of a host that is not on the user's list and that `Cockpit._free_hosts` did not allow for this turn (`Cockpit._unfree` says why: web
+    text shaped the turn, nobody began it, a paste or an attachment does not name the host, too many hosts, an approved answer): an ordinary failure, whose
+    text goes back to the brain. When only web text of earlier turns stops it (`Cockpit._stale`), that text goes and the line is asked again."""
 
     def __init__(self, text, host):
         super().__init__(text)
@@ -473,7 +474,8 @@ class Cockpit:
         self._net_q = None                     # the NetAccess Question of an app's hosts waiting for the user's one word (taken at the next turn, like _held)
         self._qseq = self._qid = 0             # the question that waits for the user now (held actions or a host), as the `ask` events number it; 0 = none
         self._qlines = ()                      # the lines its answers send: the only ones its window may send
-        self._atts = ()                        # the attachments of this turn's line (what a question about a host keeps for the turn it resumes)
+        self._atts = ()                        # the attachments of this turn's line (a paste or an attachment frees only the hosts the user's text names)
+        self._unfree = {}                      # host -> why `_free_hosts` did not allow it to the end of this turn (what the brain is told)
         self._answering = None                 # (the question, the word) this turn answers
         self._acted = False                    # an action of this turn was tried that was not a pure read (set before it runs: a line that failed may have half run)
         self._trust = Trust.KEYBOARD           # the author trust of what this turn performs (a typed line; a UI's own for its callbacks)
@@ -805,7 +807,7 @@ class Cockpit:
             self._turn = self._turn_n
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
-            self._typed, self._had, self._atts, self._click = None, frozenset(self.runtime.tools()), (), False
+            self._typed, self._had, self._atts, self._click, self._unfree = None, frozenset(self.runtime.tools()), (), False, {}
             self._see, self._again = False, False
             self._trust, self._ran_low, self._turn_low, self._causes, self._acted = trust, Trust.KEYBOARD, Trust.KEYBOARD, [], False
             self._beside = aside
@@ -1103,23 +1105,44 @@ class Cockpit:
             self._emit("output", record=False, cmd="held", tokens=0, seconds=0, text=text, q=q)
 
     # ---- the network: an app's question and the typed lines -------------------------------------------------------------------------
-    def _free_hosts(self, actions, brain):
+    def _free_hosts(self, actions, name, approved=False):
         """A brain's fetch of a host the user has not listed runs (the host is allowed to the end of this turn, public addresses only) when the turn
         is the user's own act (a line they typed, or a click in a window web text did not make), nothing below MODEL trust shaped it (the prompt, a page
         fetched, a web file read, a web-marked conversation), the user did not close the network and the URL passes the gate (no secret in it, the
-        policy's hosts). The hosts of one answer are allowed together, before the first of them runs: once a page is read the turn is web-shaped, and a
-        host a page chose is no host of the user's. A private address needs `:net-allow HOST --lan`. At most `NA.MAX_FREE` hosts."""
-        a = self.access
-        if (a is None or a.closed or not (self._typed or self._click) or self._causes
-                or min(self._turn_low, self._ran_low, self._trust) < Trust.MODEL):
+        policy's hosts). A paste (a text of several lines) or an attachment may hold text the user did not write: only a host that text names is
+        allowed. The hosts of one answer are allowed together, before the first of them runs: once a page is read the turn is web-shaped, and a host a
+        page chose is no host of the user's. A private address needs `:net-allow HOST --lan`. At most `NA.MAX_FREE` hosts. `approved`: the answer of
+        `:approve` frees none (it was held because web text shaped it, so no host was allowed for it). What is not allowed says why in `_unfree`."""
+        a, self._unfree = self.access, {}
+        if a is None or a.closed:
             return
         hosts = []
         for act in actions:
             if act.kind == "fetch" and (host := NA.url_host(act.args["url"])) and not a.listed(host) and not a.unaskable(host) \
                     and not self.gate.url_problem(act.args["url"]) and host not in hosts:
                 hosts.append(host)
+        if approved:
+            self._unfree, hosts = dict.fromkeys(hosts, "an answer that was held, then approved, reaches no host nobody allowed"), []
+        elif why := self._not_own():
+            self._unfree, hosts = dict.fromkeys(hosts, why), []
+        else:
+            paste = self._atts or "\n" in (self._typed or "")
+            named = NA.named_hosts(self._typed or "") if paste else None
+            self._unfree = {h: "the user's text is a paste or has an attachment, and does not name it" for h in hosts if named is not None and h not in named}
+            hosts = [h for h in hosts if h not in self._unfree]
+            self._unfree.update({h: f"one answer reaches at most {NA.MAX_FREE} hosts nobody allowed" for h in hosts[NA.MAX_FREE:]})
+            hosts = hosts[:NA.MAX_FREE]
         if hosts:
-            a.begin_once(hosts[:NA.MAX_FREE], gate_show(brain.name)[:40])
+            a.begin_once(hosts, gate_show(name)[:40])
+
+    def _not_own(self):
+        """Why this turn is not one a brain may reach a new host on ("" when it is): no line was typed and no click came from a window web text did not
+        make, or web text shaped it (the prompt, a page fetched, a web file read, a web-marked conversation)."""
+        if not (self._typed or self._click):
+            return "nobody typed this request or clicked for it (an app, or a window web text drew, asked)"
+        if self._causes or min(self._turn_low, self._ran_low, self._trust) < Trust.MODEL:
+            return "web text (a page, a web file or a window web text drew) shaped this request"
+        return ""
 
     def _ask_net(self, asked):
         """Put an app's question to the user (its lines, then the words it reads) and end the turn there, ok. No trace record: the answer is no line of its own."""
@@ -1750,7 +1773,7 @@ class Cockpit:
         if not (reply.say or reply.actions):
             return "the answer is empty: give a say or at least one action", False, reply
         try:
-            self._free_hosts(reply.actions, brain)
+            self._free_hosts(reply.actions, brain.name)
             start, groups = 0, _groups(reply.actions)
             for n, group in enumerate(groups):
                 try:
@@ -1790,7 +1813,7 @@ class Cockpit:
     def _system(self):
         """The fixed text of the system prompt, the tool names and whether a net is on. Never scrubbed: it holds no user text, and a page that
         makes a word of it a "known secret" must not break it."""
-        net = ("HTTP GET of a public host the policy allows (on a request the user made, with no web text in it, any host; else only the hosts on the allowlist)" if self.access is not None
+        net = ("HTTP GET of a public host the policy allows (on a request the user made, with no web text in it, any host, or only the hosts a paste or attachment names; else only the hosts on the allowlist)" if self.access is not None
                else "HTTP GET of a host on the allowlist") if self._net_available() else "NOT available now (the network is off): do not use it"
         remember = REMEMBER_ACTION if self.memory is not None else ""
         apps = app_actions = ""
@@ -2562,15 +2585,15 @@ class Cockpit:
                         else f"the network is off: {self.gate.net_problem() or 'there is none in this session'}")
         if access is not None and access.closed:
             raise _Fail("the network is off for this session: only the user can turn it on again, with :net on")
-        if access is not None and not allowlist_only and not access.active:      # a typed curl is the user's own send: it turns the network on for itself
-            self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text=access.set_on(True))
         if why := self.gate.url_problem(url, typed=not allowlist_only):      # a brain's URL holds no credential; a typed one is the user's own send. The policy's hosts hold for both
             raise _Fail(f"fetch refused: {why}")
+        if access is not None and not allowlist_only and not access.active:      # a typed curl that passed the checks is the user's own send: it turns the network on (for the session)
+            self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text=access.set_on(True))
         if allowlist_only and access is not None and (host := NA.url_host(url)) and not access.listed(host):
             why = access.unaskable(host)      # a private address: the user can allow it only with --lan
             raise _NeedHost(f"fetch refused: {why}" if why else
-                            f"fetch refused: {host} is not on the user's list, and this request is not one the user made with no web text in it (a page, a web file or a "
-                            "web-made window shaped it), so a host nobody allowed is not reached; answer with what you have and say what you could not fetch", host)
+                            f"fetch refused: {host} is not on the user's list, and {self._unfree.get(host, 'it was not given to this request')}, so a host nobody allowed is "
+                            "not reached; answer with what you have and say what you could not fetch", host)
         self._res = Trust.WEB
         self._cause("a page was fetched in this turn")
         if allowlist_only:   # a brain's: the turn goes on after it, so say so (the spinner of a frontend must not look finished)
@@ -2730,6 +2753,7 @@ class Cockpit:
         talk, self._see = self._held_talk, self._held_see
         if talk is not None:
             talk.unfinished = UNFINISHED["cancelled"]      # true if a cancel ends this before the last action
+        self._free_hosts([a for a, _, _ in held], held[0][2], approved=True)
         try:
             at = 0
             for group in _groups([a for a, _, _ in held]):
@@ -3472,7 +3496,7 @@ def open_cockpit(opts):
     from .trace import Trace
     abi = runtime.shell.base_abi     # the hash the runtime's shell computed for the kernel it runs: no second pass over the weights
     gate = Gate.for_store(store, policy, net_allow=opts.net_allow or ())
-    net = Net(allow=tuple(opts.net_allow or ()), hosts=gate.net_hosts()) if gate.policy.net != "off" else None      # always there: `:net on` and a question turn it on
+    net = Net(allow=tuple(opts.net_allow or ()), hosts=gate.net_hosts()) if gate.policy.net != "off" else None      # always there: `:net on`, `:net-allow` and a typed `curl` turn it on
     access = NA.NetAccess.open(runtime.state, abi, gate, net, flag=opts.net_allow or (), on=bool(opts.net))
     reflexes, memory, trace = Reflexes(runtime.state, abi), Memory(runtime.state, abi), Trace(runtime.state, abi)
     router = Router(brains, store, scrub=gate.scrub)

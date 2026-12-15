@@ -102,6 +102,14 @@ def url_host(url):
         return ""
 
 
+_TOKEN = re.compile(r"[^\s/@?#<>()\[\]\"'`,;:|\\]+")
+
+
+def named_hosts(text):
+    """The host names `text` names literally, as the fetch compares them (a bare name or the host of a URL; a name with a dot only)."""
+    return frozenset(h for t in _TOKEN.findall(str(text)) if "." in (h := clean_host(t.rstrip(".?!"))[0]))
+
+
 def shown_url(url):
     """`url` for the user to read before they allow it: whole, the host in its ASCII form (a look-alike letter shows as xn--), nothing unprintable."""
     try:
@@ -348,7 +356,7 @@ class NetAccess:
         net.tmk does not leave the host in: it is out for this session and the lines say net.tmk still holds it."""
         hosts = list(dict.fromkeys(hosts))
         found = {h: [s for s, there in (("kept in net.tmk", h in self._saved or h in self._behind), ("this session", h in self._session),
-                                        ("--net-allow", h in self._flag and h not in self._denied)) if there] for h in hosts}
+                                        ("--net-allow", h in self._flag and h not in self._denied), ("this request", h in self._once)) if there] for h in hosts}
         gone = [h for h in hosts if found[h]]
         at = _now()
         entries = [{"at": at, "what": "deny", "host": h, "by": by} for h in gone if h in self._saved]
@@ -369,6 +377,7 @@ class NetAccess:
             self._session.pop(h, None)
             if h in self._flag:
                 self._denied.add(h)
+        self._once = tuple(h for h in self._once if h not in hosts)      # a host the user takes out is out of the turn that waits too
         self._push()
         out = []
         for h in hosts:
