@@ -1,6 +1,6 @@
-"""Request lines: how the OS asks the host for what it cannot do itself (docs/HOST-BOUNDARY.md). A line, a grown tool or an app writes lines to the file /sys/req (`echo "@open calc" > /sys/req`); after the
+"""Request lines: how the OS asks the host for what it cannot do itself (docs/HOST-BOUNDARY.md). A line or a grown tool writes lines to the file /sys/req (`echo "@open calc" > /sys/req`); after the
 line the cockpit serves each as the action it is, judged by the gate (`Cockpit._serve_requests`). Pure: the one parser. A request is one line, at most 8 to a line and 64 KiB each:
-    "@" verb [" " (words | one JSON object)]    verb: run | fetch | open | ask | close; words: @run CMD, @fetch URL [FILE], @open APP; the object (text after the verb starts with "{") has the keys of KEYS
+    "@" verb [" " (words | one JSON object)]    verb: run | fetch | open; words: @run CMD, @fetch URL [FILE], @open APP; the object (text after the verb starts with "{") has the keys of KEYS
 """
 
 from __future__ import annotations
@@ -10,11 +10,8 @@ import re
 from typing import NamedTuple
 
 MAX_LINES, MAX_LINE = 8, 64 * 1024
-KEYS = {"run": ("cmd", "tpl", "slots", "into", "then", "failed"), "fetch": ("url", "out", "into", "reply", "failed"), "open": ("app",),
-        "ask": ("text", "tpl", "slots", "into", "reply", "failed", "attach"), "close": ()}
-_WORDS = {"run": lambda rest: {"cmd": rest}, "fetch": lambda rest: dict(zip(("url", "out"), rest.split(None, 1))), "open": lambda rest: {"app": rest}}
-_TEXTS = ("cmd", "tpl", "url", "out", "app", "text", "into")      # the keys that hold one non-empty string
-_LISTS = ("then", "reply", "failed", "attach")                    # and the ones that hold a list
+KEYS = {"run": ("cmd", "tpl", "slots"), "fetch": ("url", "out"), "open": ("app",)}      # (an app's request lines add keys and verbs at step 7)
+_WORDS = {"fetch": ("url", "out"), "open": ("app",)}      # the words of a verb, in order (`@run` takes the rest of the line)
 LINE = re.compile(r"@([a-z]+)(?:\s+(.*))?", re.DOTALL)
 
 
@@ -51,17 +48,16 @@ def _one(ln) -> Req:
             a = None
         if not isinstance(a, dict):
             raise ValueError(f"@{verb}: not one JSON object")
-    elif verb in _WORDS:
-        a = {k: v for k, v in _WORDS[verb](rest).items() if v}
-    elif rest:
-        raise ValueError(f"@{verb} takes {'one JSON object' if verb == 'ask' else 'no words'}")
+    elif verb == "run":
+        a = {"cmd": rest} if rest else {}
+    elif len(words := rest.split()) > len(_WORDS[verb]):
+        raise ValueError(f"@{verb} takes {' '.join(_WORDS[verb]).upper()}, not more words")
     else:
-        a = {}
+        a = dict(zip(_WORDS[verb], words))
     if bad := next((k for k in a if k not in KEYS[verb]), None):
-        raise ValueError(f"@{verb} has no key {bad!r}; it takes {', '.join(KEYS[verb]) or 'none'}")
-    if not (all(isinstance(a[k], str) and a[k].strip() for k in _TEXTS if k in a) and all(isinstance(a[k], list) for k in _LISTS if k in a) and isinstance(a.get("slots", {}), dict)):
-        raise ValueError(f"@{verb}: a text holds one non-empty string, then/reply/failed/attach a list, slots an object")
-    tpl = {"tpl", "slots"} <= a.keys()
-    if not {"run": "cmd" in a or tpl, "fetch": "url" in a, "open": "app" in a, "ask": "text" in a or tpl, "close": True}[verb]:
-        raise ValueError(f"@{verb} needs {KEYS[verb][0]}" + (" (or tpl and slots)" if verb in ("run", "ask") else ""))
+        raise ValueError(f"@{verb} has no key {bad!r}; it takes {', '.join(KEYS[verb])}")
+    if not (all(isinstance(v, str) and v.strip() for k, v in a.items() if k != "slots") and isinstance(a.get("slots", {}), dict)):
+        raise ValueError(f"@{verb}: a text holds one non-empty string, slots an object")
+    if not {"run": "cmd" in a or {"tpl", "slots"} <= a.keys(), "fetch": "url" in a, "open": "app" in a}[verb]:
+        raise ValueError(f"@{verb} needs {KEYS[verb][0]}" + (" (or tpl and slots)" if verb == "run" else ""))
     return Req(verb, a)

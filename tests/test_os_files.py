@@ -541,9 +541,10 @@ def test_nine_request_lines_are_refused_whole_and_a_bad_line_runs_nothing_of_its
 
 
 def test_a_failed_request_fails_the_line_after_the_others_ran(ck):
-    _, done = line(ck, 'echo "@open nosuchapp" > /sys/req; echo "@open calc" >> /sys/req; echo "@close" >> /sys/req')
-    assert done["exit"] == 1 and "calc" in ck.desktop.names()      # (a typed line may not @close: an app's request)
-    assert "@open: " in texts(ck, "error")[-1] and "@close" in texts(ck, "error")[-1]
+    _, done = line(ck, 'echo "@open nosuchapp" > /sys/req; echo "@open calc" >> /sys/req')
+    assert done["exit"] == 1 and "calc" in ck.desktop.names() and "@open: " in texts(ck, "error")[-1]
+    ck.submit('echo "@ask {}" > /sys/req')      # an app's verbs come with step 7: a line may not say them
+    assert "bad request line 1" in texts(ck, "error")[-1]
 
 
 def test_a_restart_that_runs_a_line_again_serves_no_request(ck, server):
@@ -593,3 +594,53 @@ def test_a_brains_request_line_is_judged_as_its_own_run_is(ck):
     brain = FakeBrain("b", [reply(run('echo "@open calc" > /sys/req'), say="opened")])
     ck.router = FakeRouter([brain])
     assert ck.submit("open the calculator")["ok"] and "calc" in ck.desktop.names()
+
+
+# ---- the review of the host half ---------------------------------------------------------------------------------------------------------
+def test_a_web_shaped_fetch_with_out_never_overwrites_a_file_even_from_a_listed_host(ck):
+    """The page is written to `out` as a `>` would write it: a request that web text made is held first, and approving it is the user's word."""
+    web = fake_web(ck)
+    ck.access.allow(["wx.example.org"])      # the host is on the user's list: nothing but the write is in question
+    ck.submit('echo "my notes" > /home/notes.md')
+    web_file(ck, "@fetch https://wx.example.org/a /home/notes.md")
+    ck.submit("cat /home/page.txt > /sys/req")
+    assert [a.kind for a, _, _ in ck._held] == ["fetch"] and web.calls == [] and say(ck, "cat /home/notes.md") == "my notes"
+    ck.submit("cat /home/page.txt > /sys/req")
+    assert ck.submit(":approve")["ok"] and say(ck, "cat /home/notes.md") == WX.decode()
+
+
+def test_a_fetch_with_out_is_judged_as_the_write_it_is_by_trust_and_by_the_policys_scopes(ck):
+    from dataclasses import replace
+
+    from tmk.actions import Action
+    act = Action("fetch", {"url": "https://x.org/a", "out": "/home/a"})
+    assert ck.gate.judge(act, Trust.WEB).kind == "hold" and ck.gate.judge(Action("fetch", {"url": "https://x.org/a"}), Trust.WEB).kind == "ok"
+    assert ck.gate.judge(act, Trust.KEYBOARD).kind == "ok"
+    ck.gate.policy = replace(ck.gate.policy, write=("/tmp",))
+    v = ck.gate.judge(act, Trust.MODEL)
+    assert v.kind == "deny" and "may not write '/home/a'" in v.why
+
+
+def test_two_held_requests_of_two_actions_of_a_brain_wait_together_and_approve_runs_them_all_in_order(ck):
+    web_file(ck, "@run echo one > /home/one")
+    web_file(ck, "@run echo two > /home/two", path="/home/page2.txt")
+    brain = FakeBrain("b", [reply(run("cat /home/page.txt > /sys/req"), run("cat /home/page2.txt > /sys/req"), say="queued")])
+    ck.router = FakeRouter([brain])
+    ck.submit("queue them")
+    assert [a.args["cmd"] for a, _, _ in ck._held] == ["echo one > /home/one", "echo two > /home/two"]      # the second hold did not replace the first
+    assert ck.submit(":approve")["ok"] and say(ck, "cat /home/one /home/two").split("\n") == ["one", "two"]
+
+
+def test_a_request_that_nobody_asked_for_is_refused_and_not_held_again_at_every_tick(ck):
+    """An app's clock (`app_event` with no click behind it) cannot put a question: the request fails (its `failed` handler hears it) and nothing is held."""
+    web_file(ck, "@run echo one > /home/one")
+    ck.app_event("run", "cat /home/page.txt > /sys/req", Trust.KEYBOARD, "calc")
+    assert ck._held == [] and "nobody asked for it" in " ".join(texts(ck, "error"))
+
+
+def test_approving_a_request_names_a_request_line_not_none_in_the_log_of_the_host(ck):
+    fake_web(ck)
+    web_file(ck, "@fetch https://wx.example.org/a /home/a.json")
+    ck.submit("cat /home/page.txt > /sys/req")
+    ck.submit(":approve")
+    assert "None" not in str(ck.access._slog) and "request line" in str(ck.access._slog)

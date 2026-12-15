@@ -160,6 +160,19 @@ def test_a_held_line_whose_list_the_cockpit_dropped_is_not_run_by_a_later_approv
     assert inst.state["n"] == 0
 
 
+def test_a_line_that_ran_and_only_its_request_lines_are_held_fails_its_steps_with_a_clear_sentence_and_no_approval_runs_them(world):  # noqa: F811
+    from tmk.actions import Action
+    w = world()
+    wid, inst = open_app(w, app(*RM_THEN))
+    line_of(w, held=True)
+    w.ck._held = held = [(Action("run", {"cmd": "echo one > /home/one"}), Trust.WEB, None)]      # what `cat page > /sys/req` held: the line itself ran
+    click(w, wid)
+    assert _until(lambda: inst.state["note"].startswith("its requests wait for :approve"))
+    w.desk.approved(held, ["echo one > /home/one", "rm x"])
+    time.sleep(0.2)
+    assert inst.state["n"] == 0
+
+
 # ---- an app that changes while a line runs -----------------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("how", ["reload", "forget nothing"])
 def test_an_app_that_lives_on_through_a_change_hears_in_its_failed_handler_that_the_line_was_ended(world, how):  # noqa: F811

@@ -1199,11 +1199,12 @@ class Desktop:
         if done["ok"] and not done["held"] and not done["exit"]:      # only a line that gave 0 lets the steps behind it run (the kernel's `&&`)
             effects = w.inst.resume(fx.then, fx.epoch)
         else:
-            if done["held"]:
+            mine = not (self.cockpit._held and not any(a.kind == "run" and a.args["cmd"].strip() == fx.text.strip() for a, _, _ in self.cockpit._held))      # (else the line ran and only its request lines wait: nothing ties an approval to its steps)
+            if done["held"] and mine:
                 with self._rlock:
                     w.held = [(fx, self.cockpit._held)]      # the cockpit holds one list: the newest held line is the one `:approve` can run, and only an approval of that very list
             last = next((ln.strip()[:200] for ln in reversed("\n".join(shown).splitlines()) if ln.strip()), "")   # the kernel prints its error last
-            effects = w.inst.refused(fx, "held: it needs :approve" if done["held"] else " ".join(said) or (last or f"the line gave exit status {done['exit']}" if done["exit"] else "the line did not run"), Trust(done["low"]))
+            effects = w.inst.refused(fx, ("held: it needs :approve" if mine else "its requests wait for :approve, and the steps behind the line do not run after it") if done["held"] else " ".join(said) or (last or f"the line gave exit status {done['exit']}" if done["exit"] else "the line did not run"), Trust(done["low"]))
         if budget is not None:
             budget[1] = deadline()      # (the CPU time of this thread; the reads left are the click's)
         self._after(w, effects, hand=True, budget=budget)

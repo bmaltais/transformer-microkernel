@@ -17,17 +17,14 @@ def only(text):
 def test_the_words_of_each_verb():
     assert only("@run ls /home | grep a\n") == Req("run", {"cmd": "ls /home | grep a"})
     assert only("@fetch https://x.org/a?b=1&c=2") == Req("fetch", {"url": "https://x.org/a?b=1&c=2"})
-    assert only("@fetch https://x.org/a /home/my wx.json") == Req("fetch", {"url": "https://x.org/a", "out": "/home/my wx.json"})
+    assert only("@fetch https://x.org/a /home/wx.json") == Req("fetch", {"url": "https://x.org/a", "out": "/home/wx.json"})
     assert only("@open calc") == Req("open", {"app": "calc"})
-    assert only("@close") == Req("close", {})
 
 
 def test_the_object_form_is_used_when_the_text_after_the_verb_starts_with_a_brace():
-    assert only('@run {"cmd": "ls", "then": ["h", "p", []], "failed": ["bad", []]}').args["then"] == ["h", "p", []]
     assert only('@run {"tpl": "echo {x}", "slots": {"x": 1}}').args == {"tpl": "echo {x}", "slots": {"x": 1}}
-    assert only('@fetch {"url": "https://x.org", "out": "/home/a", "into": "v", "reply": ["h", []], "failed": ["g", []]}').verb == "fetch"
+    assert only('@fetch {"url": "https://x.org", "out": "/home/a"}') == Req("fetch", {"url": "https://x.org", "out": "/home/a"})
     assert only('@open {"app": "calc"}') == Req("open", {"app": "calc"})
-    assert only('@ask {"text": "hi", "attach": ["/home/a"]}').verb == "ask" and only("@close {}").args == {}
 
 
 def test_blank_lines_are_none_and_up_to_eight_lines_are_read_in_order():
@@ -43,24 +40,24 @@ def test_nine_lines_are_refused_whole():
 
 @pytest.mark.parametrize("text, why", [
     ("open calc", "a request is"),                       # no @
-    ("@boom x", "a request is"),                         # unknown verb
-    ("@run", "@run needs cmd (or tpl and slots)"),
+    ("@boom x", "a request is"),
+    ("@ask {}", "a request is"),                         # an app's verbs come with step 7
+    ("@close", "a request is"),
+    ("@run", "@run needs cmd \\(or tpl and slots\\)"),
     ("@run {}", "@run needs cmd"),
     ("@run {not json}", "not one JSON object"),
     ('@run {"cmd": 3}', "one non-empty string"),
-    ('@run {"cmd": "ls", "then": "x"}', "a list"),
     ('@run {"cmd": "ls", "slots": 3}', "slots an object"),
-    ('@run {"cmd": "ls", "out": "x"}', "no key 'out'"),
+    ('@run {"cmd": "ls", "then": ["h", "p", []]}', "no key 'then'"),      # nor do their keys
+    ('@fetch {"url": "https://x.org", "into": "v"}', "no key 'into'"),
     ('@fetch {"url": "https://x.org", "cmd": "ls"}', "no key 'cmd'"),
     ("@fetch", "@fetch needs url"),
+    ("@fetch https://x.org/a /home/a b", "takes URL OUT, not more words"),
     ("@open", "@open needs app"),
-    ("@ask hello", "one JSON object"),
-    ("@ask", "@ask needs text"),
-    ("@close now", "no words"),
-    ('@close {"x": 1}', "no key 'x'"),
+    ("@open calc sysmon", "takes APP, not more words"),
 ])
 def test_a_line_that_does_not_parse_is_named_by_its_number_and_why(text, why):
-    with pytest.raises(ValueError, match=r"bad request line 1: .*" + why.replace("(", r"\(").replace(")", r"\)")):
+    with pytest.raises(ValueError, match=r"bad request line 1: .*" + why):
         parse(text)
 
 

@@ -314,6 +314,10 @@ class Gate:
                 if (why := self.url_problem(a["url"], trust < Trust.MODEL)):
                     raise P.Denied(why)
                 need = ["fetch"]
+                if a.get("out"):      # the page is written to a file: judged as a `>` is
+                    if not P.in_scope(P.norm(a["out"], cwd), pol.write):
+                        raise P.Denied(f"{pol.name}: it may not write {a['out']!r}, outside {' '.join(pol.write) or 'every folder'}")
+                    need.append("files")
             elif k == "ui":
                 need = ["show"]
             elif k in UI_KINDS:

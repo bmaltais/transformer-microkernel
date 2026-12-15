@@ -17,7 +17,7 @@ the log of their changes. Its manifest says what it is in constant texts: no hos
 is deleted, so it fails closed: nothing is allowed. An allow that is saved is written first and applied after: a failed write changes nothing. A deny
 whose write fails takes the host out of this session all the same (access is never left open); net.tmk still holds it until a write works.
 
-Who may widen: a typed line (`:net-allow`, `:net on`, a saved host), the answer to an app's question (a typed line too; the question of `:app DIR`, and the one put for a request of an app that waits for a host, `Wants`, when its own session allow cannot be made), an app of the user's own that lists a host (`allow` for the session, no question: `Cockpit._need_host`), a typed `curl` (it turns the
+Who may widen: a typed line (`:net-allow`, `:net on`, a saved host), the answer to an app's question (a typed line too; the question of `:app DIR`, and the one put for a request of an app that waits for a host, `Wants`, for a host the user refused and asked again by their own click), an app of the user's own that lists a host (no question, for that app alone, nothing added here: `Cockpit._own_host`), a typed `curl` (it turns the
 network on for itself, never after an explicit `:net off`; its first hop may be a private address) and, for one turn only, a brain's fetch of any host on a turn
 the user began themselves (typed, or a click in a window web text did not make) that no web text shaped (`begin_once`: the host goes with the turn's end,
 `Cockpit._free_hosts`). A new host on any other turn is not refused: the answer is held for the user's `:approve`, which allows its hosts for that run
@@ -252,6 +252,11 @@ class Wants:
                 held = self._wait[key] = [threading.Event(), 0.0]
             held[1] = self._clock()
             return held[0]
+
+    def asked(self, app, host):
+        """The user said no to `host` for `app` (no click of theirs asked again since), or a question about it waits for their word: the app's own right to it is not used meanwhile."""
+        with self._lock:
+            return (app, host) in self._no or (app, host) in self._wait
 
     def pending(self, listed):
         """The next `Question` to put, or None. `listed(host)`: the user allowed it meanwhile (their own `:net-allow`): that question is over."""
