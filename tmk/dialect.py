@@ -69,7 +69,7 @@ def _native(line, known):
 
 def _kernel_stages(seg):
     """Words of one ';' segment per pipe stage, parsed like the kernel's run_line. Returns (stages, redirected) or None for a
-    line the kernel would reject or read differently from bash ('&&', an empty pipe stage)."""
+    line the kernel would reject or read differently from bash (an empty pipe stage; a `&&` or `||` inside the text, which `shell_segments` has split already)."""
     parsed = kernel_parse(seg)
     return None if parsed is None else (parsed[0], bool(parsed[1]))
 
@@ -84,7 +84,7 @@ def kernel_parse(seg):
 def _parse(seg):
     """(stages, targets, writes, spans) of one ';' segment, or None as kernel_parse says. spans: (start, end, word) of the first word of each
     pipe stage in seg, the command the kernel runs (a quoted word spans its quotes; a redirect and its target never are one). A segment the
-    kernel refuses (policy.refusal: too many stages, an empty one, a redirect it cannot carry out) is None, and so is '&&'. One that is only
+    kernel refuses (policy.refusal: too many stages, an empty one, a redirect it cannot carry out) is None, and so is a `&&` that `shell_segments` did not split (no caller gives one). One that is only
     too long is read all the same (a command then gets the cockpit's plain error, `Runtime.limit`), so an empty stage is looked for here too:
     no caller ever gets one."""
     if (why := refusal(seg)) and why != TOO_LONG:

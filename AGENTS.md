@@ -218,7 +218,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   128 KiB at `0x20000`, zeroed at every start. A compiled tool stores only with `tool.store8` / `tool.store` (the machine's own operations), which write each byte only inside tool
   RAM (a wild pointer, an index past an array, a write into `argv` change nothing; a word across an end of tool RAM writes its inside
   bytes, where `tmk_sw` drops it whole); loads are not checked. `tmk_sb`/`tmk_sw` stay in the kernel's ABI for tools saved before. The exit status
-  (`return n`) is not shown by the kernel's shell.
+  (`return n`) is the shell's `exit_status`: `&&` and `||` chain on it (`run_chain`), the host peeks it when a line is done (`dma.status`), and `done` says it as `exit`.
 
 - **Evolution and `:forget`:** `:forget` does not reach a tool's usage line (the journal entry, the manifest of `user-code.tmk`, the layer list of a prompt) nor what the brains wrote as tools: the Tiny C source in a journal entry (`"source"`), its rollback
   slots (`slots/ext_tools.json.N`) and `history.tmk` (which holds the journal lines that an undo puts back: no request or example the user typed, but a source may hold a value typed into a request). A fact that a source

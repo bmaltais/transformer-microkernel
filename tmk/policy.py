@@ -9,8 +9,9 @@ may grow tools, and what a turn and a day may cost. policy.tmk (layer POLICY, wr
   Spend            brain calls and cost of the UTC day, counted before the call, in the document store; a second one counts what the OS calls by itself
 
 The check is static and runs before the kernel sees the line, so the parser below is a port of the kernel's, not of bash: run_script
-splits at ';' and newline, run_line makes words (a '"' opens a quote only at a word start, '#' starts a comment only at a word start,
-'&' is a blank), '>' '>>' '<' take the next word, every word reaches its command (a line is at most LINE_MAX bytes), at most MAXSTAGE
+splits at ';' and newline and run_chain at `&&` and `||` (the host cannot know a status: every part is judged as if it ran, and the one after an operator
+may not, so the shell may still be where the part before it left it), run_line makes words (a '"' opens a quote only at a word start, '#' starts a comment
+only at a word start and hides an operator after it, a single '&' is a blank), '>' '>>' '<' take the next word, every word reaches its command (a line is at most LINE_MAX bytes), at most MAXSTAGE
 stages run one after another so a `cd` in stage 1 moves stage 2. A segment the kernel cannot hold whole (a fifth stage, more than LINE_MAX bytes) or
 cannot carry out as written (an empty stage, a redirect with no file name, or a second `>` or `<`) it
 refuses before anything runs or opens: `_parse` says so (`refused`, the kernel's message) and the segment has no effects. A typed line over LINE_MAX bytes is refused whole;
@@ -35,7 +36,13 @@ import threading
 import time
 from dataclasses import dataclass, fields, replace
 
-from .kernel import BASE_HELP, builtin_names, kernel_defines, shell_segments
+from .kernel import (
+    BASE_HELP,
+    builtin_names,
+    kernel_defines,
+    segment_spans,
+    shell_segments,
+)
 from .layers import MAGIC, LayerError, LayerType, read_layer, unique_suffix
 from .manifest import (
     NAME_MAX,
@@ -633,8 +640,13 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects
         if cut:
             ev.stop(f"a line longer than the {LINE_MAX} bytes the kernel reads (it refuses the whole line)")
         ev.splice |= _host_sees_code(typed)
-        for seg in shell_segments(typed):
-            ev.segment(seg)
+        spans = segment_spans(typed)
+        for k, (a, b) in enumerate(spans):
+            then = k > 0 and typed[spans[k - 1][1]:a] in ("&&", "||")      # `a && b`, `a || b`: b may not run, so the shell may still be where a left it
+            before = ev.cwd
+            ev.segment(typed[a:b])
+            if then:
+                ev.keep(before)
     return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
                    tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)), tuple(sorted(ev.unknown)))
 

@@ -92,7 +92,7 @@ def test_drop_removes_a_reflex(st):
     ("show the previous files", ["ls"]), ("what is above", ["ls"]), ("do it instead", ["ls"]), ("list them", ["ls"]), ("those", ["ls"]),
     ("no, I meant the other one", ["ls"]), ("No list files", ["ls"]), ("wrong list files", ["ls"]), ("actually list files", ["ls"]),
     ("i meant list files", ["ls"]), ("list files", []), ("", ["ls"]), ("list files", ["nosuch"]), ("list files", ["ls | nosuch"]),
-    ("list files", ["ls &&  pwd"]), ("list files", ["ls |"]), ("my password is x", ["echo hi"]), ("say hi", ["echo ghp_abcdefghijklmnopqrstuvwxyz0123"]),
+    ("list files", ["ls |"]), ("my password is x", ["echo hi"]), ("say hi", ["echo ghp_abcdefghijklmnopqrstuvwxyz0123"]),
     ("build the tool", ["tc a.c"]), ("verify", ["tas x"]), ("save the tool", ["persist x"]), ("poke it", ["write a 00"]),
     ("run post", ["post 1"]), ("list files", ["ls", "tc x"]), ("x " * 300, ["ls"]), ("list files", ["ls"] * 20),
     ("remove it", ["rm a.txt"]), ("clean up", ["rm a.txt"]), ("delete a.txt", ["rm a.txt"]), ("delete a.txt", ["rm a.txt b.txt"]),

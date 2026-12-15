@@ -63,7 +63,7 @@ TYPED_MAX = 1024   # text typed as echo lines costs about 1000 tokens a byte; a 
 # keeps its state in int64 arithmetic and the token positions are ints, and the memory is lazy at about 6 MB per million tokens
 # (1.2 GB when all of it is used); a session reopens at REFRESH_TOKENS, so only a build ever goes far. All counts below are
 # context tokens since boot and keep SESSION_TOKENS under that limit:
-#   REFRESH_TOKENS  past this much growth since the open the session is synced and reopened from the state dir (0.1 s)
+#   REFRESH_TOKENS  past this much growth since the open the session is synced and reopened from the state dir (250 to 265 ms, measured 2026-12-15)
 #   HARD_TOKENS     one user command may use this much (a loop that never ends is cut here, rolled back)
 #   BUILD_TURN_TOKENS  the tc turn and the tas turn of a build may use this much each (measured below)
 # Memory is about 6 MB per million tokens on the compiled circuit (550 MB on the generic engine, --no-fused, which is never used here).
@@ -577,7 +577,7 @@ class Runtime:
             raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and refuses a longer one: shorten the line ({n} bytes)")
 
     def run(self, cmd, tag=None, watch=None):
-        """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ...}.
+        """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ..., "exit": the line's exit status}.
         An aborted line was rolled back: it never happened. ValueError for a line the kernel would refuse (over LINE_MAX bytes).
         `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True}).
         `watch` (gate.Watch): its write(path) and move(old, new) are called by the VFS before a file changes; an exception refuses the change."""
@@ -606,7 +606,7 @@ class Runtime:
             refused = [f"{r.get('tool_name')}: not added to the weights: {_plain_reason(r.get('reason', 'rejected'))}\n"
                        for r in (*(step.get("persist") or ()), *([step["tas"]] if step.get("tas") else ())) if not r.get("pass")]
             return {"text": strip_echo(step["stdout"]) + "".join(refused), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
-                    "missing": miss, "aborted": step.get("aborted")}
+                    "missing": miss, "aborted": step.get("aborted"), "exit": 0 if step.get("aborted") else dma.status(self.shell.sh)}
 
     def _rescan(self):
         """The completion cache after a line that ran and was recorded."""

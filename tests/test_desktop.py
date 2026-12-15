@@ -653,7 +653,7 @@ class Turns:
         self.started.append((kind, text, int(trust)))
         if self.each:
             self.each(len(self.started))
-        return {"type": "done", "ok": True, "cancelled": False, "held": False, "low": int(Trust.KEYBOARD)}
+        return {"type": "done", "ok": True, "cancelled": False, "held": False, "exit": 0, "low": int(Trust.KEYBOARD)}
 
 
 def pause(obj, name, hook, after=True):
@@ -1036,7 +1036,7 @@ def test_the_steps_behind_a_visible_line_wait_for_it_and_run_on_the_state_as_it_
     assert w.frames(wid)[-1]["frame"]["blocks"][1]["text"] == "all" and w.desk._wins[wid].inst.state == {"note": "all", "n": 11}
 
 
-@pytest.mark.parametrize("how", ["failed", "held", "cancelled"])
+@pytest.mark.parametrize("how", ["failed", "held", "cancelled", "exit"])
 def test_a_line_that_failed_was_held_or_was_cancelled_skips_the_steps_behind_it_and_its_failed_handler_hears_why(world, how):
     w = world()
     turns = w.ck.app_event = Turns()
@@ -1044,7 +1044,7 @@ def test_a_line_that_failed_was_held_or_was_cancelled_skips_the_steps_behind_it_
 
     def app_event(*a, **k):
         done = real(*a, **k)
-        return {**done, "ok": how != "failed", "held": how == "held", "cancelled": how == "cancelled"}
+        return {**done, "ok": how != "failed", "held": how == "held", "cancelled": how == "cancelled", "exit": 1 if how == "exit" else 0}
     w.ck.app_event = app_event
     w.ui.put_app("a", LINE_THEN, "user")
     wid = w.desk.open("a")
@@ -1052,7 +1052,8 @@ def test_a_line_that_failed_was_held_or_was_cancelled_skips_the_steps_behind_it_
     time.sleep(0.2)
     state = w.desk._wins[wid].inst.state
     assert [t[1] for t in turns.started] == ["rm x"] and state["n"] == 1      # the second line and the sets behind the first never came
-    assert state["note"] == {"failed": "the line did not run", "held": "held: it needs :approve", "cancelled": "cancelled"}[how]      # `failed` hears why (a cancel too: an app that said "deleting…" must not stay so)
+    assert state["note"] == {"failed": "the line did not run", "held": "held: it needs :approve", "cancelled": "cancelled",
+                           "exit": "the line gave exit status 1"}[how]      # `failed` hears why (a cancel too: an app that said "deleting…" must not stay so)
 
 
 def _until(cond, seconds=5):

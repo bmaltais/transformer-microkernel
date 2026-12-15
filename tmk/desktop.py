@@ -1042,11 +1042,11 @@ class Desktop:
         (else the window shows it); a line that was held for `:approve` does too, and its steps run once it is approved (`approved`). Its own reason: the errors its turn said, not what
         the turn said before it. A change of the app that keeps its state meanwhile ends the line (`_ended`). The turn is the cockpit's own (`app_event`); this runs on the thread of `_turns`,
         after the cockpit has let go of its turn lock. `later`: the effects of the same click after this one."""
-        me, said = threading.get_ident(), []
+        me, said, shown = threading.get_ident(), [], []
 
         def hear(ev):
-            if threading.get_ident() == me and ev["type"] == "error" and ev.get("text"):
-                said.append(str(ev["text"]))
+            if threading.get_ident() == me and ev["type"] in ("error", "output") and ev.get("text"):
+                (said if ev["type"] == "error" else shown).append(str(ev["text"]))
         unsubscribe = self.cockpit.subscribe(hear) if fx.kind == "run" else (lambda: None)
         try:
             done = self.cockpit.app_event(fx.kind, fx.text, fx.trust, w.name, guard, own)
@@ -1063,13 +1063,13 @@ class Desktop:
             if fx.failed:
                 self._after(w, w.inst.refused(fx, "cancelled", fx.trust), hand=True, budget=budget)
             return done
-        if done["ok"] and not done["held"]:
+        if done["ok"] and not done["held"] and not done["exit"]:      # only a line that gave 0 lets the steps behind it run (the kernel's `&&`)
             effects = w.inst.resume(fx.then, fx.epoch)
         else:
             if done["held"]:
                 with self._rlock:
                     w.held = [(fx, self.cockpit._held)]      # the cockpit holds one list: the newest held line is the one `:approve` can run, and only an approval of that very list
-            effects = w.inst.refused(fx, "held: it needs :approve" if done["held"] else " ".join(said) or "the line did not run", Trust(done["low"]))
+            effects = w.inst.refused(fx, "held: it needs :approve" if done["held"] else " ".join(said) or (" ".join(shown) or f"the line gave exit status {done['exit']}" if done["exit"] else "the line did not run"), Trust(done["low"]))
         if budget is not None:
             budget[1] = deadline()      # (the CPU time of this thread; the reads left are the click's)
         self._after(w, effects, hand=True, budget=budget)

@@ -67,6 +67,16 @@ def test_parse_words_and_stages(line, want):
     assert P._parse(line)[0] == want
 
 
+def test_every_part_of_a_chain_may_run_and_the_one_after_an_operator_may_not_have_moved_the_shell():
+    """`&&` and `||` run a part on the status of the one before, which the host cannot know: each part's files count, a part behind an operator leaves the shell where it
+    may still be (a `cd` there may not have run), and an operator after a `#` or in a quoted word is no operator."""
+    here = {"dirs": ["/", "/d"]}
+    assert writes("echo a && rm f", **here) == {"/f"} and writes("echo a || rm /d/f", **here) == {"/d/f"} and writes("rm f && rm g || rm h", **here) == {"/f", "/g", "/h"}
+    assert writes("echo a && cd /d; rm f", **here) == {"/f", "/d/f"} and fx("echo a || cd /d", **here).cwd == ("/", "/d") and fx("cd /d && ls", **here).cwd == ("/d",)
+    assert fx("cd /d; ls", **here).cwd == ("/d",)
+    assert writes("echo a # && rm f", **here) == set() and writes('echo "a && rm f"', **here) == set()
+
+
 def test_parse_redirections_like_run_line():
     def out(line):
         return P._parse(line)[1:3]
