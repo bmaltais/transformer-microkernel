@@ -562,7 +562,7 @@ class Runtime:
         bring the session back). `wait=False`: Held when one is due (a thread that must answer within a moment never runs a sync and a replay)."""
         sh = self.shell.sh
         grown = self._ctx - self._base_ctx
-        dead = sh.dead
+        dead = sh.dead or sh.halted is not None   # a halted engine (its --max-gen ended the session) answers nothing: the pending lines bring the session back
         if not dead and (grown <= 0 or (grown <= REFRESH_TOKENS and self._ctx + extra <= SESSION_TOKENS)):
             return   # nothing grown (a fresh session cannot do better), or there is room for what is coming
         if not wait:
@@ -623,7 +623,8 @@ class Runtime:
         self._scan(self.shell.sh)
 
     def _sync_if_costly(self):
-        if self._pend_tokens > PENDING_SYNC_TOKENS:
+        sh = self.shell.sh
+        if self._pend_tokens > PENDING_SYNC_TOKENS and sh.halted is None and not sh.dead:   # a halted engine answers no peek; the pending lines stay and replay at the next open
             self._sync()
 
     def put_files(self, files: dict, parents=False, watch=None):
