@@ -143,6 +143,7 @@ class _Win:
         self.touched = 0                               # when the user last used it: opened, raised or focused (`Desktop.touch`, from a frontend), or clicked
         self.report = None                             # how the terminal says it drew the window (`Desktop.drew`), in memory only
         self.using = None                              # while a brain's `use` works the window: its `_Using` (`named` is the list of what the app asks, `_apply`), else None
+        self.lines, self.held = [], []                 # visible lines whose steps wait for them (`Effect.then`), from the click to the end of their turn; the one that the cockpit holds for :approve (both under Desktop._rlock)
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
 
     @property
@@ -962,19 +963,21 @@ class Desktop:
         before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone. `first`: these are the reads of a `start`, which
         an app with no clock has no other chance to make: one that was dropped is made up for (`_later`). `budget`: what is left for the quiet reads
         of this call, shared with the calls their answers lead to: [reads (READS_MAX), the end of the CPU time]. `named` (a list: a brain's `use`, `_Using`): what is not a
-        quiet read is put in it and not made. `own`: the effects are the user's own click, key or form in this window (`event`, `call`), not a clock's or an answer's: their turns are the user's own act (`Cockpit.app_event`)."""
-        visible, behind, budget = [], [], budget or [READS_MAX, deadline()]      # eight reads are not eight events
-        for fx in effects:
+        quiet read is put in it and not made; the steps behind a visible line (`Effect.then`) are then taken at once, for a line that is not run has nothing to wait for. `own`: the effects are the user's own click, key or
+        form in this window (`event`, `call`), not a clock's or an answer's: their turns are the user's own act (`Cockpit.app_event`). The steps behind a visible `run` wait for it (`_line`)."""
+        visible, budget, queue = [], budget or [READS_MAX, deadline()], list(effects)      # eight reads are not eight events
+        while queue:
+            fx = queue.pop(0)
             if not w.inst.live(fx.epoch):
                 if first and fx.kind == "read":
                     self._later(w, fx)
                 break
-            if fx.kind == "read" and visible and named is None:      # a read that the handler wrote after a visible line sees what that line did (`rm`, then `ls`): it waits for the turns
-                behind.append(fx)
-            elif fx.kind == "read":
+            if fx.kind == "read":
                 self._read(w, fx, first, budget, named)
             elif named is not None:
-                named.append(fx)
+                named.append(fx if fx.then is None else replace(fx, then=None))      # (a line's steps are taken here, once: whoever reads `named` does not take them again)
+                if fx.then is not None:
+                    queue[:0] = w.inst.resume(fx.then, fx.epoch)
             elif fx.kind == "request":      # at once: it waits for no turn of the same click, and a close after it ends it with the window
                 self._request(w, fx)
             elif fx.kind == "open":
@@ -983,16 +986,11 @@ class Desktop:
                 except ValueError as e:
                     self._note(f"{w.name}: {e}")
             elif fx.kind == "close":      # what the app asked before is still its own: the last turn's guard closes the window once it passes
-                return self._visible(w, visible, close=True, own=own) if visible else self._close(w)
+                return self._visible(w, visible, close=True, own=own, budget=budget) if visible else self._close(w)
             else:
                 visible.append(fx)
         if visible:
-            self._visible(w, visible, own=own, then=[functools.partial(self._read_behind, w, fx, first, budget) for fx in behind])
-
-    def _read_behind(self, w, fx, first, budget):
-        """A quiet read that came after a visible line in its handler, made once the turns of that click have ended (`_visible`): the line it follows has run, was held or failed, and the read shows how things are."""
-        if w.inst.live(fx.epoch):
-            self._read(w, fx, first, [budget[0], deadline()])
+            self._visible(w, visible, own=own, budget=budget)
 
     def _read(self, w, fx, first, budget, named=None):
         """A quiet line at the trust of the effect. The answer goes back with the epoch it was asked for, and with its trust, in one step: what the
@@ -1025,15 +1023,88 @@ class Desktop:
             w.redo, w.due = fx, self._mono() + RETRY * 2 ** max(0, RETRIES - 1 - w.tries)
         self._wake.set()
 
-    def _visible(self, w, effects, close=False, own=False, then=()):
+    def _visible(self, w, effects, close=False, own=False, budget=None):
         """The turns of an app's effects, in order, at the trust each had when it was made. Each starts only while its app is as it was: a turn that
         replaced the app (a brain's answer) ends the ones after it. With `close`, the window closes where the last turn's guard passes (under the
-        turn lock), not before: a close grows the epoch, which is what the guards ask. `then`: steps after the last turn (the quiet reads that the handler wrote behind the lines)."""
+        turn lock), not before: a close grows the epoch, which is what the guards ask. `budget`: what the click has left for quiet reads (`_apply`)."""
         guards = [functools.partial(w.inst.live, fx.epoch) for fx in effects]
         if close:
             last = guards[-1]
             guards[-1] = lambda: last() and (self._close(w) or True)
-        self._turns(w, [*(functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g, own) for fx, g in zip(effects, guards, strict=True)), *then], own=own)
+        lines = [fx for fx in effects if fx.then is not None]
+        with self._rlock:
+            w.lines += lines
+        self._turns(w, [functools.partial(self._line, w, fx, g, own, effects[i + 1:], budget) for i, (fx, g) in enumerate(zip(effects, guards, strict=True))], own=own, lines=lines)
+
+    def _line(self, w, fx, guard, own, later=(), budget=None):
+        """One visible turn of an app, then what its handler wrote behind a `run` (`Effect.then`), like a shell's `&&`: those steps (sets, quiet reads, more lines) run once the
+        line has run, on the state as it is then, with the click's budget of reads. A line that failed, was refused or found the cockpit busy gives the rest up, and its `failed` handler hears why
+        (else the window shows it); a line that was held for `:approve` does too, and its steps run once it is approved (`approved`). Its own reason: the errors its turn said, not what
+        the turn said before it. A change of the app that keeps its state meanwhile ends the line (`_ended`). The turn is the cockpit's own (`app_event`); this runs on the thread of `_turns`,
+        after the cockpit has let go of its turn lock. `later`: the effects of the same click after this one."""
+        me, said = threading.get_ident(), []
+
+        def hear(ev):
+            if threading.get_ident() == me and ev["type"] == "error" and ev.get("text"):
+                said.append(str(ev["text"]))
+        unsubscribe = self.cockpit.subscribe(hear) if fx.kind == "run" else (lambda: None)
+        try:
+            done = self.cockpit.app_event(fx.kind, fx.text, fx.trust, w.name, guard, own)
+        except Exception as e:      # busy, or anything else: this line and the ones after it in the click never ran (`_turns` says so in the window)
+            for lost in (fx, *later):
+                if lost.then is not None and lost.failed and self._claim(w, lost):
+                    self._after(w, w.inst.refused(lost, f"busy: {e}" if isinstance(e, Busy) else f"{type(e).__name__}: {e}", lost.trust), hand=True, budget=budget)
+            raise
+        finally:
+            unsubscribe()
+        if fx.then is None or not self._claim(w, fx) or done is None:      # no steps behind it; or an app change told it already; replaced or closed meanwhile
+            return done
+        if done["cancelled"]:      # the user cancelled: the rest is one click with it and does not run; a `failed` handler hears it (an app that said "deleting…" says so no more), else nothing is shown
+            if fx.failed:
+                self._after(w, w.inst.refused(fx, "cancelled", fx.trust), hand=True, budget=budget)
+            return done
+        if done["ok"] and not done["held"]:
+            effects = w.inst.resume(fx.then, fx.epoch)
+        else:
+            if done["held"]:
+                with self._rlock:
+                    w.held = [(fx, self.cockpit._held)]      # the cockpit holds one list: the newest held line is the one `:approve` can run, and only an approval of that very list
+            effects = w.inst.refused(fx, "held: it needs :approve" if done["held"] else " ".join(said) or "the line did not run", Trust(done["low"]))
+        if budget is not None:
+            budget[1] = deadline()      # (the CPU time of this thread; the reads left are the click's)
+        self._after(w, effects, hand=True, budget=budget)
+        return done
+
+    def _claim(self, w, fx):
+        """True once for a line that `_visible` made: it was not told yet that its app changed (`_drop_lines`)."""
+        with self._rlock:
+            n = next((i for i, x in enumerate(w.lines) if x is fx), None)
+            if n is not None:
+                del w.lines[n]
+            return n is not None
+
+    def _drop_lines(self, w):
+        """The lines of the window that wait for their steps, the app is changed: those with a `failed` handler, for `_ended` (the others hear nothing, as before)."""
+        with self._rlock:
+            gone, w.lines = w.lines, []
+        return [fx for fx in gone if fx.failed]
+
+    def approved(self, held, cmds):
+        """`:approve` ran the lines `cmds` (cockpit `_m_approve`): the steps behind a visible line of an app that the cockpit held for it run now, once, on a thread of their own (the turn that
+        approved holds the lock a quiet read would try). `held`: the list the cockpit held and approved; a line held in an older list (dropped since) is not run by it."""
+        threading.Thread(target=self._approved, args=(held, list(cmds)), name="tmk-desktop-approved", daemon=True).start()
+
+    def _approved(self, held, cmds):
+        todo = []
+        for w in self._windows():
+            if w.kind == "app":
+                with self._rlock:
+                    mine = [fx for fx, of in w.held if of is held and fx.text.strip() in cmds]
+                    w.held = [(fx, of) for fx, of in w.held if of is not held and of is self.cockpit._held]      # what this approval ran goes, so does a line of a list the cockpit dropped
+                todo += [(w, fx) for fx in mine]
+        if todo and self.cockpit.idle():
+            for w, fx in todo:
+                self._after(w, w.inst.resume(fx.then, fx.epoch), hand=True)
 
     # ---- requests: the brain as a service (tmk/brainservice.py) ------------------------------------------------------------------------
     def _request(self, w, fx):
@@ -1146,27 +1217,35 @@ class Desktop:
             msg = {"type": "busy", "seq": self._bseq, "apps": dict(self.cockpit.brain_service.active())}
         self._send(msg)
 
-    def _turns(self, w, steps, own=False):
+    def _turns(self, w, steps, own=False, lines=()):
         """`steps` in order on a thread of their own: a cockpit that is busy says so (in the window too for the user's `own` click: its face may already
-        show the new choice; a clock's step leaves no error there) and nothing is queued. A cancel stops the steps after it too: they are one click."""
+        show the new choice; a clock's step leaves no error there) and nothing is queued. A cancel stops the steps after it too: they are one click. `lines`: the visible lines among
+        them that `_visible` registered (`_line` claims each): what no step claimed (the click ended before it) is let go."""
         def go():
-            for step in steps:
-                try:
-                    done = step()
-                    if done and done["cancelled"]:
-                        return None
-                except Busy as e:
-                    if own and w.inst is not None:      # the window the click was made in says so too (a card has no instance)
-                        w.inst.refuse(f"busy: {e}")
-                        self._frame(w)
-                    return self._note(f"busy: {e}")
-                except (UIError, ValueError) as e:
-                    return self._note(f"{w.name}: {e}")
-                except Exception as e:   # noqa: BLE001 - a thread must say what failed, not die silently
-                    return self._note(f"{w.name}: {type(e).__name__}: {e}")
+            try:
+                self._go(w, steps, own)
+            finally:
+                with self._rlock:
+                    w.lines = [x for x in w.lines if not any(x is mine for mine in lines)]
         threading.Thread(target=go, name=f"tmk-desktop-{w.id}", daemon=True).start()
 
-    def _after(self, w, effects, first=False, hand=False, named=None, own=False):
+    def _go(self, w, steps, own):
+        for step in steps:
+            try:
+                done = step()
+                if done and done["cancelled"]:
+                    return None
+            except Busy as e:
+                if own and w.inst is not None:      # the window the click was made in says so too (a card has no instance)
+                    w.inst.refuse(f"busy: {e}")
+                    self._frame(w)
+                return self._note(f"busy: {e}")
+            except (UIError, ValueError) as e:
+                return self._note(f"{w.name}: {e}")
+            except Exception as e:   # noqa: BLE001 - a thread must say what failed, not die silently
+                return self._note(f"{w.name}: {type(e).__name__}: {e}")
+
+    def _after(self, w, effects, first=False, hand=False, named=None, own=False, budget=None):
         """What an app asked for after a call of its own (an event, a tick, a reload that started it anew, a reset), then its new frame. One window's
         failure is a note, never the end of the others' ticks. While a brain's `use` works the window, what comes of its clock and its answers is named (`using`);
         the user's own `hand` is made. `named`: the list a brain's press named for these effects (`_Using.hold`), which holds whether or not the `use` is still there.
@@ -1174,7 +1253,7 @@ class Desktop:
         `hand` and `own` differ on purpose: `hand` says the effects are made whatever a brain's `use` is testing (the user's own chain too: a reply, a stop, a `line`), and decides nothing about
         authority; `own` is authority, given only to the click, key or form itself, so a reply, a clock tick or a chain that follows one can never arm an own turn."""
         try:
-            self._apply(w, effects, first, named=named if named is not None else None if hand or w.using is None else w.using.named, own=own)
+            self._apply(w, effects, first, budget=budget, named=named if named is not None else None if hand or w.using is None else w.using.named, own=own)
         except Exception as e:   # noqa: BLE001 - one window must not stop the clock of the others
             self._note(f"{w.name}: {type(e).__name__}: {e}")
         self._frame(w)
@@ -1319,7 +1398,7 @@ class Desktop:
         if same_json(entry.definition, w.defn):
             inst.retrust(trust)
             return self._frame(w)      # the trust alone may have changed: the window's mark with it
-        gone, w.gone = w.gone + self._drop_requests(w), []      # the replace below grows the epoch: nothing asked of the old definition is wanted
+        gone, w.gone = w.gone + self._drop_requests(w) + self._drop_lines(w), []      # the replace below grows the epoch: nothing asked of the old definition is wanted
         try:
             fresh, epoch, data = self._fit(w, entry.definition, trust, True)
             if inst.undrawable():      # the state this window holds does not fit the new definition: a good change is not refused for that
@@ -1515,7 +1594,7 @@ class Desktop:
             for w in self._windows():
                 if w.kind == "app":
                     again = w.inst.scrub(drawn)
-                    gone = self._drop_requests(w)      # the epoch grew and the service forgot what was out
+                    gone = self._drop_requests(w) + self._drop_lines(w)      # the epoch grew and the service forgot what was out; a line that was running too
                     if again:      # the state started anew: what was out is no concern of it
                         epoch, data = self._readings(w.inst)
                         todo.append((w, self._started(w.inst, data, epoch)))

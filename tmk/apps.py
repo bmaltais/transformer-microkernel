@@ -9,7 +9,8 @@ Names are [a-z][a-z0-9_]{0,23} and may not be a function, `now`, `it`, `i` or `r
 name holds the latest value of a source (see SOURCES; any value may be None) and is read at open and before every tick.
 Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} (every value is computed from the state before the step) |
   {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {name}", "into"?: var} (with into: a quiet read whose text comes back through
-  `result` and the handler `ready`; without: a visible turn) | {"ask": "text {name}"} (a visible turn) | a request {"ask": "text {name}" or "=expr", "into"?: var,
+  `result` and the handler `ready`; without: a visible turn, and the steps behind it wait until it has run: a line that failed, was refused or was held skips them, and its
+  `"failed"?: {"on": h, "with"?: [values]}` hears why, else the window shows it) | {"ask": "text {name}"} (a visible turn) | a request {"ask": "text {name}" or "=expr", "into"?: var,
   "reply"?: {"on": h, "with"?: [values]}, "failed"?: {"on": h, "with"?: [values]}, "attach"?: ["/path" or "=expr", at most 4]} (needs into or reply: a question of
   its own to a brain, with any number out at once; the text is up to 2,000 characters over several lines, a value in it keeps any character up to 8,192 and 32,000
   in all; the answer comes back through `reply` (`Instance.reply`: handler h takes the answer's text, then the `with` values as they were when the request
@@ -128,7 +129,7 @@ class Effect:
     question of its own to a brain: the reply goes to `into` and to the handler of `reply`, a failure to the handler of `failed`; `attach` are files
     of tmk's file system), open, close. `reply` and `failed` are None or (handler, (values...)), the values computed when the request was made.
     `epoch`, `trust` and `attended` (a click, row, form or key made it) are the instance's when it made the effect, not part of the comparison: the host
-    judges the effect by them, and drops it when the epoch is gone."""
+    judges the effect by them, and drops it when the epoch is gone. `failed` of a visible `run` is the handler that hears why the line did not run."""
     kind: str
     text: str = ""
     into: str = ""
@@ -138,6 +139,20 @@ class Effect:
     reply: tuple | None = None
     failed: tuple | None = None
     attended: bool = field(default=False, compare=False)
+    then: Rest | None = field(default=None, compare=False, repr=False)      # a visible `run`: the steps of its handler behind it, which wait until the line has run (`Instance.resume`)
+
+
+@dataclass
+class Rest:
+    """The steps of a handler behind a visible `run`, flattened (the rest of an `if` branch, then what follows the `if`), with the handler's own values. They run once
+    that line has run (`Instance.resume`); if the line failed, was refused or was held, they do not, and the line's `failed` handler is called instead (`Instance.refused`).
+    `out`: what `resume` made of them, once: they are taken once, whoever asks again gets the same effects."""
+    name: str
+    steps: list
+    args: dict
+    left: int
+    attended: bool
+    out: list | None = field(default=None, compare=False, repr=False)
 
 
 def every_seconds(text) -> int | None:
@@ -285,10 +300,12 @@ class _Check:
             kind = next((k for k in ("set", "if", "run", "ask", "open", "close") if k in s), None)
             if kind is None:
                 _fail(w, "a step is set, if, run, ask, open or close")
-            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into"}, "ask": {"ask", "into", "reply", "failed", "attach"}}.get(kind, {kind}), w)
+            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into", "failed"}, "ask": {"ask", "into", "reply", "failed", "attach"}}.get(kind, {kind}), w)
             request = kind == "ask" and ("into" in s or "reply" in s)      # else a visible turn of the user's
             if kind == "ask" and not request and ("failed" in s or "attach" in s):
                 _fail(w, "failed and attach go with a request: add into or reply")
+            if kind == "run" and "failed" in s and "into" in s:
+                _fail(w, "failed goes with a visible line (a quiet read has none: its text comes back through ready)")
             if mode != "full" and not (kind in ("set", "if") or request or kind == "run" and "into" in s and mode != "ready"):
                 _fail(w, f"{kind}{' without into' if kind == 'run' else ' without into or reply' if kind == 'ask' else ''} is not allowed in {WHERE[mode]}")
             if kind == "set":
@@ -320,6 +337,8 @@ class _Check:
                     for k in ("reply", "failed"):
                         if k in s:
                             self.callback(s[k], names, f"{w}.{k}", 1)
+                elif "failed" in s:
+                    self.callback(s["failed"], names, f"{w}.failed", 1)
             elif kind == "open":
                 if not isinstance(s["open"], str) or not NAME.fullmatch(s["open"]):
                     _fail(w, "open needs an app name")
@@ -848,11 +867,11 @@ class Instance:
             return self._stored(effect.into, text) if effect.into else []
 
     def refused(self, effect, problem, trust) -> list:
-        """A request that got no reply: the handler of `effect.failed` runs with the sentence of why and its values, else the window shows the error as for
-        `refuse`. A definition that changed meanwhile must still have it, with that many arguments and as a handler that calls like this one may reach: a button's
+        """A request that got no reply, or a visible line that did not run (failed, refused, held): the handler of `effect.failed` runs with the sentence of why and its
+        values, else the window shows the error as for `refuse`. A definition that changed meanwhile must still have it, with that many arguments and as a handler that calls like this one may reach: a button's
         handler of the same name could run a visible line that nobody asked for."""
         with self._lock:
-            if not self.live(effect.epoch) or effect.kind != "request":
+            if not self.live(effect.epoch) or effect.kind not in ("request", "run"):
                 return []
             self.lower(trust)
             handler = self.defn.get("on", {}).get(effect.failed[0]) if effect.failed else None
@@ -1130,17 +1149,18 @@ class Instance:
         effects = self._handler(name, args, origin, fuel)
         return [] if effects is None else effects + self._whens(fuel, len(effects))
 
-    def _handler(self, name, args, origin, fuel, room=EFFECTS_MAX, clear=True):
+    def _handler(self, name, args, origin, fuel, room=EFFECTS_MAX, clear=True, rest=None):
         """The effects of a handler (no handler of that name: none), or None when it failed: the error is in the window and the state is as it was. A success
-        takes away the error of its own origin, unless `clear` is false (a trigger: `_clear` does it once for the call)."""
+        takes away the error of its own origin, unless `clear` is false (a trigger: `_clear` does it once for the call). `rest`: the steps behind a visible line
+        (`resume`), run in place of the handler's own."""
         h = self.defn.get("on", {}).get(name)
         if h is None:
             self._dirty = True
             return []
         try:
-            if len(args) != len(h.get("args", [])):
+            if rest is None and len(args) != len(h.get("args", [])):
                 raise ExprError(f"{name} takes {len(h.get('args', []))} values")
-            state, effects = self._exec(name, h, args, fuel, origin == "event", room)
+            state, effects = self._exec(name, h if rest is None else rest, dict(zip(h.get("args", []), args, strict=False)) if rest is None else rest.args, fuel, origin == "event" if rest is None else rest.attended, room)
             self._store(state)
         except (ExprError, ui_schema.UIError) as e:
             self._fail(origin, e)
@@ -1149,6 +1169,21 @@ class Instance:
             self.error = None
         self._dirty = True
         return effects
+
+    def resume(self, rest, epoch=None) -> list:
+        """The steps of a handler that came behind a visible line, now that the line has run (or, for a brain's `use`, been named): they run on the state as it is now, with
+        the values the handler had. Its effects, and those of the `when` triggers its sets made true. They are taken once: a second call (a `use` names the line, and the test
+        driver asks again for what it names) gets the same effects, and changes nothing. Nothing behind the line: nothing runs. The error a window shows stays: the click
+        that began the handler took away its own, and an error that came since (a request's, a read's) is not this call's to clear."""
+        with self._lock:
+            if rest.out is not None:
+                return list(rest.out)
+            if not self.live(epoch) or self._closed:
+                return []
+            fuel = self._fuel()
+            effects = self._handler(rest.name, [], "event", fuel, clear=False, rest=rest) if rest.steps else None
+            rest.out = [] if effects is None else effects + self._whens(fuel, len(effects))
+            return list(rest.out)
 
     def _fire(self, trigger, fuel, used):
         """The handler of a trigger, with the values of its `with` computed now. `used`: effects the call has made already."""
@@ -1181,8 +1216,10 @@ class Instance:
         return out
 
     def _exec(self, name, h, args, fuel, attended=False, room=EFFECTS_MAX):
-        env = {**self.state, **self.data, "now": self._clock(), **dict(zip(h.get("args", []), args, strict=False))}
-        state, effects, left = dict(self.state), [], [STEPS_MAX]
+        """Runs a handler `h` (a `Rest` for the steps behind a visible line) with its values `args` (by name): (the new state, its effects). It stops at the first visible `run`: the
+        steps behind it are that effect's `then`."""
+        env = {**self.state, **self.data, "now": self._clock(), **args}
+        state, effects, left = dict(self.state), [], [h.left if isinstance(h, Rest) else STEPS_MAX]
 
         def slots(tpl, kind):
             vals = {k: v for k, v in env.items() if v is None or isinstance(v, (bool, int, float, str))}
@@ -1208,13 +1245,18 @@ class Instance:
             return Effect("request", text, s.get("into", ""), self.epoch, self.trust, tuple(paths), call["reply"], call["failed"], attended)
 
         def go(steps, at=""):
-            for n, s in enumerate(steps, 1):
-                n = f"{at}{n}"      # a step in an `if` is 2.1, 2.2 ...
+            """The `Rest` of the visible line that stopped these steps, with what follows them added to it, or None when they all ran."""
+            for i, s in enumerate(steps, 1):
+                n = f"{at}{i}"      # a step in an `if` is 2.1, 2.2 ...
                 try:
-                    one(s, n)
+                    stop = one(s, n)
                 except ExprError as e:      # which step of which handler, for the brain that wrote it
                     kind = next((k for k in ("set", "if", "run", "ask", "open", "close") if k in s), "?")
                     raise _located(e, f"handler {name} step {n} ({kind})") from None
+                if stop is not None:
+                    stop.steps.extend(steps[i:])
+                    return stop
+            return None
 
         def one(s, n):
             left[0] -= 1
@@ -1234,20 +1276,25 @@ class Instance:
                     then = evaluate(s["if"], env, fuel)
                 except ExprError as e:
                     raise _located(e, f"handler {name} step {n} (if)", s["if"]) from None
-                go(s["then"] if then else s.get("else", []), f"{n}.")
+                return go(s["then"] if then else s.get("else", []), f"{n}.")
             else:
                 kind = next(k for k in ("run", "ask", "open", "close") if k in s)
                 if len(effects) >= room:
                     raise ExprError(f"an event has at most {EFFECTS_MAX} effects")
+                if kind == "run" and "into" not in s:      # a visible line: what is behind it waits until it has run
+                    failed = (s["failed"]["on"], tuple(evaluate(v, env, fuel) if is_expr(v) else v for v in s["failed"].get("with", []))) if "failed" in s else None
+                    stop = Rest(name, [], dict(args), left[0], attended)
+                    effects.append(Effect("run", slots(s["run"], "run"), "", self.epoch, self.trust, failed=failed, then=stop))
+                    return stop
                 if kind == "run":
-                    effects.append(Effect("read" if "into" in s else "run", slots(s["run"], "run"), s.get("into", ""), self.epoch, self.trust))
+                    effects.append(Effect("read", slots(s["run"], "run"), s.get("into", ""), self.epoch, self.trust))
                 elif kind == "ask" and ("into" in s or "reply" in s):
                     effects.append(request(s))
                 elif kind == "ask":
                     effects.append(Effect("ask", slots(s["ask"], "ask"), "", self.epoch, self.trust))
                 else:
                     effects.append(Effect(kind, s["open"] if kind == "open" else "", "", self.epoch, self.trust))
-        go(h["do"])
+        go(h.steps if isinstance(h, Rest) else h["do"])
         return state, effects
 
     # -- events from a client
@@ -1517,6 +1564,12 @@ def _try(defn, data, end):
                     queue += how()
                     if why := error(inst):      # (the next call would take the error away)
                         return why
+            elif fx.kind == "run":      # a visible line that ran, and one that did not: what is behind it, and its `failed` handler
+                left -= 1
+                for how in (lambda fx=fx: inst.resume(fx.then, None), lambda fx=fx: inst.refused(fx, "sample problem", None) if fx.failed else []):
+                    queue += how()
+                    if why := error(inst):
+                        return why
         return ""
 
     inst, asked = fresh()
@@ -1632,11 +1685,11 @@ REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-
 Something to look at and click (a tracker, a calculator) has a "face", a web page in one string, in place of "view" (a console, "in the terminal"): read skill gui-app first.
 A field's text goes to a brain whole with {"ask": "{text}"}: a turn at the person's own authority, as a line typed in the Terminal; the `line` bar is optional. Never list the commands it allows or send the person to the terminal.
 window: pixels, 8x17 a character (420x480 if absent): all must fit, no scrolling; a row of buttons takes 2-4 lines; draw a board as 1 text, not a button a cell.
-The reply says how it was drawn: it fits, or what is wrong (fix it with a `set`); more: /sys/ui/NAME/layout, screen.
+The reply says how it drew: it fits, or what is wrong (fix with a `set`); more: /sys/ui/NAME/layout, screen.
 A text starting with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and
 calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max) toggle(list,x)
 col sort(rows,i,desc) filter(rows,i,text) find(rows,i,x) get(x,k,d) keys if_none(x,d). A missing value is None, shown as "-". Keys: a character, ctrl+x, enter backspace delete tab space up down left right home end pageup pagedown.
-Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd"} a visible line | {"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a brain turn, or with into or reply a request (many at once; the same into replaces): its last say goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). It may fetch a page: ask for the form ("the number only"), name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, resized(cols,rows in characters), trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument: in a run a value with ; | < > & " \\ # is passed as one quoted word (put {var} alone as a word), in a request any text. attach: at most 4 paths.
+Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd", "failed"?: {"on": h, "with"?: [v]}} a visible line: the steps after it wait for it, and are skipped if it did not run (failed hears why) | {"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a brain turn, or with into or reply a request (many at once; the same into replaces): its last say goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). It may fetch a page: ask for the form ("the number only"), name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, resized(cols,rows in characters), trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument: in a run a value with ; | < > & " \\ # is passed as one quoted word (put {var} alone as a word), in a request any text. attach: at most 4 paths.
 "triggers"?: [{"at": "open"} | {"every": "15m"} (5m to 24h) | {"when": "=expr"} (false to true), "on": h, "with"?: [v]], 8 at most.
 Blocks are those of UI above (a "pane" is a column), never html, with expressions in any value, "span" too (a whole number: use // not /); "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands where a list is expected in a block (items, rows), never as a block. Callbacks are
 {"on": handler, "with": [values]}; a table's see row, i and id, a form's submit its field names. A field with no "value" empties when the app takes the form.

@@ -653,7 +653,7 @@ class Turns:
         self.started.append((kind, text, int(trust)))
         if self.each:
             self.each(len(self.started))
-        return {"type": "done", "ok": True, "cancelled": False}
+        return {"type": "done", "ok": True, "cancelled": False, "held": False, "low": int(Trust.KEYBOARD)}
 
 
 def pause(obj, name, hook, after=True):
@@ -1016,6 +1016,50 @@ def test_c1_the_window_closes_when_the_last_turn_starts_and_not_when_a_turn_befo
     click(w, wid)
     assert [t[1] for t in turns.started] == ["one"]            # the first turn replaced the app: the rest, the close with them, is not the new app's
     assert [x["name"] for x in w.desk.snapshot()["windows"]] == ["a"]
+
+
+LINE_THEN = {"title": "Line", "state": {"note": "", "n": 0}, "view": [{"type": "button", "label": "Go", "on_click": {"on": "go"}}, {"type": "text", "text": "=note"}],
+             "on": {"go": {"do": [{"set": {"n": "=n + 1"}}, {"run": "rm x", "failed": {"on": "bad"}}, {"set": {"note": "done", "n": "=n + 10"}}, {"run": "ls y"}, {"set": {"note": "all"}}]},
+                    "bad": {"args": ["why"], "do": [{"set": {"note": "=why"}}]}}}
+
+
+def test_the_steps_behind_a_visible_line_wait_for_it_and_run_on_the_state_as_it_is_then(world):
+    w = world()
+    turns = w.ck.app_event = Turns()
+    w.ui.put_app("a", LINE_THEN, "user")
+    wid = w.desk.open("a")
+    seen = []
+    turns.each = lambda n: seen.append(dict(w.desk._wins[wid].inst.state))      # what the app holds while each line runs
+    click(w, wid)
+    assert _until(lambda: w.desk._wins[wid].inst.state["note"] == "all")
+    assert [t[1] for t in turns.started] == ["rm x", "ls y"] and seen == [{"note": "", "n": 1}, {"note": "done", "n": 11}]      # the sets before a line are made, the ones after it are not yet
+    assert w.frames(wid)[-1]["frame"]["blocks"][1]["text"] == "all" and w.desk._wins[wid].inst.state == {"note": "all", "n": 11}
+
+
+@pytest.mark.parametrize("how", ["failed", "held", "cancelled"])
+def test_a_line_that_failed_was_held_or_was_cancelled_skips_the_steps_behind_it_and_its_failed_handler_hears_why(world, how):
+    w = world()
+    turns = w.ck.app_event = Turns()
+    real = turns.__call__
+
+    def app_event(*a, **k):
+        done = real(*a, **k)
+        return {**done, "ok": how != "failed", "held": how == "held", "cancelled": how == "cancelled"}
+    w.ck.app_event = app_event
+    w.ui.put_app("a", LINE_THEN, "user")
+    wid = w.desk.open("a")
+    click(w, wid)
+    time.sleep(0.2)
+    state = w.desk._wins[wid].inst.state
+    assert [t[1] for t in turns.started] == ["rm x"] and state["n"] == 1      # the second line and the sets behind the first never came
+    assert state["note"] == {"failed": "the line did not run", "held": "held: it needs :approve", "cancelled": "cancelled"}[how]      # `failed` hears why (a cancel too: an app that said "deleting…" must not stay so)
+
+
+def _until(cond, seconds=5):
+    end = time.time() + seconds
+    while not cond() and time.time() < end:
+        time.sleep(0.02)
+    return cond()
 
 
 def test_c2_a_forget_that_comes_while_a_window_is_being_made_reaches_the_window(world):

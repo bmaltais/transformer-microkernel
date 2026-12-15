@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import apps
 from tmk import policy as P
-from tmk.appspec import load
+from tmk.appspec import load, ran
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -34,7 +34,7 @@ def fingerprints(defn) -> dict:
         prints = [print_of(first)]
         for act in apps._actions(first.frame(), defn):
             inst = fresh()
-            inst.event(inst.frame()["rev"], **act)
+            ran(inst, inst.event(inst.frame()["rev"], **act))      # (a visible line is not run here: the steps behind it go on as if it had)
             prints.append(print_of(inst))
         out[label] = prints
     return out

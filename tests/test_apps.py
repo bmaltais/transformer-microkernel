@@ -259,12 +259,14 @@ def test_if_then_else_and_the_effects_of_a_handler():
     inst = Instance("x", d)
     inst.start({})
     got = inst._call("all", ["now"], "event")
-    assert got == [Effect("run", "wc a.txt"), Effect("read", "cat a.txt", "out"), Effect("ask", "why now"), Effect("open", "calc"), Effect("close")]
+    assert got == [Effect("run", "wc a.txt")]      # it stops at a visible line: what is behind it (the rest of the `if`, then the steps after it) waits until the line has run
+    assert inst.resume(got[0].then) == [Effect("read", "cat a.txt", "out"), Effect("ask", "why now"), Effect("open", "calc"), Effect("close")]
     assert inst.result("out", "line\x01\nx\ttab") == [] and inst.state["out"] == "line\nx\ttab" and inst.state["f"] == "LINE\nX\tTAB"
     assert inst.result("f", "x") == [] and inst.state["f"] == "LINE\nX\tTAB"      # not an `into` variable
     assert inst.result("nope", "x") == [] and inst.result("out", 5) == [] and inst.result(["out"], "x") == []
     inst.state["go"] = False
-    assert inst._call("all", ["w"], "event")[0] == Effect("run", "no")
+    got = inst._call("all", ["w"], "event")
+    assert got == [Effect("run", "no")] and inst.resume(got[0].then) == [Effect("ask", "why w"), Effect("open", "calc"), Effect("close")]
     assert inst.result("out", "x" * 20000) == [] and len(inst.state["out"]) == apps.TEXT_MAX
 
 
@@ -2146,3 +2148,30 @@ def test_a_refusal_of_the_layer_says_the_whole_place_of_the_fault(tmp_path):
     with pytest.raises(UILayerError) as e:
         layer.put_app("t", bad, "brain:x")
     assert 'view.0 (text) "text": num needs a number, not object; the expression is num(b)' in str(e.value)
+
+
+def test_a_visible_run_may_name_a_failed_handler_and_a_quiet_read_may_not():
+    base = {"state": {"seen": ""}, "on": {"bad": {"args": ["why"], "do": [{"set": {"seen": "=why"}}]}}}
+    ok = app(**{**base, "on": {**base["on"], "go": {"do": [{"run": "rm x", "failed": {"on": "bad"}}]}}})
+    validate_app(ok)
+    for step, said in (({"run": "ls", "into": "seen", "failed": {"on": "bad"}}, "a quiet read has none"), ({"run": "rm x", "failed": {"on": "nope"}}, "no handler 'nope'"),
+                       ({"run": "rm x", "failed": {"on": "bad", "with": [1]}}, "takes 1 values")):
+        with pytest.raises(AppError, match=said):
+            validate_app(app(**{**base, "on": {**base["on"], "go": {"do": [step]}}}))
+    with pytest.raises(AppError, match="run without into is not allowed"):      # the handler that hears a failure is a system handler: it only sets and reads
+        validate_app(app(**{**base, "on": {"bad": {"args": ["why"], "do": [{"run": "rm x"}]}, "go": {"do": [{"run": "rm x", "failed": {"on": "bad"}}]}}}))
+
+
+def test_what_is_behind_a_visible_line_runs_after_it_with_the_handler_values_and_a_failed_line_calls_its_handler():
+    d = app(state={"note": "", "n": 0}, on={"del": {"args": ["p"], "do": [{"set": {"n": "=n + 1"}}, {"run": "rm {p}", "failed": {"on": "bad", "with": ["=p"]}}, {"set": {"note": "='gone ' + p"}},
+                                                                    {"if": "=n > 0", "then": [{"run": "ls {p}"}, {"set": {"n": "=n + 5"}}]}, {"set": {"note": "=note + '!'"}}]},
+                                  "bad": {"args": ["why", "p"], "do": [{"set": {"note": "=p + ': ' + why"}}]}})
+    inst = Instance("x", d)
+    inst.start({})
+    first = inst._call("del", ["a"], "event")
+    assert first == [Effect("run", "rm a", failed=("bad", ("a",)))] and inst.state == {"note": "", "n": 1}      # only what comes before the line is made
+    second = inst.resume(first[0].then)
+    assert second == [Effect("run", "ls a")] and inst.state["note"] == "gone a"      # the rest of the branch and what follows the `if` still wait for the second line
+    assert inst.resume(second[0].then) == [] and inst.state == {"note": "gone a!", "n": 6}
+    inst.state["note"] = ""
+    assert inst.refused(first[0], "no such command", None) == [] and inst.state["note"] == "a: no such command"
