@@ -412,10 +412,42 @@ def test_charts_images_and_html_become_text():
                 {"type": "chart", "kind": "bar", "labels": ["a", "bb"], "series": [{"name": "s", "values": [1, 4]}]},
                 {"type": "chart", "kind": "line", "labels": ["x", "y", "z"], "series": [{"name": "t", "values": [1, 5, 2]}]},
                 {"type": "image", "src": "data:image/png;base64,AA==", "alt": "cat"}, {"type": "html", "html": "<b>x</b>"}]})
-            await until(pilot, lambda: "html mini-app" in everything(app), "ui")
+            await until(pilot, lambda: "█" * 24 in everything(app) and "html mini-app" in everything(app), "ui blocks")
             text = everything(app)
             assert "█" * 24 in text and "■ t 2" in text and "x .. z" in text and any("⠀" < c <= "⣿" for c in text)      # bars, a braille line chart
-            assert "[image: cat] open it with --ui" in text and "open it with --ui" in text
+            assert "[image: cat]" in text and any(b.label.plain == "Open" for b in app.query(Button))
+    run(go())
+
+
+def test_open_mini_app_button_uses_the_cockpit_state_profile_and_current_ui_block(tmp_path, monkeypatch):
+    async def go():
+        fc = FakeCockpit()
+        fc.runtime = types.SimpleNamespace(state=types.SimpleNamespace(path=str(tmp_path)))
+
+        class FakeWeb:
+            def __init__(self):
+                self.frames = []
+
+            def add_tui_frame(self, html, uid, block):
+                self.frames.append((html, uid, block))
+                return "http://127.0.0.1:1234/tui/frame#token=t"
+
+        web = FakeWeb()
+        launched = []
+
+        def launch(url, state):
+            launched.append((url, state))
+            return "app", ""
+
+        monkeypatch.setattr(tui, "open_window", launch)
+        async with session(fc, web=web) as (app, pilot):
+            fc.emit("ui", ui="u4", pinned=None, payload={"title": "Mini", "blocks": [{"type": "html", "html": "<button>go</button>"}]})
+            await until(pilot, lambda: any(b.label.plain == "Open" for b in app.query(Button)), "the open action")
+            next(b for b in app.query(Button) if b.label.plain == "Open").press()
+            await until(pilot, lambda: launched, "the browser window")
+            assert web.frames == [("<button>go</button>", "u4", 0)]
+            assert launched == [("http://127.0.0.1:1234/tui/frame#token=t", str(tmp_path))]
+            assert "opened the mini-app in a Chromium app window" in shown(app)
     run(go())
 
 

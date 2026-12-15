@@ -364,11 +364,12 @@ Interactive meta commands: `:stats`, `:ledger`, `:optimize NAME`, `:wait` (block
 ```bash
 uv run python run.py --tui          # in the terminal
 uv run python run.py --ui           # in a browser on this machine: open the URL it prints
+uv run python run.py --ui --window  # Chromium app window; falls back to a browser tab
 uv run python run.py --tui --ui     # both, on one session
 uv run python run.py --tui --sleep 10   # also learn from what you did after 10 minutes away (local brains; `:budget 10` lets it call remote ones too)
 ```
 
-The URL that `--ui` prints (`http://127.0.0.1:PORT/desk/#token=...`; the old address `/` goes to it) is **the desktop**: unkernel's browser desktop (MIT) with tmk behind it, with a Terminal window and a window and an icon for each app. A security question or a held list is written out in the Terminal and answered by typing, as in `run.py --tui`; a card a brain draws opens as a window; the look follows `:style` and the Omarchy theme. It is built from a pinned commit of unkernel by `desktop/build.sh` (Node needed to build, not to run), with no Linux in it. Ctrl+A arms its shortcut help when no text field has the focus; in a field it selects all.
+The URL that `--ui` prints (`http://127.0.0.1:PORT/desk/#token=...`; the old address `/` goes to it) is **the desktop**: unkernel's browser desktop (MIT) with tmk behind it, with a Terminal window and a window and an icon for each app. `--ui --window` opens Chromium, Chrome, Edge or Brave in app mode with a dedicated profile under the state directory; if none is available it opens the default browser tab instead. Closing the window or tab leaves tmk-os running; Ctrl+C in the terminal stops it. The desktop can be installed from the browser as a standalone app. A security question or a held list is written out in the Terminal and answered by typing, as in `run.py --tui`; a card a brain draws opens as a window; the look follows `:style` and the Omarchy theme. It is built from a pinned commit of unkernel by `desktop/build.sh` (Node needed to build, not to run), with no Linux in it. Ctrl+A arms its shortcut help when no text field has the focus; in a field it selects all.
 
 Type what you like: `ls -al`, `Get-ChildItem` and `list the files with details` give the same listing without any LLM. What
 the kernel cannot do goes to a **brain**, which can run commands, grow a new command (Tiny C -> `tc` -> `tas` -> self-test ->
@@ -441,6 +442,8 @@ built dice (dice)
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
   F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
   below that it takes its place. The browser desktop has no panels (a window of an app, or `:stats` typed in the Terminal, does the job).
+- **HTML mini-apps** (`--tui`): press **Open** on a mini-app block to show it in a sandboxed browser frame; its callbacks return to the same cockpit.
+  The temporary mini-app server stops when the TUI exits, and a headless terminal explains when no window can be opened.
 - **Brain trace** (`--tui`): type `:trace` to watch a brain work, also while it is working: the request it got (scrubbed), its thinking, the answer as it streams, then its
   say and actions, and the builds and checks of the turn. It shows the last 20 brain calls (a turn, a mini-app's question, `:sleep`, `:evolve`), read-only, in memory only
   (`:forget` and `:clear` empty it). It has no key until you give it one: `:key F7 trace`. The browser and the console only say where it is.
