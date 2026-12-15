@@ -232,17 +232,18 @@ static int ap_dstr(int x, char *o) {
     if (e > AP_IP) { o[n] = '.'; n++; for (i = AP_IP; i < e; i++) { o[n] = '0' + ap_ar[x + 12 + i]; n++; } }
     return n;
 }
-/* the number in text at p (n bytes): [sign] digits [. digits] [e [sign] digits] and nothing else. 0 when it is not one (ap_bad when it does not fit) */
+/* the number in text at p (n bytes): [sign] digits [. digits] [e [sign] digits] and nothing else. 0 when it is not one. A literal past the 18 integer digits saturates to the
+ * largest magnitude (sign kept), so a guard such as `abs(x) > 1e99` compares as python's does for every number the kernel can hold; arithmetic that overflows still fails */
 static int ap_pnum(const char *p, int n) {
     char t[72];
-    int i = 0, neg = 0, c, nt = 0, pt = 0, fr = 0, ex = 0, es = 0, ed = 0, w, r, any = 0, up = 0;
+    int i = 0, neg = 0, c, nt = 0, pt = 0, fr = 0, ex = 0, es = 0, ed = 0, w, r, any = 0, up = 0, sat = 0;
     if (i < n && (p[i] == '-' || p[i] == '+')) { neg = p[i] == '-'; i++; }
     for (; i < n; i++) {
         c = byte_at(p + i);
         if (c < '0' || c > '9') { if (c == '.' && !fr) { fr = 1; continue; } break; }
         any = 1;
         if (nt == 0 && c == '0') { if (fr) pt--; continue; }
-        if (nt >= 70) { if (!fr) { if (c != '0') return ap_big(); pt++; } continue; }      /* (past 70 digits a fraction is below the ninth place) */
+        if (nt >= 70) { if (!fr) { if (c != '0') sat = 1; pt++; } continue; }      /* (past 70 digits a fraction is below the ninth place) */
         t[nt] = c - '0'; nt++;
         if (!fr) pt++;
     }
@@ -260,9 +261,10 @@ static int ap_pnum(const char *p, int n) {
         w = pt - 1 - i;                                 /* the weight of the digit, a power of ten */
         if (w < -10) break;
         if (w == -10) up = t[i] >= 5;                   /* more than nine fraction digits: rounded half up (python writes 0.30000000000000004, open-meteo 0.0209808349609375) */
-        else if (w > AP_IP - 1) { if (t[i]) return ap_big(); }
+        else if (w > AP_IP - 1) { if (t[i]) sat = 1; }
         else ap_ar[r + 12 + AP_IP - 1 - w] = t[i];
     }
+    if (sat) { for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = 9; up = 0; }
     if (up && !ap_incf(r)) return 0;
     AP_N(r) = ap_nneg(r);
     return r;

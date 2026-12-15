@@ -6,7 +6,6 @@ The apps: the examples of examples/apps, the bundled calc, sysmon and telemetry,
 is skipped when there is no such dir). A definition that fetches or uses json() is for the kernel alone: the Python engine says so."""
 import json
 import os
-import re
 import shutil
 import sys
 from pathlib import Path
@@ -88,9 +87,9 @@ class Pair:
 
 
 def runs_on_both(defn):
-    """False for a definition that only one engine can run: a fetch and json() are the kernel's; a literal past the kernel's 18 digits (1e99, as the owner's copy of an older calc guards with) fails there."""
+    """False for a definition that only one engine can run: a fetch and json() are the kernel's."""
     s = json.dumps(defn)
-    return '"fetch"' not in s and "json(" not in s and not re.search(r"\b\d+e(?:19|[2-9]\d|\d{3,})\b", s)
+    return '"fetch"' not in s and "json(" not in s
 
 
 def walk(name, defn, data=None):
@@ -150,5 +149,5 @@ def test_the_owners_apps_run_alike_on_both_engines(tmp_path):
     apps = owners(tmp_path)
     assert apps, "the copy of ui.tmk holds no app"
     ran = [name for name, defn in apps.items() if runs_on_both(defn) and walk(name, defn)]
-    assert len(ran) >= len(apps) - 2, f"only {ran} of {sorted(apps)} could be run on both"      # (the owner's calc, from before the guard was 1e15, is the one the kernel cannot run)
+    assert len(ran) >= len(apps) - 2, f"only {ran} of {sorted(apps)} could be run on both"
     assert REAL.read_bytes() == before

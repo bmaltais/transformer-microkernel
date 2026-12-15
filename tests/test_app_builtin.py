@@ -140,6 +140,10 @@ WHAT = [
     ("=7 // -2", -4), ("=-7 % 4", 1), ("=7 % -4", -1), ("=-7 % -4", -3), ("=7.5 % 2", D("1.5")), ("=-7.5 // 2", -4), ("=1 / -4", D("-0.25")), ("=-1 / 3", D("-0.333333333")),
     ("=1 / 3", D("0.333333333")), ("=2 // 3", 0), ("=-2 // 3", -1), ("=-2 % 3", 1), ("=0 / 5", 0), ("=-0", 0), ("=0.5 + 0.5", 1), ("=1 - 1.5", D("-0.5")), ("=True + True", 2),
     ("=999999999999999999 + 0", 999999999999999999), ("=123456789.123456789 * 1", D("123456789.123456789")), ("=0.000000001 * 1000000000", 1),
+    # a literal past the range saturates, sign kept: a guard such as abs(x) > 1e99 compares as python's does for every number the kernel holds
+    ("=1e99 > 5", True), ("=5 > 1e99", False), ("=-1e99 < -5", True), ("=abs(-1e99) > 1e99", False), ("=abs(-1e99) == 1e99", True), ("=1e99 > 999999999999999999", True),
+    ("=-1e99 < -999999999999999999", True), ("=abs(999999999999999999) > 1e99", False), ("=1e30 == 1e99", True), ("=1e100000 > 1", True), ("=0e99", 0), ("=1e-99", 0),
+    ("=" + "9" * 400 + " > 1", True), ("=num('1e99') > 5", True), ("=1e99 > 5 and 3 or 4", 3), ("=1e99 - 1e99", 0),
     ("=1e3", 1000), ("=2.5e-2", D("0.025")), ("=.5 + 5.", D("5.5")), ("=1 == 1.0", True), ("=True == 1", True), ("=1 != 2", True), ("=[1, 'a'] == [1.0, 'a']", True),
     ("=d == d", True), ("='a' < 'b'", True), ("='b' <= 'a'", False), ("='é' > 'z'", True), ("=1 <= 1 >= 1", True), ("=s[-1]", "i"), ("='héllo'[1]", "é"), ("=s[5]", None),
     ("=a if z else s", "hi"), ("=z if z else 2", 2), ("=1 / a if a else 0", D("0.333333333")), ("=1 / 0 if z else 7", 7), ("=7 if a else 1 / 0", 7), ("=a or 1 / 0", 3),
@@ -185,9 +189,10 @@ ERRORS = [
     ("=cores[1:2]", "not a valid expression"), ("=a is None", "not a valid expression"), ("=~a", "not a valid expression"), ("=1j", "not a valid expression"),
     ("=a.upper()", "only a function name"), ("=1 if a", "not a valid expression"), ("=\"x", "not a valid expression"),
     ("=" + "(" * 60 + "1" + ")" * 60, "too long or too deeply nested"), ("=" + "-" * 450 + "1", "too long or too deeply nested"), ("=" + "not " * 120 + "a", "too long or too deeply"),
-    ("=" + "1 " * 300, "at most 500"), ("=999999999999999999 + 999999999999999999", "number too large"), ("=1e30", "number too large"),
+    ("=" + "1 " * 300, "at most 500"), ("=999999999999999999 + 999999999999999999", "number too large"), ("=1e99 + 1e99", "number too large"), ("=-1e99 - 1", "number too large"),
+    ("=1e99 * 2", "number too large"),
     ("=1000000000 * 1000000000 * 1000000000", "number too large"), ("=1 / 0.0000000001", "division by zero"),     # (a number is rounded to nine fraction digits: that one is 0)
-    ("=" + "9" * 400, "number too large"),
+    ("=" + "9" * 400 + " + 1", "number too large"),
 ]
 
 
