@@ -1142,6 +1142,10 @@ class Cockpit:
         if free:
             a.begin_once(free, gate_show(name)[:40], lan=not approved, by="approved" if approved else "own request")
 
+    def _private_unreached(self, actions):
+        """The first host of a fetch in `actions` that is a private address (an address, `localhost`, a `.local` name) that no `--lan` of the user's opens: "" when none."""
+        return next((h for act in actions if act.kind == "fetch" and (h := NA.url_host(act.args["url"])) and self.access.private_shut(h)), "")
+
     def _unfree_why(self):
         """What the held answer says it waits for: each new host and why nothing allowed it."""
         return "; ".join(f"it would fetch {_clip(h, 60)}, which you have not allowed, and {why}" for h, why in self._unfree.items())
@@ -1788,6 +1792,9 @@ class Cockpit:
             if self._unfree:      # a new host nobody allowed on a turn that cannot allow it: the whole answer waits for the user, as any action web text shaped does
                 if self._stale():      # old web text is all that stops it: it goes and the line is asked again
                     raise _Stale
+                if (private := self._private_unreached(reply.actions)):      # :approve allows public addresses only: the answer would fail part-way through
+                    raise _NeedHost(f"fetch refused: {private} is not a public address and nothing allowed it for this request (only :net-allow {private} --lan opens it); "
+                                    "nothing of this answer ran: answer with what you have and say what you could not fetch", private)
                 for g in _groups(reply.actions):      # :approve would run all of it: a change of a command that no line typed may ask for is refused now, not held
                     if g[0].kind in _TOOL_KINDS:
                         self._check_typed(g)

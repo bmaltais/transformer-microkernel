@@ -297,6 +297,11 @@ class NetAccess:
         with self._lock:
             return tuple(sorted(self._once_lan))
 
+    def private_shut(self, host):
+        """`host` is a private address (an address, `localhost`, a `.local` name) that no `--lan` of the user's, and no grant of this turn, opens."""
+        with self._lock:
+            return unmovable(host) and not on_allowlist(host, (*self.lan_names(), *self.once_lan()))
+
     def listed(self, host):
         return on_allowlist(host, self.names())
 

@@ -801,6 +801,15 @@ def test_a_private_address_is_reached_on_the_users_own_turn_with_no_lan(world, u
     assert w.net.lans[0] == (NA.url_host(url),) and w.net.lan == () and w.access.names() == ()      # this machine's network for this turn only
 
 
+@pytest.mark.parametrize("url", ["http://10.0.0.5/x", "http://[::1]/x", "http://localhost:8080/x", "http://nas.local/x"])
+def test_an_answer_with_a_private_address_beside_a_new_host_is_refused_whole_on_a_web_shaped_turn_not_held_to_fail_on_approve(world, url):
+    brain = FakeBrain("b", [more_fetch("https://good.example/p"), reply(FETCH, fetch(url)), reply(say="ok")])
+    w = world(brain)
+    w.access.allow(["good.example"])
+    assert w.ck.submit("read it")["ok"] and not w.ck._held and [c[0] for c in w.net.calls] == ["https://good.example/p"]      # the public host did not run either
+    assert "--lan" in brain.calls[2][1] and "not a public address" in brain.calls[2][1]
+
+
 @pytest.mark.parametrize("url", PRIVATE[:-1])
 def test_a_private_address_is_not_reached_after_web_text_without_lan_and_the_brain_is_told(world, url):
     brain = FakeBrain("b", [more_fetch("https://good.example/p"), reply(fetch(url)), reply(say="ok")])
