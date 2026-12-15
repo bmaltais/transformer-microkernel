@@ -1,7 +1,7 @@
 """Request lines: how the OS asks the host for what it cannot do itself (docs/HOST-BOUNDARY.md). A line or a grown tool writes lines to the file /sys/req (`echo "@open calc" > /sys/req`); after the
 line the cockpit serves each as the action it is, judged by the gate (`Cockpit._serve_requests`). Pure: the one parser. A request is one line, at most 8 to a line and 64 KiB each:
     "@" verb [" " (words | one JSON object)]    verb: run | fetch | open; words: @run CMD, @fetch URL [FILE], @open APP; the object (text after the verb starts with "{") has the keys of KEYS
-An app's lines (`app=True`: what the `app` builtin of the lane writes, tmk/applane.py) add the verbs ask and close and the keys of APP_KEYS: a callback is [handler, [values]], `then` is [handler, place, [values]].
+An app's lines (`app=True`: what the `app` builtin of the lane writes, tmk/applane.py) add the verbs ask and close, the key `trigger` and the keys of APP_KEYS: a callback is [handler, [values]], `then` is [handler, place, [values]].
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 MAX_LINES, MAX_LINE = 8, 64 * 1024
 KEYS = {"run": ("cmd", "tpl", "slots"), "fetch": ("url", "out"), "open": ("app",)}
-APP_KEYS = {"run": (*KEYS["run"], "into", "failed", "then"), "ask": ("tpl", "slots", "text", "into", "reply", "failed", "attach"), "fetch": (*KEYS["fetch"], "into", "reply", "failed"), "open": ("app",), "close": ()}
+APP_KEYS = {v: (*k, "trigger") for v, k in {"run": (*KEYS["run"], "into", "failed", "then"), "ask": ("tpl", "slots", "text", "into", "reply", "failed", "attach"), "fetch": (*KEYS["fetch"], "into", "reply", "failed"), "open": ("app",), "close": ()}.items()}      # (`trigger`: true, a trigger of the app made it, not the user's own click)
 _WORDS = {"fetch": ("url", "out"), "open": ("app",), "close": (), "ask": ()}      # the words of a verb, in order (`@run` takes the rest of the line)
 LINE = re.compile(r"@([a-z]+)(?:\s+(.*))?", re.DOTALL)
 
@@ -26,8 +26,8 @@ def _call(v):      # a callback: [handler, [values]]
 
 
 _SHAPE = {"slots": lambda v: isinstance(v, dict), "then": lambda v: isinstance(v, list) and len(v) == 3 and _text(v[0]) and _text(v[1]) and isinstance(v[2], list), "reply": _call, "failed": _call,
-          "attach": lambda v: isinstance(v, list) and all(_text(x) for x in v)}
-_WHY = {"slots": "an object", "then": "[handler, place, [values]]", "reply": "[handler, [values]]", "failed": "[handler, [values]]", "attach": "a list of paths"}
+          "attach": lambda v: isinstance(v, list) and all(_text(x) for x in v), "trigger": lambda v: v is True}
+_WHY = {"slots": "an object", "then": "[handler, place, [values]]", "reply": "[handler, [values]]", "failed": "[handler, [values]]", "attach": "a list of paths", "trigger": "true"}
 
 
 class Req(NamedTuple):

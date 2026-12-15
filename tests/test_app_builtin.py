@@ -531,7 +531,7 @@ def test_the_effects_of_triggers_count_in_the_cap_of_the_event_and_a_failed_trig
     d = triggered({"when": "=n >= 2", "on": "many"}, {"when": "=n >= 2", "on": "one"}, {"when": "=n >= 2", "on": "hit", "with": [1]},
                   on={"many": many, "one": {"do": [ask]}, "tick": {"do": [{"set": {"n": "=n + 1"}}, ask]}})
     out, status, req = fire(d, state={"seen": ""})
-    assert status == 0 and req == [("@ask", {"text": "q", "into": "seen"})] * 2                  # the tick's, and the second trigger's: the first one's 8 do not fit, and none of its work stands
+    assert status == 0 and req == [("@ask", {"text": "q", "into": "seen"}), ("@ask", {"text": "q", "into": "seen", "trigger": True})]                  # the tick's, and the second trigger's: the first one's 8 do not fit, and none of its work stands
     assert out[0].startswith("? handler many step 9 (ask)") and "at most 8 effects" in out[0] and out[1:] == ["=n 2", "=hits 1", "when 111"]
     d = triggered({"at": "open", "on": "boom"}, {"when": "=n >= 2", "on": "boom"}, {"when": "=n >= 2", "on": "hit", "with": [3]})
     out, status, req = fire(d)
@@ -731,3 +731,10 @@ def test_an_object_with_many_keys_is_read_in_linear_time_and_a_repeated_key_keep
     body = "{" + ",".join(f'"k{i}": {i}' for i in range(900)) + ', "k5": "last", "k899": 0}'
     out, status, _ = go({"h": {"do": [{"set": {"n": "=len(keys(o))" if False else "=o.k5", "z": "=o.k899", "y": "=o.k0"}}]}}, {"o": {}, "n": 0, "z": 1, "y": 1}, extra={"/app/state/o": body})
     assert status == 0 and out == ['=n "last"', "=z 0", "=y 0"], out
+
+
+def test_a_request_of_a_trigger_says_so_for_the_host_that_judges_it_by_who_asked():
+    ask = {"ask": "q", "into": "seen"}
+    d = triggered({"when": "=n >= 2", "on": "one"}, on={"one": {"do": [ask, {"close": True}]}, "tick": {"do": [{"set": {"n": "=n + 1"}}, ask]}})
+    out, status, req = fire(d, state={"seen": ""})
+    assert status == 0 and req == [("@ask", {"text": "q", "into": "seen"}), ("@ask", {"text": "q", "into": "seen", "trigger": True}), ("@close", {"trigger": True})]

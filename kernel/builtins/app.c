@@ -1409,8 +1409,9 @@ static int ap_evalv(int v) {                          /* an expression ("=...") 
 _Static_assert(AP_RQ <= 8 * TAS_MAXI + 16 * TAS_NSYM, "the request lines run into the tables behind tas's immediates");
 _Static_assert(AP_OUT <= 4 * TAS_NSYM + 2 * TAS_HSZ + 4 * TAS_NSYM, "the output runs past the tables behind tas's symbols");
 #define ap_rq hi(TAS_IMM_AT)
-static int ap_rl, ap_ne, ap_nf;                    /* the bytes of request lines, the effects of the event, whether the object has a key */
-static void ap_rbeg(const char *verb) { ap_o = ap_rq + ap_rl; ap_oe = ap_rq + AP_RQ; ap_oc('@'); ap_os(verb, slen(verb)); ap_os(" {", 2); ap_nf = 0; }
+static int ap_rl, ap_ne, ap_nf, ap_intr;           /* the bytes of request lines, the effects of the event, whether the object has a key, whether a trigger is running */
+static void ap_rkey(const char *k);
+static void ap_rbeg(const char *verb) { ap_o = ap_rq + ap_rl; ap_oe = ap_rq + AP_RQ; ap_oc('@'); ap_os(verb, slen(verb)); ap_os(" {", 2); ap_nf = 0; if (ap_intr) { ap_rkey("trigger"); ap_os("true", 4); } }      /* (a trigger's request is not the user's own: the host reads the key) */
 static void ap_rkey(const char *k) { if (ap_nf) ap_oc(','); ap_nf = 1; ap_oc('"'); ap_os(k, slen(k)); ap_os("\":", 2); }
 static void ap_rend(void) {
     ap_os("}\n", 2);
@@ -1708,13 +1709,15 @@ static void ap_runtrig(int t) {                       /* one trigger: its `with`
     }
     ap_hp = base;
     w = ap_member(t, "on", 2);
+    ap_intr = 1;
     if (ap_ty(w) != AP_STR) {
         ap_bad = 0; ap_wl = 0; ap_wc("a trigger"); ap_mb("names no handler to run"); ap_failm(); ap_locate(0);
     } else if (ap_bad) {
         ap_wl = 0; ap_wc("the `with` of the trigger for "); ap_wc(AP_S(w)); ap_locate(0);
     } else if (ap_handler(AP_S(w), v, 0) == 2) {
         ap_undo(mark); ap_rl = rl; ap_ne = ne;
-    } else { ap_bad = 0; return; }
+    } else { ap_bad = 0; ap_intr = 0; return; }
+    ap_intr = 0;
     ap_line_of('?', ap_bad);
     ap_bad = 0;
 }
@@ -1803,7 +1806,7 @@ static int cmd_app(void) {
     int n, v, ok, fd, fire, nfire;
     n = ap_rd(argc > 1 ? argv[1] : "/app/ev");
     if (n < 0) { puts_fd(2, "app: runs in the app engine only\n"); return 2; }
-    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0; ap_jr = 0; ap_ov = 0; ap_rl = 0; ap_ne = 0; ap_args = 0; ap_chk = 0; ap_ol = 0; ap_n0 = 0; ap_strict = 0; ap_dclr = 0; ap_ofm = "a value is too big";
+    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0; ap_jr = 0; ap_ov = 0; ap_rl = 0; ap_ne = 0; ap_args = 0; ap_chk = 0; ap_ol = 0; ap_n0 = 0; ap_intr = 0; ap_strict = 0; ap_dclr = 0; ap_ofm = "a value is too big";
     l = iobuf;
     ap_line(&l, w, 32);                                  /* app NAME */
     while (*l && *l != '\n') l++;
