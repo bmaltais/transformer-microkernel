@@ -1109,7 +1109,7 @@ class Runtime:
                     dirs[d] = [n + ("/" if t == DIR else "") for n, t, _ in sh.vfs.listing(d) or ()]
                 level = [c for d in level for n in dirs.get(d, []) if n.endswith("/") and (c := d.rstrip("/") + "/" + n[:-1]) not in seen]
                 seen.update(level)
-            cwd = sh.cwd_path()
+            cwd = self._cwd if sh.halted is not None else sh.cwd_path()   # a halted engine answers no peek: the next line reopens it
         with self._st:
             self._dirs, self._cwd = dirs, cwd
 

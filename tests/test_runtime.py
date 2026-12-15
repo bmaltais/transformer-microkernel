@@ -460,12 +460,13 @@ def test_pending_lines_run_again_only_on_the_kernel_they_ran_on(tmp_path, kernel
         assert any(failed[0] in n for n in r.notes)
 
 
-def test_a_line_that_halts_the_engine_still_gives_its_output(tmp_path, monkeypatch):
-    monkeypatch.setattr(RT, "ENGINE_MAX_GEN", 5_000_000)           # a read-only line of 2M tokens: the third one reaches --max-gen
+@pytest.mark.parametrize("tail", ["", "mkdir /d"])      # read-only, and one that changes state (it is recorded and rescanned)
+def test_a_line_that_halts_the_engine_still_gives_its_output(tmp_path, monkeypatch, tail):
+    monkeypatch.setattr(RT, "ENGINE_MAX_GEN", 5_000_000)           # a line of 2M tokens: the third one reaches --max-gen
     with Runtime(str(tmp_path)) as r:
-        for _ in range(3):
-            out = r.run("ls /;" * 100)
-        assert r.shell.sh.halted is not None and out["text"].endswith("home/\netc/\n") and out["exit"] == 0
+        for i in range(3):
+            out = r.run("ls /;" * 100 + (tail + str(i) if tail else ""))
+        assert r.shell.sh.halted is not None and "home/\netc/\n" in out["text"] and out["exit"] == 0
 
 
 def test_cancel_is_bit_exact(tmp_path):
