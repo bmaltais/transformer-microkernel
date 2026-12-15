@@ -55,11 +55,10 @@ def state_is(w, wid, what, test):
 
 
 @pytest.mark.slow
-@pytest.mark.skip(reason="ported from the old page but not yet passing on /desk/: a click on the tree lands off the window (unfinished step 5; the old test is in git history before step 5a)")
 def test_the_page_draws_shelves_and_a_person_opens_selects_previews_and_closes(live, page):
     w, ui = live
     w.ui.put_app("shelves", SHELVES, "user")
-    wid = opened(page, w, ui, "shelves")
+    wid = opened(page, w, ui, "shelves", front=True)
     win = ".tmk-app"
     page.wait(f"document.querySelectorAll('{win} .tn').length > 3", what="the shelves")
     assert labels(page, wid) == ["Fiction", "Novels", "Poetry", "Science", "Reference"] and rows(page, wid) == ["Dune", "Kindred", "Solaris"]
@@ -101,11 +100,10 @@ def test_the_page_draws_shelves_and_a_person_opens_selects_previews_and_closes(l
 
 
 @pytest.mark.slow
-@pytest.mark.skip(reason="ported from the old page but not yet passing on /desk/: a click on the tree lands off the window (unfinished step 5; the old test is in git history before step 5a)")
 def test_the_page_keys_move_in_the_tree_and_a_narrow_page_stacks_the_columns(live, page):
     w, ui = live
     w.ui.put_app("shelves", SHELVES, "user")
-    wid = opened(page, w, ui, "shelves")
+    wid = opened(page, w, ui, "shelves", front=True)
     win = ".tmk-app"
     page.wait(f"document.querySelectorAll('{win} .tn').length > 3", what="the shelves")
     page.eval(f"document.querySelector('{win} .tn.sel').focus()")    # what Tab does

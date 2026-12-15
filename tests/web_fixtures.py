@@ -76,12 +76,16 @@ def desk_page(page, ui, size=(1100, 700)):
     page.wait("document.activeElement && document.activeElement.classList.contains('tmk-line')", 10, "the Terminal to take the keys")      # (it takes them 50 ms after it opens: a focus given before is taken from the window that has it)
 
 
-def opened(page, w, ui, name, size=(1100, 700)):
-    """Load /desk/, open an app and wait for its window; its id."""
+def opened(page, w, ui, name, size=(1100, 700), front=False):
+    """Load /desk/, open an app and wait for its window; its id. A window that tmk opens stays behind the Terminal that has the focus (and partly under it): with
+    `front` the test does what a person does before aiming at it, a click on its title bar, so that a click at a block lands on the app and not on the Terminal."""
     desk_page(page, ui, size)
     wid = w.desk.open(name)
     page.wait("document.querySelector('.tmk-app .wbody')", what=f"the window of {name}")
     page.pump(0.5)      # the window opens with a short animation
+    if front:
+        page.click_on(f"#win-tmk-{wid} .wm-name")
+        page.wait(f"document.querySelector('#win-tmk-{wid}[data-focused]')", what="the window to come to the front")
     return wid
 
 
