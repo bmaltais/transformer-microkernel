@@ -3053,7 +3053,7 @@ class Cockpit:
             raise ValueError(f.text) from None
         finally:
             if ran and self.desktop is not None:
-                self.desktop.approved(ran)      # an app's visible line that was held goes on with the steps behind it
+                self.desktop.approved(held, ran)      # an app's visible line that was held in this list goes on with the steps behind it
         if talk is not None:
             talk.unfinished = ""
 

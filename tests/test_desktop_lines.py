@@ -134,16 +134,30 @@ def test_the_steps_behind_a_held_line_run_when_the_line_is_approved_and_ran_once
     line_of(w, held=True)
     click(w, wid)
     assert _until(lambda: inst.state["note"] == "held: it needs :approve")
+    held = w.ck._held      # the list the cockpit holds the line in
     sent = len(w.frames(wid))
-    w.desk.approved(["rm other"])      # another line was approved: not this one
+    w.desk.approved([], ["rm x"])      # another list was approved (a line of the same text, held after this one was dropped): not this one
     time.sleep(0.2)
     assert inst.state["n"] == 0
-    w.desk.approved(["rm x"])
+    w.desk.approved(held, ["rm x"])
     assert _until(lambda: inst.state["note"] == "done") and inst.state["n"] == 1
     assert w.frames(wid)[-1]["frame"]["blocks"][1]["text"] == "done" and len(w.frames(wid)) > sent      # the page is sent the frame after them
-    w.desk.approved(["rm x"])
+    w.desk.approved(held, ["rm x"])
     time.sleep(0.2)
     assert inst.state["n"] == 1
+
+
+def test_a_held_line_whose_list_the_cockpit_dropped_is_not_run_by_a_later_approval_of_the_same_text(world):  # noqa: F811
+    w = world()
+    wid, inst = open_app(w, app(*RM_THEN))
+    line_of(w, held=True)
+    click(w, wid)
+    assert _until(lambda: inst.state["note"] == "held: it needs :approve")
+    w.ck._held = []      # another line dropped what was held; a brain's `rm x` is held later, in a new list, and approved
+    w.ck._held = later = [object()]
+    w.desk.approved(later, ["rm x"])
+    time.sleep(0.2)
+    assert inst.state["n"] == 0
 
 
 # ---- an app that changes while a line runs -----------------------------------------------------------------------------------------------------------------------
@@ -188,3 +202,13 @@ def test_the_first_line_of_a_click_is_the_users_own_and_the_lines_behind_it_are_
     click(w, wid)
     assert _until(lambda: [a[:2] for a in asked] == [("run", "rm a"), ("ask", "why"), ("run", "rm b")])
     assert [a[2] for a in asked] == [True, False, False]      # what a reply, a tick or a quiet read stored meanwhile is in the text of the later lines
+
+
+def test_a_cancelled_line_tells_its_failed_handler_and_runs_nothing_behind_it(world):  # noqa: F811
+    w = world()
+    wid, inst = open_app(w, app(*RM_THEN))
+    asked = line_of(w)
+    w.ck.app_event = (lambda real: lambda *a, **k: {**real(*a, **k), "cancelled": True})(w.ck.app_event)
+    click(w, wid)
+    assert _until(lambda: asked) and _until(lambda: inst.state["note"] == "cancelled")
+    assert inst.state["n"] == 0

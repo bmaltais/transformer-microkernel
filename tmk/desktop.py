@@ -1057,14 +1057,18 @@ class Desktop:
             raise
         finally:
             unsubscribe()
-        if fx.then is None or not self._claim(w, fx) or done is None or done["cancelled"]:      # no steps behind it; or an app change told it already; replaced or closed meanwhile; the user cancelled: they are one click
+        if fx.then is None or not self._claim(w, fx) or done is None:      # no steps behind it; or an app change told it already; replaced or closed meanwhile
+            return done
+        if done["cancelled"]:      # the user cancelled: the rest is one click with it and does not run; a `failed` handler hears it (an app that said "deleting…" says so no more), else nothing is shown
+            if fx.failed:
+                self._after(w, w.inst.refused(fx, "cancelled", fx.trust), hand=True, budget=budget)
             return done
         if done["ok"] and not done["held"]:
             effects = w.inst.resume(fx.then, fx.epoch)
         else:
             if done["held"]:
                 with self._rlock:
-                    w.held = [fx]      # the cockpit holds one list: the newest held line is the one `:approve` can run
+                    w.held = [(fx, self.cockpit._held)]      # the cockpit holds one list: the newest held line is the one `:approve` can run, and only an approval of that very list
             effects = w.inst.refused(fx, "held: it needs :approve" if done["held"] else " ".join(said) or "the line did not run", Trust(done["low"]))
         if budget is not None:
             budget[1] = deadline()      # (the CPU time of this thread; the reads left are the click's)
@@ -1085,18 +1089,18 @@ class Desktop:
             gone, w.lines = w.lines, []
         return [fx for fx in gone if fx.failed]
 
-    def approved(self, cmds):
+    def approved(self, held, cmds):
         """`:approve` ran the lines `cmds` (cockpit `_m_approve`): the steps behind a visible line of an app that the cockpit held for it run now, once, on a thread of their own (the turn that
-        approved holds the lock a quiet read would try)."""
-        threading.Thread(target=self._approved, args=(list(cmds),), name="tmk-desktop-approved", daemon=True).start()
+        approved holds the lock a quiet read would try). `held`: the list the cockpit held and approved; a line held in an older list (dropped since) is not run by it."""
+        threading.Thread(target=self._approved, args=(held, list(cmds)), name="tmk-desktop-approved", daemon=True).start()
 
-    def _approved(self, cmds):
+    def _approved(self, held, cmds):
         todo = []
         for w in self._windows():
             if w.kind == "app":
                 with self._rlock:
-                    mine = [fx for fx in w.held if fx.text.strip() in cmds]
-                    w.held = [fx for fx in w.held if not any(fx is m for m in mine)]
+                    mine = [fx for fx, of in w.held if of is held and fx.text.strip() in cmds]
+                    w.held = [(fx, of) for fx, of in w.held if of is not held and of is self.cockpit._held]      # what this approval ran goes, so does a line of a list the cockpit dropped
                 todo += [(w, fx) for fx in mine]
         if todo and self.cockpit.idle():
             for w, fx in todo:
