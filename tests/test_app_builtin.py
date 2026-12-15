@@ -137,7 +137,7 @@ WHAT = [
     ("=True", True), ("=None", None), ("=[]", []), ("=[a, [b]]", [3, [D("4.5")]]), ("='='", "="),
     ("=z + 1", None), ("=a * z", None), ("=-z", None), ("=z < 1", False), ("=z > 1", False), ("=z == None", True), ("=z / 0", None),
     # more of the same, the edges the python table does not name
-    ("=7 // -2", -4), ("=-7 % 4", 1), ("=7 % -4", -1), ("=-7 % -4", -3), ("=7.5 % 2", D("1.5")), ("=-7.5 // 2", -4), ("=1 / -4", D("-0.25")), ("=-1 / 3", D("-0.333333334")),
+    ("=7 // -2", -4), ("=-7 % 4", 1), ("=7 % -4", -1), ("=-7 % -4", -3), ("=7.5 % 2", D("1.5")), ("=-7.5 // 2", -4), ("=1 / -4", D("-0.25")), ("=-1 / 3", D("-0.333333333")),
     ("=1 / 3", D("0.333333333")), ("=2 // 3", 0), ("=-2 // 3", -1), ("=-2 % 3", 1), ("=0 / 5", 0), ("=-0", 0), ("=0.5 + 0.5", 1), ("=1 - 1.5", D("-0.5")), ("=True + True", 2),
     ("=999999999999999999 + 0", 999999999999999999), ("=123456789.123456789 * 1", D("123456789.123456789")), ("=0.000000001 * 1000000000", 1),
     ("=1e3", 1000), ("=2.5e-2", D("0.025")), ("=.5 + 5.", D("5.5")), ("=1 == 1.0", True), ("=True == 1", True), ("=1 != 2", True), ("=[1, 'a'] == [1.0, 'a']", True),
@@ -209,7 +209,7 @@ FUNCS = [
     ("=min(3, 1, 2)", 1), ("=max([3, 1, 2])", 3), ("=min(z, 4)", 4), ("=max([])", None), ("=sum(cores)", D("145.5")), ("=sum([])", 0), ("=sum(z)", 0), ("=min(1.5, 1)", 1),
     ("=clamp(1.5, 0, 1)", 1), ("=clamp(-3, 0, 1)", 0), ("=clamp(z, 0, 1)", None), ("=clamp(0.5, 0, 1)", D("0.5")), ("=len(s)", 2), ("=len(cores)", 3), ("=len(z)", 0), ("=len(d)", 2),
     ("=len('héé')", 3),
-    ("=fmt(3.14159, 2)", "3.14"), ("=fmt(z, 2)", "-"), ("=fmt(5)", "5"), ("=fmt(2.5, 3)", "2.500"), ("=fmt('x')", "x"), ("=fmt(-0.126, 2)", "-0.13"), ("=fmt(1234.5, 0)", "1235"),
+    ("=fmt(3.14159, 2)", "3.14"), ("=fmt(z, 2)", "-"), ("=fmt(5)", "5"), ("=fmt(2.5, 3)", "2.500"), ("=fmt('x')", "x"), ("=fmt(-0.126, 2)", "-0.13"), ("=fmt(1234.5, 0)", "1235"), ("=fmt(-1 / 2.000000002, 0)", "-0"), ("=fmt(-0.4, 0)", "-0"), ("=fmt(-0.001, 2)", "-0.00"),
     ("=bytes(0)", "0 B"), ("=bytes(1023)", "1023 B"), ("=bytes(1536)", "1.5 KB"), ("=bytes(10 * 1024 * 1024)", "10 MB"), ("=bytes(-2048)", "-2.0 KB"), ("=bytes(z)", "-"),
     ("=bytes(1024)", "1.0 KB"), ("=bytes(5 * 1024 * 1024 * 1024 * 1024 * 1024)", "5120 TB"),
     ("=pct(37.5)", "38%"), ("=pct(37.5, 1)", "37.5%"), ("=pct(z)", "-"), ("=dur(5)", "5s"), ("=dur(65)", "1m 05s"), ("=dur(3725)", "1h 02m"),
@@ -400,7 +400,7 @@ def test_the_state_before_a_visible_run_stands_and_the_steps_behind_it_do_not_ru
     out, status, req = one([{"set": {"n": "=n + 1"}}, {"run": "rm x", "failed": {"on": "bad", "with": ["=n", "q"]}}, {"set": {"n": 99}}], state={"n": 1})
     assert (out, status) == (["=n 2"], 0)
     assert req == [("@run", {"tpl": "rm x", "slots": {}, "failed": ["bad", [2, "q"]], "then": ["h", "2~2", []]})]
-    out, status, req = one([{"run": "rm x"}], ev="resume h 1")                           # nothing is behind the line: nothing happens
+    out, status, req = one([{"run": "rm x"}], ev="resume h 1~1")                         # nothing is behind the line: nothing happens
     assert (out, status, req) == ([], 0, [])
 
 
@@ -710,4 +710,24 @@ def test_a_resume_goes_on_with_the_steps_that_are_left_of_the_50():
     assert status == 1 and out == ["! handler h step 51 (?): an event runs at most 50 steps"] and req == []
     out, status, req = one(steps[:-1], state={"n": 0}, ev="resume h 1~1")
     assert (status, out) == (0, ["=n 49"])
-    assert one(steps, state={"n": 0}, ev="resume h 1")[:2] == (["=n 50"], 0)               # (no count: the whole 50 are left)
+    assert one(steps, state={"n": 0}, ev="resume h 1~0")[:2] == (["=n 50"], 0)             # (0 used: the whole 50 are left)
+    out, status, req = one(steps, state={"n": 0}, ev="resume h 1")                          # no ~N: refused (the steps used are not known)
+    assert status == 2 and req == [] and "PLACE~STEPS" in out[0]
+
+
+# ---- 7a-H: the events the lane's host needs
+def test_fire_runs_the_triggers_named_by_place_with_their_with_values_and_a_failing_one_stands_alone():
+    on = {"a": {"args": ["x"], "do": [{"set": {"n": "=n + x"}}]}, "b": {"do": [{"set": {"n": "=n / 0"}}]}, "c": {"do": [{"set": {"m": "=n * 10"}}]}}
+    trig = [{"at": "open", "on": "a", "with": ["=n + 1"]}, {"every": "5m", "on": "b"}, {"at": "open", "on": "c"}, {"when": "=n > 5", "on": "a", "with": [100]}]
+    out, status, req = go(on, {"n": 1, "m": 0}, triggers=trig, ev="fire 0 1 2", when="0")
+    assert status == 0
+    assert out[0].startswith("? ") and "step 1" in out[0] and out[1:] == ["=n 3", "=m 30", "when 0000"], out      # b failed alone; a ran, c saw its result
+    out, status, req = go(on, {"n": 5, "m": 0}, triggers=trig, ev="fire 0", when="0000")
+    assert status == 0 and out == ["=n 111", "when 0001"], out      # (6 more, then the when that the fire made true runs in the same event: 100 more)
+    assert go(on, {"n": 1}, triggers=trig, ev="fire 9", when="0")[:2] == (["when 0000"], 0)                                         # (no such trigger: nothing)
+
+
+def test_an_object_with_many_keys_is_read_in_linear_time_and_a_repeated_key_keeps_its_last_value():
+    body = "{" + ",".join(f'"k{i}": {i}' for i in range(900)) + ', "k5": "last", "k899": 0}'
+    out, status, _ = go({"h": {"do": [{"set": {"n": "=len(keys(o))" if False else "=o.k5", "z": "=o.k899", "y": "=o.k0"}}]}}, {"o": {}, "n": 0, "z": 1, "y": 1}, extra={"/app/state/o": body})
+    assert status == 0 and out == ['=n "last"', "=z 0", "=y 0"], out

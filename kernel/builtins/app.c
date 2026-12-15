@@ -1,6 +1,6 @@
 /* tmk-builtin: app */
 /* app [EVFILE]: one event of one window of an app (tmk/apps.py's Instance, in the kernel). The files, all read-only, are the host's `/app` tree:
- *   /app/ev          four lines: `app NAME`; `call H [ARGS]` (ARGS: one JSON list) or `resume H PATH [ARGS]`; `now SECONDS.FRACTION TZ_OFFSET`; `when BITS`
+ *   /app/ev          four lines: `app NAME`; `call H [ARGS]` (ARGS: one JSON list), `resume H PLACE~STEPS [ARGS]` or `fire K K...` (triggers by their place, an open or every one); `now SECONDS.FRACTION TZ_OFFSET`; `when BITS`
  *   /app/def/on/H    the JSON of handler H: {"args"?: [names], "do": [steps]}
  *   /app/state/VAR, /app/data/NAME   one JSON value per file
  * Output, a line each: `=VAR JSON` (a variable the event set), `when BITS`, `? WHY` (a trigger failed, the event stands), `! WHY` (the event failed: nothing else is printed, exit 1;
@@ -188,7 +188,7 @@ static int ap_divnum(int x, int y, int mode) {
         while (ap_ucmp(ap_rm, ap_bb, AP_ND + 1) >= 0) { ap_usub(ap_rm, ap_rm, ap_bb, AP_ND + 1); c++; }
         ap_q[i] = c;
     }
-    up = neg && !ap_nzero(ap_rm, AP_ND + 1);      /* the signs differ and something is left: the floor is one below */
+    up = mode && neg && !ap_nzero(ap_rm, AP_ND + 1);      /* // and %: the signs differ and something is left, the floor is one below. `/` is cut at the ninth digit, a negative like a positive */
     if (mode == 2) {
         r = ap_nnew(AP_N(y));
         if (up) ap_usub(AP_DG(r), AP_DG(y), ap_rm + 1, AP_ND);
@@ -270,11 +270,31 @@ static int ap_pnum(const char *p, int n) {
 
 /* ---- JSON into values (the text was checked by js_check; ap_jp steps over what it reads) */
 static const char *ap_jp;                          /* the JSON being read (ap_p is the expression's) */
-static void ap_dedupe(int base, int *n) {             /* an object read from JSON: a key given twice keeps its first place and its last value (python's dict) */
-    int i, j, o = 0, m = *n >> 1;
+#define AP_HT ((int *)hi(TAS_VAL_AT + AP_OUT))             /* 4096 slots for the keys of a big object: tag (which object) * 4096 + place + 1 (the lane never runs tas: its tables are free) */
+_Static_assert(AP_OUT + 4 * 4096 <= 4 * TAS_NSYM + 2 * TAS_HSZ + 4 * TAS_NSYM, "the key table runs past the tables behind tas's symbols");
+static int ap_dgen, ap_dclr;                       /* the tag of the object being read; whether the table was cleared in this event */
+static void ap_dedupe(int base, int *n) {             /* an object read from JSON: a key given twice keeps its first place and its last value (python's dict). Linear: a hash of the key finds the earlier one */
+    int i, j, o = 0, m = *n >> 1, h, t, big = m > 16;
+    const char *c;
+    if (big) {
+        if (!ap_dclr) { for (i = 0; i < 4096; i++) AP_HT[i] = 0; ap_dclr = 1; ap_dgen = 0; }
+        ap_dgen++;
+    }
     for (i = 0; i < m; i++) {
         int k = ap_hs[base + 2 * i];
-        for (j = 0; j < o; j++) { int q = ap_hs[base + 2 * j]; if (AP_N(q) == AP_N(k) && seq(AP_S(q), AP_S(k))) break; }
+        j = o;
+        if (big) {
+            h = 0;
+            for (c = AP_S(k); *c; c++) h = (h << 4) + h + *c;
+            h = h & 4095;
+            while ((t = AP_HT[h]) >> 12 == ap_dgen) {
+                int q = ap_hs[base + 2 * ((t & 4095) - 1)];
+                if (AP_N(q) == AP_N(k) && seq(AP_S(q), AP_S(k))) break;
+                h = (h + 1) & 4095;
+            }
+            if (t >> 12 == ap_dgen) j = (t & 4095) - 1;
+            else AP_HT[h] = (ap_dgen << 12) + o + 1;
+        } else for (j = 0; j < o; j++) { int q = ap_hs[base + 2 * j]; if (AP_N(q) == AP_N(k) && seq(AP_S(q), AP_S(k))) break; }
         if (j < o) { ap_hs[base + 2 * j + 1] = ap_hs[base + 2 * i + 1]; continue; }
         ap_hs[base + 2 * o] = k; ap_hs[base + 2 * o + 1] = ap_hs[base + 2 * i + 1]; o++;
     }
@@ -1081,9 +1101,10 @@ static int ap_clock(int tv, int f) {                         /* time tv (seconds
 }
 /* the digits of x with exactly dg fraction digits (rounded half up), into o: its length */
 static int ap_fixed(int x, int dg, char *o) {
-    int n, i;
+    int n, i, neg = AP_N(x);
     if (dg < 9) x = ap_rnd(x, AP_IP - 1 + dg);
     n = ap_dstr(x, o);
+    if (neg && o[0] != '-') { for (i = n; i > 0; i--) o[i] = o[i - 1]; o[0] = '-'; n++; }          /* a negative that rounds to zero keeps its sign, as python's format does ("-0", "-0.00") */
     for (i = 0; i < n && o[i] != '.'; i++) ;
     if (dg == 0) return i;
     if (i == n) { o[n] = '.'; n++; }
@@ -1677,8 +1698,28 @@ static void ap_line_of(char k, const char *text) {     /* `K TEXT` and an end of
     ap_oc(k); ap_oc(' '); ap_pt(text); ap_oc('\n');
     ap_oend();
 }
+static void ap_runtrig(int t) {                       /* one trigger: its `with` computed now, then its handler, in this event. A failure is its own: it takes back its work and prints `? WHY`, the event stands */
+    int mark = ap_jr, rl = ap_rl, ne = ap_ne, base = ap_hp, i, w, v = 0;
+    ap_bad = 0; ap_loc = 0;
+    w = ap_member(t, "with", 4);
+    if (ap_has && ap_ty(w) == AP_LIST) {
+        for (i = 0; i < AP_N(w) && !ap_bad; i++) { int x = ap_evalv(AP_L(w)[i]); if (!ap_bad) ap_ph(x); }
+        if (!ap_bad) v = ap_mklist(base, ap_hp - base);
+    }
+    ap_hp = base;
+    w = ap_member(t, "on", 2);
+    if (ap_ty(w) != AP_STR) {
+        ap_bad = 0; ap_wl = 0; ap_wc("a trigger"); ap_mb("names no handler to run"); ap_failm(); ap_locate(0);
+    } else if (ap_bad) {
+        ap_wl = 0; ap_wc("the `with` of the trigger for "); ap_wc(AP_S(w)); ap_locate(0);
+    } else if (ap_handler(AP_S(w), v, 0) == 2) {
+        ap_undo(mark); ap_rl = rl; ap_ne = ne;
+    } else { ap_bad = 0; return; }
+    ap_line_of('?', ap_bad);
+    ap_bad = 0;
+}
 static void ap_whens(void) {                          /* the `when` triggers that went from false to true: all looked at once, then run in order, each in the same event */
-    int tr, n, k, t, w, v, hw = 0, mark, rl, ne, base, i;
+    int tr, n, k, t, w, v, hw = 0;
     tr = ap_file("/app/def/", "triggers");
     if (!ap_found || ap_ty(tr) != AP_LIST) return;
     n = AP_N(tr) < 8 ? AP_N(tr) : 8;
@@ -1694,28 +1735,7 @@ static void ap_whens(void) {                          /* the `when` triggers tha
         ap_bad = 0;
     }
     ap_now_b[hw ? n : 0] = 0;
-    for (k = 0; k < n; k++) {
-        if (!ap_due[k]) continue;
-        t = AP_L(tr)[k];
-        mark = ap_jr; rl = ap_rl; ne = ap_ne; base = ap_hp;
-        ap_bad = 0; ap_loc = 0;
-        w = ap_member(t, "with", 4);
-        v = 0;
-        if (ap_has && ap_ty(w) == AP_LIST) {
-            for (i = 0; i < AP_N(w) && !ap_bad; i++) { int x = ap_evalv(AP_L(w)[i]); if (!ap_bad) ap_ph(x); }
-            if (!ap_bad) v = ap_mklist(base, ap_hp - base);
-        }
-        ap_hp = base;
-        w = ap_member(t, "on", 2);
-        if (ap_ty(w) != AP_STR) {
-            ap_bad = 0; ap_wl = 0; ap_wc("a trigger"); ap_mb("names no handler to run"); ap_failm(); ap_locate(0);
-        } else if (ap_bad) {
-            ap_wl = 0; ap_wc("the `with` of the trigger for "); ap_wc(AP_S(w)); ap_locate(0);
-        } else if (ap_handler(AP_S(w), v, 0) == 2) {
-            ap_undo(mark); ap_rl = rl; ap_ne = ne;
-        } else continue;
-        ap_line_of('?', ap_bad);                      /* a trigger's failure is its own: the event stands */
-    }
+    for (k = 0; k < n; k++) if (ap_due[k]) ap_runtrig(AP_L(tr)[k]);
     ap_bad = 0;
 }
 static void ap_print(void) {                          /* what the event changed: the variables it set that differ from the files, as lines of the output */
@@ -1776,26 +1796,32 @@ static int ap_checks(void) {                          /* /app/check: [[expressio
     if (ap_bad) { char b[16]; int k = fmt_int(b, i); b[k] = ':'; b[k + 1] = ' '; b[k + 2] = 0; return ap_fails(b); }
     return 0;
 }
+static int ap_fi[8];
 static int cmd_app(void) {
     const char *l, *e;
     char w[32], nm[32], path[32];
-    int n, v, ok, fd;
+    int n, v, ok, fd, fire, nfire;
     n = ap_rd(argc > 1 ? argv[1] : "/app/ev");
     if (n < 0) { puts_fd(2, "app: runs in the app engine only\n"); return 2; }
-    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0; ap_jr = 0; ap_ov = 0; ap_rl = 0; ap_ne = 0; ap_args = 0; ap_chk = 0; ap_ol = 0; ap_n0 = 0; ap_strict = 0;
+    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0; ap_jr = 0; ap_ov = 0; ap_rl = 0; ap_ne = 0; ap_args = 0; ap_chk = 0; ap_ol = 0; ap_n0 = 0; ap_strict = 0; ap_dclr = 0; ap_ofm = "a value is too big";
     l = iobuf;
     ap_line(&l, w, 32);                                  /* app NAME */
     while (*l && *l != '\n') l++;
     if (*l) l++;
     ap_line(&l, w, 32);                                  /* the event */
     ok = seq(w, "call") || seq(w, "resume");
-    if (!ok && !seq(w, "title") && !seq(w, "check")) { err("app", "bad event line", 0); return 2; }
+    fire = seq(w, "fire");
+    if (!ok && !fire && !seq(w, "title") && !seq(w, "check")) { err("app", "bad event line", 0); return 2; }
     ap_hn[0] = 0; path[0] = 0;
+    for (n = 0; fire && n < 8 && ap_line(&l, nm, 32); n++) ap_fi[n] = nm[0] - '0';      /* `fire K K...`: triggers by their place in /app/def/triggers (an open or every), in order */
+    nfire = n;
     if (ok) ap_line(&l, ap_hn, 32);
     if (ok && w[0] == 'r') {                             /* a resume: where it goes on, and the steps the event had used (PLACE~USED) */
         ap_line(&l, path, 32);
         for (n = 0; path[n] && path[n] != '~'; n++) ;
-        if (path[n]) { path[n] = 0; for (n++; path[n] >= '0' && path[n] <= '9' && ap_n0 < 100; n++) ap_n0 = (ap_n0 << 3) + (ap_n0 << 1) + path[n] - '0'; }
+        if (!path[n]) { err("app", "a resume names PLACE~STEPS", 0); return 2; }
+        path[n] = 0;
+        for (n++; path[n] >= '0' && path[n] <= '9' && ap_n0 < 100; n++) ap_n0 = (ap_n0 << 3) + (ap_n0 << 1) + path[n] - '0';
     }
     while (*l == ' ') l++;
     if (*l == '[') {
@@ -1815,7 +1841,11 @@ static int cmd_app(void) {
     ap_envset("now", ap_now ? ap_now : ap_nnew(0));
     if (seq(w, "title")) return ap_title();
     if (seq(w, "check")) return ap_checks();
-    ok = ap_handler(ap_hn, ap_args, path);
+    if (fire) {
+        v = ap_file("/app/def/", "triggers");
+        for (n = 0; n < nfire; n++) if (ap_found && ap_ty(v) == AP_LIST && ap_fi[n] >= 0 && ap_fi[n] < AP_N(v)) ap_runtrig(AP_L(v)[ap_fi[n]]);
+        ok = 1;
+    } else ok = ap_handler(ap_hn, ap_args, path);
     if (ok == 2) return ap_fails("");
     if (ok == 1 && path[0] && ap_nstep == ap_n0) return 0;   /* nothing came behind the line that ran: nothing happens */
     ap_now_b[0] = 0;
