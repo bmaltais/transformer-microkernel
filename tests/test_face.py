@@ -259,12 +259,12 @@ def test_the_elements_reach_every_face_a_change_reloads_them_and_undo_takes_it_b
     names = [n for n, _, _ in w.desk.face_of(win)["elements"]]
     assert names[:2] == ["tokens", "base"] and "switch" in names and names[2:] == sorted(names[2:])      # the base first, the others by name
     first = w.win(win)["frame"]["face"]["stamp"]
-    w.desk.recompose(BIG, "user", edits={"css": [["--sw:25px", "--sw:40px"]]})
+    w.recompose(BIG, "user", edits={"css": [["--sw:25px", "--sw:40px"]]})
     mine = {n: c for n, c, _ in w.desk.face_of(win)["elements"]}[BIG]
     assert "--sw:40px" in mine
     assert w.win(win)["frame"]["face"]["stamp"] != first and [m["frame"]["face"]["stamp"] for m in w.frames(win)][-1] == w.win(win)["frame"]["face"]["stamp"]      # the page is told: it loads again
     with pytest.raises(ComponentsError, match="url"):
-        w.desk.recompose(BIG, "user", values={"css": "a{b:url(x)}"})
+        w.recompose(BIG, "user", values={"css": "a{b:url(x)}"})
     assert "--sw:40px" in w.components.elements()[BIG].css      # a refused change changes nothing
     assert w.desk.undo("user").startswith("undid: component switch")
     assert "--sw:25px" in {n: c for n, c, _ in w.desk.face_of(win)["elements"]}[BIG] and w.win(win)["frame"]["face"]["stamp"] == first

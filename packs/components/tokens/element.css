@@ -1,4 +1,4 @@
-/* The tokens: every element reads these and nothing else, so a change here (a colour, the radius, the motion) restyles every face. --hue (0-360) is the accent of every app: the person sets it (:component accent HUE), an app never pins its own. */
+/* The tokens: every element reads these and nothing else, so a change here (a colour, the radius, the motion) restyles every face. --hue (0-360) is the accent of every app: the person sets it (echo HUE > /etc/style/accent), an app never pins its own. */
 :root{color-scheme:light dark;--hue:258;
 --bg:transparent;--card:light-dark(#ffffff73,#ffffff12);--raise:light-dark(#ffffffb8,#ffffff21);--line:light-dark(#00000017,#ffffff1c);--faint:light-dark(#0000000f,#ffffff17);
 --fg:light-dark(#1b1b1f,#f6f6f9);--dim:light-dark(#46464e,#c3c4cf);

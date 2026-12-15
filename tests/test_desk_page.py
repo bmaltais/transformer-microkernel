@@ -577,7 +577,7 @@ def test_a_set_made_in_a_reloaded_face_is_not_overwritten_by_a_push_while_it_wai
     for i in range(3):      # the first document counts its sets up (its answers move what the page has acked)
         in_face(page, f"tmk.set({{note: 'a{i}'}})")
         until(page, "the set to be stored", lambda i=i: w.win(wid)["frame"]["face"]["state"]["note"] == f"a{i}")
-    w.desk.recompose("zed", "user", values={"use": "a test element", "css": "h1{color:red}"})      # a new document: it counts from 0 again
+    w.recompose("zed", "user", values={"use": "a test element", "css": "h1{color:red}"})      # a new document: it counts from 0 again
     until(page, "the new document", lambda: in_face(page, "!!document.querySelector('style[data-element=zed]')"))
     page.eval("{ const f = window.fetch; window.fetch = (u, o) => String(u).includes('desk_set') ? new Promise((r) => setTimeout(() => r(f(u, o)), 900)) : f(u, o); }")      # the answer is slow
     in_face(page, "window.__seen = []; setInterval(() => __seen.push(tmk.state.note), 40); tmk.set({note: 'b'})")
@@ -1273,7 +1273,7 @@ def test_an_own_bigger_switch_reaches_two_face_apps_with_no_change_to_any_app_an
     until(page, "both faces drawn", lambda: all(sizes()))
     assert sizes() == [[42, 25]] * 4      # the shipped switch: --sw 25px, the width is 1.68 of it
     before = [w.win(wid)["frame"]["face"]["stamp"] for wid in ("w1", "w2")]
-    w.desk.recompose("switch", "user", edits={"css": [["--sw:25px", "--sw:40px"]]})      # one change of the one element
+    w.recompose("switch", "user", edits={"css": [["--sw:25px", "--sw:40px"]]})      # one change of the one element
     until(page, "both faces drawn again with the bigger switch", lambda: sizes() == [[67, 40]] * 4, seconds=12)
     assert [w.win(wid)["frame"]["face"]["stamp"] for wid in ("w1", "w2")] != before and w.ui.apps()["one"].definition == _switch_app("one")      # no app was touched
     w.desk.undo("user")
@@ -1294,7 +1294,7 @@ def test_a_new_rating_element_with_js_used_by_name_changes_state_on_a_click_and_
     wid = opened(page, w, ui, "rate")
     until(page, "the face", lambda: in_face(page, "document.getElementById('h') && document.getElementById('h').textContent") == "stars=0")
     assert in_face(page, "customElements.get('tmk-rating') === undefined")      # no such element yet: the tag is plain
-    w.desk.recompose("rating", "brain:b", values=RATING)      # the element is made: every face is loaded again with it
+    w.recompose("rating", "brain:b", values=RATING)      # the element is made: every face is loaded again with it
     until(page, "the element in the face", lambda: in_face(page, "!!customElements.get('tmk-rating') && document.querySelectorAll('tmk-rating > span').length"))
     assert in_face(page, "document.querySelectorAll('tmk-rating > span').length") == 5
     face_click(page, "tmk-rating > span:nth-child(4)")      # a click on the fourth star
@@ -1316,7 +1316,7 @@ def test_a_draw_syncs_every_element_after_it_even_when_one_has_no_sync_or_throws
     page = face_page
     w, ui = live
     w.ui.put_app("syncs", SYNCS, "user")
-    w.desk.recompose("syncs", "user", values={"use": "three test elements", "css": "tmk-ok{display:block}", "js": SYNCS_JS})
+    w.recompose("syncs", "user", values={"use": "three test elements", "css": "tmk-ok{display:block}", "js": SYNCS_JS})
     opened(page, w, ui, "syncs")
     until(page, "the face", lambda: in_face(page, "document.getElementById('h').textContent") == "n=0")
     until(page, "the first draw", lambda: in_face(page, "document.querySelector('tmk-ok').getAttribute('data-s')") == "1")
@@ -1349,7 +1349,7 @@ def test_the_switch_the_seg_and_the_slider_bind_to_declared_state_with_clicks_an
     in_face(page, "(() => { const i = document.querySelector('#sl input'); i.value = 70; i.dispatchEvent(new Event('input', {bubbles: true})); })()")
     until(page, "the slider stored", lambda: state()["level"] == 70)
     until(page, "the readout and the fill", lambda: in_face(page, "document.querySelector('#sl output').textContent + document.querySelector('#sl input').style.getPropertyValue('--p')") == "7070%")
-    w.desk.recompose("chip", "user", edits={"css": [["12px", "13px"]]})      # a reload keeps the state the app holds, and the elements take it again
+    w.recompose("chip", "user", edits={"css": [["12px", "13px"]]})      # a reload keeps the state the app holds, and the elements take it again
     until(page, "the new document with the state", lambda: in_face(page, "document.getElementById('sw').getAttribute('aria-checked') + document.querySelector('#sl output').textContent") == "true70")
 
 
