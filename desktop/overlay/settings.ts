@@ -14,6 +14,7 @@ export const appId = (name: string) => `tmk-${name}`;
 export const WEB_LABEL = "[web]";
 
 export const LOG_MAX = 1000;        // lines the Terminal keeps
+export const ASK_ARM_MS = 500;      // how long a question is on the Terminal before it counts as shown (the old page's window waits as long: `armTimer` in app.js; the terminal's `ARM`)
 export const SYNC_MS = 10000;       // the longest a snapshot may take (as the old page)
 
 export const WORDS = {

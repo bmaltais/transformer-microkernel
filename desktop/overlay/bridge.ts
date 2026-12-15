@@ -4,7 +4,7 @@
 import { wm, wm$ } from "@unk/wm.ts";
 import { fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
 import icons from "virtual:tmk-icons";
-import { LOG_MAX, SYNC_MS, TERMINAL, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
+import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean; web?: boolean }
 interface Frame { rev: number; title?: string; blocks: any[]; error?: string | null; keys?: string[] }
@@ -214,6 +214,7 @@ export const say = (cls: string, text: string, ...more: Node[]) => {
 	return row;
 };
 let hist: string[] = [], hi = -1, draft = "", busy = false, asking: any = null, held: any = null;
+let shownQ = 0, armTimer: ReturnType<typeof setTimeout> | undefined;      // the number of the question that counts as shown: the one before it, until the new one has been on screen ASK_ARM_MS (a person typing `:approve` when it comes is not answering it)
 function setBusy(on: boolean) {
 	busy = on;
 	stopBtn.hidden = working.hidden = !on;
@@ -224,7 +225,7 @@ async function send() {
 	const typed = input.value, line = typed.trim();
 	if (!line) return;
 	if (line === ":approve" && !asking) { say("err", WORDS.nothingAsked); return; }      // what it would run must be on the page first
-	const q = asking?.q ?? 0;      // the question this page shows goes with every line; the server alone reads which lines decide one, and refuses such a line for another question
+	const q = shownQ;      // the question this page shows goes with every line; the server alone reads which lines decide one, and refuses such a line for another question
 	try {
 		await api("/api/submit", { line, q });
 		if (hist[hist.length - 1] !== line) hist.push(line);
@@ -261,8 +262,10 @@ if (KW) { KW.errors.forEach(problem); KW.onError = problem; }
 
 /** A question of tmk's (a held list, a host): all that the old page's window shows, in the Terminal, with the words that answer it. */
 function ask(ev: any) {
-	if (!ev.q) { if (asking) say("note", WORDS.askOver); asking = null; return; }
+	if (!ev.q) { if (asking) say("note", WORDS.askOver); asking = null; shownQ = 0; clearTimeout(armTimer); return; }
 	asking = ev;
+	clearTimeout(armTimer);      // a question that replaces another waits its own half second, and the old one's number stays meanwhile (the server refuses it)
+	armTimer = setTimeout(() => { shownQ = ev.q; }, ASK_ARM_MS);
 	say("ask", `${WORDS.asked} ${ev.why}`, h("ul", {}, ...(ev.brief || []).map((b: string) => h("li", { text: b }))), h("pre", { text: ev.details }),
 		h("div", {}, (ev.answers || []).map(([label, text]: string[]) => WORDS.answer(label, text)).join("    ")));
 }
@@ -292,7 +295,7 @@ function takeToken(changed: boolean) {
 	token = next;
 	sessionStorage.setItem("tmk-token", token);
 	if (!changed) return;      // at load there is nothing of an old server yet
-	last = 0; gen = 0; queue = []; ready = false; held = asking = null;
+	last = 0; gen = 0; queue = []; ready = false; held = asking = null; shownQ = 0; clearTimeout(armTimer);
 	for (const win of [...views.keys()]) closeRec(win);
 	log.replaceChildren();
 	setBusy(false);

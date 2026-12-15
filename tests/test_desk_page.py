@@ -492,12 +492,35 @@ def test_a_list_that_replaced_the_one_shown_is_not_approved_from_the_terminal_an
     back()
     reconnect(page, ui)      # the page hears of B: now the number it sends is B's
     page.wait(f"{LOG}.includes('echo B')", what="list B")
+    page.pump(0.7)      # (B counts as shown after its half second)
     send_line(page, ":approve")
     for _ in range(50):
         if "echo B" in w.rt.calls:
             break
         page.pump(0.1)
     assert w.rt.calls.count("echo B") == 1 and "echo A" not in w.rt.calls and not w.ck._held
+
+
+def test_a_question_that_comes_while_the_user_types_approve_is_not_approved_until_it_has_been_on_the_screen_for_half_a_second(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    hold(w, "echo A")
+    page.wait(f"{LOG}.includes('echo A')", what="list A")
+    send_line(page, ":approve")      # the line was typed for nothing at all: A has just come, and the page does not count it as shown yet
+    page.pump(0.2)
+    assert w.ck._qid == 1 and len(w.ck._held) == 1 and "echo A" not in w.rt.calls
+    page.pump(0.7)
+    send_line(page, ":approve")      # A has been in sight for a while: this one is meant
+    for _ in range(50):
+        if "echo A" in w.rt.calls:
+            break
+        page.pump(0.1)
+    assert w.rt.calls.count("echo A") == 1 and not w.ck._held
+    hold(w, "echo B")      # the next question has its own half second too
+    page.wait(f"{LOG}.includes('echo B')", what="list B")
+    send_line(page, ":approve")
+    page.pump(0.2)
+    assert len(w.ck._held) == 1 and "echo B" not in w.rt.calls
 
 
 @pytest.mark.parametrize("word", ["always", "ONCE", "always\x85"])
