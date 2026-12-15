@@ -159,10 +159,11 @@ def test_a_face_cannot_make_a_call_of_its_own_with_a_made_up_old_or_borrowed_tok
     assert forge("'made-up-token'") == 1 and forge("undefined") == 1 and forge("null") == 1
     page.pump(0.5)
     assert page.eval("window.__calls") == 0 and state(w)["n"] == 0      # none of them was sent: the first has no gesture, the others a tag that is not a press of this page
-    (_, _, wrong), use = using(w, "[Add]")
-    assert wrong == [] and use.state["n"] == 1
-    old = in_face(page, "window.__press.token")
-    assert isinstance(old, str) and len(old) > 10
+    with w.desk.using("shop", Trust.MODEL, time.sleep) as use:
+        wrong = appspec.play_lines(use, ["[Add]"], use.wait)[2]
+        old = in_face(page, "window.__press.token")      # (the page of the test window got the press; its frame goes with the window)
+    assert wrong == [] and use.state["n"] == 1 and isinstance(old, str) and len(old) > 10
+    until(page, "the test window's frame gone", lambda: page.eval("document.querySelectorAll('iframe.face').length") == 1)
     calls = page.eval("window.__calls")
     assert forge(repr(old)) == 1 and in_face(page, "parent.postMessage({tmk: 'set', values: {draft: 'late'}, n: 99, press: " + repr(old) + ", doc: location.pathname.split('/').pop()}, '*') || 1") == 1
     page.pump(0.5)
