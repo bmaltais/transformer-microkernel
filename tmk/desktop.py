@@ -831,19 +831,20 @@ class Desktop:
         return {"stamp": frame["face"]["stamp"], "epoch": frame["face"]["epoch"], "face": d["face"], "elements": bundle.parts,
                 "state": safe({**frame["face"]["data"], **frame["face"]["state"]}), "keys": frame["keys"]}
 
-    def _face_window(self, win):
+    def _face_window(self, win, press=None):
         with self._lock:
             w = self._wins.get(win)
         if w is None or w.kind != "app" or "face" not in w.defn:
             raise ValueError("that window is not open, or it is not an app with a face")
-        self._ready(w)
+        self._ready(w, press)
         return w
 
     @staticmethod
-    def _ready(w):
-        """ValueError for a window that is still loading its saved state: a click, key, form or call now would be overwritten by the load, so none is taken (the window says so)."""
-        if w.loading:
-            raise ValueError(f"{w.name} is loading its saved state: try again in a moment")
+    def _ready(w, press=None):
+        """ValueError for a window that is still loading its saved state (a click, key, form or call now would be overwritten by the load) or that a brain's `use` works (its state is a scratch copy that goes
+        back at the end, so nothing the person did meanwhile could stay): none is taken, and the window says so. `press`: the call is that `use`'s own."""
+        if w.loading or w.using is not None and press is None:
+            raise ValueError(f"{w.name} is " + ("loading its saved state" if w.loading else "being tested by a brain") + ": try again in a moment")
 
     def _pressing(self, w, press, page, epoch):
         """The press of a brain's `use` that a call or set of the page `page` tagged with `press` belongs to (`_Using.hold`: it lowers the app to the turn's trust), None for an ordinary one
@@ -859,7 +860,7 @@ class Desktop:
         """A face's call of one handler of its app by name (`Instance.call` checks the name against the definition, the values and the epoch the face was made
         in): as a click, the user's own hand; with a `press` token, a call made while a brain's `use` presses the face (`_Using.press`): at that turn's trust, and what it asks for is named,
         not made, as for a click by a brain, whenever it lands: the press names where, so a `use` that ended meanwhile does not turn it into a click. ValueError says why not."""
-        w = self._face_window(win)
+        w = self._face_window(win, press)
         held = self._pressing(w, press, page, epoch)
         effects = w.inst.call(name, values, epoch)
         if held is None:
@@ -874,7 +875,7 @@ class Desktop:
         """A face's store of declared state (`Instance.set`): no handler runs. The rev of the frame that has it (the page waits for that frame before it tells the
         face its state again). The face saw the state through `safe`: what it sends back unchanged is put back as it was (`restored`). With a `press` token, made while a brain's `use`
         presses the face: the state is lowered to that turn's trust first (a field a brain typed into). ValueError says why not."""
-        w = self._face_window(win)
+        w = self._face_window(win, press)
         held = self._pressing(w, press, page, epoch)
         shown = w.inst.shown()[0]["face"]["state"]
         w.inst.set({k: restored(v, shown.get(k)) for k, v in values.items()} if isinstance(values, dict) else values, epoch)

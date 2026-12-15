@@ -107,6 +107,21 @@ def test_the_trust_goes_both_ways_the_turn_lowers_the_window_before_the_event_an
         assert inst(v).trust == (Trust.WEB if web else Trust.MODEL)                  # a brain's own turn lowers a window that was the user's to MODEL
 
 
+def test_a_click_of_the_person_during_a_use_is_refused_with_a_note_and_nothing_of_theirs_is_rolled_back(world):  # noqa: F811
+    """The scratch copy goes back at the end of a use, so a person's own click meanwhile could not stay: it is refused (like a window that loads), never taken and lost."""
+    w = life_world(world, FakeBrain("b", []))
+    w.press(w.wid, "Arm")      # theirs, before
+    assert inst(w).state["armed"] is True
+    with w.desk.using("life", Trust.MODEL, lambda s: None) as win:
+        appspec.play_lines(win, ["[Pause]"], win.wait)
+        with pytest.raises(ValueError, match="being tested by a brain: try again in a moment"):
+            w.press(w.wid, "Save")
+        assert w.rt.calls == []
+    assert inst(w).state["armed"] is True and w.rt.calls == []      # the click was neither made nor kept; what they had before is as it was
+    w.press(w.wid, "Save")      # after the use it is made
+    assert wait_for(lambda: w.rt.calls)
+
+
 def test_a_refused_use_does_nothing_at_all(world):  # noqa: F811
     brain = FakeBrain("b", [reply(use("[Pause]", "[Arm]", "{size 40x20}", name="nope")), reply(say="ok"), reply(use("[Arm]", "{size 40x20}")), reply(say="ok")])
     w = life_world(world, brain)
@@ -324,12 +339,15 @@ def test_the_size_is_told_to_the_app_and_comes_back_a_real_wait_ends_at_ctrl_c_a
     t0 = time.time()
     done.start()
     assert wait_for(lambda: w.ck._parked is not None and inst(w).size == (40, 20)) and "cols 40" in w.text(w.wid)      # small while it waits, and the turn lets go of the lock
-    w.press(w.wid, "Save")                                                              # the user's hand: made, with no deadlock
-    assert wait_for(lambda: w.rt.calls) and w.rt.calls[0].startswith("echo ")
+    with pytest.raises(ValueError, match="being tested by a brain"):                     # the user's hand: refused at once with a note, no deadlock
+        w.press(w.wid, "Save")
+    assert w.rt.calls == []
     w.ck.cancel()
     done.join(5)
     assert not done.is_alive() and time.time() - t0 < 4                                  # Ctrl+C ended the wait
     assert inst(w).size == (66, 35) and "cols 66" in w.text(w.wid) and next(x for x in w.desk._wins.values()).using is None
+    w.press(w.wid, "Save")                                                               # and after it the hand is made again
+    assert wait_for(lambda: w.rt.calls) and w.rt.calls[0].startswith("echo ")
 
 
 def test_the_words_added_to_the_prompt_are_few():
