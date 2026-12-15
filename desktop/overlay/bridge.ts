@@ -10,7 +10,7 @@ import { makePrompt, folded } from "@own/prompt.ts";
 import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean; web?: boolean }
-interface Frame { rev: number; title?: string; blocks: any[]; error?: string | null; keys?: string[]; face?: { stamp: string; view: boolean; state: object; data: object } }
+interface Frame { rev: number; title?: string; blocks: any[]; error?: string | null; keys?: string[]; line?: { hint: string }; face?: { stamp: string; view: boolean; state: object; data: object; epoch: number } }
 interface Rec { win: string; name: string; title: string; icon: string; w: number; h: number; trust?: string; frame: Frame }
 
 export const tmk = { apps: [] as TmkApp[], onApps: (_: TmkApp[]) => {} };
@@ -62,7 +62,7 @@ export const glyph = (name: string, own = false, title = "") => {
 // A window is what blocks.js `paintFrame` needs ({id, el, body, err, grid, views, sent, faulted, sees}), so a frame is drawn there in place; a frame with
 // a `face` is a page in an iframe of the body (blocks.js `faceFrame`), which the same function draws.
 interface View extends Drawn { el: HTMLElement; err: HTMLElement; sent: unknown; faulted: number; sees: ResizeObserver;
-	title: string; name: string; web: boolean; frame?: Frame }
+	title: string; name: string; web: boolean; frame?: Frame; epoch?: number; bar?: { el: HTMLElement; input: HTMLTextAreaElement; dispose(): void } }
 const views = new Map<string, View>();
 const shownTitle = (v: View) => titleOf(v.title, v.name, v.web);
 const wid = (win: string) => `tmk-${win}`;
@@ -76,10 +76,26 @@ function paint(v: View, frame: Frame) {
 	const ctx = { title: v.title, byIndex: true, fit: true, rev: () => v.rev,
 		fire: (block: number, item: unknown, values: unknown, extra: object) => sendEvent(v, { block, item: item ?? null, values: values || {}, ...extra }) };
 	if (!paintFrame(v, frame, ctx)) return;
+	paintLine(v, frame);
 	fillLast(v);
 	rest(v);
 	for (const l of v.grid.querySelectorAll("label")) if (skeleton(l.textContent || "") === PROMPT_LOOK) l.textContent = v.name;      // a field that calls itself the prompt
 	if (frame.title && frame.title !== v.title) { v.title = frame.title; wm.update(wid(v.id), { title: shownTitle(v) }); }
+}
+
+/** The input bar of a window whose app has a `line`: the page's own, below the frame and outside it, the same prompt as the Terminal's (prompt.ts). A line typed in it goes to
+ * /api/desk_line with the window and the epoch of the frame this page drew. Nothing a face sends reaches it (a face's messages never make a line), and the bar sends only what a person typed. */
+function paintLine(v: View, frame: Frame) {
+	v.epoch = frame.face?.epoch;
+	if (!frame.line || v.epoch === undefined) { if (v.bar) { v.bar.dispose(); v.bar.el.remove(); v.bar = undefined; } return; }
+	if (!v.bar) {
+		const bar = makePrompt({ api, say: (_cls, text) => { bar.hints.textContent = text; }, busy: () => busy, stop: () => { api("/api/cancel", {}).catch(warn); }, refuse: () => null,
+			submit: (line) => api("/api/desk_line", { win: v.id, epoch: v.epoch, line }) }, { files: false, label: WORDS.lineLabel(v.title) });
+		api("/api/state").then((s) => bar.setHistory(s.history || [])).catch(() => {});
+		v.bar = { el: h("div", { class: "tmk-bar" }, bar.hints, bar.build(h("label", { class: "tmk-ps", text: WORDS.lineMark }))), input: bar.input, dispose: bar.dispose };
+		v.el.append(v.bar.el);
+	}
+	v.bar.input.placeholder = frame.line.hint;
 }
 
 /** Where a new window goes: the first corner of a grid of places that no open window covers much, else a cascade. */
@@ -103,7 +119,7 @@ function follow(force = false) {
 	if (!root || root.contains(at)) return;
 	if (!force && ((at && at !== document.body && !at.closest(".tmk-host, #dock, .wm-win")) || getSelection()?.toString())) return;
 	following = true;
-	(id === CONSOLE ? input : root).focus({ preventScroll: true });
+	(id === CONSOLE ? input : (views.get(id!.slice(4))?.bar?.input ?? root)).focus({ preventScroll: true });
 	following = false;      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
 }
 document.addEventListener("pointerup", () => setTimeout(() => follow(), 0), true);
@@ -144,7 +160,7 @@ document.addEventListener("click", (e) => touched(((e.target as Element | null)?
 
 function closeRec(win: string) {
 	const v = views.get(win);
-	if (v) { v.sees.disconnect(); v.gone = true; clearTimeout(v.rest); }
+	if (v) { v.sees.disconnect(); v.gone = true; clearTimeout(v.rest); v.bar?.dispose(); }
 	views.delete(win); wm.remove(wid(win));
 }
 
@@ -341,7 +357,8 @@ async function card(ev: { ui: unknown; view?: unknown }) {
 // ---- the console: tmk's prompt and transcript as one window ----
 const TITLE = document.title;
 const log = h("div", { class: "tmk-log", role: "log" });
-const prompt = makePrompt({ api, say: (cls, text) => say(cls, text), busy: () => busy, stop: () => { api("/api/cancel", {}).catch(warn); }, q: () => shownQ,
+const prompt = makePrompt({ api, say: (cls, text) => say(cls, text), busy: () => busy, stop: () => { api("/api/cancel", {}).catch(warn); },
+	submit: (line, files) => api("/api/submit", { line, q: shownQ, ...(files.length ? { attachments: files } : {}) }),
 	refuse: (line) => (line === ":approve" && !asking ? WORDS.nothingAsked : null) });      // (what it would run must be on the page first)
 const input = prompt.input;
 const stopBtn = h("button", { type: "button", class: "tmk-stop", text: "Stop", hidden: true, onclick: () => api("/api/cancel", {}).catch(warn) }) as HTMLButtonElement;

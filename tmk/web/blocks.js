@@ -470,6 +470,8 @@ window.addEventListener("message", (e) => {
 // /frame/<id>). The state goes into it as messages ({tmk:"state"}), and out of it come only five: `call` (the name of a handler of the app and its values, after a click or
 // a key in that frame, as an html block's callbacks), `set` (declared state, the server checks the names), `key` (a key the app maps) and `up` (a shortcut of the desktop). The
 // server decides what each means: it checks the handler's name and the values against the app's definition.
+// None of them is ever a line: a window's input bar (a definition's `line`) is the page's own, outside this frame (bridge.ts `paintLine`), and sends /api/desk_line only for text a person
+// typed in it. Do not add a message that reaches that route (AGENTS.md rule 16, "A window's line"; tests/test_desk_line.py).
 const lookOf = () => document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
 
 function faceState(fc) {

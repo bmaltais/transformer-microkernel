@@ -21,8 +21,9 @@ requests. A frontend tells a window's body size (columns and text rows) to `resi
 allowed the hosts an app asked for (`reopen`, which ends the requests the window had out first); never on a retry of `start`. A quiet read (`run ... into`) is `Cockpit.peek`: judged by the gate, it writes nothing, takes the turn lock without waiting
 (busy = skipped, the old value stays) and leaves no event, history, trace, reflex or idle-timer trace. The frontends mark a window that has requests out: `busy` messages (and `snapshot()['busy']`) say how many each app has out, in order of their `seq`.
 
-Lock order, outermost first. The cockpit's turn lock is only ever TRY-taken by this module (peek, app_event), so a tick can wait for nobody who waits for it. No request, and no
+Lock order, outermost first. The cockpit's turn lock is TRY-taken by this module (peek, app_event) but for `line`, so a tick can wait for nobody who waits for it. No request, and no
 callback of the service, ever holds or waits for the turn lock or the sync lock while it is served; the tick thread and a turn never wait for a request.
+  0. `Desktop.line` (a line typed in an app's bar) runs on a webui thread as a frontend's typed line does: it waits for the turn lock in `Cockpit.submit` with no lock of this module held
   1. the cockpit's turn lock    held by a turn; the actions `app`, `style` ... reach the layers and the desktop under it, and so does `:forget` (`scrub`)
   2. Desktop._sync_lock    (re-entrant) one `sync` at a time. It is the outermost lock of the desktop's own: the table of windows changes under it only (a window
      is made, put in the table, announced and closed under it), and the messages that carry a `gen` (config, look, open) and `close` are made and sent under it, so
@@ -606,6 +607,49 @@ class Desktop:
         w.inst.set({k: restored(v, held.get(k)) for k, v in values.items()} if isinstance(values, dict) else values, epoch)
         self._after(w, [], hand=True)
         return w.inst.shown()[0]["rev"]
+
+    def line_window(self, win, epoch):
+        """The window `win` when a line typed in its bar may run now (`Instance.line`: the app has a `line`, a face, an entry web text did not shape, and `epoch` is the
+        page's): else ValueError says why not."""
+        w = self._face_window(win)
+        w.inst.line(epoch)
+        return w
+
+    def line(self, w, epoch, text):
+        """Runs `text`, which the person typed in the bar of window `w` (`line_window` has said it may), exactly as a typed line of the main prompt: `Cockpit.submit`, the same
+        gate, KEYBOARD trust, actions and brain questions, the busy rules (`Busy` says so), recorded once; its `input` event says `via` the app, and the Terminal log shows the
+        line and its output as for any line. The page asks nothing but this: a face never causes one (it cannot call a route), and `ask` is 0, so the line decides no question.
+        What the Terminal log shows of the turn (outputs, a brain's words, errors, and a status that says why nothing ran) is also appended, after the line, to the app's `into` variable, the window's trust lowered by
+        what the turn ran and was shown (`done["low"]`; a brain's words are no more than MODEL), in one step with the epoch check (`Instance.line_out`): an app replaced or
+        reset meanwhile gets nothing. This thread takes the turn lock as a frontend's does, waiting for it (no lock of this module is held)."""
+        me, got, mine = threading.get_ident(), [], []
+
+        def hear(ev):
+            if ev["type"] == "input" and ev.get("via") == w.name and threading.get_ident() == me and not mine:
+                mine.append(ev["turn"])
+                got.append(("in", f"$ {ev['text']}"))
+            elif ev["type"] == "status" and threading.get_ident() == me and not mine:      # said before the line began (it decided a question that is not shown here)
+                got.append(("status", str(ev["text"])))
+            elif mine and ev["turn"] == mine[0]:
+                if ev["type"] in ("output", "error", "status") and not ev.get("q") and not ev.get("working"):      # a refusal or a cancel is a status: the person asked, so they are told
+                    got.append((ev["type"], str(ev["text"])))
+                elif ev["type"] == "say":
+                    got.append(("say", f"{ev.get('brain') or 'brain'}: {ev['text']}"))
+                elif ev["type"] == "ask":
+                    got.append(("ask", "(a question waits in the Terminal)"))
+        unsubscribe = self.cockpit.subscribe(hear)
+        try:
+            done = self.cockpit.submit(text, (), 0, via=w.name)
+        finally:
+            unsubscribe()
+        if not mine:
+            got.insert(0, ("in", f"$ {text}"))
+        low = Trust.KEYBOARD if done is None else Trust(done["low"])
+        if any(k == "say" for k, _ in got):
+            low = min(low, Trust.MODEL)
+        w.inst.line_out("\n".join(t for _, t in got) + "\n", epoch, low)
+        w.touched = time.monotonic_ns()
+        self._after(w, [], hand=True)
 
     def frame_of(self, win):
         """The frame the open app window `win` shows now, or None."""

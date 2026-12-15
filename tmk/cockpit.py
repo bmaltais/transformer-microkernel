@@ -615,8 +615,9 @@ class Cockpit:
         self._status(f"{brain} is working… step {step}" + (f": {what}" if what else ""), working=True, brain=brain, step=step)
 
     # ---- turns ----------------------------------------------------------------------------------------------------------
-    def submit(self, line, attachments=(), ask=None, window=None):
-        """A line the user typed or pasted. A text with a line end is not one command line: `_multi_line`. Two numbers of a question say what the frontend shows
+    def submit(self, line, attachments=(), ask=None, window=None, via=None):
+        """A line the user typed or pasted. `via`: the name of the app whose own input bar the page drew it in (`Desktop.line`): the line is the same typed line, and
+        its `input` event says where it was typed. A text with a line end is not one command line: `_multi_line`. Two numbers of a question say what the frontend shows
         (only the user's own click or key sends either; nothing else does):
         `window`: this line is the answer of the security window of the `ask` event with that number. It does nothing, and says so, unless that question is the
         one that waits now, whatever the words are (a window that outlived its question never runs as a typed line).
@@ -634,7 +635,7 @@ class Cockpit:
         decides = approving or answer is not None or line.strip() == ":no"
         guard = self._same_question(window, True) if window is not None else self._same_question(ask) if decides and ask is not None else None
         return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts), remember=line, trust=Trust.KEYBOARD, approving=approving,
-                             answer=answer, check=lambda: self._beside_why_typed(line, atts), guard=guard)
+                             answer=answer, check=lambda: self._beside_why_typed(line, atts), guard=guard, via=via)
 
     def _same_question(self, shown, window=False):
         """The guard of a line that answers a question: true when the question that waits is the one the frontend shows (asked under the turn lock). The window
@@ -778,10 +779,11 @@ class Cockpit:
         trust = self.gate.doc_trust(f"/ui/{name}.json")
         return self._register_ui(payload, trust), payload, trust
 
-    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None, answer=None, check=None):
+    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None, answer=None, check=None, via=None):
         """`answer`: (the question, its word) that `submit` found the line to be: only a typed line passes one, and it counts only when that question is
         still the one waiting (any other turn drops it, as it drops a held list). `check`: when a turn waits for a brain, the line may run beside it if this
-        (asked under the turn lock) gives no reason why not; without one it may not."""
+        (asked under the turn lock) gives no reason why not; without one it may not. `via`: the app whose bar the line was typed in (said in the `input` event);
+        the `done` event carries `low`, the lowest trust of what the turn ran and was shown (what a line's output is worth to whoever keeps it)."""
         if self._closed:
             raise Busy("the cockpit is closed")      # close() has cancelled and waited: a new turn would start an engine nobody stops
         self._touch()      # the user is here: a sleep pass in flight stops before anything else
@@ -819,7 +821,7 @@ class Cockpit:
             if trust < Trust.MODEL:
                 self._cause("a mini-app asked" if app else "this button belongs to a UI that web text drew")
             self._emit("input", trust=trust, text=label, attachments=names, record=not _NET_LINES.match(sanitize(label)),
-                       **({"app": True} if app else {}))
+                       **({"app": True} if app else {}), **({"via": via} if via else {}))
             if held:
                 self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved")
             if asked is not None and self._answering is None:
@@ -839,7 +841,7 @@ class Cockpit:
                     self._emit("error", text=f"{type(e).__name__}: {e}")
             if self._rec is not None and not cancelled:
                 self._record_turn(ok)
-            return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3))
+            return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3), low=int(min(self._ran_low, self._turn_low)))
         finally:
             self._turn_thread, self._rec, self._answering, self._beside = None, None, None, False
             with self._admit:      # the end is told before the lock goes: a newer turn can only start after it, and it clears `_turn_over` then
