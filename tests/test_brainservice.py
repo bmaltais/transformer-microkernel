@@ -423,8 +423,8 @@ def test_a_host_allowed_once_for_a_turn_is_no_host_of_a_request_beside_it(make):
     assert "wx.example" in web.allow and not access.standing_listed("wx.example") and access.listed("wx.example")
     brain = FakeBrain("b", [reply(FETCH)] * (S.REPAIRS + 1))
     got = ask(make(brain, web=web, access=access), attended=True)[0].get()
-    assert web.hops == [] and "wx.example is not allowed, and the user cannot be asked about it now" in brain.calls[1][1]      # no question service: a plain refusal
-    assert "fetch refused: wx.example is not allowed, and the user cannot be asked about it now" in got.problem and ":net-allow" not in got.problem
+    assert web.hops == [] and "fetch refused: wx.example is not allowed" in brain.calls[1][1]      # no question for a host the app does not name: a plain refusal
+    assert "fetch refused: wx.example is not allowed" in got.problem and ":net-allow" not in got.problem
     access.end_once()
 
 
@@ -728,3 +728,35 @@ def test_the_wait_ends_with_the_request_a_cancel_the_time_limit_and_the_user_clo
     assert wait_for(lambda: asker3.asks)
     access3.set_on(False)
     assert "the network is turned off for this session" in inbox.get().problem
+
+
+def test_a_client_that_names_no_hosts_never_has_a_host_put_to_the_user_even_for_a_click(make, monkeypatch):
+    monkeypatch.setattr(S, "ASK_EVERY", 0.01)
+    web, asker = Web(), Asker()
+    got = ask(make(FakeBrain("b", [reply(FETCH)] * (S.REPAIRS + 1)), web=web, access=access_to(web), ask_host=asker), hosts=None, attended=True)[0].get()
+    assert asker.asks == [] and web.hops == [] and got.text is None and "wx.example is not allowed" in got.problem      # a host the brain picked is no host the app listed
+
+
+def test_the_time_limit_while_the_user_is_asked_names_the_host_and_that_nobody_answered(make, monkeypatch):
+    monkeypatch.setattr(S, "ASK_EVERY", 0.01)
+    web, asker = Web(**{PAGE: Resp()}), Asker()
+    svc = make(FakeBrain("b", [reply(FETCH)] * 3), web=web, access=access_to(web), ask_host=asker)
+    inbox, _ = ask(svc, hosts=("wx.example",), attended=True)
+    assert wait_for(lambda: asker.asks)
+    svc.clock.now += S.TIMEOUT + 1
+    got = inbox.get()
+    assert got.text is None and "wx.example" in got.problem and "nobody answered" in got.problem and ":net" not in got.problem
+
+
+def test_a_request_that_waits_for_the_user_holds_no_running_slot(make, monkeypatch):
+    monkeypatch.setattr(S, "ASK_EVERY", 0.01)
+    web = Web(**{PAGE: Resp(body=b"22")})
+    asker = Asker()
+    brains = FakeBrain("b", [reply(FETCH)] * S.RUNNING_MAX + [reply(say="ok")] * 40)
+    svc = make(brains, web=web, access=access_to(web), ask_host=asker)
+    for i in range(S.RUNNING_MAX):
+        ask(svc, client=f"w{i}", hosts=("wx.example",), attended=True)      # all slots go to requests that wait for the user
+    assert wait_for(lambda: len({a[0] for a in asker.asks}) == S.RUNNING_MAX)
+    other, _ = ask(svc, client="x", hosts=None, attended=True, text="no fetch")      # an attended click of another app
+    assert other.get().text == "ok"      # served while the others wait
+    asker.done.set()

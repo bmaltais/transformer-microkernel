@@ -146,7 +146,7 @@ class _Gone(Exception):
 
 
 class _Late(Exception):
-    """The request passed TIMEOUT."""
+    """The request passed TIMEOUT. `str()` is what it was waiting for, when it was waiting for the user ("" otherwise)."""
 
 
 class _Problem(Exception):
@@ -173,6 +173,7 @@ class _Job:
         self.client, self.low, self.text, self.delivered, self.why = request.client, Trust.KEYBOARD, None, False, "cancelled"
         self.deadline = None
         self.stop = _Stop(lambda: self.deadline is not None and self.clock() > self.deadline)
+        self.asking = False                 # waits for the user to answer a question about a host: it holds no running slot meanwhile (`_asked`)
         self.refusals = {}                  # host -> the sentence that told the brain (and now the client) why it was refused, in the order they happened
 
     def trust(self):
@@ -312,7 +313,7 @@ class BrainService:
     def _pick(self):
         """The next job to serve, under the lock: the first client in turn that waits and has fewer than RUNNING_PER_CLIENT running, which then goes to the end."""
         for client in self._turn:
-            if sum(1 for j in self._running if j.client == client) < RUNNING_PER_CLIENT:
+            if self._slots(client) < RUNNING_PER_CLIENT:
                 queue = self._waiting[client]
                 job = queue.popleft()
                 self._turn.remove(client)
@@ -323,11 +324,15 @@ class BrainService:
                 return job
         return None
 
+    def _slots(self, client=None):
+        """The running slots taken, under the lock: a request that waits for the user's answer holds none (two apps with a question nobody answered stall nobody else)."""
+        return sum(1 for j in self._running if not j.asking and (client is None or j.client == client))
+
     def _pump(self):
         """Start the jobs that may start."""
         started = []
         with self._lock:
-            while not self._closed and len(self._running) < RUNNING_MAX and (job := self._pick()) is not None:
+            while not self._closed and self._slots() < RUNNING_MAX and (job := self._pick()) is not None:
                 self._running.add(job)
                 job.entry.state = "running"
                 job.deadline = self._clock() + TIMEOUT
@@ -364,8 +369,8 @@ class BrainService:
             outcome = "ok" if reply.text is not None else "failed: " + reply.problem
         except _Gone as g:
             outcome = str(g)
-        except _Late:
-            reply = Reply(None, f"the request took more than {TIMEOUT / 60:g} minutes and was stopped", job.trust())
+        except _Late as late:
+            reply = Reply(None, f"the request took more than {TIMEOUT / 60:g} minutes and was stopped" + (f": {late}" if str(late) else ""), job.trust())
             outcome = "failed: it took too long"
         except Exception as e:  # noqa: BLE001 - a worker must say what failed, not die
             reply = Reply(None, f"the request failed ({type(e).__name__})", job.trust())
@@ -564,7 +569,7 @@ class BrainService:
         if access is not None and not access.standing_listed(host):
             if access.unaskable(host):
                 wrong.append(f"{host} is not a host an app may be given (a private address, or not a plain host name)")
-            elif wrong or not ask:
+            elif wrong or not ask or r.hosts is None:      # (only a host the app itself names is asked about: one the brain picked, from a page, is the app's no more)
                 wrong.append(f"{host} is not allowed")
             elif why := self._asked(job, host, access):
                 wrong.append(why)
@@ -580,15 +585,41 @@ class BrainService:
         if why := self.gate.host_problem(host):
             return why
         no = f"{host} is not allowed: the user chose not to allow it"
+        try:
+            while True:
+                try:
+                    job.check()
+                except _Late:
+                    raise _Late(f"nobody answered the question about {host}") from None
+                if access.closed:
+                    return CLOSED_NET
+                if access.standing_listed(host):
+                    return ""
+                done = self._ask_host(job.client, host, job.request.attended) if self._ask_host is not None else None
+                if done is None:
+                    return f"{host} is not allowed, and the user is not asked about it for this app"
+                self._park(job)
+                if done.wait(ASK_EVERY):
+                    self._resume(job)
+                    job.check()
+                    return "" if access.standing_listed(host) else no
+        finally:
+            self._resume(job)
+
+    def _park(self, job):
+        """The request waits for the user: its slot goes to the next one (a wait for a person is no work, and may be as long as the time limit)."""
+        with self._lock:
+            parked, job.asking = job.asking, True
+        if not parked:
+            self._pump()
+
+    def _resume(self, job):
+        """The request goes on: it takes a running slot again, waiting for one (it gives up waiting when it is cancelled, closed or late, and `check` says so)."""
         while True:
-            job.check()
-            if access.closed:
-                return CLOSED_NET
-            if access.standing_listed(host):
-                return ""
-            done = self._ask_host(job.client, host, job.request.attended) if self._ask_host is not None else None
-            if done is None:
-                return f"{host} is not allowed, and the user cannot be asked about it now"
-            if done.wait(ASK_EVERY):
-                job.check()
-                return "" if access.standing_listed(host) else no
+            with self._lock:
+                if not job.asking:
+                    return
+                if self._closed or job.stop.is_set() or (self._slots() < RUNNING_MAX and self._slots(job.client) < RUNNING_PER_CLIENT):
+                    job.asking = False
+                    return
+            time.sleep(ASK_EVERY)

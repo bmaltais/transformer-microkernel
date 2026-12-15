@@ -234,7 +234,11 @@ class Wants:
 
     def want(self, app, host, attended, may=lambda: True):
         """The Event of the question about `host` for `app`, and a note that a request waits for it now. Already set for a refused host and a request nobody asked
-        for. None when the question is a new one and `may()` says no (it is only asked then: the first look)."""
+        for. None when `may()` says no, asked at every look, so an app that was redefined by web text meanwhile loses its question and its no stays as it was."""
+        if not may():
+            with self._lock:
+                self._wait.pop((app, host), None)
+            return None
         key = (app, host)
         with self._lock:
             if key in self._no:
@@ -245,8 +249,6 @@ class Wants:
                 self._no.discard(key)
             held = self._wait.get(key)
             if held is None:
-                if not may():
-                    return None
                 held = self._wait[key] = [threading.Event(), 0.0]
             held[1] = self._clock()
             return held[0]

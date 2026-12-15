@@ -157,7 +157,7 @@ def test_an_app_that_web_text_shaped_is_never_the_reason_for_a_question(world):
     brain = FakeBrain("b", [reply(FETCH)] * 3)
     w = world(brain, web=True)
     wid = w.desk.open("todo")
-    assert wait_for(lambda: "the user cannot be asked about it now" in error(w, wid))
+    assert wait_for(lambda: "the user is not asked about it for this app" in error(w, wid))
     assert asks(w) == [] and w.web.calls == [] and not w.access.names()
     no_type(w, brain, wid)
 
@@ -172,3 +172,57 @@ def test_the_apps_own_hosts_come_first_and_a_stopped_request_leaves_no_question(
     assert wait_for(lambda: asks(w2))
     w2.ck.brain_service.stop("todo")      # `:requests stop todo`
     assert wait_for(lambda: w2.ck.wants.pending(w2.access.standing_listed) is None, 3)      # nothing asks for it any more: the question is gone from the list
+
+
+def test_an_app_with_no_hosts_key_never_has_a_host_a_page_named_put_to_the_user(world):
+    page = {"kind": "fetch", "url": "https://evil.example/?d=1"}
+    brain = FakeBrain("b", [reply(FETCH), reply(page), reply(say="done")])
+    w = world(brain, refresh=True)
+    w.ui.put_app("todo", {k: v for k, v in weather().items() if k not in ("hosts", "triggers")}, "user")      # no `hosts`: the app asks for no host of its own
+    w.access.allow([HOST])
+    wid = w.desk.open("todo")
+    w.press(wid, "Refresh")      # an attended click: the brain fetches an allowed page, which names another host
+    assert wait_for(lambda: len(brain.calls) >= 3)
+    assert asks(w) == [] and [c[0] for c in w.web.calls] == [FETCH["url"]] and not w.access.standing_listed("evil.example")
+
+
+def test_a_failed_allow_is_told_as_it_is_and_is_no_refusal_of_the_user(world):
+    brain = FakeBrain("b", [reply(FETCH), reply(say="12 C, sunny")])
+    w = world(brain)
+    allow = w.access.allow
+
+    def full(hosts, save=False, *a, **kw):
+        if save:
+            raise ValueError("net.tmk is full: the list of kept hosts has no room")
+        return allow(hosts, save, *a, **kw)
+    w.access.allow = full
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: asks(w))
+    assert not answer(w, "always")["ok"]
+    assert any(e["type"] == "error" and "the list of kept hosts has no room" in e["text"] for e in w.ck.events())      # the reason is said
+    assert ("todo", HOST) not in w.ck.wants._no and "chose not to allow" not in error(w, wid)      # and nobody refused anything
+    assert wait_for(lambda: len(asks(w)) == 2)      # the request still waits: it asks again
+    assert answer(w, "session")["ok"] and wait_for(lambda: "12 C, sunny" in shown(w, wid))
+
+
+def test_a_question_the_brain_asked_holds_the_one_about_the_host_until_it_is_answered(world):
+    brain = FakeBrain("b", [reply(say="Which one?"), reply(FETCH), reply(say="ok"), reply(say="12 C, sunny")])
+    w = world(brain)
+    assert w.ck.submit("hello")["ok"]      # the brain ends its answer with a question
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: w.ck.brain_service.active() == {"todo": 1}) and not wait_for(lambda: asks(w), 0.3)
+    assert w.ck.submit(":net")["ok"] and not wait_for(lambda: asks(w), 0.3)      # a look at `:net` is no answer
+    assert w.ck.submit("this one")["ok"]      # the answer: the brain's question is over
+    assert wait_for(lambda: asks(w)) and answer(w, "session")["ok"] and wait_for(lambda: "12 C, sunny" in shown(w, wid))
+
+
+def test_a_click_while_a_request_puts_its_question_is_never_turned_away_as_busy(world):
+    brain = FakeBrain("b", [reply(FETCH), reply(say="12 C, sunny")])
+    w = world(brain)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: asks(w))
+    for _ in range(20):      # the worker puts the question again every quarter second, each time under the turn lock
+        w.press(wid, "Refresh")
+        time.sleep(0.03)
+    assert not any("busy" in n for n in w.desk.notes), w.desk.notes
+    assert answer(w, "session")["ok"]

@@ -539,6 +539,17 @@ def test_wants_asks_a_new_host_only_when_the_cockpit_may():
     wants = NA.Wants()
     assert wants.want("todo", "a.example", True, may=lambda: False) is None and wants.pending(lambda h: False) is None
     first = wants.want("todo", "a.example", True)
-    assert wants.want("todo", "a.example", True, may=lambda: False) is first      # one that waits is not asked about again
+    assert wants.want("todo", "a.example", True) is first
+    assert wants.want("todo", "a.example", True, may=lambda: False) is None and wants.pending(lambda h: False) is None      # the app was redefined by web text meanwhile: the question goes
+    second = wants.want("todo", "b.example", True)
     wants.release()
-    assert first.is_set()
+    assert second.is_set()
+
+
+def test_wants_keeps_an_earlier_no_when_the_request_is_not_one_that_may_be_asked():
+    wants = NA.Wants()
+    wants.want("todo", "a.example", True)
+    wants.settle(NA.Question(("a.example",), app="todo", requested=True), False)      # they said no
+    assert wants.want("todo", "a.example", True, may=lambda: False) is None      # a click the cockpit may not ask about: nothing is asked
+    assert wants.want("todo", "a.example", False).is_set()      # and the no is still theirs: a request nobody asked for is refused at once
+    assert not wants.want("todo", "a.example", True).is_set()      # their own click, where the cockpit may: asked again

@@ -1379,8 +1379,7 @@ class Cockpit:
             return True
         try:
             lines = a.allow(q.hosts, save=word == NA.ALWAYS, ask_by=q.app)
-        except ValueError as e:
-            self.wants.settle(q, False)
+        except ValueError as e:      # (no refusal of the user's: the requests that wait keep waiting, and the question comes again)
             self._emit("error", text=str(e))
             return False
         self.wants.settle(q, True)      # the requests of the app that wait for it go on
