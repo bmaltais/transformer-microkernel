@@ -2,9 +2,11 @@
 
 It is read-only for the user and for everything else: no prompt, no cockpit event, no history, no layer file and no app source ever holds text from
 here, and `:forget` and `:clear` empty it. (The cockpit's events are replayed, quoted in prompts and read by apps; the trace is none of those.)
-What goes in is what crossed the border and nothing more, with every secret behind a placeholder: the log takes the gate's `scrub` and hides each text
-as it comes in (the prompt, what the brain streams, its answer, an error), and the steps the cockpit reports are scrubbed too. It is one ring of the last KEEP_CALLS calls: each
-call keeps capped tails of the thinking and of the text, so a huge or fast stream costs a bounded amount of memory and time.
+What goes in is what crossed the border and nothing more, with every secret behind a placeholder: the log takes the gate's `scrub` and hides each short text
+as it comes in (the prompt's first line, an error, the answer's parts, the steps the cockpit reports). What a brain streams is kept raw in memory while the call runs, so a
+secret that the stream splits between pieces is found whole; `snapshot()` shows it scrubbed, minus its last unfinished word (a key still arriving is not a key yet),
+and `finish()` scrubs it for good. It is one ring of the last KEEP_CALLS calls: each call keeps capped tails of the thinking and of the text, so a huge or fast
+stream costs a bounded amount of memory and time (the scrub of a stream runs when it is shown and when its front is cut, never on each piece).
 
 Writers are the turn, sleep, evolution and transport threads; the reader is the UI thread. One lock covers every change, and `snapshot()` hands
 out copies, so a draw never sees a call half changed. `version` goes up with every change: the screen redraws only when it moved."""
@@ -114,7 +116,7 @@ class BrainLog:
             if call is None or call.status != RUNNING or not isinstance(text, str):
                 return
             if kind == "thinking":
-                call.thinking, call.thinking_cut = _tail(call.thinking, call.thinking_cut, text, THINK_CHARS, self._scrub)
+                call.thinking, call.thinking_cut = _tail(call.thinking, call.thinking_cut, text, THINK_CHARS, self._scrub)      # raw until the call ends
             elif kind == "text":
                 call.text, call.text_cut = _tail(call.text, call.text_cut, text, TEXT_CHARS, self._scrub)
             elif kind == "usage":
@@ -152,7 +154,10 @@ class BrainLog:
                 return
             call.status, call.seconds, call.error = status, max(self._clock() - call.started, 0.0), one_line(self._scrub(error))
             if text and not call.text and not call.text_cut:
-                call.text, call.text_cut = _tail("", 0, text, TEXT_CHARS, self._scrub)
+                call.text, call.text_cut = _cut(self._scrub(text), 0, TEXT_CHARS)
+            else:
+                call.text = self._scrub(call.text)
+            call.thinking = self._scrub(call.thinking)
             if say is not None:
                 call.parsed, call.say, call.actions, call.actions_more = True, one_line(self._scrub(say)), tuple((k, one_line(self._scrub(v))) for k, v in actions[:KEEP_ACTIONS]), max(len(actions) - KEEP_ACTIONS, 0)
             self.version += 1
@@ -171,16 +176,39 @@ class BrainLog:
             return any(c.status == RUNNING for c in self._calls)
 
     def snapshot(self) -> list:
-        """Copies of the calls, oldest first: the reader may take its time."""
+        """Copies of the calls, oldest first: the reader may take its time. A running call's stream is scrubbed here, without its last unfinished word."""
         with self._lock:
-            return [replace(c, steps=list(c.steps)) for c in self._calls]
+            calls = [replace(c, steps=list(c.steps)) for c in self._calls]
+        for c in calls:
+            if c.status == RUNNING:
+                c.thinking, c.text = (self._scrub(_settled(t)) for t in (c.thinking, c.text))
+        return calls
+
+
+def _cut(text, cut, limit):
+    """`text` without its front when it is over `limit`; `cut` counts what fell off."""
+    return (text, cut) if len(text) <= limit else (text[-limit:], cut + len(text) - limit)
+
+
+def _settled(text):
+    """`text` without its last word when the text does not end in a space: that word may be the start of a key that is still arriving."""
+    end = len(text)
+    while end and not text[end - 1].isspace():
+        end -= 1
+    return text[:end]
 
 
 def _tail(text, cut, piece, limit, scrub):
-    """`text` and `piece` as one, scrubbed whole (so a secret that a stream split between two pieces is found; one that the front cut took is gone), keeping the
-    last `limit` characters or a little more: the front is cut in steps of `limit`, so a stream of small pieces costs a bounded amount each, and `cut` counts
-    what fell off."""
-    text = scrub(text + piece)
-    if len(text) > 2 * limit:
-        cut, text = cut + len(text) - limit, text[-limit:]
+    """`text` and `piece` as one, kept raw (see the header), keeping the last `limit` characters or a little more: the front is cut in steps of `limit`, so a
+    stream of small pieces costs a bounded amount each, and `cut` counts what fell off. A cut scrubs the whole first, so a secret the cut goes through is
+    already a placeholder; it waits while a private-key block is still open (its body would stay in the clear), up to 8 times the limit."""
+    text += piece
+    if len(text) > 2 * limit and (len(text) > 8 * limit or not _open_pem(text)):
+        text, cut = _cut(scrub(text), cut, limit)
     return text, cut
+
+
+def _open_pem(text):
+    """A private-key block began in `text` and has not ended."""
+    start = text.rfind("-----BEGIN")
+    return start >= 0 and "-----END" not in text[start:]

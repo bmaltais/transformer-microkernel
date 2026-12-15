@@ -58,8 +58,8 @@ def test_a_tail_is_bounded_and_says_what_fell_off_and_a_stream_of_small_pieces_i
     cid = log.open("b", "turn", 1, "Request: x")
     began = time.monotonic()
     for _ in range(200_000):
-        log.event(cid, "text", "0123456789")
-        log.event(cid, "thinking", "ab")
+        log.event(cid, "text", "012345678 ")      # a space ends each piece: a running snapshot holds back the last unfinished word
+        log.event(cid, "thinking", "a ")
     (c,) = log.snapshot()
     assert len(c.text) <= 2 * B.TEXT_CHARS and len(c.thinking) <= 2 * B.THINK_CHARS
     assert c.text_cut + len(c.text) == 2_000_000 and c.thinking_cut + len(c.thinking) == 400_000     # nothing lost but the front
@@ -172,3 +172,41 @@ def test_an_action_is_shown_by_what_it_works_on():
     act = lambda kind, **args: B.action_line(SimpleNamespace(kind=kind, args=args))
     assert act("run", cmd="ls -al") == ("run", "ls -al") and act("build", name="rev", source="int rev() {}") == ("build", "rev")
     assert act("fetch", url="http://x/") == ("fetch", "http://x/") and act("odd", other="v") == ("odd", "v") and act("none") == ("none", "")
+
+
+def _fragments(secret, n=6):
+    return [secret[i:i + n] for i in range(len(secret) - n + 1)]
+
+
+def test_a_vendor_key_streamed_in_small_pieces_never_shows_even_in_part_while_it_arrives_or_after():
+    from tmk.security import Vault
+    key = "gh" + "p_" + "aZ3bY4cX5dW6" * 3
+    log = BrainLog(Vault(env={}).scrub)
+    cid = log.open("b", "turn", 1, "Request: a")
+    shown = []
+    for piece in [f"the key is {key} and then more text"[i:i + 3] for i in range(0, len(key) + 40, 3)]:
+        log.event(cid, "text", piece)
+        log.event(cid, "thinking", piece)
+        shown += [c.text + c.thinking for c in log.snapshot()]
+    log.finish(cid, B.OK)
+    shown += [c.text + c.thinking for c in log.snapshot()]
+    assert not [t for t in shown for f in _fragments(key) if f in t]
+    assert "the key is [secret-" in shown[-1] and shown[-1].count("[secret-") == 2
+
+
+def test_a_key_the_front_cut_goes_through_and_a_private_key_block_still_open_leave_no_part_in_the_tail():
+    from tmk.security import Vault
+    key = "gh" + "p_" + "aZ3bY4cX5dW6" * 3
+    body = "".join(f"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj{n:04d}AgEAAoIBAQC\n" for n in range(120))
+    pem = f"-----BEGIN PRIVATE KEY-----\n{body}-----END PRIVATE KEY-----\n"
+    log = BrainLog(Vault(env={}).scrub)
+    cid = log.open("b", "turn", 1, "Request: a")
+    stream = "x " * (B.TEXT_CHARS - 10) + key + " " + pem + "y " * 10
+    seen = []
+    for i in range(0, len(stream), 211):
+        log.event(cid, "text", stream[i:i + 211])
+        seen.append(log.snapshot()[0].text)
+    log.finish(cid, B.OK)
+    seen.append(log.snapshot()[0].text)
+    assert not [t for t in seen if "MIIEvQ" in t or "0099AgEA" in t or any(f in t for f in _fragments(key))]
+    assert "[secret-" in seen[-1] and len(seen[-1]) <= 2 * B.TEXT_CHARS + 100
