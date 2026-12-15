@@ -207,9 +207,15 @@ static int tc_addg(const char *s, int n, int kind, int ty, int val, int ar) {   
     tc_sn[i] = (char *)s; tc_ins(i, h);
     return tc_set(i, n, kind, ty, val, ar);
 }
-static void tc_reg(const char *l, int kind) {      /* "<arity digit><name> " items */
+static void tc_reg(const char *l, int kind) {      /* "<arity digit><name> " items: distinct names of a fresh table, so no find; the hash is taken while the name is measured */
     int id = 1;
-    while (*l) { int ar = *l - '0', n = 0; l++; while (l[n] != ' ') n++; tc_addg(l, n, kind, 0, id, ar); id++; l = l + n + 1; }
+    while (*l) {
+        int ar = *l - '0', n = 0, h = 0, i = tc_ng;
+        l++;
+        while (l[n] != ' ') { HM(h, (unsigned char)l[n]); n++; }
+        tc_ng++; tc_sn[i] = (char *)l; tc_ins(i, tc_hx(h, n)); tc_set(i, n, kind, 0, id, ar);
+        id++; l = l + n + 1;
+    }
 }
 static void tc_local(int ts, int tl, int hv, int kind, int ty, int val) {
     int i = tc_find((char *)iobuf + ts, tl, hv), k;
