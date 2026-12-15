@@ -1046,3 +1046,23 @@ def test_sigterm_ends_the_cockpit_as_ctrl_c_does_so_the_journal_is_folded(tmp_pa
     p.terminate()
     out, err = p.communicate(timeout=20)
     assert p.returncode == 0 and "closed" in out and "interrupted" in out, (p.returncode, out, err)
+
+
+def test_a_sigterm_while_the_session_closes_does_not_interrupt_the_fold_of_the_journal(tmp_path):
+    """3e2: Ctrl+C ended the session, and a SIGTERM that came while `cockpit.close()` folded the journal raised KeyboardInterrupt in it. Closing ignores SIGTERM, whatever started it."""
+    import signal
+    import subprocess
+    script = (
+        "import argparse, sys, time\nfrom types import SimpleNamespace\nimport run, tmk.cockpit as C\n"
+        "def close():\n    print('closing', flush=True)\n    time.sleep(1.0)\n    print('closed', flush=True)\n"
+        "C.open_cockpit = lambda a: SimpleNamespace(close=close)\n"
+        "sys.modules['tmk.webui'] = SimpleNamespace(serve=lambda c, port, window=False: (print('serving', flush=True), time.sleep(30)))\n"
+        "ap = argparse.ArgumentParser(); run.cockpit_args(ap)\n"
+        "try:\n    run.cockpit_main(ap.parse_args(['--ui', '--ui-port', '0']))\nexcept KeyboardInterrupt:\n    print('interrupted', flush=True)\n")
+    p = subprocess.Popen([sys.executable, "-c", script], cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    assert p.stdout.readline().strip() == "serving", p.stderr.read()
+    p.send_signal(signal.SIGINT)      # Ctrl+C: the default handler, so no SIGTERM handler has been used
+    assert p.stdout.readline().strip() == "closing"
+    p.terminate()      # a service stop while it closes
+    out, err = p.communicate(timeout=20)
+    assert p.returncode == 0 and "closed" in out, (p.returncode, out, err)
