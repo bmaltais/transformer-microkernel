@@ -1,6 +1,7 @@
 """What a brain sees of the window of an app: read-only files under /sys/ui/NAME/ (a mount of the host's VFS, read by `cat` and `grep`).
   layout     the size, the rows the view needs and a line for each block: where it is, its size, rows out of sight, columns cut off; the error of an expression.
-  screen     the text of the window, from the newest frame (runs shortened: `. x40`); `screen.N` is block N alone.
+             Of a face (a page the desktop draws in a frame): the size of the page and a line for each control, with what is wrong with it there (`face.N`).
+  screen     the text of the window, from the newest frame (runs shortened: `. x40`); `screen.N` is block N alone. Of a face: the text the page shows.
   definition the app as stored (compact JSON).
 A window is there only for the apps `Cockpit._seeing` allows; the cockpit and desktop come in through callbacks.
 /sys/cmd/NAME is the Tiny C source of a grown command (`sources`).
@@ -9,6 +10,7 @@ A window is there only for the apps `Cockpit._seeing` allows; the cockpit and de
 from __future__ import annotations
 
 import copy
+import json
 import re
 
 from .livelayer import edited
@@ -44,17 +46,25 @@ def rows(b):
     return [f"({t})"]
 
 
-FACE_ONLY = "this app is a face: a web page drawn in the desktop at /desk/, and it has no text. Seeing and pressing a face comes later.\n"
+NOT_DRAWN = "not drawn: no window of a frontend shows it\n"
+FACE_CONTROLS, FACE_LABEL, FACE_DETAIL, FACE_ERRORS = 200, 80, 60, 5      # the most the page's measure of a face holds (tmk/webui.py `_seen` checks them again)
+FACE_PROBLEMS = {"cut": "cut by the window edge", "clipped": "clipped by an ancestor", "covered": "covered", "text": "text cut off"}      # what is wrong with a control, by the code of the bridge
+FACE_SAID = 12      # lines of what is wrong that an answer holds; the rest is counted
 
 
-def screen(frame, only=None):
-    """The text of a frame, or of block `only`; None when there is no such block. A face with no view has no text to give."""
+def screen(frame, only=None, report=None):
+    """The text of a frame, or of block `only`; None when there is no such block. A face is read from `report` (its page's text), and with none, a face with no view has no text to give."""
+    if (report or {}).get("face"):
+        return None if only is not None else _cut(_runs(report["face"]["text"].strip()))
     if frame.get("face") and not frame["face"]["view"]:
-        return FACE_ONLY if only is None else None
+        return NOT_DRAWN if only is None else None
     blocks = [b for b in frame["blocks"] if b["type"] != "pane" and (only is None or b["id"] == only)]
     if only is not None and not blocks:
         return None
-    text = _runs("\n".join(line for b in blocks for line in "\n".join(map(str, rows(b))).split("\n")))
+    return _cut(_runs("\n".join(line for b in blocks for line in "\n".join(map(str, rows(b))).split("\n"))))
+
+
+def _cut(text):
     return text if len(text) <= SCREEN_MAX else text[:SCREEN_MAX] + f"\n(cut: {len(text)} characters)"
 
 
@@ -66,19 +76,37 @@ def _said(report, error):
     return ([f"error: {error}"] if error else []), wrong
 
 
+def _face(report):
+    """(the head line, [(the line of control N, [what is wrong with it])], the page's script errors) of the measure that a page made of a face."""
+    f = report["face"]
+    wide, low = f["sw"] - f["w"], f["sh"] - f["h"]
+    notes = [*([f"{wide} px wider than the window"] if wide > 1 else []), *([f"{low} px below it, it scrolls"] if low > 1 else [])]
+    head = f"face {f['w']}x{f['h']} px ({report['cols']}x{report['rows']} characters); the page is {f['sw']}x{f['sh']} px: " + ("; ".join(notes) or "it fits")
+    lines = [(f"face.{n} {c['k']}{' ' + json.dumps(c['l'], ensure_ascii=False) if c['l'] else ''} at {c['x']},{c['y']} {c['w']}x{c['h']}", [f"{FACE_PROBLEMS[a]} ({b})" for a, b in c["p"]])
+             for n, c in enumerate(f["controls"], 1)]
+    return head, lines, [f"script error: {e}" for e in f["errors"]]
+
+
 def problems(report, error=""):
-    """One line for each thing wrong in how a window was drawn, naming the path in the definition."""
+    """One line for each thing wrong in how a window was drawn, naming the path in the definition (`view.N`). Of a face: nothing when it fits, else its head line (the size
+    of its page and of the window) and a line for each control that is wrong (`face.N`), the page's script errors and, past `FACE_SAID`, how many more there are."""
+    if (report or {}).get("face"):
+        head, lines, errors = _face(report)
+        said = [*(f"{line}: {w}" for line, ws in lines for w in ws), *errors]
+        wide = report["face"]["sw"] - report["face"]["w"] > 1
+        return [*([f"error: {error}"] if error else []), *([head, *said[:FACE_SAID], *[f"and {len(said) - FACE_SAID} more"] * (len(said) > FACE_SAID)] if said or wide else [])]
     errors, wrong = _said(report, error)
     return errors + [f"view.{i}: {w}" for i, ws in wrong.items() for w in ws]
 
 
 def layout(report, frame):
     """The text of the layout file."""
-    if frame.get("face") and not frame["face"]["view"]:
-        return FACE_ONLY
+    if (report or {}).get("face"):
+        head, lines, errors = _face(report)
+        return _cut("\n".join([head, *(line + "".join(f"; {w}" for w in ws) for line, ws in lines), *([f"error: {frame['error']}"] if frame.get("error") else []), *errors])) + "\n"      # (200 controls are more than a file holds: cut as `screen` is)
     errors, wrong = _said(report, frame.get("error"))
-    if report is None:
-        return "\n".join(["not drawn: no window of a frontend shows it", *errors]) + "\n"
+    if report is None or frame.get("face") and not frame["face"]["view"]:      # (a face and no view: the one line that the terminal draws is no drawing of it)
+        return "\n".join([NOT_DRAWN.strip(), *errors]) + "\n"
     seen = max(report["need"] - report["rows"], 0)
     head = f"{report['cols']}x{report['rows']} characters; the view needs {report['need']} rows" + (f", {seen} are out of sight" if seen else ": it fits")
     lines = [f"view.{b['id']} {b['type']} at {b['x']},{b['y']} {b['w']}x{b['h']}" + "".join(f"; {w}" for w in wrong[b["id"]]) for b in report["blocks"]]
@@ -193,7 +221,7 @@ def mount(vfs, see, source, note, known=frozenset, definition=None):
                 report, frame, trust = source(name) if name in see() else (None, None, None)
                 if frame is None:
                     return f"{name} is not open: open_app it first (a `use` of it opens it)\n", None
-                return (layout(report, frame) if file == "layout" else screen(frame, int(file[7:]) if file != "screen" else None) or ""), trust
+                return (layout(report, frame) if file == "layout" else screen(frame, int(file[7:]) if file != "screen" else None, report) or ""), trust
             return _File(vfs, make, lambda low: note(low, name))
         base = ["layout", "screen", *["definition"] * bool(definition)]
         return _Dir(vfs, lambda: [*base, *(f"screen.{i}" for i in block_ids(name))] if name in see() else base if name in known() else [], kid)

@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import bar, composer, face
+from . import bar, composer, face, uifiles
 from . import style as styles
 from .apps import SIZE_MAX
 from .cockpit import Busy
@@ -80,6 +80,27 @@ FRAME_HEAD = ('<!doctype html><meta charset="utf-8"><script>window.tmk={call:fun
 
 
 _DREW = {"id", "x", "y", "w", "h", "out", "cut"}
+_SEEN, _SEEN_CONTROL = {"win", "rev", "cols", "rows", "w", "h", "sw", "sh", "text", "controls", "errors"}, {"k", "l", "x", "y", "w", "h", "p"}
+_SEEN_KIND = re.compile(r"button|link|field|select|heading|text|tmk-[a-z0-9-]{1,30}")
+
+
+def _whole(n, lo, hi):
+    return type(n) is int and lo <= n <= hi
+
+
+def _seen(body):
+    """Whether `body` is a report of how a page measured a face (`api_desk_seen`) and holds nothing more than it should: the keys exactly, whole numbers and strings within
+    limits, at most `uifiles.FACE_CONTROLS` controls, each of exactly its keys, kind and problems (a code of `uifiles.FACE_PROBLEMS` and a short text). What a face says of itself is
+    data and still not trusted to be small."""
+    controls, errors = body.get("controls"), body.get("errors")
+    return (set(body) == _SEEN and isinstance(body["text"], str) and len(body["text"]) <= uifiles.SCREEN_MAX and _whole(body["rev"], 0, 10**9)
+            and all(_whole(body[k], 1, SIZE_MAX) for k in ("cols", "rows")) and all(_whole(body[k], 1, 10**5) for k in ("w", "h")) and all(_whole(body[k], 0, 10**6) for k in ("sw", "sh"))
+            and isinstance(errors, list) and len(errors) <= uifiles.FACE_ERRORS and all(isinstance(e, str) and len(e) <= 200 for e in errors)
+            and isinstance(controls, list) and len(controls) <= uifiles.FACE_CONTROLS
+            and all(isinstance(c, dict) and set(c) == _SEEN_CONTROL and isinstance(c["k"], str) and _SEEN_KIND.fullmatch(c["k"]) and isinstance(c["l"], str) and len(c["l"]) <= uifiles.FACE_LABEL
+                    and all(_whole(c[k], -10**6, 10**6) for k in ("x", "y")) and all(_whole(c[k], 0, 10**6) for k in ("w", "h"))
+                    and isinstance(c["p"], list) and len(c["p"]) <= len(uifiles.FACE_PROBLEMS)
+                    and all(isinstance(q, list) and len(q) == 2 and q[0] in uifiles.FACE_PROBLEMS and isinstance(q[1], str) and len(q[1]) <= uifiles.FACE_DETAIL for q in c["p"]) for c in controls))
 
 
 class HTTPError(Exception):
@@ -725,6 +746,20 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     api_desk_drew.method = "POST"
+
+    def api_desk_seen(self, body):
+        """How the page measured a face (tmk/web/face/bridge.js, said by blocks.js `faceTell`): what `uifiles` reads of a face. A report of a window with no face, or of a frame that is not the
+        newest, is of no use and ignored; one that is not as `_seen` says is a 400 for the page to drop (a face cannot reach this route: the page builds the report again from its own fields)."""
+        desk, win = self._desk(), self._win(body)
+        if not _seen(body):
+            raise HTTPError(400, "A report of a face is win, rev, cols, rows, w, h, sw, sh, text, controls and errors, each within its limits.")
+        frame = desk.frame_of(win)
+        if frame is not None and frame.get("face") and frame["rev"] == body["rev"]:
+            face_part = {k: body[k] for k in ("w", "h", "sw", "sh", "text", "controls", "errors")}
+            desk.drew(win, body["rev"], {"cols": body["cols"], "rows": body["rows"], "face": face_part})
+        self._json({"ok": True})
+
+    api_desk_seen.method = "POST"
 
     def api_desk_fault(self, body):
         why = body.get("why")

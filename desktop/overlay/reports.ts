@@ -10,13 +10,14 @@ type Post = (path: string, body: unknown) => Promise<unknown>;
 const scale = (b: HTMLElement) => { const r = b.getBoundingClientRect(); return { x: b.offsetWidth ? r.width / b.offsetWidth : 1, y: b.offsetHeight ? r.height / b.offsetHeight : 1 }; };
 
 /** The room of an app window's body in characters, for the app's `resized`: columns of a monospace character (at the size of a text block), rows of the line of a text block, of the body
- * less its padding and with its scroll bar's room kept (the app is to fit without one). `ch`, `line`, `width` and `height` are in pixels. */
+ * less its padding and with its scroll bar's room kept (the app is to fit without one). `ch`, `line`, `width` and `height` are in pixels. The window of a face has its blocks' grid
+ * hidden (nothing is laid out in a hidden element), so the probes go in the body then. */
 export function room(w: Drawn) {
 	const b = w.body, cs = getComputedStyle(b), k = scale(b), px = (side: "paddingLeft" | "paddingRight" | "paddingTop" | "paddingBottom") => parseFloat(cs[side]) || 0;
 	const probe = (cls: string, text: string) => {
 		const p = h("p", { class: cls, text });
 		Object.assign(p.style, { position: "absolute", visibility: "hidden", width: "max-content", margin: "0" });
-		w.grid.append(p);
+		(w.grid.hidden ? w.body : w.grid).append(p);
 		const r = p.getBoundingClientRect();
 		p.remove();
 		return { width: r.width / k.x, height: r.height / k.y };
@@ -74,7 +75,7 @@ function drawn(w: Drawn) {
 }
 
 /** Said 0.1 s after the last frame or size (as the terminal does, `Pane.at_rest`), so an app that ticks fast is not measured; not while the page is in the background, nor of a window that is hidden.
- * A face (a page in a frame of its own) reports no drawing. */
+ * A face (a page in a frame of its own) reports no drawing here: the bridge in the frame measures it and blocks.js `faceTell` says `desk_seen`. */
 export function atRest(w: Drawn, post: Post, fail: (e: Error) => void) {
 	clearTimeout(w.rest);
 	w.rest = window.setTimeout(() => {

@@ -289,7 +289,7 @@ def test_a_brain_reads_a_face_app_as_a_face_in_the_desktop_with_its_definition(w
     w = world()
     w.ui.put_app("habits", FACE, "user")
     frame = w.win(w.desk.open("habits"))["frame"]
-    assert uifiles.screen(frame) == uifiles.FACE_ONLY and uifiles.layout(None, frame) == uifiles.FACE_ONLY and uifiles.screen(frame, 0) is None
+    assert uifiles.screen(frame) == uifiles.NOT_DRAWN and uifiles.layout(None, frame).startswith("not drawn") and uifiles.screen(frame, 0) is None      # (what a page says of a face: tests/test_desk_sees_face.py)
     assert "face" in json.dumps(w.ui.apps()["habits"].definition)
-    assert uifiles.screen({**frame, "face": {**frame["face"], "view": True}}) != uifiles.FACE_ONLY      # with a view the view is read
+    assert uifiles.screen({**frame, "face": {**frame["face"], "view": True}}) != uifiles.NOT_DRAWN      # with a view the view is read
     assert webui.FRAME_HEAD.startswith("<!doctype html>")

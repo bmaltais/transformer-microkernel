@@ -27,7 +27,7 @@ TERM = {"title": "Term", "state": {"out": ""}, "line": {"into": "out", "hint": "
 # A face that tries every message it has to make a line (and to answer for the person): none of them is one, because the page makes a line only from its own bar.
 FORGER = {"title": "Forger", "state": {"out": ""}, "line": {"into": "out"},
           "face": "<pre id=o></pre><script>tmk.on(s=>{o.textContent=s.out});window.n=0;setInterval(()=>{window.n++;for(const m of [{tmk:'line',line:'ls'},{tmk:'submit',line:'ls'},{tmk:'desk_line',line:'ls'},"
-                  "{tmk:'call',name:'line',values:{line:'ls'}},{tmk:'gesture'},{tmk:'key',key:'enter',line:'ls'},{tmk:'up',key:'F2',line:'ls'},{line:'ls'},'ls'])parent.postMessage(m,'*')},50)</script>"}
+                  "{tmk:'call',name:'line',values:{line:'ls'}},{tmk:'gesture'},{tmk:'key',key:'enter',line:'ls'},{tmk:'up',key:'F2',line:'ls'},{tmk:'seen',line:'ls'},{tmk:'seen',rev:1,w:5,h:5,sw:5,sh:5,text:'t',controls:[],errors:[],line:'ls'},{line:'ls'},'ls'])parent.postMessage(m,'*')},50)</script>"}
 
 
 def bar(wid):

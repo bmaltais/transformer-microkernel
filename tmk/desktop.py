@@ -550,7 +550,7 @@ class Desktop:
         self._finish(todo)
 
     def drew(self, win, rev, report):
-        """A frontend (the terminal, or a page through `WebUI.api_desk_drew`) says what it drew of frame `rev` once the window is at rest (`uifiles.layout` reads it): the newest report of each window, in memory only.
+        """A frontend (the terminal, or a page through `WebUI.api_desk_drew`; for a face, `api_desk_seen`: `{cols, rows, face}`) says what it drew of frame `rev` once the window is at rest (`uifiles.layout` reads it): the newest report of each window, in memory only.
         One about a frame older than the definition shown now is ignored, as a fault is."""
         with self._drawn:
             w = self._wins.get(win)
@@ -686,12 +686,13 @@ class Desktop:
             r = w.using.hit if w.using is not None and w.using.asked else w.report
             return r if r and r["rev"] >= max(w.inst.since, rev) else None
         with self._drawn:
-            self._drawn.wait_for(lambda: (w := win()) is None or "face" in w.defn or drawn(w), wait * bool(self._draws))      # (a face reports no drawing: nothing to wait for)
+            self._drawn.wait_for(lambda: (w := win()) is None or drawn(w), wait * bool(self._draws))
             w = win()
             report = w and drawn(w)
+            shown = w and w.inst.shown()      # (with the report, at once: a trust lowered since cannot go with a report that was made before it)
         if w is None:
             return None, None, None
-        frame, trust, _ = w.inst.shown()
+        frame, trust, _ = shown
         return report, frame, trust
 
     @contextlib.contextmanager
