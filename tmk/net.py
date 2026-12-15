@@ -4,8 +4,8 @@ redirects, no hidden retries, so every rule below is enforced on the address we 
 Rules: http and https only, no credentials in URLs, 256 KB of body, 15 s of wall time for the whole fetch (a slow drip is cut),
 3 redirects. An address that is not globally routable (loopback, private, link-local, CGNAT, multicast, IPv4-mapped, NAT64 ...)
 is refused unless the host name is on the `lan` list (which is the allowlist unless given apart: a host the user allows from inside
-tmk-os reaches public addresses only, unless they said `--lan`, or unless the turn is their own with no web text: `NetAccess.begin_once`), or the
-caller says the URL is one the user typed (`private`, the first hop only). The name is resolved once, the answer is checked, and the connection goes
+tmk-os reaches public addresses only, unless they said `--lan`), or the caller names it for this call (`lan_extra`: the hosts of the user's own turn,
+`NetAccess.once_lan`) or says the URL is one the user typed (`private`, the first hop only). The name is resolved once, the answer is checked, and the connection goes
 to that very address with the original Host header and TLS name, so a DNS rebind cannot swap in a private address between the
 check and the connect. Every redirect hop is checked again."""
 
@@ -90,11 +90,13 @@ class Net:
         self.max_bytes, self.timeout, self.max_redirects = max_bytes, timeout, max_redirects
         self._resolve, self._connect, self._clock = resolve, connect, clock
 
-    def fetch(self, url, allowlist_only=False, permit=None, private=False):
+    def fetch(self, url, allowlist_only=False, permit=None, private=False, lan_extra=()):
         """GET `url`, following redirects. A non-2xx answer is returned, not raised; refusals and failures raise NetError. `permit(host)`: a test
         of the caller's own for this one call, asked at every hop on top of the rules above (and read live, so a change made while the fetch runs
         counts): the reason when the host may not be fetched, else "". The brain service uses it for what its client may reach. `private`: the host
-        of `url` itself may be a private address (the user typed the URL: `curl http://localhost:8080`); a redirect hop is checked as ever."""
+        of `url` itself may be a private address (the user typed the URL: `curl http://localhost:8080`); a redirect hop is checked as ever. `lan_extra`:
+        host names that may reach a private address in this call only, on top of `lan` (the hosts of the user's own turn: `NetAccess.once_lan`; the
+        shared `lan` is the user's standing choice and is read by every other caller too)."""
         deadline = self._clock() + self.timeout
 
         def left():
@@ -104,13 +106,13 @@ class Net:
             return t
 
         for hop in range(self.max_redirects + 1):
-            resp, nxt = self._get(url, allowlist_only, left, permit, private and hop == 0)
+            resp, nxt = self._get(url, allowlist_only, left, permit, private and hop == 0, lan_extra)
             if nxt is None:
                 return resp
             url = nxt
         raise NetError(f"more than {self.max_redirects} redirects")
 
-    def _get(self, url, allowlist_only, left, permit=None, private=False):
+    def _get(self, url, allowlist_only, left, permit=None, private=False, lan_extra=()):
         """One hop: (Response, None), or (None, next url) on a redirect."""
         host, port, tls, target = self._parse(url)
         if self.hosts is not None and not on_allowlist(host, self.hosts):
@@ -119,7 +121,7 @@ class Net:
             raise NetError(f"{host} is not on the allowlist of this request")
         if permit is not None and (why := permit(host)):
             raise NetError(why)
-        sock = self._open(host, port, private or on_allowlist(host, self.lan), left)
+        sock = self._open(host, port, private or on_allowlist(host, self.lan) or on_allowlist(host, lan_extra), left)
         try:
             if tls:
                 sock.settimeout(left())

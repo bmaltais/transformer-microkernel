@@ -4,10 +4,11 @@ app's one-word question.
 Pure: no cockpit, no engine, no network. The cockpit wires it (tmk/cockpit.py) and tests it with fakes (tests/test_netaccess.py).
 
 The state, `NetAccess`: whether the network is on, the hosts a brain may fetch with where each came from (`--net-allow` at the start, net.tmk,
-this session, or one turn's hosts, for that turn), which of them may reach a private address (`lan`: the hosts of the flag, those the user typed `--lan`
-for, and every host a brain fetches on the user's own turn that no web text shaped, for that turn: localhost and the LAN are as open to tmk as they are to a
-Claude Code that is asked to curl them; a host a question allowed, or the user approved when it was held, reaches public addresses only), and a log of the changes. It pushes `allow` and `lan` into the one
-`Net` object at every change, which checks them again at every redirect hop. `closed` = the user typed `:net off`: nothing is allowed for a brain on its own. The lists change under a lock, because a request of the brain service reads them from a thread of its own
+this session, or one turn's hosts, for that turn), which of them may reach a private address (`lan`: the hosts of the flag and those the user typed `--lan`
+for), and a log of the changes. It pushes `allow` and `lan` into the one `Net` object at every change, which checks them again at every redirect hop. The hosts a brain fetches on the user's own turn that no web text shaped may
+reach a private address too, for that turn (localhost and the LAN are as open to tmk as they are to a Claude Code that is asked to curl them), but not through `lan`:
+that is shared with the apps' requests. The cockpit's own fetch asks `once_lan` and passes it to `Net.fetch(lan_extra=)`. A host a question allowed, or the user
+approved when it was held, reaches public addresses only. `closed` = the user typed `:net off`: nothing is allowed for a brain on its own. The lists change under a lock, because a request of the brain service reads them from a thread of its own
 (`standing_listed`: what the user allowed for good or for the session, never a turn's `once` host, which belongs to the turn running beside it).
 
 net.tmk (`PACK`, subtype `net`, `slots=False`, 0600, written by manifest.commit() through JsonLayer only: rule 13) holds the saved hosts and
@@ -285,10 +286,16 @@ class NetAccess:
         return {*(h for h in self._flag if h not in self._denied), *usable, *self._session}
 
     def lan_names(self):
-        """Those of them that may reach a private address: the flag's, the ones the user typed --lan for, and the hosts of an own turn that no web text shaped."""
+        """Those of them that may reach a private address for anybody: the flag's and the ones the user typed --lan for. (The hosts of an own turn that
+        no web text shaped are `once_lan`: the cockpit's own fetch gets them per call, an app's request never does.)"""
         with self._lock:
             return tuple(sorted({*(h for h in self._flag if h not in self._denied), *(h for h, (lan, _) in self._saved.items() if lan and h not in self.inert),
-                                 *(h for h, lan in self._session.items() if lan), *self._once_lan}))
+                                 *(h for h, lan in self._session.items() if lan)}))
+
+    def once_lan(self):
+        """The hosts that may reach a private address on the turn running now, for the fetches of that turn only (`Net.fetch(lan_extra=)`)."""
+        with self._lock:
+            return tuple(sorted(self._once_lan))
 
     def listed(self, host):
         return on_allowlist(host, self.names())
@@ -415,13 +422,13 @@ class NetAccess:
     def lan_once(self, hosts):
         """Hosts that are on the list already may reach a private address until `end_once`: the turn is the user's own and no web text shaped it."""
         self._once_lan |= set(hosts)
-        self._push()
 
     @_locked
     def end_once(self):
-        if self._once or self._once_lan:
-            self._once, self._once_lan = (), set()
+        if self._once:
+            self._once = ()
             self._push()
+        self._once_lan = set()
 
     def _write(self, saved, log, what):
         doc = {"subtype": "net", "version": 1, "log": log,

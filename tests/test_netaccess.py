@@ -267,13 +267,13 @@ def test_once_is_for_one_turn_and_reaches_the_machines_network_only_when_told(st
     acc.allow(["listed.com"])
     acc.begin_once(["lan.local"], "claude", lan=True)      # the user's own turn that no web text shaped
     acc.lan_once(["listed.com"])      # a host they listed reaches it on that turn too
-    assert acc.net.lan == ("lan.local", "listed.com") and "lan.local  this request only  (may reach this machine's network)" in acc.status()
+    assert acc.once_lan() == ("lan.local", "listed.com") and acc.net.lan == () and "lan.local  this request only  (may reach this machine's network)" in acc.status()
     acc.deny(["lan.local"])
-    assert acc.net.lan == ("listed.com",)
+    assert acc.once_lan() == ("listed.com",)
     acc.end_once()
-    assert acc.net.lan == () and acc.net.allow == ("listed.com",)      # the turn's end takes it all back
+    assert acc.once_lan() == () and acc.net.allow == ("listed.com",)      # the turn's end takes it all back
     acc.begin_once(["held.com"], by="approved")
-    assert acc.net.lan == () and "approved" in acc.status()      # an approved held answer reaches public addresses only
+    assert acc.once_lan() == () and "approved" in acc.status()      # an approved held answer reaches public addresses only
 
 
 def test_deny_takes_a_host_out_of_the_turn_that_has_it_too(st):

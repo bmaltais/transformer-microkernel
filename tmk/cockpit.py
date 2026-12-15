@@ -2615,7 +2615,8 @@ class Cockpit:
             self._status(f"fetching {_clip(url, 80)}", working=True, brain=self._brain)
         from .net import NetError
         try:
-            resp = self.net.fetch(url, allowlist_only=True) if allowlist_only else self.net.fetch(url, private=True)      # a typed URL may be localhost or a LAN host
+            resp = (self.net.fetch(url, allowlist_only=True, lan_extra=access.once_lan() if access is not None else ()) if allowlist_only
+                    else self.net.fetch(url, private=True))      # a typed URL may be localhost or a LAN host
         except NetError as e:
             raise _Fail(f"fetch {url} failed: {e}") from None
         self._check_cancel()

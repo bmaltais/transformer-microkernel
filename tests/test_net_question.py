@@ -63,9 +63,9 @@ class FakeWeb:
         self.allow, self.lan, self.hosts, self.calls, self.lans = (), (), None, [], []
         self.resp = resp or Resp(body=b"22 degrees")
 
-    def fetch(self, url, allowlist_only=False, permit=None, private=False):
+    def fetch(self, url, allowlist_only=False, permit=None, private=False, lan_extra=()):
         self.calls.append((url, allowlist_only, self.allow))
-        self.lans.append(self.lan)      # what could reach this machine's own network while it ran
+        self.lans.append((*self.lan, *lan_extra))      # what could reach this machine's own network while it ran
         if permit is not None and (why := permit(NA.url_host(url))):
             raise NetError(why)
         if allowlist_only and not on_allowlist(NA.url_host(url), self.allow):
