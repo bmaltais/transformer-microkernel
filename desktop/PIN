@@ -1,0 +1,5 @@
+# unkernel's page, as it is: the commit built, its tree (both are checked after the fetch), and the package manager its lock file names.
+url=https://github.com/pithings/unkernel
+commit=294f21348e98458a950cb2638f836e27114c7e22
+tree=bfe0f42c0f5605336fea1d14d8b59e7bf8f81e8a
+pnpm=12.14.0

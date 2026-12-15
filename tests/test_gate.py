@@ -1410,7 +1410,7 @@ def test_a_hold_is_put_to_the_user_as_an_ask_event_with_a_brief_a_why_the_detail
 def test_an_answer_with_the_number_of_the_question_that_waits_answers_it_and_the_window_is_told_to_close(make):
     ck, rt, _ = tainted(make, evil("rm victim"))
     ck.submit("summarise it")
-    assert ck.submit(":approve", (), ask=1)["ok"] and rt.calls[-1] == "rm victim" and ck._qid == 0
+    assert ck.submit(":approve", (), window=1)["ok"] and rt.calls[-1] == "rm victim" and ck._qid == 0
     assert [e["q"] for e in asks(ck)] == [1, 0]
 
 
@@ -1421,9 +1421,56 @@ def test_an_answer_to_an_older_question_does_nothing_and_leaves_the_question_tha
     ck.submit("summarise it again")                         # a second one
     assert ck._qid == 2 and len(ck._held) == 1
     n = len(ck.events())
-    assert ck.submit(":approve", (), ask=1) is None and ck.submit(":approve", (), ask=7) is None and ck.submit(":no", (), ask=1) is None
-    assert len(ck.events()) == n and ck._qid == 2 and len(ck._held) == 1 and "rm victim" not in rt.calls and "rm two" not in rt.calls
-    assert ck.submit(":approve", (), ask=2)["ok"] and rt.calls[-1] == "rm two"
+    assert ck.submit(":approve", (), window=1) is None and ck.submit(":approve", (), window=7) is None and ck.submit(":no", (), window=1) is None
+    assert [e["type"] for e in ck.events()[n:]] == ["status"] * 3 and "was not sent" in ck.events()[-1]["text"] and ck._qid == 2 and len(ck._held) == 1 and "rm victim" not in rt.calls and "rm two" not in rt.calls
+    assert ck.submit(":approve", (), window=2)["ok"] and rt.calls[-1] == "rm two"
+
+
+def test_the_answer_of_a_window_whose_question_ended_runs_as_no_line_whatever_its_words_say(make):
+    """The window of question 5 is still on a page whose stream dropped; question 5 is gone. Its "once" or "always" is a word of that window, not a typed line."""
+    ck, rt, brain = tainted(make, evil("rm victim"))
+    ck._qseq = 5
+    ck.submit("summarise it")                               # held list 6 waits
+    assert ck._qid == 6 and ck._held
+    n, sent = len(ck.events()), len(brain.calls)
+    for word in ("once", "always", ":no", "echo hi"):
+        assert ck.submit(word, (), window=5) is None
+    assert ck._qid == 6 and ck._held and not [e for e in ck.events()[n:] if e["type"] in ("input", "output", "ask")]
+    assert sent == len(brain.calls)
+    assert ck.submit(":no", (), window=0) is None and ck._held      # no window has the number 0: with no question waiting it would be a typed line
+    assert ck.submit(":approve", (), window=6)["ok"] and rt.calls[-1] == "rm victim"
+
+
+def test_the_answer_of_a_window_after_its_question_ended_is_not_a_typed_line_and_a_typed_line_of_those_words_is(make):
+    ck, rt, _ = tainted(make, evil("rm victim"))
+    ck.submit("summarise it")
+    ck.submit("echo hi")                                    # the question ends
+    assert ck._qid == 0
+    n = len(ck.events())
+    assert ck.submit("echo late", (), window=1) is None and ck.submit("echo late", (), window=0) is None
+    assert "echo late" not in rt.calls and not [e for e in ck.events()[n:] if e["type"] == "input"]
+    assert ck.submit("echo late", (), ask=1)["ok"] and rt.calls[-1] == "echo late"      # typed on a page that showed the old question: an ordinary line
+
+
+@pytest.mark.parametrize("word", [":approve", "\x85:approve", " \u2028:approve\u3000", ":no"])
+def test_a_page_that_shows_another_question_or_none_decides_nothing_whatever_blank_surrounds_the_word(make, word):
+    ck, rt, _ = tainted(make, evil("rm victim"), more(fetch()), evil("rm two"))
+    ck.submit("summarise it")
+    ck.submit("echo hi")                                    # question 1 ends
+    ck.submit("summarise it again")                         # question 2 waits
+    assert ck._qid == 2
+    for shown in (0, 1):      # the page shows none, or the older question
+        assert ck.submit(word, (), ask=shown) is None and ck._qid == 2 and len(ck._held) == 1 and "rm two" not in rt.calls
+    if word.strip() != ":no":
+        assert ck.submit(word, (), ask=2)["ok"] and rt.calls[-1] == "rm two"
+
+
+def test_an_ordinary_line_is_never_refused_for_the_number_a_page_sends_with_it_and_it_drops_what_was_held(make):
+    ck, rt, _ = tainted(make, evil("rm victim"))
+    ck.submit("summarise it")
+    assert ck._qid == 1
+    assert ck.submit("echo hi", (), ask=0)["ok"] and rt.calls[-1] == "echo hi" and ck._qid == 0 and not ck._held and "rm victim" not in rt.calls
+    assert ck.submit("echo again", (), ask=5)["ok"] and rt.calls[-1] == "echo again"      # a number that never was: still a line
 
 
 def test_no_drops_what_was_held_asks_no_brain_and_any_other_line_closes_the_window(make):
@@ -1457,6 +1504,21 @@ def test_a_question_about_a_host_is_an_ask_event_with_the_words_it_reads_and_onl
     [ev] = asks(w.ck)
     assert ev["answers"] == [["Once", "once"], ["Always", "always"], ["No", "no"]] and "wttr.in" in ev["brief"][0] and "not allowed" in ev["why"] and FETCH["url"] in ev["details"]
     assert [e["q"] for e in w.ck.events() if e.get("cmd") == "net"] == [ev["q"]]
-    assert w.ck.submit("once", (), ask=ev["q"] + 1) is None and w.ck._net_q is not None and w.net.calls == []      # not this one
-    assert w.ck.submit("once", (), ask=ev["q"])["ok"] and w.net.calls and [e["q"] for e in asks(w.ck)] == [ev["q"], 0]
+    assert w.ck.submit("once", (), window=ev["q"] + 1) is None and w.ck._net_q is not None and w.net.calls == []      # not this one
+    for word in ("always", " Once ", "always\x85"):      # the page that shows none, or another, saves no host of this question: the server reads the word as Python does
+        assert w.ck.submit(word, (), ask=0) is None and w.ck._net_q is not None and w.net.calls == []
+    assert w.ck.submit("once", (), window=ev["q"])["ok"] and w.net.calls and [e["q"] for e in asks(w.ck)] == [ev["q"], 0]
+    w.ck.close()
+
+
+def test_the_word_of_a_host_window_whose_question_ended_is_not_typed_as_a_line(tmp_path):
+    from test_net_question import W, weather_brain
+    w = W(tmp_path, [weather_brain(), weather_brain()])
+    assert w.ck.submit("weather in Paris")["ok"]
+    [ev] = asks(w.ck)
+    w.ck.submit("echo hi")                                  # another tab, the TUI: the host question ends, the old window still shows it
+    assert w.ck._qid == 0 and w.ck._net_q is None
+    n = len(w.ck.events())
+    assert w.ck.submit("always", (), window=ev["q"]) is None
+    assert not [e for e in w.ck.events()[n:] if e["type"] == "input"]
     w.ck.close()

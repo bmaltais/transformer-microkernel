@@ -66,7 +66,7 @@ def test_without_a_desktop_the_page_has_no_windows_and_the_desk_endpoints_say_so
     ui = webui.WebUI(fake, port=0).start()
     try:
         assert get(ui, "/api/desk")[2] == {"desktop": False}
-        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_drew", "desk_layout", "desk_undo"):
+        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_focus", "desk_drew", "desk_layout", "desk_undo"):
             assert post(ui, name, {"name": "calc", "win": "w1", "rev": 1, "block": 0, "web": "split"})[0] == 404
         st = get(ui, "/api/state")[2]
         assert st["theme"] == "" and st["look"] == {"stamp": ""}
@@ -205,6 +205,7 @@ BAD = [
     ("desk_event", {"win": "w1", "rev": 1, "block": 0, "values": {"": 1}}), ("desk_event", {"win": "w1;", "rev": 1, "block": 0}),
     ("desk_size", {"win": "w1"}), ("desk_size", {"win": "w1", "cols": 0, "rows": 5}), ("desk_size", {"win": "w1", "cols": 5, "rows": 1001}), ("desk_size", {"win": "w1", "cols": "5", "rows": 5}),
     ("desk_size", {"win": "w1", "cols": 5.5, "rows": 5}), ("desk_size", {"win": "w1", "cols": True, "rows": 5}), ("desk_size", {"cols": 5, "rows": 5}),
+    ("desk_focus", {}), ("desk_focus", {"win": "calc"}), ("desk_focus", {"win": 3}),
     ("desk_popout", {}), ("desk_popout", {"win": 3}), ("desk_fault", {"win": "w1"}), ("desk_fault", {"win": "w1", "why": 5}), ("desk_fault", {"win": "w1", "why": "x", "rev": "1"}), ("desk_fault", {"win": "w1", "why": "x", "rev": True}),
     ("desk_fault", {"win": "w1", "why": "x", "rev": -1}), ("desk_fault", {"win": "w1", "why": "x", "rev": 1.5}), ("desk_fault", {"win": "w1", "why": "x", "rev": [1]}),
     ("desk_layout", {}), ("desk_layout", {"web": "tiled"}), ("desk_layout", {"web": ["desktop"]}),
@@ -437,7 +438,7 @@ def test_the_new_files_are_served_with_the_pages_headers(site):
 
 
 def test_no_script_builds_markup_runs_strings_or_sets_a_style_attribute():
-    for name in ("app.js", "desktop.js", "geometry.js"):
+    for name in ("app.js", "desktop.js", "geometry.js", "blocks.js"):
         js = (WEB / name).read_text()
         for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setTimeout(\"", "setAttribute(\"style\"", "cssText", "srcdoc"):
             assert bad not in js, (name, bad)
@@ -450,7 +451,7 @@ def test_no_script_builds_markup_runs_strings_or_sets_a_style_attribute():
 
 
 def test_the_page_names_windows_and_never_a_command():
-    js = (WEB / "desktop.js").read_text()
+    js = (WEB / "desktop.js").read_text() + (WEB / "blocks.js").read_text()      # a window's event and fault are sent by blocks.js, for both pages
     for needle in ("/api/desk_open", "/api/desk_event", "/api/desk_close", "/api/desk_fault", "/api/desk_popout", "/api/desk_layout", "/api/desk_style", "/api/desk_key",
                    "/api/desk_remove", "/api/desk_undo", "/api/desk"):
         assert needle in js
@@ -590,3 +591,12 @@ def test_a_new_window_takes_free_room_over_the_canvas_half_beside_the_open_ones_
 def test_the_scripts_parse(name):
     r = subprocess.run([NODE, "--check", str(WEB / name)], capture_output=True, text=True, timeout=30, check=False, env={**os.environ, "HOME": REAL_HOME})
     assert r.returncode == 0, r.stderr
+
+
+def test_desk_focus_stamps_the_window_as_the_one_used_last(site):
+    w, ui = site
+    first = w.desk.open("calc")
+    w.desk.open("telemetry")
+    assert w.desk.last_used() == "telemetry"
+    assert post(ui, "desk_focus", {"win": first})[0] == 200 and w.desk.last_used() == "calc"
+    assert post(ui, "desk_focus", {"win": "w99"})[0] == 200 and w.desk.last_used() == "calc"      # a window that is gone: ignored

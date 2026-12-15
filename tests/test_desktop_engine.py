@@ -6,11 +6,13 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeRouter
+from test_cockpit import FakeBrain, FakeRouter, reply, run
 from test_desktop import Clock, Sources
+from test_gate import more
 
 from tmk import cockpit as C
 from tmk import desktop as D
+from tmk import uifiles
 from tmk.kernel import KERNEL_BIN
 from tmk.runner import ENGINE
 from tmk.runtime import Runtime
@@ -62,5 +64,85 @@ def test_a_use_reads_quietly_in_the_real_engine_and_names_the_line_that_would_re
             right, of, wrong = appspec.play_lines(win, ["[Look] | ~ /f", "[Wipe] | ! run rm /f"], win.wait)
         assert (right, of, wrong) == (2, 2, []) and [str(e.text) for e in win.named] == ["rm /f"]      # read for real, the removal only named
         assert rt.read_file("/f", 100) == b"one two\n"
+    finally:
+        ck.close()
+
+
+def test_a_source_and_a_definition_of_10_kb_reach_a_brain_whole_in_the_real_engine(tmp_path):
+    src = 'int big() { puts("loud"); return 0; }\n/* ' + "z" * 10000 + " */"
+    brain = FakeBrain("b", [more(run("cat /sys/cmd/big"), run("cat /sys/ui/w/definition")), reply(say="ok")])
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    try:
+        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        rt.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))
+        rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition))
+        ck.gate.windows = ck._window_trust
+        assert rt.build("big", src, "big")["ok"]
+        desk.ui.put_app("w", {"title": "W", "state": {"s": "y" * 10000}, "view": [{"type": "text", "text": "hi"}]}, "user")
+        assert ck.submit("make big and w quieter")["ok"]
+        seen = brain.calls[1][1]
+        assert src in seen and "y" * 10000 in seen and "more characters]" not in seen
+    finally:
+        ck.close()
+
+
+def test_the_users_line_that_names_no_app_uses_and_reads_the_open_window_in_the_real_engine(tmp_path):
+    """What happened with the real Claude: one app window open, a line that does not name it. A brain answers with a `use` and a read of /sys/ui (the engine's own
+    file calls, through the mount), then removes a grown command nobody named: nothing is refused, and `:undo` takes the removal back."""
+    brain = FakeBrain("b", [reply({"kind": "use", "name": "w", "do": ["[Look] | ~ /f"]}, run("cat /sys/ui/w/screen"), {"kind": "remove_tool", "name": "old"}), reply(say="ok")])
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    try:
+        rt.write_file("/f", "one two\n")
+        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition))
+        ck.gate.windows = ck._window_trust
+        assert rt.build("old", 'int old() { puts("x"); return 0; }', "old")["ok"]
+        desk.ui.put_app("w", {"title": "W", "state": {"out": ""}, "on": {"look": {"do": [{"run": "wc /f", "into": "out"}]}},
+                              "view": [{"type": "text", "text": "=out"}, {"type": "button", "label": "Look", "on_click": {"on": "look"}}]}, "user")
+        desk.open("w")
+        assert ck.submit("test the app by using each buttons to make sure it display properly at different size")["ok"]
+        out = "\n".join(e.get("text", "") for e in ck.events() if e["type"] in ("output", "error"))
+        assert "use w: 1 of 1 as expected" in out and "[Look]" in out and "removed old" in out and ":undo takes it back" in out and "old" not in rt.tools()
+        assert ck.submit(":undo")["ok"] and "old" in rt.tools()
+    finally:
+        ck.close()
+
+
+def test_an_undo_of_a_group_that_removed_a_name_and_renamed_another_to_it_names_the_apps_that_run_it_and_leaves_them_as_they_are(tmp_path):
+    """remove old, rename new1 to old: an app that ran new1 follows to old, and one that ran old now runs the other's code. `:undo` cannot tell them apart, so it moves none and says which."""
+    brain = FakeBrain("b", [reply({"kind": "remove_tool", "name": "old"}, {"kind": "rename_tool", "name": "new1", "to": "old"}), reply(say="ok")])
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    try:
+        ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        for name in ("old", "new1"):
+            assert rt.build(name, f'int {name}() {{ puts("{name}"); return 0; }}', name)["ok"]
+        for app, cmd in (("ranold", "old"), ("rannew", "new1")):
+            desk.ui.put_app(app, {"title": app, "on": {"go": {"do": [{"run": cmd}]}}, "view": [{"type": "button", "label": "Go", "on_click": {"on": "go"}}]}, "user")
+        runs = lambda app: desk.ui.apps()[app].definition["on"]["go"]["do"][0]["run"]
+        assert ck.submit("clean up the commands")["ok"] and (runs("ranold"), runs("rannew")) == ("old", "old")      # new1 was followed to old
+        assert ck.submit(":undo")["ok"] and {"old", "new1"} <= set(rt.tools())
+        out = "\n".join(e.get("text", "") for e in ck.events() if e["type"] == "output")
+        assert (runs("ranold"), runs("rannew")) == ("old", "old")      # not moved: one of them ran old all along
+        assert "apps that run old: rannew, ranold. old is back as it was; one that ran new1 before the change runs old now: ask a brain to make it run new1 again" in out
+    finally:
+        ck.close()
+
+
+def test_a_brain_reads_the_source_of_a_command_the_line_does_not_name_before_it_changes_it_and_one_that_web_text_shaped_is_not_shown(tmp_path):
+    new = 'int old() { puts("quieter"); return 0; }'
+    brain = FakeBrain("b", [more(run("cat /sys/cmd/old"), run("cat /sys/cmd/webby")), reply({"kind": "build", "name": "old", "source": new, "usage": "old"}), reply(say="ok")])
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    try:
+        rt.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))
+        assert rt.build("old", 'int old() { puts("loud"); return 0; }', "old")["ok"] and rt.build("webby", 'int webby() { puts("page"); return 0; }', "webby", tag={"web": True})["ok"]
+        assert ck._command_sources() == {}      # outside a turn of a typed line nothing is shown
+        assert ck.submit("make it quieter")["ok"]
+        asked = brain.calls[1][1]
+        assert 'puts("loud")' in asked and "webby was shaped by web text: its source is not shown here" in asked and 'puts("page")' not in asked
+        assert any(e["name"] == "old" and e["source"] == new for e in rt.tool_entries())      # changed from what it read, with the line naming no command
     finally:
         ck.close()

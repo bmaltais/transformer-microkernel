@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from cdp_page import CHROMIUM, Browser
 from test_desktop import World, panes_app, tables_app, trees_app, world  # noqa: F401 - the fixture
-from test_webui import home, post, req  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
+from test_webui import home, post, req, wait_for  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import policy as P
 from tmk import webui
@@ -534,6 +534,22 @@ def test_the_focus_goes_to_the_next_window_when_one_closes_and_app_keys_keep_wor
     shows(page, "42", c)
 
 
+def test_a_window_the_person_clicks_or_focuses_is_the_one_used_last_and_a_resize_of_the_page_stamps_none(site, page):
+    w, ui = site
+    load(page, ui)
+    a = opened(page, w, "calc")
+    b = opened(page, w, "sysmon")
+    assert w.desk.last_used() == "sysmon"
+    r = rect(page, a)
+    page.click(r["x"] + 6, r["y"] + 6)                                                  # the title bar of the first: no button, no event to the app
+    wait_for(lambda: w.desk.last_used() == "calc", 5)           # the click on the window is told
+    page.eval(f"document.querySelector('.win[data-win={b}]').focus()")                  # a focus alone, as the keys of the page give it
+    wait_for(lambda: w.desk.last_used() == "sysmon", 5)         # and so is a focus
+    page.eval("window.dispatchEvent(new Event('resize'))")                             # a resize of the page may reach every window: it stamps none
+    settle(page)
+    assert w.desk.last_used() == "sysmon"
+
+
 PLACE = """(() => { const a = document.activeElement;
   if (!a || a === document.body) return false;
   if (a.id === 'line') return a.getClientRects().length > 0;
@@ -846,7 +862,7 @@ def sent(site, monkeypatch):
     """The lines the page submits. The cockpit is not asked, so a test sees only the page."""
     w, _ = site
     calls = []
-    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(): calls.append(line) or {"type": "done"})
+    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), ask=None: calls.append(line) or {"type": "done"})
     return calls
 
 
@@ -1090,7 +1106,7 @@ def test_a_paste_that_was_taken_out_is_not_sent_and_the_rest_is(site, page, sent
 def test_what_is_typed_while_a_send_is_on_its_way_stays_in_the_prompt(site, page, monkeypatch):
     w, ui = site
     calls, go = [], threading.Event()
-    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(): calls.append(line) or go.wait(5) and {"type": "done"})
+    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), ask=None: calls.append(line) or go.wait(5) and {"type": "done"})
     load(page, ui)
     for n, (then, left) in enumerate((("first and more", " and more"), ("other", "other"), ("first", "")), 1):      # typed on, typed anew, nothing
         go.clear()
@@ -1813,7 +1829,7 @@ def test_the_security_window_is_orange_modal_answers_nothing_at_first_refuses_on
     page.key("Escape")
     page.wait("!document.getElementById('ask').open", what="the window to close")
     for _ in range(100):
-        if not w.ck._held:
+        if not w.ck._held and not w.ck._running:      # (the refusing turn drops the list at its start: a line sent before it ends is Busy)
             break
         time.sleep(0.05)
     assert not w.ck._held and "rm victim" not in w.rt.calls
@@ -1835,6 +1851,21 @@ def test_a_question_that_replaces_another_waits_its_own_half_second(site, page):
     settle(page, 350)                                                                      # the first question's half second is over, the second's is not
     assert page.eval("armed") is False
     page.wait("armed", what="the second question to arm")
+
+
+def test_the_window_sends_its_answer_as_a_window_s_and_a_typed_line_sends_the_question_the_page_shows(site, page):
+    from tmk.actions import Action
+    w, ui = site
+    load(page, ui)
+    w.ck._hold([Action("run", {"cmd": "rm victim"})], Trust.WEB, "test")
+    page.wait("document.getElementById('ask').open && armed", what="the armed window")
+    page.eval("window.sentBodies = []; api = async (path, body) => { window.sentBodies.push(body); return {}; }")
+    page.eval("document.querySelector('#ask-answers').lastChild.click()")      # the window's refusal
+    assert page.eval("sentBodies") == [{"line": ":no", "window": w.ck._qid}]
+    page.eval("sentBodies.length = 0; asking = { q: 7 }; document.getElementById('line').value = 'echo hi'")
+    page.eval("send()")
+    page.wait("sentBodies.length === 1", what="the typed line")
+    assert page.eval("sentBodies") == [{"line": "echo hi", "q": 7, "attachments": []}]
 
 
 def test_an_answer_that_gets_busy_leaves_the_window_open_because_the_question_still_waits(site, page):

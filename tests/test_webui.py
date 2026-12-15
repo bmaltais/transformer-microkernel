@@ -25,6 +25,7 @@ class FakeCockpit:
     def __init__(self):
         self._events, self._subs, self._seq, self._lock = [], [], 0, threading.Lock()
         self.history, self.calls, self.running = ["ls", "cat notes"], [], False
+        self.numbers = []      # (ask, window) of each submit
         self.gate = None                       # set to an Event to hold a turn open
         self.refusal = ""                      # set to a text: `submit` raises Busy with it (a line that may not run beside the turn that waits for a brain)
         self.router = type("R", (), {"scores": staticmethod(lambda: [{"brain": "fake", "task": "command", "passes": 3}])})()
@@ -47,9 +48,8 @@ class FakeCockpit:
         with self._lock:
             return [e for e in self._events if e["id"] > since]
 
-    def submit(self, line, attachments=(), ask=None):
-        if ask is not None:
-            self.calls.append(("ask", ask))
+    def submit(self, line, attachments=(), ask=None, window=None):
+        self.numbers.append((ask, window))
         if self.refusal:
             raise Busy(self.refusal)
         with self._lock:
@@ -219,6 +219,22 @@ def test_page_is_served_with_a_strict_csp_and_no_inline_code(ui):
 def test_static_paths_are_a_whitelist(ui, path):
     st, _, body = req(ui, "GET", path)
     assert st in (404, 401) and b"import" not in (body if isinstance(body, bytes) else b"")
+
+
+def test_the_new_desktop_is_served_from_its_folder_under_the_same_policy_plus_own_fonts(ui, tmp_path, monkeypatch):
+    (tmp_path / "desk").mkdir()
+    (tmp_path / "desk" / "index.html").write_text("<p>desk</p>")
+    (tmp_path / "desk" / "f.woff2").write_bytes(b"font")
+    (tmp_path / "secret.js").write_text("secret")
+    monkeypatch.setattr(webui, "DESK", tmp_path / "desk")
+    st, r, body = req(ui, "GET", "/desk/", token=False)
+    csp = r.getheader("Content-Security-Policy")
+    assert st == 200 and body == b"<p>desk</p>" and "font-src 'self'" in csp and "unsafe-inline" not in csp and csp.replace("font-src 'self'; ", "") == webui.PAGE_CSP
+    assert req(ui, "GET", "/desk/f.woff2", token=False)[2] == b"font"
+    for path in ("/desk/../secret.js", "/desk/%2e%2e/secret.js", "/desk/nothing.js", "/desk/f.exe",
+                 "/desk/a%00b.js", f"/desk/{'a' * 300}.js", "/desk/" + "a/" * 3000 + "b.js"):      # a NUL byte and names that are too long are no files, not a 500
+        assert req(ui, "GET", path, token=False)[0] == 404, path
+    assert req(ui, "GET", "/desk/", token=False, headers={"Host": "evil.example"})[0] == 403
 
 
 # ---- token, Host, Origin, body ---------------------------------------------------------------------------------------------
@@ -573,7 +589,7 @@ def test_page_links_the_theme_after_the_stylesheet_and_has_the_stats_button(ui):
     html = req(ui, "GET", "/", token=False)[2].decode()
     assert html.index('href="/style.css"') < html.index('href="/theme.css"')
     assert 'id="stats-btn"' in html and 'aria-controls="panel"' in html and 'aria-expanded="false"' in html and "F2" in html
-    js = (WEB / "app.js").read_text()
+    js = (WEB / "app.js").read_text() + (WEB / "blocks.js").read_text()      # the renderer lives in blocks.js
     for needle in ('"/api/stats"', 'e.key === "F2"', "e.preventDefault()", "paintTheme(state.theme)", "/theme.css?v=", "$(\"stats-btn\")"):
         assert needle in js
     assert not re.search(r'"F[135]"', js)                          # the browser owns F1, F3 and F5
@@ -598,11 +614,18 @@ def test_narrow_pages_keep_the_canvas_bar_when_nothing_is_drawn():
     assert "#app:not(.has-ui) #canvas-wrap { display: none; }" not in css and "#app:not(.has-ui) #canvas { display: none; }" in css
 
 
-def test_a_line_can_say_which_question_it_answers_and_only_a_number_is_taken(ui, fake):
-    assert post(ui, "submit", {"line": ":approve", "q": 3})[0] == 202
-    deadline = time.time() + 5
-    while ("ask", 3) not in fake.calls and time.time() < deadline:
-        time.sleep(0.01)
-    assert ("ask", 3) in fake.calls
-    for bad in ("3", True, [3], {"n": 3}, 1.5):
-        assert post(ui, "submit", {"line": ":approve", "q": bad})[0] == 400
+def test_a_line_says_which_question_its_page_shows_and_a_window_which_it_answers_and_only_numbers_are_taken(ui, fake):
+    def taken(body):
+        n = len(fake.numbers)
+        assert post(ui, "submit", body)[0] == 202
+        deadline = time.time() + 5
+        while len(fake.numbers) == n and time.time() < deadline:
+            time.sleep(0.01)
+        return fake.numbers[n:]
+    assert taken({"line": ":approve", "q": 3}) == [(3, None)]
+    assert taken({"line": ":approve"}) == [(0, None)]            # a page that says nothing shows nothing: a stale tab decides nothing asked since
+    assert taken({"line": ":approve", "q": None}) == [(0, None)]
+    assert taken({"line": ":approve", "window": 3}) == [(0, 3)]    # the security window's own answer
+    for field in ("q", "window"):
+        for bad in ("3", True, [3], {"n": 3}, 1.5):
+            assert post(ui, "submit", {"line": ":approve", field: bad})[0] == 400

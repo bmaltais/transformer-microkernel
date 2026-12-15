@@ -1,0 +1,1 @@
+hint grep hello /home/note.txt: prints the lines that contain a text

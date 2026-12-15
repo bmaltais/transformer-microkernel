@@ -549,7 +549,18 @@ def test_a_bar_inside_a_word_is_no_bar_and_two_buttons_of_one_name_are_told():
     defn = {"title": "T", "state": {"n": 0}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}}, "view": [{"type": "display", "text": "=str(n)"}, {"type": "buttons", "items": [go, {**go, "label": "A|B"}]}]}
     assert run_tests(defn, "[A|B] | 1\n[A|B] [A|B] | 2\n")[1] == []
     defn["view"][1]["items"].append(go)
-    assert run_tests(defn, "[Go] | 1\n")[1] == ["tests.spec line 1: [Go]: there are 2 buttons with that name: a word cannot say which"]
+    assert run_tests(defn, "[Go] | 1\n")[1] == ["tests.spec line 1: [Go]: there are 2 buttons with that name: write [Go #1] to [Go #2] for the one you mean, in the order of the window"]
+
+
+def test_two_buttons_of_one_label_are_told_apart_by_their_order_and_a_button_called_so_is_still_that_button():
+    def at(n):
+        return {"label": "Go", "on_click": {"on": f"go{n}"}}
+    on = {f"go{n}": {"do": [{"set": {"n": n}}]} for n in (1, 2)}
+    defn = {"title": "T", "state": {"n": 0}, "on": on, "view": [{"type": "display", "text": "=str(n)"}, {"type": "buttons", "items": [at(1), {"label": "Other", "on_click": {"on": "go1"}}, at(2)]}]}
+    assert run_tests(defn, "[Go #1] | 1\n[Go #2] | 2\n[Go #1] | 1\n") == (3, [])
+    assert run_tests(defn, "[Go #3] | 1\n")[1] == ["tests.spec line 1: [Go #3]: there are only 2 buttons named 'Go': [Go #1] to [Go #2]"]
+    defn["view"][1]["items"].append({"label": "Go #2", "on_click": {"on": "go1"}})      # a button with that very label is the one that [Go #2] means
+    assert run_tests(defn, "[Go #2] | 1\n")[1] == []
 
 def test_a_part_may_be_what_a_person_reads_in_a_button_a_field_or_a_meter_not_only_in_a_text():
     defn = {"title": "Dice", "on": {"go": {"do": []}}, "state": {"n": 3},
