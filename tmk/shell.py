@@ -8,11 +8,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
 import threading
 import time
+import weakref
 
 from . import dma
 from .hardware import engine_args
@@ -173,6 +175,7 @@ class LiveShell:
         self.max_gen = max_gen
         gen_args = ("--max-gen", str(int(max_gen))) if max_gen else ()
         self.tmp = tempfile.mkdtemp(prefix="tmk_live_")
+        weakref.finalize(self, shutil.rmtree, self.tmp, ignore_errors=True)   # a shell nobody closed (a failed test, a crash at boot) leaves no folder
         self.tok = os.path.join(self.tmp, "boot.tok")
         self.trace_path = os.path.join(self.tmp, "live.trace")
         with open(self.tok, "w") as f:
@@ -512,8 +515,6 @@ class LiveShell:
         return {**(self.halted or {}), "tokens": tokens, "engine_stderr": err}
 
     def _cleanup(self):
-        import shutil
-
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def kill(self):

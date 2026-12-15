@@ -121,16 +121,17 @@ def template_schedule(workdir=None):
             if _expandable(tpl_pg, sched):
                 _TEMPLATE_CACHE["v"] = (tpl_pg, sched)
                 return _TEMPLATE_CACHE["v"], time.time() - t0
-    workdir = workdir or tempfile.mkdtemp(prefix="tmk_milp_")
-    for attempt in range(5):  # the time-limited MILP is not deterministic; keep a schedule we can expand
-        tpl_pg = build_graph(template_program())
-        with _in_dir(workdir):
-            sched = milp.milp_schedule(tpl_pg.input_tokens, tpl_pg.output_tokens, program_graph=tpl_pg, log=logger.debug)
-        if _expandable(tpl_pg, sched):
-            break
-        logger.info("template schedule keeps a step neuron alive across a boundary; re-solving (%d)", attempt + 1)
-    else:
-        raise RuntimeError("could not find an expandable template schedule")
+    with contextlib.ExitStack() as stack:
+        workdir = workdir or stack.enter_context(tempfile.TemporaryDirectory(prefix="tmk_milp_"))   # the solver's scratch files
+        for attempt in range(5):  # the time-limited MILP is not deterministic; keep a schedule we can expand
+            tpl_pg = build_graph(template_program())
+            with _in_dir(workdir):
+                sched = milp.milp_schedule(tpl_pg.input_tokens, tpl_pg.output_tokens, program_graph=tpl_pg, log=logger.debug)
+            if _expandable(tpl_pg, sched):
+                break
+            logger.info("template schedule keeps a step neuron alive across a boundary; re-solving (%d)", attempt + 1)
+        else:
+            raise RuntimeError("could not find an expandable template schedule")
     _TEMPLATE_CACHE["v"] = (tpl_pg, sched)
     with contextlib.suppress(Exception):
         os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)

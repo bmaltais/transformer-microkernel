@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import splice as S
-from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
+from tmk.evolve import EvolvingShell, make_proposer
 from tmk.kernel import (
     BUILD,
     KERNEL_BIN,
@@ -26,26 +26,14 @@ from tmk.shell import LiveShell, strip_echo
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
 
-def live_copy():
-    """Isolated LiveKernel (copy of kernel/ + build-out artifacts): splices rewrite its txt/bin."""
-    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
-    out = os.path.join(tmp, "out")
-    os.makedirs(out)
-    for e in ("txt", "bin", "ksyms.json", "wasm"):
-        shutil.copy(os.path.join(BUILD, "microkernel." + e), out)
-    shutil.copy(os.path.join(BUILD, "allocation.yaml"), out)
-    shutil.copytree(os.path.join(os.path.dirname(BUILD), "kernel"), os.path.join(tmp, "kernel"))
-    return LiveKernel(os.path.join(tmp, "kernel"), out), tmp
-
-
 def batch(model, program, script):
-    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
-    tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
-    with open(tok, "w") as f:
-        f.write(" ".join(input_tokens(script)))
-    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True, check=False)
-    assert p.returncode == 0, p.stderr
-    return open(tr).read().split()
+    with tempfile.TemporaryDirectory(prefix="tmk_t3b_") as tmp:
+        tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
+        with open(tok, "w") as f:
+            f.write(" ".join(input_tokens(script)))
+        p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True, check=False)
+        assert p.returncode == 0, p.stderr
+        return Path(tr).read_text().split()
 
 SRC = [".tool xs", "# print n x's then a newline (loop + extern call)", "i32.const 3", "local.set 1", "top:", "local.get 1",
        "i32.eqz", "br_if done", "i32.const 120", "call tmk_putc", "local.get 1", "i32.const 1", "i32.sub", "local.set 1",
@@ -53,8 +41,8 @@ SRC = [".tool xs", "# print n x's then a newline (loop + extern call)", "i32.con
 
 
 @pytest.fixture(scope="module")
-def tas_session():
-    live, tmp = live_copy()
+def tas_session(module_kernel_copy):
+    live, tmp = module_kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     sh.run("mkdir /src")
     sh.run("cd /src")
@@ -115,12 +103,12 @@ def test_tas_tool_persists_across_cold_boot(tas_session):
 
 
 @pytest.mark.slow
-def test_clang_grow_after_tas_and_persist_keeps_them(monkeypatch):
+def test_clang_grow_after_tas_and_persist_keeps_them(monkeypatch, kernel_copy):
     """A clang grow on a live kernel that already carries a tas tool and a weight-native file: the journal is
     re-spliced onto the candidate before the gate, the grow passes, and both survive the promotion + hot-swap."""
     import glob
 
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     cache = os.path.join(tmp, "milp")
     os.makedirs(cache)
     for f in glob.glob(os.path.join(BUILD, "milp_template-*.pkl")):
@@ -156,8 +144,8 @@ def _tas(sh, path, lines):
 
 
 @pytest.mark.slow
-def test_b2_b4_output_rejected_putc_filters_label_line():
-    live, tmp = live_copy()
+def test_b2_b4_output_rejected_putc_filters_label_line(kernel_copy):
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     # B2: raw output is rejected by the host verifier (frame assembled fine inside the weights)
     st = _tas(sh, "/tmp/o.s", [".tool oo", "i32.const 4", "output", "i32.const 0", "return"])

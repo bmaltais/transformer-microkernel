@@ -14,8 +14,10 @@ missing" / BrokenPipe). Two guards, active only while the suite runs (never in b
 """
 import fcntl
 import os
+import shutil
 import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +27,7 @@ WORKER_BASE_GB = 0.5     # a pytest worker's own interpreter
 RESERVED_GB = 0.5        # leave room for the rest of the machine
 
 _LOCK_ENV = "TMK_PYTEST_GATE_LOCK"
+_lock_owned = None   # the lock file this process made (the controller, or a plain run): removed at the end
 
 
 def _mem_available_gb():
@@ -58,6 +61,8 @@ def pytest_configure(config):
         fd, path = tempfile.mkstemp(prefix="tmk_pytest_gate_", suffix=".lock")
         os.close(fd)
         os.environ[_LOCK_ENV] = path
+        global _lock_owned
+        _lock_owned = path
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from tmk import evolve
 
@@ -87,6 +92,42 @@ def pytest_configure(config):
     for name, mod in list(sys.modules.items()):  # modules that did `from tmk.evolve import run_batch`
         if name != "tmk.evolve" and getattr(mod, "run_batch", None) is orig:
             mod.run_batch = run_batch
+
+
+def pytest_unconfigure(config):
+    if _lock_owned:
+        Path(_lock_owned).unlink(missing_ok=True)
+
+
+def _copy_kernel(root):
+    """An isolated LiveKernel under `root` (a copy of kernel/ + the build-out artifacts): splices rewrite its txt/bin. Returns (live, root)."""
+    from tmk.evolve import LiveKernel
+    from tmk.kernel import BUILD
+
+    root = Path(root)
+    out = root / "out"
+    out.mkdir()
+    for e in ("txt", "bin", "ksyms.json", "wasm"):
+        shutil.copy(os.path.join(BUILD, "microkernel." + e), out)
+    shutil.copy(os.path.join(BUILD, "allocation.yaml"), out)
+    shutil.copytree(os.path.join(os.path.dirname(BUILD), "kernel"), root / "kernel")
+    return LiveKernel(str(root / "kernel"), str(out)), str(root)
+
+
+@pytest.fixture
+def kernel_copy(tmp_path):
+    """(live, folder): a private kernel copy for one test. Removed after a pass (tmp_path_retention_policy)."""
+    return _copy_kernel(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def module_kernel_copy(tmp_path_factory):
+    """(live, folder): a private kernel copy shared by one module, removed when the module ends."""
+    root = tmp_path_factory.mktemp("kernel")
+    try:
+        yield _copy_kernel(root)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.fixture
