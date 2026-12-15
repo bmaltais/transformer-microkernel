@@ -30,7 +30,7 @@ class Intent:
 # flags at all (a leading dash is read as a file name) except `head -n N` and `rm -r`. A line that gives a builtin more than that, or names
 # a file "the" or "me", is a sentence that happens to start with a command name ("head over to the tmp folder", "rm the old
 # files"). None = any number. grep, tr and echo take free text, so only their count (and echo never) is checked.
-_MAXARGS = {"ls": 1, "cd": 1, "pwd": 0, "wc": 1, "grep": 2, "tr": 3, "ps": 0, "uname": 0, "help": 0, "wait": 0,
+_MAXARGS = {"ls": None, "cd": 1, "pwd": 0, "wc": 1, "grep": 2, "tr": 3, "ps": 0, "uname": 0, "help": 0, "wait": 0,
             "post": 1, "persist": None, "cat": None, "rm": None, "touch": None, "mkdir": None, "stat": None, "head": 1}
 _FREE_TEXT = {"grep", "tr"}
 _HEX = re.compile(r"(?:[0-9A-Fa-f]{2})+")

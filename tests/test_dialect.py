@@ -29,7 +29,7 @@ def test_forced_prefixes():
 
 
 @pytest.mark.parametrize("line", [
-    "ls", "ls /tmp", "cd ..", "pwd", "cat a.txt b.txt", "echo hello > f.txt", 'echo "a;b" ; pwd', "ls | grep x | head -n 3",
+    "ls", "ls /tmp", "ls /apps; ls /apps/todo /apps/habits", "cd ..", "pwd", "cat a.txt b.txt", "echo hello > f.txt", 'echo "a;b" ; pwd', "ls | grep x | head -n 3",
     "echo what is this?", "grep the notes", "grep foo notes.txt", "head -n 5 f", "wc f", "rm a b", "rm -r /d", 'cat "my file"',
     "# just a comment", "ls ; pwd ; ps",
 ])
