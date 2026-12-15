@@ -490,6 +490,8 @@ async function faceLoad(fc) {
   clearTimeout(fc.retry);
   try {
     while (fc.f && fc.f.face.stamp !== fc.loaded) {
+      fc.docId = "";      // (the document in the frame is no longer the one that this window shows: nothing it says of its page or of itself is taken until the new one has loaded)
+      fc.seen = fc.tellKey = fc.tellNext = null;
       const r = await host.api("/api/desk_face", { win: fc.w.id });
       fc.loaded = r.stamp;
       fc.epoch = -1;      // what a call or a set carries is the epoch of the document that says `ready` (`fromFace`): the old document is still there, and the same window, until the new one loads
@@ -498,6 +500,7 @@ async function faceLoad(fc) {
       fc.doc++;      // a new document counts its sets from 0 and knows nothing of what the old one asked: nothing of that is waited for
       fc.acked = fc.waitRev = fc.armed = 0;
       fc.tries = 0;
+      fc.docId = r.id;      // `ready` and `seen` count only from the document of this id (the frame's window is the same across the load, and the old document runs until the new one replaces it)
       fc.iframe.setAttribute("src", "/frame/" + r.id);
     }
   } catch (err) {
@@ -510,7 +513,7 @@ function faceFrame(w, f) {
   let fc = w.face;
   if (!fc) {
     const iframe = h("iframe", { class: "face", sandbox: "allow-scripts", title: `${w.title || "app"}: face`, referrerpolicy: "no-referrer" });
-    fc = w.face = { w, iframe, f: null, loaded: "", loading: false, ready: false, acked: 0, waitRev: 0, doc: 0, epoch: -1, next: -1, armed: 0, tries: 0, retry: 0 };
+    fc = w.face = { w, iframe, f: null, loaded: "", loading: false, ready: false, acked: 0, waitRev: 0, doc: 0, docId: "", epoch: -1, next: -1, armed: 0, tries: 0, retry: 0 };
     w.body.classList.add("face");
     w.grid.hidden = true;
     w.body.append(iframe);
@@ -542,13 +545,14 @@ function faceGone(w) {
 const SEEN_KIND = /^(button|link|field|select|heading|text|tmk-[a-z0-9-]{1,30})$/, SEEN_CODES = ["cut", "clipped", "covered", "text"];
 const whole = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 const same = (o, keys) => !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
-const lines = (l, n, max) => Array.isArray(l) && l.length <= n && l.every((x) => typeof x === "string" && x.length <= max);
+const chars = (x, max) => typeof x === "string" && (x.length <= max || [...x].length <= max);      // (as many characters as the server counts: a code point is one)
+const lines = (l, n, max) => Array.isArray(l) && l.length <= n && l.every((x) => chars(x, max));
 
 function faceReport(d) {
-  const ok = same(d, ["tmk", "rev", "w", "h", "sw", "sh", "text", "controls", "errors"]) && whole(d.rev, 0, 1e9) && whole(d.w, 1, 1e5) && whole(d.h, 1, 1e5) && whole(d.sw, 0, 1e6) && whole(d.sh, 0, 1e6)
-    && typeof d.text === "string" && d.text.length <= 6000 && Array.isArray(d.controls) && d.controls.length <= 200 && lines(d.errors, 5, 200)
-    && d.controls.every((c) => same(c, ["k", "l", "x", "y", "w", "h", "p"]) && SEEN_KIND.test(c.k) && typeof c.l === "string" && c.l.length <= 80 && whole(c.x, -1e6, 1e6) && whole(c.y, -1e6, 1e6)
-      && whole(c.w, 0, 1e6) && whole(c.h, 0, 1e6) && Array.isArray(c.p) && c.p.length <= 4 && c.p.every((q) => Array.isArray(q) && q.length === 2 && SEEN_CODES.includes(q[0]) && typeof q[1] === "string" && q[1].length <= 60));
+  const ok = same(d, ["tmk", "doc", "rev", "w", "h", "sw", "sh", "text", "controls", "errors"]) && whole(d.rev, 0, 1e9) && whole(d.w, 1, 1e5) && whole(d.h, 1, 1e5) && whole(d.sw, 0, 1e6) && whole(d.sh, 0, 1e6)
+    && chars(d.text, 6000) && Array.isArray(d.controls) && d.controls.length <= 200 && lines(d.errors, 5, 200)
+    && d.controls.every((c) => same(c, ["k", "l", "x", "y", "w", "h", "p"]) && SEEN_KIND.test(c.k) && chars(c.l, 80) && whole(c.x, -1e6, 1e6) && whole(c.y, -1e6, 1e6)
+      && whole(c.w, 0, 1e6) && whole(c.h, 0, 1e6) && Array.isArray(c.p) && c.p.length <= 4 && c.p.every((q) => Array.isArray(q) && q.length === 2 && SEEN_CODES.includes(q[0]) && chars(q[1], 60)));
   if (!ok) return null;
   const { rev, w, h, sw, sh, text, controls, errors } = d;
   return { rev, w, h, sw, sh, text, errors, controls: controls.map(({ k, l, x, y, w, h, p }) => ({ k, l, x, y, w, h, p: p.map(([a, b]) => [a, b]) })) };
@@ -592,6 +596,7 @@ function spend(fc) {
 function fromFace(fc, d) {
   const w = fc.w;
   if (!d || typeof d !== "object") return;
+  if ((d.tmk === "ready" || d.tmk === "seen") && (!fc.docId || d.doc !== fc.docId)) return;      // (an earlier document's: it is still there until the new one has loaded)
   if (d.tmk === "ready") { fc.epoch = fc.next; fc.ready = true; faceState(fc); return; }
   if (d.tmk === "gesture") { if (hasFocus(fc)) fc.armed = performance.now(); return; }
   if (d.tmk === "seen") { const r = faceReport(d); if (r) { fc.seen = r; faceTell(fc); } return; }

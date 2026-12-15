@@ -1,5 +1,10 @@
 (()=>{
-const up=parent,post=m=>up.postMessage(m,"*"),fns=[],errs=[];let{state:now,keys}=/*first*/{state:{},keys:[]};let t=0;
+const up=parent,post=m=>up.postMessage(m,"*"),fns=[],errs=[];
+// The id of this document (it is served from /frame/<id>, an id made for each load, which no earlier document knows). `ready` and `seen` carry it, and the page takes them only from the document it loaded last:
+// the frame's window is the same across a reload, and the old document is still running until the new one replaces it.
+const doc=location.pathname.split("/").pop();
+// a text cut to n characters (code points: a letter outside the first plane is one, as the checks of the page and of the server count them)
+const clip=(s,n)=>{s=String(s);return s.length<=n?s:[...s].slice(0,n).join("")};let{state:now,keys}=/*first*/{state:{},keys:[]};let t=0;
 // ---- text into HTML: html`...` escapes every value; a list is joined; false and null are nothing
 class Raw{constructor(s){this.s=s}toString(){return this.s}}
 const E={"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"},esc=s=>String(s).replace(/[&<>"']/g,c=>E[c]);
@@ -56,7 +61,7 @@ class El extends HTMLElement{
   attr(k,v,el=this){if(el.getAttribute(k)!==v)el.setAttribute(k,v)}
 }
 window.tmk.Element=El;
-const oops=m=>{errs.push(String(m).slice(0,200));errs.splice(0,errs.length-5);seen()};
+const oops=m=>{errs.push(clip(m,200));errs.splice(0,errs.length-5);seen()};
 const run=f=>{try{f(now)}catch(e){oops(e&&e.stack?e.message+" "+(e.stack.match(/:(\d+:\d+)/)||[""])[0]:e)}};
 addEventListener("error",e=>oops(e.message+" line "+e.lineno));addEventListener("unhandledrejection",e=>oops(e.reason));
 addEventListener("securitypolicyviolation",e=>oops("not allowed here: "+e.violatedDirective+" "+e.blockedURI));
@@ -81,12 +86,13 @@ addEventListener("keydown",e=>{
   const k=(e.ctrlKey?"ctrl+":"")+(K[e.key]||(e.key.length===1?e.ctrlKey?e.key.toLowerCase():e.key:"")),field=/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.nodeName);
   if(!e.altKey&&!e.metaKey&&keys.includes(k)&&!(field&&!e.ctrlKey)){e.preventDefault();post({tmk:"key",key:k})}
   else if(e.altKey||e.metaKey||/^F\d+$/.test(e.key)||(e.ctrlKey&&!field&&!"acvxz".includes(e.key)))post({tmk:"up",key:e.key,code:e.code,ctrl:e.ctrlKey,alt:e.altKey,meta:e.metaKey,shift:e.shiftKey})},true);
-// ---- what a brain is told of the face: its size, text, controls with what is wrong with each, script errors. tmk's own measure (a face cannot make this message:
-// the page builds the report again from the fields it knows, `blocks.js` `faceReport`). 100 ms after the last state, resize or script error, and only when it changed.
+// ---- what a brain is told of the face: its size, text, controls with what is wrong with each, script errors. tmk's own measure. A face can post this message too (it is
+// its own script), so the page does not take it as it comes: it builds the report again from the fields it knows (`blocks.js` `faceReport`), and takes it only from the document
+// it loaded last (`doc`, below). 100 ms after the last state, resize or script error, and only when it changed.
 const SHOWN=x=>x.getClientRects().length&&getComputedStyle(x).visibility==="visible";
 const kindOf=x=>{const n=x.nodeName.toLowerCase();
   return n.startsWith("tmk-")?n:n==="a"&&x.hasAttribute("href")?"link":n==="select"?"select":n==="textarea"||n==="input"&&!/^(button|submit|reset|image)$/.test(x.type)?"field":n==="input"||n==="button"||x.getAttribute("role")==="button"||(x.hasAttribute("data-call")&&n!=="form")?"button":/^h[1-6]$/.test(n)?"heading":""};
-const label=x=>(x.getAttribute("aria-label")||(x.nodeName!=="INPUT"||/^(button|submit|reset)$/.test(x.type)?x.innerText:"")||x.placeholder||(x.type==="password"?"":x.value)||x.name||x.title||"").replace(/\s+/g," ").trim().slice(0,80);
+const label=x=>clip((x.getAttribute("aria-label")||(x.nodeName!=="INPUT"||/^(button|submit|reset)$/.test(x.type)?x.innerText:"")||(x.labels&&x.labels[0]?x.labels[0].innerText:"")||x.placeholder||(x.type==="password"?"":x.value)||x.name||x.title||"").replace(/\s+/g," ").trim(),80);
 const named=a=>a.nodeName.toLowerCase()+(a.id?"#"+a.id:a.classList[0]?"."+a.classList[0]:"");
 // The ancestors of x that have an overflow of their own, from x up: each with its box (l t r b), whether it hides what is past it in x and y (hx hy) or scrolls there (sx sy). An absolute or fixed element is not cut by what is not its containing block.
 function clips(x){const out=[];let e=x,skip=false;
@@ -101,19 +107,25 @@ function clips(x){const out=[];let e=x,skip=false;
 const vscroll=a=>{const o=getComputedStyle(document.documentElement)["overflow"+a],v=o==="visible"?getComputedStyle(document.body)["overflow"+a]:o;return v!=="hidden"&&v!=="clip"};
 function check(x,r,W,H,k){const p=[],cl=clips(x),sx=vscroll("X"),sy=vscroll("Y"),cs=getComputedStyle(x);
   const ax=r.left+scrollX,ay=r.top+scrollY,out=[];      // the page's own coordinates: a scroll does not move them
-  if(ax<-1)out.push(Math.round(-ax)+" px past the left");if(ay<-1)out.push(Math.round(-ay)+" px past the top");
+  // Past the left or the top is no fault of a narrow window (a page grows to the right and down): it is a part of the page that a scroller has moved away (a list scrolled), or
+  // something put off the page on purpose (a drawer at translateX(-100%), a skip link at left:-9999px). Only what is partly in sight and partly not is cut.
+  if(ax<-1&&ax+r.width>1&&!cl.some(c=>c.sx))out.push(Math.round(-ax)+" px past the left");if(ay<-1&&ay+r.height>1&&!cl.some(c=>c.sy))out.push(Math.round(-ay)+" px past the top");
   if(r.right+scrollX>W+1&&!(sx||cl.some(c=>c.sx)))out.push(Math.round(r.right+scrollX-W)+" px past the right");
   if(r.bottom+scrollY>H+1&&!(sy||cl.some(c=>c.sy)))out.push(Math.round(r.bottom+scrollY-H)+" px past the bottom");
   if(out.length)p.push(["cut",out.join(", ")]);
   const hid=cl.find(c=>(c.hx&&(r.left<c.l-1||r.right>c.r+1))||(c.hy&&(r.top<c.t-1||r.bottom>c.b+1)));
   if(hid)p.push(["clipped",named(hid.a)+", overflow hidden"]);
-  let L=Math.max(r.left,0),T=Math.max(r.top,0),R=Math.min(r.right,W),B=Math.min(r.bottom,H);      // what of it is in sight
+  // what of it is in sight: of the largest of its boxes (an inline element that wraps has one for each line, and the middle of the box around them is in the gap between)
+  const q=[...x.getClientRects()].reduce((m,o)=>o.width*o.height>m.width*m.height?o:m);
+  let L=Math.max(q.left,0),T=Math.max(q.top,0),R=Math.min(q.right,W),B=Math.min(q.bottom,H);
   for(const c of cl){L=Math.max(L,c.l);T=Math.max(T,c.t);R=Math.min(R,c.r);B=Math.min(B,c.b)}
   if(R>L&&B>T&&cs.pointerEvents!=="none"){const hit=document.elementFromPoint((L+R)/2,(T+B)/2);if(hit&&!x.contains(hit))p.push(["covered","by "+named(hit)])}
   for(const y of /^(field|select)$/.test(k)?[]:[x,...x.querySelectorAll("*")].slice(0,30)){const s=getComputedStyle(y);
+    const lc=s.getPropertyValue("-webkit-line-clamp"),dots=s.textOverflow==="ellipsis"||(lc&&lc!=="none");      // an ellipsis (the `.cut` helper) or a line clamp cuts on purpose, and says so
+    if(dots)continue;
     if((/^(hidden|clip)$/.test(s.overflowX)&&y.scrollWidth>y.clientWidth+1&&y.clientWidth)){p.push(["text","needs "+y.scrollWidth+" px, has "+y.clientWidth]);break}
     if((/^(hidden|clip)$/.test(s.overflowY)&&y.scrollHeight>y.clientHeight+1&&y.clientHeight)){p.push(["text","needs "+y.scrollHeight+" px, has "+y.clientHeight]);break}}
-  return p.slice(0,4)}
+  return p.slice(0,4).map(([c,d])=>[c,clip(d,60)])}      // (the page and the server drop a whole report that holds a longer detail)
 const measure=()=>{const d=document.documentElement,b=document.body,W=innerWidth,H=innerHeight,all=[...b.querySelectorAll("*")].slice(0,4000),own=[],list=[];
   for(const x of all){const k=kindOf(x)||(x.children.length===0&&x.textContent.trim()&&!x.closest("button,a,select,textarea")?"text":"");
     if(!k||own.some(o=>o.contains(x))||!SHOWN(x))continue;
@@ -122,10 +134,10 @@ const measure=()=>{const d=document.documentElement,b=document.body,W=innerWidth
     if(k==="text"&&!p.length)continue;
     list.push({k,l:label(x),x:Math.round(r.left+scrollX),y:Math.round(r.top+scrollY),w:Math.round(r.width),h:Math.round(r.height),p,i:list.length})}
   const kept=list.length>200?[...list.filter(c=>c.p.length),...list.filter(c=>!c.p.length)].slice(0,200).sort((a,b)=>a.i-b.i):list;
-  return{w:W,h:H,sw:Math.max(d.scrollWidth,b.scrollWidth),sh:Math.max(d.scrollHeight,b.scrollHeight),text:b.innerText.slice(0,6000),
-    controls:kept.map(({i,...c})=>c),errors:errs.map(e=>e.slice(0,200))}};
+  return{w:W,h:H,sw:Math.max(d.scrollWidth,b.scrollWidth),sh:Math.max(d.scrollHeight,b.scrollHeight),text:clip(b.innerText,6000),
+    controls:kept.map(({i,...c})=>c),errors:[...errs]}};
 let rev=0,last="";
-const report=()=>{t=0;if(!document.body)return;const m=measure(),s=JSON.stringify([rev,m]);if(s===last)return;last=s;post({tmk:"seen",rev,...m})};
+const report=()=>{t=0;if(!document.body)return;const m=measure(),s=JSON.stringify([rev,m]);if(s===last)return;last=s;post({tmk:"seen",doc,rev,...m})};
 const seen=()=>{clearTimeout(t);t=setTimeout(report,100)};
-addEventListener("resize",seen);addEventListener("load",()=>{post({tmk:"ready"});loaded=true;early.splice(0).forEach(post);seen()});
+addEventListener("resize",seen);addEventListener("load",()=>{post({tmk:"ready",doc});loaded=true;early.splice(0).forEach(post);seen()});
 })();

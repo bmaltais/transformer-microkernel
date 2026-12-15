@@ -689,9 +689,10 @@ class Desktop:
             self._drawn.wait_for(lambda: (w := win()) is None or drawn(w), wait * bool(self._draws))
             w = win()
             report = w and drawn(w)
+            shown = w and w.inst.shown()      # (with the report, at once: a trust lowered since cannot go with a report that was made before it)
         if w is None:
             return None, None, None
-        frame, trust, _ = w.inst.shown()
+        frame, trust, _ = shown
         return report, frame, trust
 
     @contextlib.contextmanager

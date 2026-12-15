@@ -103,7 +103,7 @@ def layout(report, frame):
     """The text of the layout file."""
     if (report or {}).get("face"):
         head, lines, errors = _face(report)
-        return "\n".join([head, *(line + "".join(f"; {w}" for w in ws) for line, ws in lines), *([f"error: {frame['error']}"] if frame.get("error") else []), *errors]) + "\n"
+        return _cut("\n".join([head, *(line + "".join(f"; {w}" for w in ws) for line, ws in lines), *([f"error: {frame['error']}"] if frame.get("error") else []), *errors])) + "\n"      # (200 controls are more than a file holds: cut as `screen` is)
     errors, wrong = _said(report, frame.get("error"))
     if report is None or frame.get("face") and not frame["face"]["view"]:      # (a face and no view: the one line that the terminal draws is no drawing of it)
         return "\n".join([NOT_DRAWN.strip(), *errors]) + "\n"
