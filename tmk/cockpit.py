@@ -2363,7 +2363,7 @@ class Cockpit:
             self._again = True
             return f"; {at}: " + "; ".join(bad)
         if (frame or {}).get("face"):
-            return "; it has a face, drawn in the desktop at /desk/ (not seen from here yet)"
+            return "; it has a face, drawn in the desktop at /desk/ (a face is a page of its own: its drawing is not measured)"
         return f"; {at}, it fits" if report else ""
 
     def _do_use(self, name, do):

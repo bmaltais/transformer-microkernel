@@ -3,11 +3,12 @@
 import json
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.kernel import load_program, reference_trace  # noqa: E402
-from tmk.runner import plan_script, run_engine  # noqa: E402
-from tmk.scripts import DEMO  # noqa: E402
+from tmk.kernel import load_program, reference_trace
+from tmk.runner import plan_script, run_engine
+from tmk.scripts import DEMO
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 prog = load_program()
@@ -22,7 +23,7 @@ for t in (1, 2, 4, 8):
     print(row, flush=True)
     out["threads"].append(row)
 
-script = open(os.path.join(ROOT, "examples", "parallel.sh")).read()
+script = Path(ROOT, "examples", "parallel.sh").read_text()
 plan = plan_script(script)
 refs = [reference_trace(prog, s)[1] for s in plan.sessions]
 # baseline: the whole script as ONE sequential kernel session ('&' ignored) on 1 vCPU

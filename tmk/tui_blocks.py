@@ -106,7 +106,7 @@ def _tone(b, default=None):
     return t if t in TONES else default
 
 
-CELLS = re.compile("[\u2580-\u259f \n]*[\u2580-\u259f][\u2580-\u259f \n]*")      # a picture of block elements: tmk/web/app.js has the same rule
+CELLS = re.compile("[\u2580-\u259f \n]*[\u2580-\u259f][\u2580-\u259f \n]*")      # a picture of block elements: tmk/web/blocks.js has the same rule
 
 
 class TextBlock(Drawn):
@@ -634,7 +634,7 @@ class Rows(Listing):
                 self.activate(i, False)
 
 
-# the icon of a tree item as one plain cell wide glyph, by the names of ui_schema.TREE_ICONS (the page draws each as an SVG: tmk/web/app.js)
+# the icon of a tree item as one plain cell wide glyph, by the names of ui_schema.TREE_ICONS (the page draws each as an SVG: tmk/web/blocks.js)
 GLYPHS = {"folder": "■", "folder-open": "□", "file": "▪", "text": "≡", "image": "▣", "audio": "♪", "video": "▶", "code": "{", "archive": "▤", "app": "◆", "home": "⌂",
           "star": "★", "search": "◎", "settings": "☼", "trash": "×", "warning": "!"}
 

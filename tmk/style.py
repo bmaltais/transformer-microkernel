@@ -192,7 +192,7 @@ SETTINGS = {"theme": (("theme",), _text, "auto, or the name of a theme"),
             **{k: (("window", k), _whole(k), f"{lo} to {hi}") for k, (lo, hi) in WINDOW.items() if k != "opacity"},
             "opacity": (("window", "opacity"), _number("opacity"), "0.6 to 1"),
             **{k: (("window", k), _text, " | ".join(w)) for k, w in WORDS.items()}}
-DESK_USES = ("theme", "font-mono", "font-sans", "title")      # the settings that /desk/ has a counterpart for (tmk/theme.py `desk_css`); the others are the terminal's and the old page's
+DESK_USES = ("theme", "font-mono", "font-sans", "title")      # the settings that /desk/ has a counterpart for (tmk/theme.py `desk_css`); the others are the terminal's
 
 
 def parse_setting(key, value):

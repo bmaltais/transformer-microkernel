@@ -18,14 +18,15 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
-from tmk.kernel import BUILD  # noqa: E402
-from tmk.session import SessionStore  # noqa: E402
-from tmk.shell import strip_echo  # noqa: E402
+from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
+from tmk.kernel import BUILD
+from tmk.session import SessionStore
+from tmk.shell import strip_echo
 
 BASIC = ["uname", "mkdir /tmp/b", "cd /tmp/b", "echo hello there > f", "echo abc def >> f", "echo abc def >> f",
          "cat f", "cat f | wc", "ls", "pwd"]
@@ -78,9 +79,9 @@ def phase3_metrics(sh, base_bake, tmp):
         for _ in range(3):
             p = subprocess.run([ENGINE, os.path.join(BUILD, "microkernel.bin"), *extra, tok, os.path.join(tmp, mode + ".trace")],
                                capture_output=True, text=True, check=True)
-            j = [json.loads(x) for x in p.stdout.splitlines() if '"job"' in x][0]
+            j = next(json.loads(x) for x in p.stdout.splitlines() if '"job"' in x)
             best = j if best is None or j["tok_per_s"] > best["tok_per_s"] else best
-        traces[mode] = open(os.path.join(tmp, mode + ".trace")).read()
+        traces[mode] = Path(tmp, mode + ".trace").read_text()
         fp[mode] = {"tokens": best["generated_tokens"], "tok_per_s": best["tok_per_s"], "seconds": best["seconds"]}
     fp["speedup"] = round(fp["fastpath"]["tok_per_s"] / fp["dense"]["tok_per_s"], 3)
     fp["traces_identical"] = traces["fastpath"] == traces["dense"]
@@ -100,11 +101,11 @@ def phase3b_metrics(sh):
     weight-native FS (persist ramfs file -> zero-replay splice -> cold boot of a new engine with no replay)."""
     from tmk.shell import LiveShell
 
-    if "tas" not in open(os.path.join(sh.live.kernel_dir, "builtins", "builtins.txt")).read():
+    if "tas" not in Path(sh.live.kernel_dir, "builtins", "builtins.txt").read_text():
         return None
-    sh.run('echo "%s" > /tmp/xs.s' % TAS_SRC[0])
+    sh.run(f'echo "{TAS_SRC[0]}" > /tmp/xs.s')
     for ln in TAS_SRC[1:]:
-        sh.run('echo "%s" >> /tmp/xs.s' % ln)
+        sh.run(f'echo "{ln}" >> /tmp/xs.s')
     t0 = time.time()
     st = sh.run("tas /tmp/xs.s")
     tas_e2e = round(time.time() - t0, 3)
@@ -136,7 +137,7 @@ def phase3b_metrics(sh):
 
 def phase35_metrics(sh):
     """Phase 3.5: in-weights POST on the live engine, C++ watchdog abort (+ KV restore) latency, zero-oracle gate."""
-    if "post" not in open(os.path.join(sh.live.kernel_dir, "builtins", "builtins.txt")).read():
+    if "post" not in Path(sh.live.kernel_dir, "builtins", "builtins.txt").read_text():
         return None
     p = sh.run_post()
     ctx = sh.sh.run("pwd")["context_tokens"]   # the pre-abort context (run_post drops its own step)
@@ -155,11 +156,11 @@ def phase36_metrics(sh):
     weights) -> zero-replay live splice (self-validating gate) -> run the compiled tool -> cold boot (0 replay)."""
     from tmk.shell import LiveShell
 
-    if "tc" not in open(os.path.join(sh.live.kernel_dir, "builtins", "builtins.txt")).read().split():
+    if "tc" not in Path(sh.live.kernel_dir, "builtins", "builtins.txt").read_text().split():
         return None
-    sh.run('echo "%s" > /tmp/sq.c' % TC_SRC[0])
+    sh.run(f'echo "{TC_SRC[0]}" > /tmp/sq.c')
     for ln in TC_SRC[1:]:
-        sh.run('echo "%s" >> /tmp/sq.c' % ln)
+        sh.run(f'echo "{ln}" >> /tmp/sq.c')
     t0 = time.time()
     c = sh.run("tc /tmp/sq.c -o /tmp/sq.tas")
     tc_wall = round(time.time() - t0, 3)
@@ -234,7 +235,7 @@ def main():
         restore = {**sh2.restored, "wall_s": round(time.time() - t0, 3)}
         ok = strip_echo(sh2.run("pwd")["stdout"]) == "/tmp/b\n"
         sh2.close()
-        evo = [json.loads(x) for x in open(log)]
+        evo = [json.loads(x) for x in Path(log).read_text().splitlines()]
         rec = {
             "date": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
             "phase": a.phase, "git_sha": git("rev-parse", "HEAD"), "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),

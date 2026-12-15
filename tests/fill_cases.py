@@ -1,4 +1,4 @@
-"""The apps of `"height": "fill"` (tests/test_tui_fill.py, tests/test_web_fill.py): one set, drawn in both frontends at three sizes, and what each drawing must hold."""
+"""The apps of `"height": "fill"` (tests/test_tui_fill.py, tests/test_desk_fill.py): one set, drawn in both frontends at three sizes, and what each drawing must hold."""
 GO = {"on": "go"}
 SIZES = {"large": (680, 440), "default": (460, 340), "small": (320, 300)}      # the window in pixels (a character is 8x17 in the terminal)
 LISTS = {"alone": 1, "below": 1, "few": 1, "wide": 1, "two": 2, "panes": 2, "beside": 1, "chart": 1, "tall": 1, "show": 1}      # the lists that fill in each case

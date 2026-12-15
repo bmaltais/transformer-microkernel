@@ -147,7 +147,7 @@ def test_the_shortcuts_and_menus_hold_only_what_works_and_a_field_keeps_its_keys
 
 
 def test_a_line_beside_a_waiting_turn_runs_and_one_that_may_not_is_refused_and_kept(waiting_site, page):
-    w, ui, brain = waiting_site      # as the old page (tests/test_web_page.py): the server decides, the page shows the answer and keeps the busy state
+    w, ui, brain = waiting_site      # the server decides, the page shows the answer and keeps the busy state
     page.goto(desk_url(ui), 1100, 700)
     page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
 
@@ -880,7 +880,7 @@ def test_the_old_address_goes_to_the_desk_and_keeps_the_token(live, page):
     page.goto(ui.url.replace("/desk/#", "/#"), 1100, 700)      # a bookmark of the old page: a 302 whose Location has no fragment keeps the one the browser has
     page.wait(f"location.pathname === '/desk/' && sessionStorage.getItem('tmk-token') === {ui.token!r} && location.hash === ''", 10, "the desk, with the token of the old address")
     out(w, "through the redirect")
-    page.wait(f"{LOG}.includes('through the redirect')", 10, "the stream with that token")
+    page.wait("document.querySelector('.tmk-log') && " + f"{LOG}.includes('through the redirect')", 10, "the stream with that token")
 
 
 def test_the_log_keeps_a_reader_where_they_scrolled_and_is_capped(live, page):

@@ -16,10 +16,10 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from tmk.hardware import probe  # noqa: E402
-from tmk.runner import run_engine  # noqa: E402
-from tmk.scheduler import Scheduler  # noqa: E402
-from tmk.shell import LiveShell  # noqa: E402
+from tmk.hardware import probe
+from tmk.runner import run_engine
+from tmk.scheduler import Scheduler
+from tmk.shell import LiveShell
 
 LINE = "ls /tmp"
 

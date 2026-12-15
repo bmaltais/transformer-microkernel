@@ -445,6 +445,24 @@ def test_a_long_input_is_folded_in_the_transcript_and_a_short_multi_line_one_sho
     assert "+4700 characters" in page.eval("document.querySelectorAll('.tmk-l.in')[2].innerText")
 
 
+def test_an_output_has_its_meta_line_a_fetched_page_is_folded_and_the_names_of_attachments_are_said(live, page):
+    w, ui = live
+    load(page, ui)
+    w.ck._emit("output", text="hello", cmd="echo hello", tokens=3, seconds=0.5, record=False)
+    w.ck._emit("output", text="\n".join(["line"] * 400), cmd="curl https://example.org", tokens=0, seconds=1.25, fold=True, chars=2000, record=False)
+    w.ck._emit("output", text="x" * 2000, cmd="curl https://example.org/b", tokens=1, seconds=0.1, record=False)      # a long curl is folded without `fold` too
+    w.ck._emit("input", Trust.KEYBOARD, text="look", attachments=["a.png", "b.txt"])
+    page.wait("document.querySelectorAll('.tmk-l.out').length === 3 && document.querySelector('.tmk-l.in .tmk-att')")
+    plain, folded_, long = page.eval("[...document.querySelectorAll('.tmk-l.out')].map((e) => ({text: e.innerText, fold: !!e.querySelector('details.fold:not([open])'), meta: e.querySelector('.tmk-meta')?.textContent}))")
+    assert plain["text"].startswith("hello") and plain["meta"] == "echo hello \u00b7 3 tokens \u00b7 0.50 s" and not plain["fold"]
+    assert folded_["fold"] and folded_["meta"] == "curl https://example.org \u00b7 0 tokens \u00b7 1.25 s" and long["fold"]
+    assert "curl https://example.org \u00b7 400 lines \u00b7 2000 characters (click to show)" in folded_["text"] and "line\nline" not in folded_["text"]      # the text is one click away
+    page.click_on(".tmk-l.out summary")
+    page.wait("document.querySelector('.tmk-l.out details').open")
+    assert "line\nline" in page.eval("document.querySelector('.tmk-l.out details pre').innerText")
+    assert page.eval("document.querySelector('.tmk-l.in .tmk-att').textContent") == "  [a.png, b.txt]"
+
+
 @pytest.mark.parametrize("text", [":net-allow evil.example --save", "once"])
 def test_text_dragged_into_the_prompt_is_sent_as_it_is(live, page, sent, text):
     _, ui = live

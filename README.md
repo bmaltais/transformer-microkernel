@@ -368,9 +368,7 @@ uv run python run.py --tui --ui     # both, on one session
 uv run python run.py --tui --sleep 10   # also learn from what you did after 10 minutes away (local brains; `:budget 10` lets it call remote ones too)
 ```
 
-The URL that `--ui` prints also works with `/desk/` in place of `/`: a **new desktop**, unkernel's browser desktop (MIT) with tmk behind it, with a Terminal window and a window
-and an icon for each app. It is new and not the default yet: the page at `/` stays the one to use until a later step moves everything over (a security question or a held list is written out in
-the Terminal and answered by typing, as in `run.py --tui`; the settings and the cards are still on the old page). It is built from a pinned commit of unkernel by `desktop/build.sh` (Node needed to build, not to run), with no Linux in it. Ctrl+A arms its shortcut help when no text field has the focus; in a field it selects all.
+The URL that `--ui` prints (`http://127.0.0.1:PORT/desk/#token=...`; the old address `/` goes to it) is **the desktop**: unkernel's browser desktop (MIT) with tmk behind it, with a Terminal window and a window and an icon for each app. A security question or a held list is written out in the Terminal and answered by typing, as in `run.py --tui`; a card a brain draws opens as a window; the look follows `:style` and the Omarchy theme. It is built from a pinned commit of unkernel by `desktop/build.sh` (Node needed to build, not to run), with no Linux in it. Ctrl+A arms its shortcut help when no text field has the focus; in a field it selects all.
 
 Type what you like: `ls -al`, `Get-ChildItem` and `list the files with details` give the same listing without any LLM. What
 the kernel cannot do goes to a **brain**, which can run commands, grow a new command (Tiny C -> `tc` -> `tas` -> self-test ->
@@ -440,7 +438,7 @@ built dice (dice)
   `:bar off` and `:bar on` keep your choice. What you type stays in the bar's own engine's memory; no file of it is written.
 - **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
   F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
-  below that it takes its place. In the browser, F2 or the Stats button opens the stats (`:key F2 none` frees the key).
+  below that it takes its place. The browser desktop has no panels (a window of an app, or `:stats` typed in the Terminal, does the job).
 - **Brain trace** (`--tui`): type `:trace` to watch a brain work, also while it is working: the request it got (scrubbed), its thinking, the answer as it streams, then its
   say and actions, and the builds and checks of the turn. It shows the last 20 brain calls (a turn, a mini-app's question, `:sleep`, `:evolve`), read-only, in memory only
   (`:forget` and `:clear` empty it). It has no key until you give it one: `:key F7 trace`. The browser and the console only say where it is.
@@ -484,14 +482,14 @@ you type or attach goes to the brain you configured, with what looks like a secr
 The cockpit can show small **apps** as windows next to the prompt, in the terminal and in the browser alike. An app is data, never code: a
 view, a little state and what each click or key does. Three ship with tmk-os and are installed the first time you open them: a calculator
 (`calc`), a system monitor (`sysmon`: CPU, memory, disk, network, GPU and processes) and `telemetry` (tokens, speed, brain calls). With no
-`ui.tmk` yet, the cockpit looks as it always did, plus one way in: F6 in the terminal, the **Apps** button in the browser.
+`ui.tmk` yet, the cockpit looks as it always did, plus one way in: F6 in the terminal, the launcher in the browser.
 
 - **Open and close:** `:apps` lists them, `:app calc` opens one, `:close calc` (or `:close all`) closes. F6 opens the Apps list in the terminal
-  (Enter opens). In the browser the Apps button, Ctrl+Alt+Space or the Apps tile of the dock opens the launcher: type to search, Enter opens,
-  Esc closes. A row can take a function key or be removed there. The **Look** tile of the dock (and a row of the launcher) opens the look and layout menu.
+  (Enter opens). In the browser the launcher tile of the dock opens the launcher: type to search, Enter opens,
+  Esc closes. An app is removed from its window's menu (its Undo takes the last change back); the look is `:style` typed.
 - **Function keys:** `:key F7 app:sysmon` makes F7 open that app, focus it when it is open and close it when it has the focus. F2 to F9 can be
   set (`pin:NAME`, a panel such as `stats` or `trace`, `none` or `default` too). F1 (help) and F10 (quit) stay. The terminal bar shows them. In the browser only
-  F2, F4, F7, F8 and F9 are taken (and not from the browser: F7 does not start caret browsing); F1, F3, F5, F6 and F10 to F12 stay the browser's. F7 pressed in
+  F2, F4, F7, F8 and F9 are taken (and not from the browser: F7 does not start caret browsing); F1, F3, F5, F6 and F10 to F12 stay the browser's, and a key that maps to a panel does nothing there. F7 pressed in
   the prompt opens the app or moves the focus into it, and closes it only when pressed inside it.
 - **Tables:** a row of an app's table can be a list of cells or `{"id": ..., "cells": [...]}`: the id is never drawn, and a callback gets it as `id` (so it never parses text). `selected` (an
   id, or an index when the rows are plain lists) highlights a row in both frontends. `on_select` runs on one click (and Space), `on_open` on a double-click (and Enter); `on_row` runs on a
@@ -534,15 +532,6 @@ view, a little state and what each click or key does. Three ship with tmk-os and
 - **Data:** an app may show what this machine reads (`host.*`: CPU, memory, disk, network, processes, GPU) and tmk's own figures. Those readings are in no
   prompt of their own accord, so an app that shows them cannot ask a brain or run a command you can see. A brain sees them only when it reads that window (process names
   and the like included) on a line you typed. An app a brain made from web text runs as web text: what it asks to do waits for `:approve`.
-- **Pop-outs** (browser only): a window's title bar has a button that moves it into a browser window of its own. A policy decides how many at once, and none is
-  allowed until you say so. Make a policy file that is the `dev` profile with room for two, mount it, and start the browser cockpit with it:
-
-  ```bash
-  uv run python -c 'import json; from tmk.policy import DEV; print(json.dumps({**DEV.to_dict(), "name": "popouts", "summary": "dev, with pop-out windows", "popouts": 2}))' > popouts.json
-  uv run python run.py --policy popouts.json --ui      # prints "policy popouts: ..." and opens the cockpit; 0 to 8 windows
-  ```
-
-  The browser may ask you to allow pop-ups for the page. `--policy dev` (or `strict`, `offline`) takes the allowance away again from the next start.
 
 ### Self-Growing & Self-Optimizing Kernel (`--evolve`)
 
@@ -663,7 +652,7 @@ tmk/console.py           Unified Console wrapper (LiveShell / EvolvingShell / --
 tmk/evolve.py            Evolution loop, bit-exact gate, ledger, workers, proposers
 tmk/ssh_server.py        SSH console bridge (asyncssh)
 tmk/cockpit.py           The cockpit core behind --tui (tmk/tui.py) and --ui (tmk/webui.py, tmk/web/); see docs/ARCHITECTURE.md
-tmk/metrics.py, theme.py Figures of the stats panel; colours and font of an Omarchy desktop
+tmk/metrics.py, theme.py Figures of the terminal's stats panel; colours and font of an Omarchy desktop
 tmk/security.py, policy.py, gate.py   Secrets, trust and the profiles that limit a brain
 tmk/manifest.py, introspect.py       What each layer says about itself; :layers and explain
 tmk/packs.py             Export, import, list and remove packs (python -m tmk.packs)

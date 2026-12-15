@@ -37,7 +37,7 @@ import re
 MAX_BYTES = 256 * 1024
 MAX_BLOCKS, MAX_ROWS, MAX_FIELDS, MAX_ITEMS = 32, 1000, 32, 256
 MAX_DEPTH = 16          # the deepest item of a tree
-# the icons of a tree item: the one list of names (the page draws each as an SVG, tmk/web/app.js; the terminal as one plain glyph, tmk/tui_blocks.py); a test holds the three together
+# the icons of a tree item: the one list of names (the page draws each as an SVG, tmk/web/blocks.js; the terminal as one plain glyph, tmk/tui_blocks.py); a test holds the three together
 TREE_ICONS = ("folder", "folder-open", "file", "text", "image", "audio", "video", "code", "archive", "app", "home", "star", "search", "settings", "trash", "warning")
 TREE_ITEM = {"id", "label", "icon", "depth", "expanded"}
 MAX_SAFE = 2 ** 53 - 1          # the largest whole number the page keeps exactly: two ids above it would be one row there

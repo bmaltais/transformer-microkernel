@@ -18,7 +18,6 @@ from test_m5_cockpit import Router
 from tmk import apps as A
 from tmk import cockpit as C
 from tmk import desktop as D
-from tmk import policy as P
 from tmk import userfs as U
 from tmk.components import ComponentLayer
 from tmk.security import Trust

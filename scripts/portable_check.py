@@ -24,13 +24,13 @@ import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from tmk.hardware import probe  # noqa: E402
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens, session_input  # noqa: E402
-from tmk.layers import compute_base_abi_hash, read_layer  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.scheduler import Scheduler  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
-from tmk.userfs import FS_NAME, StateDir, UserFS, save_userfs  # noqa: E402
+from tmk.hardware import probe
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens, session_input
+from tmk.layers import compute_base_abi_hash, read_layer
+from tmk.runner import ENGINE
+from tmk.scheduler import Scheduler
+from tmk.shell import LiveShell, strip_echo
+from tmk.userfs import FS_NAME, StateDir, UserFS, save_userfs
 
 BATCH = [
     "mkdir /home\ncd /home\necho portable > f\ncat f\nls\npwd\nuname",
@@ -47,7 +47,7 @@ def sha(data: bytes) -> str:
 
 
 def engine(*args) -> list[dict]:
-    p = subprocess.run([ENGINE, KERNEL_BIN, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    p = subprocess.run([ENGINE, KERNEL_BIN, *args], capture_output=True, check=False)
     if p.returncode != 0:
         sys.exit(f"engine exit {p.returncode}: {p.stderr.decode(errors='replace')[-500:]}")
     return [json.loads(ln) for ln in p.stdout.decode().splitlines()]
