@@ -5,7 +5,7 @@ when: make or restyle a graphical app, for example a habit tracker, calculator o
 An app to look at and click has "face" in place of "view": one string of plain HTML, CSS and JS, no framework, no network. State, data, handlers, keys and triggers stay as they are and hold all that must last. An app for "in the terminal" (top, a console, a log) has "view". Both only when asked for both.
 
 TALK TO THE APP
-tmk.on(s => ...) runs now and at each change; s has state and data by name. <button data-call="add" data-id="3"> runs the handler add(id); a <form data-call="add"> sends its named fields as text; tmk.call("add", {id: 3}) does the same, only after a click or key. tmk.set({x: 1}) stores declared state: do in JS what is hard in an expression. tmk.draw("#id", html`<li>${x}</li>`) escapes values, joins lists and changes only what differs. tmk.chart([1,2,3] or several lists, {max, bars}).
+tmk.on(s => ...) runs now and at each change; s has state and data by name. <button data-call="add" data-id="3"> runs the handler add(id) (the value is text: int(id)); a <form data-call="add"> sends its fields, each name an argument of the handler; tmk.call("add", {id: 3}) does the same, only after a click or key. tmk.set({x: 1}) stores declared state: do in JS what is hard in an expression. tmk.draw("#id", html`<li>${x}</li>`) escapes values, joins lists and changes only what differs. tmk.chart([1,2,3] or several lists, {max, bars}).
 
 THE LOOK: A MODERN MAC APP IN GLASS
 The window is glass already: it blurs the wallpaper, and your page is see-through. Plain tags are styled, light and dark. So write little CSS, and:
