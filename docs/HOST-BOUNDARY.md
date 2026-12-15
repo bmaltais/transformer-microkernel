@@ -22,7 +22,7 @@ Like a syscall table: a short list that changes rarely, each row with a reason t
 | `engine` | Run and build the weights, refresh, splice, POST, the undo journal | The floor: the original system must always start |
 
 A file in `[files]` of the toml either names one of these services or `moving:N`. `moving:N` marks code
-that is on its way into the OS at step N of the host-to-OS plan. It is a debt, not a service.
+that is on its way into the OS at planned move N (N orders the moves). It is a debt, not a service.
 
 ## Where things live
 

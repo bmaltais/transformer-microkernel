@@ -21,8 +21,8 @@ services = ["draw", "input", "gate", "brain", "net", "files", "clock", "engine"]
 # service = "files"
 # why = "the OS cannot hold this: it must sit outside the code it guards"
 
-# Every tmk/**/*.py maps to one service, or to "moving:N": it goes into the OS at step N of the
-# host-to-OS plan (see docs/HOST-BOUNDARY.md).
+# Every tmk/**/*.py maps to one service, or to "moving:N": it goes into the OS at move N of the
+# planned moves (N orders them; see docs/HOST-BOUNDARY.md).
 [files]
 "tmk/__init__.py" = "engine"
 "tmk/actions.py" = "moving:5"
