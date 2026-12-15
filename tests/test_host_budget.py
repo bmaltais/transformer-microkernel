@@ -37,7 +37,7 @@ def problems(budget: dict, counts: dict[str, int]) -> list[str]:
         out.append(
             f"host is {now - total} lines over budget ({now} > {total}). Do the work in the OS (kernel code, a layer, "
             "a file) instead; if no OS route exists, add a [[raise]] to host-budget.toml and raise `lines`, "
-            "and update docs/HOST-BOUNDARY.md, in this PR."
+            "in this PR."
         )
     if now < total - slack:
         out.append(

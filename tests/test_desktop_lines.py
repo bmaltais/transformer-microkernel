@@ -28,7 +28,7 @@ def app(*steps, state=None, **more):
 RM_THEN = [{"run": "rm x", "failed": {"on": "bad"}}, {"set": {"n": "=n + 1", "note": "done"}}]
 
 
-def line_of(w, ok=True, held=False, said=(), each=None):
+def line_of(w, ok=True, held=False, said=(), each=None, exit=0):
     """The cockpit's turn for a visible line: what the turn says goes out as the cockpit's events, and `done` is what the cockpit's `done` event holds. Returns what it was asked."""
     asked = []
 
@@ -40,7 +40,7 @@ def line_of(w, ok=True, held=False, said=(), each=None):
             w.ck._emit(type_, text=said_text)
         if each:
             each(len(asked))
-        return {"type": "done", "ok": ok, "cancelled": False, "held": held, "low": int(Trust.KEYBOARD)}
+        return {"type": "done", "ok": ok, "cancelled": False, "held": held, "exit": exit, "low": int(Trust.KEYBOARD)}
     w.ck.app_event = app_event
     return asked
 

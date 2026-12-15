@@ -984,10 +984,10 @@ def test_a_brain_fetch_is_a_working_status_and_a_folded_output_but_a_users_curl_
 def test_help_lists_the_commands_grown_at_run_time_below_the_kernels_own(make):
     ck, rt = make()
     rt.cmds.add("help")
-    rt.outputs["help"] = "cmds: help uname ls\nops: ; | > >> < &\n"
-    assert ck.submit("help")["ok"] and texts(ck)[-1] == "cmds: help uname ls\nops: ; | > >> < &\n"     # nothing grown: as before
+    rt.outputs["help"] = "cmds: help uname ls\nops: ; && || | > >> < &\n"
+    assert ck.submit("help")["ok"] and texts(ck)[-1] == "cmds: help uname ls\nops: ; && || | > >> < &\n"     # nothing grown: as before
     rt.grown.update({"primes", "hello"})
-    assert ck.submit("help")["ok"] and texts(ck)[-1] == "cmds: help uname ls\nops: ; | > >> < &\ngrown: hello primes\n"
+    assert ck.submit("help")["ok"] and texts(ck)[-1] == "cmds: help uname ls\nops: ; && || | > >> < &\ngrown: hello primes\n"
     rt.outputs["cat help"] = "grown: not mine"
     assert ck.submit("cat help")["ok"] and texts(ck)[-1] == "grown: not mine"       # only the \`help\` command itself
 

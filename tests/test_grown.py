@@ -229,7 +229,7 @@ def test_a_failed_edit_refuses_the_whole_plan():
     ("ls # htop", "ls # htop"), ("htop;htop {name}", "top;top {name}"), ("{name}", "{name}"), ("htop2", "htop2"), ("", ""),
     ("ls\nhtop", "ls\ntop"), ('cat "htop" x', 'cat "htop" x'),
     ("< f htop", "< f top"), ("> out htop", "> out top"), ('"htop" -a', '"top" -a'), ("ls # x; htop", "ls # x; top"), ("ls # htop; htop", "ls # htop; top"),
-    ("ls a#b; htop", "ls a#b; top"), ("ls && htop", "ls && htop"), ('"unterminated htop', '"unterminated htop'), ("ls &htop", "ls &htop"), ("&htop", "&top"),
+    ("ls a#b; htop", "ls a#b; top"), ("ls && htop", "ls && top"), ("ls || htop", "ls || top"), ("ls # a && htop", "ls # a && htop"), ('"unterminated htop', '"unterminated htop'), ("ls &htop", "ls &htop"), ("&htop", "&top"),
 ])
 def test_only_a_command_word_is_renamed(line, out):
     assert G.renamed_command(line, "htop", "top") == out

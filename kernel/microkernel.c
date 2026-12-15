@@ -984,21 +984,25 @@ static void reap(struct proc *p) {
 }
 
 /* parse one command line [s, e) into stages and run it. A line that does not fit, or that the shell cannot carry out as written, is
- * refused whole with one `sh:` error, before anything runs or is opened: a word is never cut, a `>` target never emptied by a line that
- * then fails, no stage runs of a line with an empty stage, a redirect with no file name or a second `>` (or `<`). The shell has one input
+ * refused with one `sh:` error (status 2) before any of its stages runs or is opened: a word is never cut, a `>` target never emptied by a
+ * line that then fails, no stage runs of a part with an empty stage, a redirect with no file name or a second `>` (or `<`). A segment is
+ * parts joined by `&&` and `||`, and each part is read and refused when its turn comes, so the parts before it have run; a part that
+ * its operator skips is still read, and prints its refusal, but does not run. The shell has one input
  * and one output: `<` is the first stage's stdin and `>` the last stage's stdout, wherever the line writes them. `tmk/policy.py` `_parse`
  * is the host's copy of every rule here, in the same order: the first problem a line has, reading from the left, is the one named.
  * Room is for the longest line (ARGCAP - 1 bytes):
  * every word and its NUL take at least one more byte than their text (a separator or two quotes), so abuf holds all of them, and a
  * word that is not the last starts at least 2 bytes after the previous one, so at most ARGCAP / 2 words, plus one 0 after each stage. */
 #define MAXSTAGE 4
+static volatile int exit_status;   /* volatile: only the host reads it. The status of the last command of a line (a POSIX shell's `$?`), peeked when the line is done (tmk/dma.py `status`) */
+static const char *chain_at;   /* run_line stops at a `&&` or `||` and leaves here the text after it (the second operator byte is at chain_at[-1]); 0 when the segment has no more */
 static int st_first[MAXSTAGE], st_argc[MAXSTAGE];
 static char *redir_out, *redir_in;
 static int redir_mode;
 static char *sargv[ARGCAP / 2 + MAXSTAGE];
 
 #define TOO_LONG "line too long (511 bytes at most)"
-static void sh_err(const char *msg) { verr = 0; err("sh", msg, 0); }
+static int sh_err(const char *msg) { verr = 0; err("sh", msg, 0); return 2; }   /* the status of a segment the shell refuses */
 #define NO_FILE "redirect with no file name"
 #define EMPTY_STAGE "empty pipe stage"
 
@@ -1016,9 +1020,12 @@ static int ends_word(int c) {
     return c == '\t';
 }
 
-static void run_line(const char *s, const char *e) {
-    int nst = 1, na = 0;
-    if (e - s > ARGCAP - 1) { sh_err(TOO_LONG); return; }
+/* run_line runs the part of a segment up to its first `&&` or `||` (the rest is for run_chain) and returns its status: the last stage's, 1 for a stage that did not get to run (no process, a
+ * file that does not open, a pipe), 2 for a part the shell refuses, and `prev` (the status before it) for one with no word at all, which runs nothing, and for `go` 0: the part is read all
+ * the same (it is where the next operator is) but not run. */
+static int run_line(const char *s, const char *e, int prev, int go) {
+    int nst = 1, na = 0, rc = prev;
+    if (e - s > ARGCAP - 1) return sh_err(TOO_LONG);
     apos = 0; redir_out = 0; redir_in = 0; redir_mode = M_TRUNC; wfail = 0;
     st_first[0] = 0;
     int pending = 0; /* 1: next word is > target, 2: >>, 3: < */
@@ -1028,20 +1035,24 @@ static void run_line(const char *s, const char *e) {
         if (ch == '\t') { s++; continue; }
         if (ch == '#') break;
         if (ch == '|') {
-            if (pending) { sh_err(NO_FILE); return; }
-            if (na == st_first[nst - 1]) { sh_err(EMPTY_STAGE); return; }
-            if (nst == MAXSTAGE) { sh_err("too many pipes (4 stages at most)"); return; }
+            if (s + 1 < e) { if (s[1] == '|') { chain_at = s + 2; e = s; continue; } }   /* `||`: this part ends here, run_chain takes the rest */
+            if (pending) return sh_err(NO_FILE);
+            if (na == st_first[nst - 1]) return sh_err(EMPTY_STAGE);
+            if (nst == MAXSTAGE) return sh_err("too many pipes (4 stages at most)");
             st_argc[nst - 1] = na - st_first[nst - 1]; sargv[na] = 0; na++; st_first[nst] = na; nst++; s++; continue;
         }
-        if (ch == '&') { s++; continue; }
+        if (ch == '&') {
+            if (s + 1 < e) { if (s[1] == '&') { chain_at = s + 2; e = s; continue; } }
+            s++; continue;
+        }
         if (ch == '>') {   /* not '>' || '<': clang folds them into (ch | 2) == '>', and the lowering expands the or (400 tokens) */
-            if (pending) { sh_err(NO_FILE); return; }
-            if (redir_out != 0) { sh_err("more than one > in a line"); return; }
+            if (pending) return sh_err(NO_FILE);
+            if (redir_out != 0) return sh_err("more than one > in a line");
             s++; pending = 1; if (s < e) { if (*s == '>') { s++; pending = 2; } } continue;
         }
         if (ch == '<') {
-            if (pending) { sh_err(NO_FILE); return; }
-            if (redir_in != 0) { sh_err("more than one < in a line"); return; }
+            if (pending) return sh_err(NO_FILE);
+            if (redir_in != 0) return sh_err("more than one < in a line");
             s++; pending = 3; continue;
         }
         char *w = abuf + apos;
@@ -1061,11 +1072,12 @@ static void run_line(const char *s, const char *e) {
         else { sargv[na] = w; na++; }
         pending = 0;
     }
-    if (pending) { sh_err(NO_FILE); return; }
+    if (pending) return sh_err(NO_FILE);
     sargv[na] = 0;
     st_argc[nst - 1] = na - st_first[nst - 1];
-    if (st_argc[nst - 1] == 0) { if (nst > 1) sh_err(EMPTY_STAGE); return; }   /* no word at all (only separators, or a lone "> f"): nothing runs */
+    if (st_argc[nst - 1] == 0) { if (nst > 1) return sh_err(EMPTY_STAGE); return prev; }   /* no word at all (only separators, or a lone "> f"): nothing runs */
 
+    if (go == 0) return prev;
     /* stages run one after another; pipes buffer the whole stream */
     int prev_rd = -1; /* global file index of previous pipe read end */
     int st;
@@ -1074,6 +1086,7 @@ static void run_line(const char *s, const char *e) {
         argc = st_argc[st];
         argv = sargv + st_first[st];
         struct proc *p = spawn(argv[0]);
+        rc = 1;
         if (!p) { err("sh", "out of processes", 0); break; }
         int rd_end = -1;
         verr = 0;
@@ -1096,14 +1109,30 @@ static void run_line(const char *s, const char *e) {
         p->fd[2] = 0; ftab[0].refs++;
         cur = p;
         verr = 0;
-        run_cmd();
+        rc = run_cmd();
         cur = sh;
         reap(p);
-        if (wfail) { verr = wfail; err("sh", "write failed", st + 1 < nst ? "pipe" : redir_out ? redir_out : "output"); wfail = 0; }   /* a flush that lost data is never silent */
+        if (wfail) { rc = 1; verr = wfail; err("sh", "write failed", st + 1 < nst ? "pipe" : redir_out ? redir_out : "output"); wfail = 0; }   /* a flush that lost data is never silent */
         prev_rd = rd_end;
     }
     if (prev_rd >= 0) fput(prev_rd);
     cur = sh;
+    return rc;
+}
+
+/* A segment is parts joined by `&&` and `||`, left to right like a POSIX shell: `a && b` runs b only when a gave 0, `a || b` only when it did not, and a part that is skipped keeps the status
+ * (so `false && x || y` runs y). Returns the status of the last part that ran, `prev` when none did. */
+static int run_chain(const char *s, const char *e, int status) {
+    int op = 0;
+    for (;;) {
+        int go = 1;
+        if (op == '&') { if (status) go = 0; }
+        if (op == '|') { if (!status) go = 0; }
+        chain_at = 0;
+        status = run_line(s, e, status, go);
+        if (chain_at == 0) return status;
+        s = chain_at; op = chain_at[-1];
+    }
 }
 
 static void boot(void) {
@@ -1150,6 +1179,7 @@ __attribute__((noinline)) static int getc_in(void) {
 
 static void run_script(const char *input) {
     const char *s = input;
+    int status = 0;
     while (*s) {
         const char *e = s;
         int ws = 1;   /* the last byte ended a word: a '"' now opens a quoted word, where ';' does not split and \" and \\ escape (run_line) */
@@ -1180,12 +1210,13 @@ static void run_script(const char *input) {
             putchar('$'); putchar(' ');
             const char *q = t; while (q < e) { putchar(*q); q++; }
             putchar('\n');
-            run_line(t, e);
+            status = run_chain(t, e, status);
         }
         putchar(30);
         if (*e == 0) break;
         s = e + 1;
     }
+    exit_status = status;
 }
 
 static char lbuf[ARGCAP];
@@ -1204,7 +1235,7 @@ void compute(const char *input) {
             if (n < ARGCAP - 1) { lbuf[n] = c; n++; } else big = 1;
         }
         lbuf[n] = 0;
-        if (big) { sh_err(TOO_LONG); putchar(30); }
+        if (big) { exit_status = sh_err(TOO_LONG); putchar(30); }
         else if (n > 0) run_script(lbuf);
         else if (c != 0) putchar(30);
         if (c == 0) break;

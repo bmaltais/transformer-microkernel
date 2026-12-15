@@ -430,7 +430,7 @@ def test_an_interrupted_line_is_never_saved_as_file_contents(tmp_path, monkeypat
 
 def test_a_line_that_kills_the_engine_does_not_block_every_start(tmp_path, monkeypatch):
     st = U.StateDir(str(tmp_path))
-    U.Pending(st.pending_path).add(U.UserFS().tag(), "echo poison")
+    U.Pending(st.pending_path).add(U.UserFS().tag(), "echo poison", kernel=L.compute_base_abi_hash(os.path.join(BUILD, "microkernel.txt")).hex())
     real = Runtime._raw
 
     def raw(self, sh, line):
@@ -443,6 +443,30 @@ def test_a_line_that_kills_the_engine_does_not_block_every_start(tmp_path, monke
     with open(st.pending_path + ".failed") as f:
         assert "poison" in f.read()
     assert not os.path.exists(st.pending_path)
+
+
+@pytest.mark.parametrize("kernel", ["this", "other", None])
+def test_pending_lines_run_again_only_on_the_kernel_they_ran_on(tmp_path, kernel):
+    """A line that ran on another kernel (or in a file from before the kernel was kept) may mean something else now: it is set aside, never run."""
+    st = U.StateDir(str(tmp_path))
+    abi = L.compute_base_abi_hash(os.path.join(BUILD, "microkernel.txt")).hex()
+    U.Pending(st.pending_path).add(U.UserFS().tag(), "echo ran > /tmp/b", kernel={"this": abi, "other": "00" * 32, None: None}[kernel])
+    with Runtime(str(tmp_path)) as r:
+        same = kernel == "this"
+        assert (r.run("cat /tmp/b")["text"] == "ran\n") == same and any(("run again" if same else "another kernel") in n for n in r.notes)
+    failed = [f for f in os.listdir(st.path) if f.startswith("pending.json.failed")]
+    assert len(failed) == (not same) and (same or "echo ran" in Path(st.path, failed[0]).read_text())
+    if not same:
+        assert any(failed[0] in n for n in r.notes)
+
+
+@pytest.mark.parametrize("tail", ["", "mkdir /d"])      # read-only, and one that changes state (it is recorded and rescanned)
+def test_a_line_that_halts_the_engine_still_gives_its_output(tmp_path, monkeypatch, tail):
+    monkeypatch.setattr(RT, "ENGINE_MAX_GEN", 5_000_000)           # a line of 2M tokens: the third one reaches --max-gen
+    with Runtime(str(tmp_path)) as r:
+        for i in range(3):
+            out = r.run("ls /;" * 100 + (tail + str(i) if tail else ""))
+        assert r.shell.sh.halted is not None and "home/\netc/\n" in out["text"] and out["exit"] == 0
 
 
 def test_cancel_is_bit_exact(tmp_path):
@@ -674,7 +698,7 @@ def test_a_damaged_file_replaced_by_a_slot_keeps_the_unsaved_lines_it_drops(tmp_
     new = U.UserFS()
     new.set_file("/tmp/a", b"new\n")
     U.save_userfs(st, new, abi)                                                    # slot 1 holds `old`
-    U.Pending(st.pending_path).add(new.tag(), "echo lost > /tmp/b")                # ran on `new`, which is about to be damaged
+    U.Pending(st.pending_path).add(new.tag(), "echo lost > /tmp/b", kernel=abi.hex())                # ran on `new`, which is about to be damaged
     with open(st.fs_path, "r+b") as f:
         f.write(b"damaged")
     with Runtime(st.path) as r:

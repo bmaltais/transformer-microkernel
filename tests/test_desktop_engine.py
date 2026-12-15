@@ -258,3 +258,30 @@ def test_a_line_that_does_not_run_gives_the_rest_of_the_handler_up_and_tells_its
         assert any(p.endswith("a.txt") for p in ck.runtime.paths("/notes/")) and sent[-1]["clist"] == ""
     finally:
         ck.close()
+
+
+def test_a_delete_of_a_file_that_is_not_there_gives_the_rest_of_the_handler_up_and_failed_hears_the_kernels_own_words(tmp_path):
+    """The kernel's `rm` of a missing file gives 1: the steps behind it never say "Deleted", and `failed` hears what the kernel printed (the exit status travels in `done`)."""
+    ck, desk, wid, sent = _files(tmp_path)
+    try:
+        _click_del(desk, wid, path="/notes/gone.txt")
+        assert _wait(lambda: sent and sent[-1]["note"].startswith("Not deleted: /notes/gone.txt: ")), sent
+        assert sent[-1]["note"] == "Not deleted: /notes/gone.txt: rm: /notes/gone.txt: no such file" and not any(s["note"].startswith("Deleted") for s in sent) and sent[-1]["clist"] == ""
+        assert [p for p in ck.runtime.paths("/notes/") if p.endswith(".txt")] == ["/notes/a.txt", "/notes/b.txt"]
+    finally:
+        ck.close()
+
+
+def test_failed_hears_the_last_line_of_what_the_kernel_printed_and_at_most_200_characters(tmp_path):
+    """The kernel prints its error last: a line that printed a lot before it failing gives that line, not the whole output."""
+    app = {**FILES_DELETE, "on": {**FILES_DELETE["on"], "show": {"args": ["path", "where"], "do": [{"run": "ls {where} && rm /nope", "failed": {"on": "bad", "with": ["=path"]}}, {"set": {"note": "shown"}}]}}}
+    ck, desk, wid, sent = _files(tmp_path, app)
+    try:
+        _click_del(desk, wid, name="show")
+        assert _wait(lambda: sent and sent[-1]["note"].startswith("Not deleted: /notes/a.txt: ")), sent
+        assert sent[-1]["note"] == "Not deleted: /notes/a.txt: rm: /nope: no such file", sent[-1]["note"]
+        _click_del(desk, wid, path="/notes/" + "n" * 300)
+        assert _wait(lambda: sent[-1]["note"].startswith("Not deleted: /notes/n")), sent
+        assert sent[-1]["note"].startswith("Not deleted: /notes/nnn") and len(sent[-1]["note"].split(": ", 2)[2]) <= 200
+    finally:
+        ck.close()

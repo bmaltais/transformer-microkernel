@@ -48,6 +48,16 @@ def _peek(sh, addr, n):
     return data
 
 
+def status(sh):
+    """The exit status of the last line the shell ran (the kernel's `exit_status`, set when a line is done), or 0 when it cannot be read."""
+    try:
+        with open(ksyms_path(sh.program)) as f:
+            addr = json.load(f)["data"]["exit_status"][0]
+        return struct.unpack("<i", _peek(sh, addr, 4))[0]
+    except (AttributeError, OSError, KeyError, IndexError, TypeError, ValueError, struct.error):
+        return 0
+
+
 def _inodes(sh, tables):
     raw = _peek(sh, tables[0], INODE.size * NINODE)
     return None if raw is None else [list(INODE.unpack_from(raw, i * INODE.size)) for i in range(NINODE)]

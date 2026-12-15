@@ -498,7 +498,8 @@ class PendingLine(str):
 
 
 class Pending:
-    """The write-ahead file: one JSON header with the tag of the state the lines ran on (UserFS.tag), then one JSON value per
+    """The write-ahead file: one JSON header with the tag of the state the lines ran on (UserFS.tag) and the kernel they ran on (`kernel`:
+    the hex of the Base ROM's compute_base_abi_hash; a file with none is from before it was kept), then one JSON value per
     line, each after a newline and fsynced (a torn last line is skipped): a string, or {"line", "read", "write"} when the scopes it
     ran under are kept. A tag that does not match the saved state means a sync wrote user-fs.tmk and died before clearing this file:
     the lines are in it already, so they are dropped, never run twice."""
@@ -538,13 +539,21 @@ class Pending:
             same = False
         return (lines, 0) if same else ([], len(lines))
 
-    def add(self, tag, line, scopes=None):
-        """Append a line, with the (read, write) scopes it ran under when given."""
+    def kernel(self):
+        """The kernel the header says the lines ran on, None when the file has none (or no header)."""
+        try:
+            with open(self.path) as f:
+                return json.loads(f.readline()).get("kernel")
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def add(self, tag, line, scopes=None, kernel=None):
+        """Append a line, with the (read, write) scopes it ran under when given. `kernel` goes into the header of a new file."""
         new = not os.path.exists(self.path)
         row = line if scopes is None else {"line": line, "read": list(scopes[0]), "write": list(scopes[1])}
         with open(self.path, "a") as f:
             if new:
-                f.write(json.dumps({"tag": tag}))
+                f.write(json.dumps({"tag": tag, "kernel": kernel}))
             f.write("\n" + json.dumps(row))
             f.flush()
             os.fsync(f.fileno())

@@ -156,7 +156,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
-                "_last_ask", "_last_rx", "_logged")      # the last three: what the next line's correction looks at; a line beside must not change them
+                "_last_ask", "_last_rx", "_logged", "_exit")      # the last four: what the next line's correction looks at; a line beside must not change them
 _APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands"}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 _LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
@@ -521,6 +521,7 @@ class Cockpit:
                                  question=self.reflex_prompt, grown=runtime.tools, configured=self._has_brain,
                                  credential=self.gate.credential) if trace is not None and reload is not None else None)
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
+        self._exit = 0                         # the exit status of the last line this turn ran (`done` says it)
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._own = False                      # the turn is the user's own act: a line they typed, or a click, key or form of a window of tmk that web text did not make (`_turn_of`)
         self._app_reader = None                          # (thread, may read) of an app's own read (`_app_read`): an app of the user's reads what the user may, one web text shaped does not
@@ -965,6 +966,7 @@ class Cockpit:
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._typed, self._had, self._atts, self._own, self._unfree = None, frozenset(self.runtime.tools()), (), own, {}
+            self._exit = 0
             self._see, self._again = False, False
             self._trust, self._ran_low, self._turn_low, self._causes, self._acted = trust, Trust.KEYBOARD, Trust.KEYBOARD, [], False
             self._beside = aside
@@ -1006,7 +1008,7 @@ class Cockpit:
                     self._emit("error", text=f"{type(e).__name__}: {e}")
             if self._rec is not None and not cancelled:
                 self._record_turn(ok, via)
-            return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3), low=int(min(self._ran_low, self._turn_low)), held=bool(self._held))
+            return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3), low=int(min(self._ran_low, self._turn_low)), held=bool(self._held), exit=self._exit)
         finally:
             self._turn_thread, self._rec, self._answering, self._beside = None, None, None, False
             if not aside and self.access is not None:      # the hosts a brain reached on this turn's own request go with it
@@ -2398,6 +2400,7 @@ class Cockpit:
         if not res.get("missing"):
             self._record_cmd(cmd, res.get("tokens", 0))
         res = {**res, "text": self._with_grown(cmd, res["text"])}
+        self._exit = res.get("exit", 0)
         bad = self._show(res["text"], cmd, res)
         if res.get("missing"):
             raise _Fail(f"unknown command: {', '.join(res['missing'])}")
