@@ -185,6 +185,20 @@ def test_a_use_that_fails_closes_its_test_window_and_the_app_can_be_tested_again
         pass
 
 
+def test_a_use_waits_for_the_files_outside_the_sync_lock_so_a_load_that_holds_them_can_go_on(world):  # noqa: F811
+    w = life_world(world, FakeBrain("b", []), frontend=False)
+    w.desk.close("life")      # (closed: the use reads the saved files, and the state writer has them for a moment)
+    left, owned = [2], []
+    real = w.desk._saved
+    w.desk._saved = lambda name: None if (left.__setitem__(0, left[0] - 1) or left[0] >= 0) else real(name)
+
+    def pause(seconds):
+        owned.append(w.desk._sync_lock._is_owned())      # (the load of the person's window needs this lock to finish)
+    with w.desk.using("life", Trust.MODEL, pause) as use:
+        assert use is not None and the_copy(w) is not None
+    assert owned == [False, False]
+
+
 BUSY = {"title": "Busy", "state": {"busy": False, "out": "", "two": ""},
         "on": {"go": {"do": [{"if": "=not busy", "then": [{"set": {"busy": True}}, {"ask": "q", "into": "out", "failed": {"on": "oops"}}]}]},
                "nop": {"do": []}, "oops": {"args": ["why"], "do": [{"set": {"busy": False, "out": "=why"}}]},
