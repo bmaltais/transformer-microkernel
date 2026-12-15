@@ -1788,6 +1788,9 @@ class Cockpit:
             if self._unfree:      # a new host nobody allowed on a turn that cannot allow it: the whole answer waits for the user, as any action web text shaped does
                 if self._stale():      # old web text is all that stops it: it goes and the line is asked again
                     raise _Stale
+                for g in _groups(reply.actions):      # :approve would run all of it: a change of a command that no line typed may ask for is refused now, not held
+                    if g[0].kind in _TOOL_KINDS:
+                        self._check_typed(g)
                 self._hold(reply.actions, trust, self._unfree_why(), talk, "A host you have not allowed would be fetched.")
                 if talk is not None:
                     talk.unfinished = UNFINISHED["held"]

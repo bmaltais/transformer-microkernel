@@ -250,6 +250,15 @@ def test_an_app_cannot_allow_a_host_and_only_a_click_the_web_did_not_make_reache
     assert "wttr.in is not allowed" in brain.calls[4][1] and ":net-allow wttr.in" in brain.calls[4][1]
 
 
+def test_a_held_new_host_does_not_carry_a_removal_that_no_typed_line_may_ask_for(world):
+    brain = FakeBrain("b", [reply(FETCH, {"kind": "remove_tool", "name": "mytool"}), reply(say="no")])
+    w = world(brain)
+    w.rt.grown |= {"mytool"}
+    w.rt.cmds |= {"mytool"}
+    w.ck.app_event("ask", "get the weather", Trust.WEB, "calc")      # not the user's own act: the host is held, and so would the removal with it
+    assert w.ck._held == [] and w.net.calls == [] and "only on a line the user typed" in brain.calls[1][1]
+
+
 @pytest.mark.parametrize("how", ["page_before", "web_file", "web_recent_turn", "plain_file"])
 def test_web_text_in_the_turn_holds_a_new_host_and_a_turn_with_none_reaches_it(world, how):
     page_first = json.dumps({"say": "", "actions": [fetch("https://good.example/p")], "more": True})
