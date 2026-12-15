@@ -178,7 +178,7 @@ flowchart BT
 | `memory` | Facts you told it | `:remember` `:recall` `:memory` `:forget` |
 | `trace` | The lines you typed lately and what they ran: what `:sleep` learns from | `:sleep` |
 | `evo` | Which better versions of a command were tried, and which won | `:evolve` `:evolution` `:devolve` |
-| `history` | Every change made to a command you grew: who made it, what and why | `:undo` `:history` |
+| `history` | Every change made to a command you grew, an app, a key, the layout, the look, an element or a skill: who made it, what and why | `:undo` `:history` |
 | `ui`, `style` | Apps, function keys, layout, theme | `:app` `:key` `:layout` `:style` `:undo-ui` |
 | `packs` | Tools from others, as source you can read | `:pack` |
 
@@ -226,8 +226,8 @@ flowchart LR
   `--sleep 10` does it by itself after 10 minutes away.
 - **`:evolve NAME`** lets brains compete to make a command cheaper. No brain is the judge: each version has to print exactly what the old one prints.
   `:devolve` puts the old one back, as a change of its own that `:undo` takes back. It only touches what `:evolve` installed, never another change by a brain.
-- **`:undo`** takes back the last change to a command, whoever made it: a brain's edit, `:evolve`, `:compile`, a typed `tas`, `:rm-cmd`, `:mv-cmd` or a new command.
-  `:undo 4` takes back change 4 and every change after it, in one step. `:history` lists the changes with who made them and why. A file you saved with `persist` stays.
+- **`:undo`** takes back the last change, whoever made it and whatever it changed: a command (a brain's edit, `:evolve`, `:compile`, a typed `tas`, `:rm-cmd`, `:mv-cmd`
+  or a new command), an app, a key, the layout, the look, an element or a skill. `:undo 4` takes back change 4 and every change after it, in one command. `:history` lists the changes with who made them and why. A file you saved with `persist` stays.
 - **`:budget N`** is how many calls a day the system may make by itself to a brain outside this machine. It is 0 until you set it.
 
 ### What holds it together
@@ -238,7 +238,7 @@ The system can rewrite parts of itself, so a few rules stay in the host, out of 
 2. What looks like a secret is hidden before a brain sees it.
 3. Calls it makes by itself to a remote brain have a daily budget, and that is 0 until you set it. What an app asks has an hourly limit of its own.
 4. Nothing outside its own folder changes without you.
-5. The original system always starts. Most changes keep the version before, so they can be put back.
+5. The original system always starts: when the newest state does not, tmk starts the last good one, then the original system. Most changes keep the version before, so they can be put back.
 
 ### Where this is going
 
@@ -524,8 +524,9 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   with a dock); `:layout split` goes back to the prompt on the left and the canvas on the right. In the split page of the browser `layout.side` (20 to 60, in
   `ui.tmk`; not set, the page is half and half) is the share of the canvas column, and the apps listed in `layout.panes` sit in that column above
   the cards instead of floating over the page. In the desktop layout neither applies: every window floats.
-- **Undo:** `:undo-ui` goes back one change of the apps, the keys, the layout or the look, up to three in a row.
-- **Kept in** `ui.tmk` (apps, keys, layout, apps that open at start) and `style.tmk` (the look) in the state directory, mode 0600, each change with a rollback copy,
+- **Undo:** `:undo` takes back the last change, of these or of a command; `:undo-ui` takes back the last change of the apps, the keys, the layout or the look,
+  as far back as `:history` goes (200 changes).
+- **Kept in** `ui.tmk` (apps, keys, layout, apps that open at start) and `style.tmk` (the look) in the state directory, mode 0600, each change recorded in `history.tmk`,
   so a file that breaks is put aside and the last good one comes back. Edit one by hand and the open windows follow within a second.
   `:layers` lists both; `explain ui` and `explain style` say what each offers and what changed last. Window positions are not kept in them: the browser
   keeps them for the tab, the terminal until it ends.
