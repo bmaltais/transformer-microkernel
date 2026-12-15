@@ -4,7 +4,7 @@ Read the element first: cat /components/NAME/element.css (element.js and element
 
 - Change a little: {"kind":"component","name":"switch","edit":{"css":[["--sw:25px","--sw:34px"]]}}
   edit has css, js, use or example; each is a list of ["old text","new text"], and each old text must be in that field exactly once (copy it from what you read). It changes the shipped element into the user's own version; every face is drawn again with it. Prefer the one number that carries the size (a --variable) to many.
-- Make or replace whole: {"kind":"component","name":"rating","set":{"use":"one line: what it is and how to write it","css":"...","js":"...","example":"<tmk-rating bind=\"stars\"></tmk-rating>"}}
+- Make or replace whole: {"kind":"component","name":"rating","set":{"use":"one line of at most 200 characters: what it is and how to write it","css":"...","js":"...","example":"<tmk-rating bind=\"stars\"></tmk-rating>"}}
   A new element needs use and css. js is for behaviour and is optional. It starts at the shipped one of that name when there is one, so set only what changes.
 - Size: 16 KB an element, 96 KB all together. To undo: the user types :component undo (or :undo-ui).
 - Then use it by name in the app that asked (an app action with small face edits) and do not copy its CSS into the app.
