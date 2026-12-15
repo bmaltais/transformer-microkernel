@@ -17,8 +17,8 @@ from urllib.parse import urlsplit
 CHROMIUM = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
 FLAGS = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--disable-component-update",
          "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
-         "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1", "--remote-debugging-port=0",
-         "--disable-features=IsolateSandboxedIframes"]      # a sandboxed frame (a face, an html card) stays in the page's process, so the debugger can run a script in it
+         "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1", "--remote-debugging-port=0"]
+IN_PROCESS = ["--disable-features=IsolateSandboxedIframes"]      # a sandboxed frame (a face, an html card) stays in the page's process, so the debugger can run a script in it
 MODS = {"alt": 1, "ctrl": 2, "meta": 4, "shift": 8}
 
 
@@ -219,11 +219,11 @@ class Page:
 class Browser:
     """One chromium with a throwaway profile in `profile`; `page()` opens a tab. `close()` kills it and removes the profile."""
 
-    def __init__(self, profile):
+    def __init__(self, profile, flags=()):
         self.profile = Path(profile)
         env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
         env["HOME"] = str(self.profile.parent)
-        self.proc = subprocess.Popen([CHROMIUM, *FLAGS, f"--user-data-dir={self.profile}", "about:blank"], env=env, stdin=subprocess.DEVNULL,
+        self.proc = subprocess.Popen([CHROMIUM, *FLAGS, *flags, f"--user-data-dir={self.profile}", "about:blank"], env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.port, mark = None, self.profile / "DevToolsActivePort"
         end = time.monotonic() + 15

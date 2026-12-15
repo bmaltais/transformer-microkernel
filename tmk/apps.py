@@ -428,7 +428,7 @@ class _Check:
     def view(self):
         view = self.d["view"]
         if not isinstance(view, list) or not 1 <= len(view) <= ui_schema.MAX_BLOCKS:
-            _fail("view", f"must be a list of 1 to {ui_schema.MAX_BLOCKS} blocks")
+            _fail("view", f"must be a list of 1 to {ui_schema.MAX_BLOCKS} blocks" + (" (an app with only a face has no view key at all: leave it out)" if "face" in self.d else ""))
         for i, b in enumerate(view):
             w = f"view[{i}]"
             t = b.get("type") if isinstance(b, dict) else None

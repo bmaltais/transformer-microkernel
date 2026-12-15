@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import test_desktop
 import test_web_page
-from cdp_page import CHROMIUM, Browser
+from cdp_page import CHROMIUM, IN_PROCESS, Browser
 from fill_cases import app as fill_app
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
@@ -414,6 +414,21 @@ TALLY = {"title": "Tally", "state": {"n": 0, "note": ""}, "on": {"inc": {"do": [
                  "<script>tmk.on(s=>{h.textContent='n='+s.n+' note='+s.note});note.onclick=()=>tmk.set({note:'kept'});tmk.call('inc')</script>"}      # (the call at load has no click behind it)
 
 
+@pytest.fixture
+def face_page():
+    """A page of a browser that keeps a sandboxed frame in the page's process: the debugger can then run a script in a face."""
+    cache = Path.home() / ".cache"
+    root = Path(tempfile.mkdtemp(prefix="tmk-chromium-", dir=cache if cache.is_dir() else Path.home()))
+    browser = Browser(root / "profile", IN_PROCESS)
+    p = browser.page(1100, 700)
+    yield p
+    p.pump()
+    errors = [e for e in p.errors if e and "'webrtc'" not in e]      # (what Chromium logs for the frame's `webrtc 'block'`: it does not know that directive)
+    browser.close()
+    shutil.rmtree(root, ignore_errors=True)
+    assert errors == [], errors
+
+
 def in_face(page, js):
     """What a script gives in the face's own frame (an opaque origin: the page cannot reach it, the debugger can); None while the frame has no script context yet."""
     main = page.call("Page.getFrameTree")["frameTree"]["frame"]["id"]
@@ -448,11 +463,12 @@ def face_click(page, selector):
     page.click(f["x"] + r[0], f["y"] + r[1])
 
 
-def test_a_face_app_opens_in_the_desk_shows_its_state_a_click_calls_its_handler_and_a_set_sticks(live, page):
+def test_a_face_app_opens_in_the_desk_shows_its_state_a_click_calls_its_handler_and_a_set_sticks(live, face_page):
+    page = face_page
     w, ui = live
     w.ui.put_app("tally", TALLY, "user")
     wid = opened(page, w, ui, "tally")
-    shows = lambda: in_face(page, "document.getElementById('h') && document.getElementById('h').textContent")      # noqa: E731
+    shows = lambda: in_face(page, "document.getElementById('h') && document.getElementById('h').textContent")
     page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
     assert page.eval("document.querySelector('.tmk-app .blocks').hidden")      # the blocks give way to the page
     until(page, "the state in the face", lambda: shows() == "n=0 note=")      # its state shows
@@ -468,7 +484,6 @@ def test_a_face_app_opens_in_the_desk_shows_its_state_a_click_calls_its_handler_
     face_click(page, "input")      # a form: the frame cannot submit (no allow-forms), so the bridge reads Enter in a field
     page.type("hello\n")
     until(page, "the form's text in the face", lambda: shows() == "n=2 note=hello")
-    page.errors[:] = [e for e in page.errors if "'webrtc'" not in e]      # (Chromium logs the frame's `webrtc 'block'`, which it does not know and which other browsers may; test_web_page.py's cards say the same)
 
 
 def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):
