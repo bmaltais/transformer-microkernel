@@ -1,11 +1,11 @@
 ---
 name: gui-app
-when: make or restyle a graphical app, for example a habit tracker, calculator or timer, and make it pretty (not a terminal app); change the look shared by all apps: switches, buttons, sliders
+when: make, open or restyle a graphical app or window: habit tracker, calculator, timer, clock, widget; put it on a key; make it pretty (not a terminal app); change the look of apps: switches, buttons
 ---
 An app to look at and click has "face" in place of "view" (leave "view" out): one string of plain HTML, CSS and JS, no framework, no network. State, data, handlers, keys and triggers stay as they are and hold all that must last. An app "in the terminal" (top, a console, a log) has "view". Both only when asked.
 
 TALK TO THE APP
-tmk.on(s => ...) runs now and at each change; s has state and data. <button data-call="add" data-id="3"> runs the handler add(id) (the value is text: int(id)); a <form data-call="add"> sends its fields, each name an argument of the handler; tmk.call("add", {id: 3}) does the same, only after a click or key. tmk.set({x: 1}) stores declared state: do in JS what is hard in an expression. tmk.draw("#id", html`<li>${x}</li>`) escapes values, joins lists and changes only what differs. tmk.chart([1,2,3] or several lists, {max, bars}).
+tmk.on(s => ...) runs now and at each change; s holds each state variable and data source by its own name (s.items, s.cpu; there is no s.state). <button data-call="add" data-id="3"> runs the handler add(id) (the value is text: int(id)); a <form data-call="add"> sends its fields, each name an argument of the handler; tmk.call("add", {id: 3}) does the same, only after a click or key. tmk.set({x: 1}) stores declared state: do in JS what is hard in an expression. tmk.draw("#id", html`<li>${x}</li>`) escapes values, joins lists and changes only what differs. tmk.chart([1,2,3] or several lists, {max, bars}).
 A value from state or data goes into the page only through html`...`, tmk.draw or textContent: never innerHTML, outerHTML or insertAdjacentHTML (web text would run as code).
 
 THE LOOK: GLASSY
@@ -24,7 +24,7 @@ SETTINGS APP: a button that changes the look asks no brain, its handler is one s
 
 DATA FROM THE NET with no brain (weather, rates): /skills/gui-app/ref/fetch.md
 
-TERMINAL-LIKE OR CHAT APP (what is typed runs as in the Terminal, with the person's own authority): either "line": {"into": "out"}, a bar the window draws below the page (its output goes to out), or an input of your own in the page, styled as you like, sent with {"ask": "{text}"}. Send the whole text, never a list of allowed commands, never tell the person to use the terminal. Read /skills/gui-app/ref/talk.md first. Example: /skills/gui-app/ref/terminal
+TERMINAL-LIKE OR CHAT APP (what is typed runs as in the Terminal, with the person's own authority): a shell or console that shows output uses "line": {"into": "out"}, a bar the window draws below the page (its output goes to out). A chat whose answers show in the Terminal may use an input of your own in the page, sent with {"ask": "{text}"} and no into or reply: with into or reply an ask is a quiet request that may only fetch, so it cannot run commands. Send the whole text, never a list of allowed commands, never tell the person to use the terminal. Read /skills/gui-app/ref/talk.md first. Example: /skills/gui-app/ref/terminal
 
 PARTS: the elements (components.tmk), one place that every app uses by name
 {{components}}
@@ -36,7 +36,7 @@ Example: /skills/gui-app/ref/reminders
 THE ACTIONS ON APPS (add these to the actions of the answer)
  {"kind":"app","name":"tally","def":{...}}                  make or replace an app of the desktop (a window that is data) and open it; see THE APP DEFINITION below. Not from a mini-app or a web page's button
  {"kind":"app","name":"tally","set":{"window.h":700,"view.1.columns":24}}   change a part of an app: paths and new values (null takes a key out); of a face: "face":[["old text","new text"]], each old text in the face once
- {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   work an open app window (or open it): [Label] presses a button, (Label=v) fills a field (labels, not HTML names), [Add #2] or (Add #2=v) is the 2nd of that label, {click ID} is for table rows only; key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again: no "more". What it would run, ask or open is named only
+ {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   work a test copy of an app window: [Label] presses a button, (Label=v) fills a field (labels, not HTML names), [Add #2] or (Add #2=v) is the 2nd of that label, {click ID} is for table rows only; key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again: no "more". What it would run, ask or open is named only
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"run","cmd":"echo dark > /etc/style/theme"}         look, keys and desktop are files (ls /etc/style /etc/keys /etc/desk; a key says app:NAME, pin:NAME or none; /etc/desk/layout is desktop or split, /etc/desk/autostart names the apps that open at start; rm puts the default back): own request only
@@ -48,9 +48,9 @@ Apps: a window that is data, made with the app action (name a-z0-9_, 16 at most)
  "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"]}, "hosts"?: [names], "triggers"?: [...], "view": [blocks], "face"?: "HTML", "line"?: {"into": text var, "hint"?}}
 "line" (a face only): a bar where the user types commands, run as typed lines (a terminal: use it, never a text field with a run); an app's own run into var only reads.
 Something to look at and click (a tracker, a calculator) has a "face", a web page in one string, in place of "view" (a console, "in the terminal"): see the sections above.
-A field's text goes to a brain whole with {"ask": "{text}"}: a turn at the person's own authority, as a line typed in the Terminal; the `line` bar is optional. Never list the commands it allows or send the person to the terminal.
+A field's text goes to a brain whole with {"ask": "{text}"} (no into, no reply): a turn at the person's own authority, as a line typed in the Terminal, answered in the Terminal; an app that shows the output uses the `line` bar. Never list the commands it allows or send the person to the terminal.
 window: pixels, 8x17 a character (420x480 if absent): all must fit, no scrolling; a row of buttons takes 2-4 lines; draw a board as 1 text, not a button a cell.
-The reply says how it drew: it fits, or what is wrong (fix with a `set`); more: /sys/ui/NAME/layout, screen.
+The reply says how it drew: it fits, or what is wrong (fix with a `set`), and you are asked again by yourself (no "more"); more: /sys/ui/NAME/layout, screen.
 A text starting with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and
 calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max) toggle(list,x)
 col sort(rows,i,desc) filter(rows,i,text) find(rows,i,x) get(x,k,d) keys if_none(x,d). A missing value is None, shown as "-". Keys: a character, ctrl+x, enter backspace delete tab space up down left right home end pageup pagedown.

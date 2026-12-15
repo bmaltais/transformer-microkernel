@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import prompt_text as PT
 from test_cockpit import FakeBrain, FakeRouter, reply, run
 from test_desktop_cockpit import texts
+from test_gate import more
 
 from tmk import cockpit as C
 from tmk import skills
@@ -64,7 +65,7 @@ def test_no_prompt_string_is_left_in_the_host_and_the_system_text_is_at_most_4_k
 def test_the_core_skill_tells_the_brain_to_read_tiny_c_before_a_build():
     core = PT.text("core")
     assert "Before a build, read /skills/tiny-c" in core and "Before one, read /skills/ui" in core and "read /skills/gui-app first" in core
-    assert len(core) <= 2400 and C.GATE_RULES not in core and "[/data]" not in core and "web shaped" not in core      # (the gate's sentences are not the person's to edit)
+    assert len(core) <= 2500 and C.GATE_RULES not in core and "[/data]" not in core and "web shaped" not in core      # (the gate's sentences are not the person's to edit)
 
 
 # ---- done when 3: a typed write changes the next conversation, :undo takes it back, nothing else may write it -------------------------------------------
@@ -193,7 +194,8 @@ def test_web_text_a_click_a_clock_and_a_request_line_it_shaped_cannot_write_core
 
 
 # ---- done when 4: a request carries the skill its words match ---------------------------------------------------------------------------------------
-@pytest.mark.parametrize("line, wanted", [("make a command that counts words", "tiny-c"), ("write a program that sums numbers", "tiny-c"), ("make a tally app", "gui-app"), ("draw a form", "ui")])
+@pytest.mark.parametrize("line, wanted", [("make a command that counts words", "tiny-c"), ("write a program that sums numbers", "tiny-c"), ("make a tally app", "gui-app"), ("draw a form", "ui"),
+                                          ("make f7 open the clock", "gui-app")])
 def test_a_request_carries_the_skill_its_words_match_and_no_other(ck, line, wanted):
     prompt = asked(ck, line)
     carried = {n for n in skills.shipped() if f"Skill {n} (this request needs it" in prompt}
@@ -201,7 +203,7 @@ def test_a_request_carries_the_skill_its_words_match_and_no_other(ck, line, want
     assert f"{wanted}: " in prompt.partition("Skills (know-how")[2]      # and the index lists it, with every other skill but core
 
 
-@pytest.mark.parametrize("line, path", [("switch to the dark theme", "/etc/style"), ("make f7 open the clock", "/etc/keys"), ("set the layout to split", "/etc/desk")])
+@pytest.mark.parametrize("line, path", [("switch to the dark theme", "/etc/style"), ("set the layout to split", "/etc/desk")])
 def test_a_request_about_the_look_the_keys_or_the_desk_needs_no_skill_because_core_names_the_files(ck, line, path):
     brain = FakeBrain("b", [reply(say="ok")])
     ck.router = FakeRouter([brain])
@@ -212,3 +214,57 @@ def test_a_request_about_the_look_the_keys_or_the_desk_needs_no_skill_because_co
 def test_the_skills_that_move_hold_what_the_strings_held():
     assert "fopen(" in PT.text("tiny-c") and '"kind":"use"' in PT.text("gui-app") and '"kind":"app"' in PT.app_actions() and "pane" in PT.text("ui")
     assert all(skills.shipped()[n].text for n in ("core", "tiny-c", "ui", "help", "gui-app"))
+
+
+# ---- a skill's text goes once to a conversation (the real-brain trial: 98 of 167 KB of history were copies of gui-app) -------------------------------------
+class Chat(FakeBrain):
+    """A brain that keeps a conversation (the cockpit records what it is asked), as the real ones do; `calls` hold each prompt."""
+    context = 200_000
+
+    def prepare(self, prompt, attachments):
+        return [], prompt
+
+    def chat(self, conversation, system, prompt, images, cancel, on_event=None):
+        return self.ask(system, prompt, images, cancel)
+
+
+def skill_copies(brain):
+    return [p.count("Skill gui-app (this request needs it") for _, p, _ in brain.calls]
+
+
+def test_a_skill_is_sent_once_per_conversation_then_named_and_sent_again_after_clear_or_an_edit(ck):
+    brain = Chat("b", [reply(say="ok")] * 6)
+    ck.router = FakeRouter([brain])
+    for line in ("make a tally app", "make a timer app", "make a clock app"):
+        assert ck.submit(line)["ok"]
+    assert skill_copies(brain) == [1, 0, 0] and "Skill gui-app: as given earlier in this conversation." in brain.calls[1][1] and "Skill gui-app: as given" in brain.calls[2][1]
+    assert len(brain.calls[1][1]) < len(brain.calls[0][1]) - len(PT.text("gui-app")) // 2
+    assert ck.submit(":clear")["ok"] and ck.submit("make a game app")["ok"] and skill_copies(brain)[3] == 1      # a new conversation has not seen it
+    ck.runtime.put_files({"/notes/g.md": b"---\nname: gui-app\nwhen: make or open an app\n---\nmy own app guide\n"}, parents=True)
+    assert ck.submit("cat /notes/g.md > /skills/gui-app/skill.md")["ok"] and ck.submit("make a dice app")["ok"]
+    assert "my own app guide" in brain.calls[4][1] and "Skill gui-app: as given" not in brain.calls[4][1]      # an edited skill is sent whole
+
+
+def test_a_conversation_that_was_compacted_gets_the_skill_again(ck):
+    brain = Chat("b", [reply(say="ok")] * 3)
+    ck.router = FakeRouter([brain])
+    assert ck.submit("make a tally app")["ok"]
+    ck._talks["b"].compact(ck._system())
+    assert ck.submit("make a timer app")["ok"] and skill_copies(brain) == [1, 1]
+
+
+def test_a_skill_read_whole_with_cat_or_grep_is_not_cut_at_1500_but_other_reads_are(ck):
+    ck.runtime.put_files({"/notes/big.txt": b"y" * 5000}, parents=True)
+    tail = ck._skills_on()["gui-app"].text.strip()[-200:-100]      # (the elements are filled in: the text a brain reads)
+    for cmd, whole in (("cat /skills/gui-app/skill.md", True), ("cat /notes/big.txt", False), ("touch /notes/z; cat /skills/gui-app/skill.md", False)):
+        brain = Chat("b", [more(run(cmd)), reply(say="ok")])
+        ck.router = FakeRouter([brain])
+        ck.submit("tell me about the weather")
+        seen = brain.calls[1][1]
+        assert ("more characters]" in seen) != whole and (tail in seen) == whole, (cmd, seen[-400:])
+
+
+@pytest.mark.parametrize("cmd, reads", [("cat /skills/gui-app/skill.md", True), ("grep tmk /skills/gui-app/skill.md | head -n 5", True), ("ls /skills/gui-app/ref; cat /skills/ui/skill.md", True),
+                                        ("cat /notes/a", False), ("cat /skills/ui/skill.md > /notes/a", False), ("cat /skills/ui/skill.md; rm /notes/a", False), ("echo /skills/x", False)])
+def test_only_a_line_that_reads_files_under_skills_counts_as_a_skill_read(cmd, reads):
+    assert bool(C._SKILL_READ.fullmatch(cmd.strip())) is reads

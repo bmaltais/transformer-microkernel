@@ -152,6 +152,7 @@ APP_CHARS = 12000                  # characters of the definitions of the apps a
 PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
 PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
 _WHOLE = re.compile(r"/sys/(?:cmd/|ui/[^/\s]+/definition)")      # a read of these is not cut at 1500
+_SKILL_READ = re.compile(r"(?=.*/skills/)(?:(?:cat|grep|head|wc|ls)\b[^<>;|]*(?:[;|]\s*|$))+")      # a line that only reads (no redirect) a file of /skills/: a brain told to read a skill gets it whole, up to 20000 characters (gui-app filled is 15 KB)
 _OPEN_LINE = re.compile(r"(open |launch )?(?:the )?([a-z][a-z0-9_]{0,15})(?: app)?")      # a line that names an app and nothing else
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # What a turn sets for itself, saved when it parks to wait for a brain and put back when it goes on (`Cockpit._waiting`): the one list. A line beside the
@@ -2001,7 +2002,7 @@ class Cockpit:
         keeps it. `follow`: this turn asked it already, so its record holds the last answer, the attachments and the pictures."""
         facts = self.memory.context(text, FACTS_CHARS) if self.memory is not None else []
         prompt, low, causes = self._compose(text, atts, ran, fail, prev, self._context, self._listing(), facts, min(self._trust, self._ran_low),
-                                              self._had, talk.seen() if talk is not None else (), follow, self._windows_line(), closing)
+                                              self._had, talk.seen() if talk is not None else (), follow, self._windows_line(), closing, [e.prompt for e in talk.exchanges] if talk is not None else ())
         for why in causes:
             self._cause(why)
         mine = min(self._turn_low, low)
@@ -2023,11 +2024,11 @@ class Cockpit:
                                        windows=self._windows_line(self.desktop.names() if self.desktop is not None else ()))      # (the open windows as they are now: an awake typed line lists them)
         return prompt, low
 
-    def _compose(self, text, atts, ran, fail, prev, turns, names, facts, low, had, seen=(), follow=False, windows="", closing=False):
+    def _compose(self, text, atts, ran, fail, prev, turns, names, facts, low, had, seen=(), follow=False, windows="", closing=False, held=()):
         """(the prompt, its trust, why it is below MODEL) from what the turn knows (`had`: the grown commands that turn began with), every text as it is.
         It changes nothing of the cockpit: sleep calls it from its own thread. For a conversation, `seen` (ids of entries of `turns`) are left out of the "Recent turns" block, which is all they change: the
         trust, the commands a line names and the sources shown still count every entry. `follow`: the conversation holds the previous answer,
-        the attachments and the pictures already."""
+        the attachments and the pictures already. `held`: the prompts it holds: a skill whose text is in one is named, not sent again (a new conversation, a compaction or an edit sends it whole)."""
         g, parts, causes = self.gate, [], []
         if turns:
             label = {"kernel": "kernel output", "app": "mini-app message"}
@@ -2065,8 +2066,8 @@ class Cockpit:
             parts.append(_data("notes you saved earlier", "\n".join(shown), 2000))
         if facts:
             parts.append(_data("facts the user asked you to remember", "\n".join(t for _, t in facts), FACTS_CHARS))
-        for sk in (() if follow else self._skills_for(text)):      # the whole text of a skill the request needs: no extra round (a conversation holds it after the first)
-            parts.append(f"Skill {sk.name} (this request needs it, so it is here; no need to read it):\n{sk.text}")
+        for sk in (() if follow else self._skills_for(text)):      # the whole text of a skill the request needs: no extra round (a conversation holds it after the first: `held`)
+            parts.append(f"Skill {sk.name}: as given earlier in this conversation." if any(sk.text in p for p in held) else f"Skill {sk.name} (this request needs it, so it is here; no need to read it):\n{sk.text}")
             low = min(low, sk.trust)
         parts += [attachment_part(a) for a in (() if follow else atts)]
         if ran:
@@ -2316,7 +2317,7 @@ class Cockpit:
         if wrote:
             self._apply_files(wrote)
         held = self._serve_requests(reqs.decode("utf-8", "replace")) if reqs else ""
-        return f"run {cmd} -> " + _clip(res["text"].strip(), APP_CHARS if _WHOLE.search(cmd) else 1500) + held
+        return f"run {cmd} -> " + _clip(res["text"].strip(), APP_CHARS if _WHOLE.search(cmd) else 20000 if _SKILL_READ.fullmatch(cmd.strip()) else 1500) + held
 
     def _serve_requests(self, text):
         """After a line: its request lines (`/sys/req`, tmk/requests.py), each served as the action it is (`_perform`: `Gate.judge`, `_free_hosts` for a fetch) with the trust of the line, so a web file piped in
