@@ -297,7 +297,8 @@ def test_the_size_is_told_to_the_app_and_comes_back_a_real_wait_ends_at_ctrl_c_a
 def test_the_words_added_to_the_prompt_are_few():
     from tmk import cockpit as C
     line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
-    assert len(line) <= 330 and len(C.APP_ACTIONS) <= 1150 and '"more"' in line      # about 106 tokens added to the system prompt
+    # 1210: the app action names the small edits of a face (`set` face: [[old, new]]), 56 characters
+    assert len(line) <= 330 and len(C.APP_ACTIONS) <= 1210 and '"more"' in line      # about 106 tokens added to the system prompt
 
 
 ROWS = "\n".join(f"row {n}" for n in range(60))
