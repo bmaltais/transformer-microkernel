@@ -47,7 +47,7 @@ def test_nine_lines_are_refused_whole():
     ("@run {}", "@run needs cmd"),
     ("@run {not json}", "not one JSON object"),
     ('@run {"cmd": 3}', "one non-empty string"),
-    ('@run {"cmd": "ls", "slots": 3}', "slots an object"),
+    ('@run {"cmd": "ls", "slots": 3}', "slots is an object"),
     ('@run {"cmd": "ls", "then": ["h", "p", []]}', "no key 'then'"),      # nor do their keys
     ('@fetch {"url": "https://x.org", "into": "v"}', "no key 'into'"),
     ('@fetch {"url": "https://x.org", "cmd": "ls"}', "no key 'cmd'"),
@@ -75,3 +75,10 @@ def test_a_line_over_64_kib_is_refused():
 def test_the_json_of_a_line_may_hold_any_text_in_its_strings():
     cmd = 'echo "a; b" > /home/x # {not a brace}'
     assert only("@run " + json.dumps({"cmd": cmd})).args["cmd"] == cmd
+
+
+@pytest.mark.parametrize("line,why", [('@run {"cmd": "ls"}', "no key 'cmd'"), ("@run ls", "no key 'cmd'"), ('@fetch {"url": "http://h/", "out": "/x"}', "no key 'out'"), ("@fetch http://h/ /x", "no key 'out'")])
+def test_an_apps_lines_have_no_typed_command_and_no_file_to_write(line, why):
+    with pytest.raises(ValueError, match=why):
+        parse(line, app=True)
+    assert parse('@run {"tpl": "ls {d}", "slots": {"d": "/"}}', app=True)[0].args["tpl"] == "ls {d}"

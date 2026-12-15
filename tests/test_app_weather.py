@@ -101,7 +101,7 @@ def test_the_weather_app_draws_the_real_open_meteo_in_under_two_seconds_with_no_
     w.ui.put_app("weather", definition(), "user")      # the user's own app: its listed hosts are fetched with no question
     try:
         from tmk import applane
-        applane.ready()      # (the engine is up: its start is measured by tests/test_app_kernel.py)
+        applane.lane().up.wait(applane.START_WAIT)      # (the engine is up: its start is measured by tests/test_app_kernel.py)
         t = time.perf_counter()
         wid = w.desk.open("weather")
         assert wait_for(lambda: " °C" in text(w, wid) and "km/h" in text(w, wid), 10), text(w, wid)

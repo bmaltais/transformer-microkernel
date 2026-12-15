@@ -141,11 +141,6 @@ def _mark(trust) -> str:
     return "web" if trust < Trust.MODEL else ""
 
 
-def _warm():
-    with contextlib.suppress(Exception):      # (a lane that cannot start says so at the first event)
-        applane.ready()
-
-
 class _Win:
     def __init__(self, kind, name, inst=None, uid="", payload=None, trust=Trust.LOCAL):
         self.id, self.kind, self.name, self.inst, self.uid, self.payload, self._trust = "", kind, name, inst, uid, payload, trust
@@ -458,8 +453,8 @@ class Desktop:
         self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "reread": lambda j: self._reread(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
                                self._note) if runtime is not None else None      # (what each kind of job does, on the writer's thread)
         cockpit.brain_service.on_change = self._busy_changed
-        if A.kernel_engine():      # the lane opens now, not at the first click
-            threading.Thread(target=_warm, name="tmk-app-lane-warm", daemon=True).start()
+        if A.kernel_engine() or any(A.needs_kernel(e.definition) for e in ui.apps().values()):      # the lane opens now, not at the first click (making it starts its engine)
+            applane.lane()
         if thread:
             self._thread = threading.Thread(target=self._loop, name="tmk-desktop", daemon=True)
             self._thread.start()
@@ -555,6 +550,8 @@ class Desktop:
         if not isinstance(name, str):
             raise ValueError("open needs the name of an app")  # noqa: TRY004 - a ValueError is the sentence for the user
         effects = ()
+        if A.kernel_engine() or (entry := self.ui.apps().get(name)) and A.needs_kernel(entry.definition):      # the first event waits for the engine to open: not under the sync lock
+            applane.lane().up.wait(applane.START_WAIT)
         with self._sync_lock:
             win = self._named(name)
             new = win is None
@@ -651,9 +648,7 @@ class Desktop:
         """What the app asks when it starts from `saved` ({variable: (text, label)}: the files of its state): the variables it declares that read as their type are
         taken (`Instance.restore`), under the lowest label of those files. `late`: a window that opened before its files could be read; it starts again only if
         there was state to take. `test`: a test window (`using`) copies a state that was started already."""
-        files = {k: t for k, (t, _) in saved.items() if k in inst.defn.get("state", {})}
-        low = min((saved[k][1] for k in files), default=Trust.KEYBOARD)
-        back = inst.restore(files, low if low < Trust.LOCAL else None)
+        back = self._take(inst, saved)
         if late and not back:
             return []
         epoch, data = self._readings(inst)
@@ -667,6 +662,13 @@ class Desktop:
             epoch, data = self._readings(inst)
             effects = self._started(inst, data, epoch)
         return effects
+
+    @staticmethod
+    def _take(inst, saved, names=None):
+        """`Instance.restore` of the files in `saved` (all the variables, or only `names`), under the lowest label of the files it takes."""
+        files = {k: t for k, (t, _) in saved.items() if k in inst.defn.get("state", {})}
+        low = min((saved[k][1] for k in (files if names is None else names) if k in saved), default=Trust.KEYBOARD)
+        return inst.restore(files, low if low < Trust.LOCAL else None, names)
 
     @staticmethod
     def _started(inst, data, epoch):
@@ -1486,14 +1488,17 @@ class Desktop:
                 self._writer.put(_Job("reread", w))
 
     def _reread(self, w):
+        """The variables whose files differ from the writer's record of them (what the line changed) are taken, the rest of the state stays: a click or an app's own `run` that came between the line
+        and this job keeps its work. A file the line removed starts its variable anew."""
         saved = self._read_state(w.name)
         with self._sync_lock:
             if self._named(w.name) is not w or w.loading:
                 return
-            files = {k: t for k, (t, _) in saved.items() if k in w.inst.defn.get("state", {})}
-            low = min((saved[k][1] for k in files), default=Trust.KEYBOARD)
-            w.inst.restore(files, low if low < Trust.LOCAL else None)
-            w.kept = {k: t for k, (t, _) in saved.items()}
+            now = {k: t for k, (t, _) in saved.items()}
+            changed = [k for k in w.inst.defn.get("state", {}) if now.get(k) != w.kept.get(k)]
+            if changed:
+                self._take(w.inst, saved, changed)
+            w.kept = now
         self._wake.set()
 
     def _remove(self, drawn):

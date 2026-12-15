@@ -183,7 +183,7 @@ def _strip(src):
 
 @lru_cache(maxsize=2048)
 def _parse(src):
-    """(the checked tree of an expression, the names it reads that are not functions it calls, in the order they come): syntax, allowed nodes, depth, size,
+    """(the checked tree of an expression, the names it reads that are not functions it calls, in the order they come, and the functions it calls): syntax, allowed nodes, depth, size,
     functions and their argument counts. The names are checked by the caller. A definition says the same few expressions many times: this is cached."""
     if len(src) > MAX_SRC:
         raise ExprError(f"an expression is at most {MAX_SRC} characters")
@@ -195,7 +195,7 @@ def _parse(src):
         raise ExprError(f"this is not a valid expression ({str(e.msg)[:60]})") from None
     except Exception:  # noqa: BLE001 - RecursionError, MemoryError, a null byte: one answer
         raise ExprError("this is not a valid expression") from None
-    count, names = [0], {}
+    count, names, fns = [0], {}, set()
 
     def walk(n, depth):
         count[0] += 1
@@ -216,6 +216,7 @@ def _parse(src):
                 raise ExprError("only a function name can be called")
             if f.id not in FUNCS:
                 raise ExprError(f"unknown function {f.id!r}")
+            fns.add(f.id)
             lo, hi = FUNCS[f.id][1:]
             if n.keywords or not lo <= len(n.args) <= hi:
                 raise ExprError(f"{f.id} takes {lo if lo == hi else f'{lo} to {hi}'} positional arguments")
@@ -226,7 +227,12 @@ def _parse(src):
             walk(c, depth + 1)
 
     walk(tree, 0)
-    return tree.body, tuple(names)
+    return tree.body, tuple(names), frozenset(fns)
+
+
+def calls(src) -> frozenset:
+    """The functions an expression calls (ExprError when it is not one)."""
+    return _parse(_strip(src))[2]
 
 
 def check(src, names) -> None:

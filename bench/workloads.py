@@ -119,7 +119,7 @@ def event_tokens(name):
     from tmk import applane
     from tmk.apps import KernelInstance
 
-    applane.ready()
+    applane.lane().up.wait(applane.START_WAIT)
     lane, counted = applane.lane(), []
     raw = lane.rt._raw
 

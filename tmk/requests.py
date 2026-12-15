@@ -12,7 +12,8 @@ from typing import NamedTuple
 
 MAX_LINES, MAX_LINE = 8, 64 * 1024
 KEYS = {"run": ("cmd", "tpl", "slots"), "fetch": ("url", "out"), "open": ("app",)}
-APP_KEYS = {v: (*k, "trigger") for v, k in {"run": (*KEYS["run"], "into", "failed", "then"), "ask": ("tpl", "slots", "text", "into", "reply", "failed", "attach"), "fetch": (*KEYS["fetch"], "into", "reply", "failed"), "open": ("app",), "close": ()}.items()}      # (`trigger`: true, a trigger of the app made it, not the user's own click)
+APP_KEYS = {"run": ("tpl", "slots", "into", "failed", "then", "trigger"), "ask": ("tpl", "slots", "text", "into", "reply", "failed", "attach", "trigger"), "fetch": ("url", "into", "reply", "failed", "trigger"),
+            "open": ("app", "trigger"), "close": ("trigger",)}      # (the keys of the lines the builtin writes, no more: an app's request is never a typed command or a file path; `trigger`: true, a trigger of the app made it, not the user's own click)
 _WORDS = {"fetch": ("url", "out"), "open": ("app",), "close": (), "ask": ()}      # the words of a verb, in order (`@run` takes the rest of the line)
 LINE = re.compile(r"@([a-z]+)(?:\s+(.*))?", re.DOTALL)
 

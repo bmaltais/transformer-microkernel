@@ -59,6 +59,32 @@ def run(lines, files=None, host=None):
     return [(o.split("\n", 1)[1] if o.startswith("$ ") else o, seen[k]) for o, k in res]
 
 
+class Raw(str):
+    """A number as the builtin wrote it."""
+
+
+def _dump(v):
+    if isinstance(v, Raw):
+        return str(v)
+    if isinstance(v, list):
+        return "[" + ",".join(map(_dump, v)) + "]"
+    if isinstance(v, dict):
+        return "{" + ",".join(f"{_dump(k)}:{_dump(x)}" for k, x in v.items()) + "}"
+    return pyjson.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+
+def lines(text):
+    """The output of `app` (one JSON object; or the builtin's own error text) as the lines these cases were written for: `? WHY` for each failed trigger, `=VAR JSON`, `when BITS`, `title JSON`, `! WHY`."""
+    text = text.strip()
+    if not text.startswith("{"):
+        return [text] if text else []
+    obj = pyjson.loads(text, parse_float=Raw, parse_int=Raw)
+    out = [f"? {w}" for w in obj.get("soft", [])] + [f"={k} {_dump(v)}" for k, v in obj.get("sets", {}).items()]
+    out += [f"when {obj['when']}"] if "when" in obj else []
+    out += [f"title {_dump(obj['title'])}"] if "title" in obj else []
+    return out + ([f"! {obj['error']}"] if "error" in obj else [])
+
+
 def event(handler, args=None, now="1700000000.5 0"):
     a = "" if args is None else " " + pyjson.dumps(args)
     return f"app t\ncall {handler}{a}\nnow {now}\nwhen \n"
@@ -110,12 +136,13 @@ def values(exprs, state=None, data=None):
     out = []
     for text, st in evaluate_all(exprs, state, data):
         text = text.encode("latin-1").decode("utf-8", "replace")      # wasmtime's output is bytes read as latin-1
+        [line] = lines(text)
         if st == 0:
-            assert text.startswith("=r "), text
-            out.append(pyjson.loads(text[3:], parse_float=Decimal, parse_int=Decimal))
+            assert line.startswith("=r "), text
+            out.append(pyjson.loads(line[3:], parse_float=Decimal, parse_int=Decimal))
         else:
-            assert st == 1 and text.startswith("! "), (text, st)
-            out.append(text[2:].rstrip("\n"))
+            assert st == 1 and line.startswith("! "), (text, st)
+            out.append(line[2:])
     return out
 
 
@@ -140,10 +167,11 @@ WHAT = [
     ("=7 // -2", -4), ("=-7 % 4", 1), ("=7 % -4", -1), ("=-7 % -4", -3), ("=7.5 % 2", D("1.5")), ("=-7.5 // 2", -4), ("=1 / -4", D("-0.25")), ("=-1 / 3", D("-0.333333333")),
     ("=1 / 3", D("0.333333333")), ("=2 // 3", 0), ("=-2 // 3", -1), ("=-2 % 3", 1), ("=0 / 5", 0), ("=-0", 0), ("=0.5 + 0.5", 1), ("=1 - 1.5", D("-0.5")), ("=True + True", 2),
     ("=999999999999999999 + 0", 999999999999999999), ("=123456789.123456789 * 1", D("123456789.123456789")), ("=0.000000001 * 1000000000", 1),
-    # a literal past the range saturates, sign kept: a guard such as abs(x) > 1e99 compares as python's does for every number the kernel holds
+    # a literal written in an expression past the range saturates, sign kept: a guard such as abs(x) > 1e99 compares as python's does for every number the kernel holds; a number that comes in (a page, a state file, num()) is never changed into another: it is null
     ("=1e99 > 5", True), ("=5 > 1e99", False), ("=-1e99 < -5", True), ("=abs(-1e99) > 1e99", False), ("=abs(-1e99) == 1e99", True), ("=1e99 > 999999999999999999", True),
     ("=-1e99 < -999999999999999999", True), ("=abs(999999999999999999) > 1e99", False), ("=1e30 == 1e99", True), ("=1e100000 > 1", True), ("=0e99", 0), ("=1e-99", 0),
-    ("=" + "9" * 400 + " > 1", True), ("=num('1e99') > 5", True), ("=1e99 > 5 and 3 or 4", 3), ("=1e99 - 1e99", 0),
+    ("=" + "9" * 400 + " > 1", True), ("=num('1e99')", None), ("=num('1e99') > 5", False), ("=num('-1e99')", None), ("=num('999999999999999999')", 999999999999999999), ("=json('1e99')", None), ("=json('[1e99, 2]', '0')", None),
+    ("=json('{\"a\": 12345678901234567890}', 'a')", None), ("=json('{\"a\": 12345678901234567890}', 'a') == None", True), ("=json('{\"a\": 1e-99}', 'a')", 0), ("=1e99 > 5 and 3 or 4", 3), ("=1e99 - 1e99", 0),
     ("=1e3", 1000), ("=2.5e-2", D("0.025")), ("=.5 + 5.", D("5.5")), ("=1 == 1.0", True), ("=True == 1", True), ("=1 != 2", True), ("=[1, 'a'] == [1.0, 'a']", True),
     ("=d == d", True), ("='a' < 'b'", True), ("='b' <= 'a'", False), ("='é' > 'z'", True), ("=1 <= 1 >= 1", True), ("=s[-1]", "i"), ("='héllo'[1]", "é"), ("=s[5]", None),
     ("=a if z else s", "hi"), ("=z if z else 2", 2), ("=1 / a if a else 0", D("0.333333333")), ("=1 / 0 if z else 7", 7), ("=7 if a else 1 / 0", 7), ("=a or 1 / 0", 3),
@@ -379,7 +407,7 @@ def go(on, state=None, data=None, triggers=None, title=None, ev="call h", when="
     req = bytes(host.nodes[host.walk(b"/sys/req", 0)]["data"]).decode().split("\n")[:-1]
     if raw is not None:
         raw.extend(req)
-    return (out.split("\n") if out else []), st, [(ln.split(" ", 1)[0], pyjson.loads(ln.split(" ", 1)[1])) for ln in req]
+    return lines(out), st, [(ln.split(" ", 1)[0], pyjson.loads(ln.split(" ", 1)[1])) for ln in req]
 
 
 def one(steps, **kw):
@@ -565,7 +593,7 @@ def test_the_title_is_text_or_an_expression_of_the_state():
 def check(items):
     files = {"/app/ev": "app t\ncheck\nnow 1 0\nwhen \n", "/app/check": pyjson.dumps(items)}
     [(out, st)] = run(["app"], files)
-    return out.strip(), st
+    return "\n".join(lines(out)), st
 
 
 def test_check_reads_expressions_and_the_names_they_use_and_computes_nothing():
@@ -607,7 +635,7 @@ def test_the_cpu_engine_gives_the_same_requests_and_what_a_click_with_requests_a
         r = sh.run(f"app /e/{i}")
         costs.append((r["generated_tokens"], round(time.perf_counter() - t, 3)))
         got = r["stdout"].split("\n", 1)[1] if r["stdout"].startswith("$ ") else r["stdout"]
-        assert got.rstrip("\x1e\n").split("\n") == w[0] or not w[0], (got, w[0])
+        assert lines(got.rstrip("\x1e\n")) == w[0] or not w[0], (got, w[0])
         assert [(ln.split(" ", 1)[0], pyjson.loads(ln.split(" ", 1)[1])) for ln in bytes(host.nodes[node]["data"]).decode().splitlines()] == w[2]
     sh.close()
     print("app, tokens and seconds per event with requests:", costs)
@@ -657,16 +685,19 @@ def test_an_expression_nested_past_40_is_refused_at_once_however_deep_it_goes():
     assert got[0] == 1 and all("too long or too deeply nested" in g for g in got[1:4]) and all("too long or too deeply" in g for g in got[4:7]) and got[7] == 40 and "deeply" in got[8]
 
 
-def test_control_bytes_in_a_text_of_the_output_are_escaped_so_no_text_starts_another_line():
+def test_control_bytes_in_a_text_of_the_output_are_escaped_so_the_output_is_one_line_of_json():
+    files = {**ev_files({"h": {"do": [{"set": {"a\nwhen 1": "=1 / 0"}}]}}), "/app/ev": event("h"), "/sys/req": b""}
+    [(raw, _)] = run(["app"], files)
+    assert raw.count("\n") <= 1 and "\\n" in raw and pyjson.loads(raw)["error"].startswith("handler h step 1 (set 'a\nwhen 1')")
     out, status, _ = one([{"set": {"a\nwhen 1": "=1 / 0"}}])
-    assert status == 1 and len(out) == 1 and out[0].startswith("! handler h step 1 (set 'a\\nwhen 1'): division by zero")
+    assert status == 1 and len(out) == 1 and out[0].startswith("! handler h step 1 (set 'a\nwhen 1'): division by zero")
     out, status, _ = one([{"set": {"r": "=1 / 0 +\n\t2"}}])
-    assert status == 1 and len(out) == 1 and out[0].endswith("the expression is 1 / 0 +\\n\\t2")
+    assert status == 1 and len(out) == 1 and out[0].endswith("the expression is 1 / 0 +\n\t2")
     out, status, _ = one([{"set": {"a\nwhen 1": 5}}], state={"a\nwhen 1": 0})
-    assert status == 0 and out == ["=a\\nwhen 1 5"]
+    assert status == 0 and out == ["=a\nwhen 1 5"]
     d = triggered({"when": "=n >= 2", "on": "b\n=n 9"}, on={"b\n=n 9": {"do": [{"set": {"n": "=1 / 0"}}]}})
     out, status, _ = fire(d)
-    assert status == 0 and out[0].startswith("? ") and "\n" not in out[0] and out[1:] == ["=n 2", "when 1"]
+    assert status == 0 and out[0].startswith("? ") and out[1:] == ["=n 2", "when 1"]
 
 
 def test_request_lines_escape_control_bytes_compactly_and_stay_within_the_line_cap():
@@ -743,3 +774,8 @@ def test_a_request_of_a_trigger_says_so_for_the_host_that_judges_it_by_who_asked
     d = triggered({"when": "=n >= 2", "on": "one"}, on={"one": {"do": [ask, {"close": True}]}, "tick": {"do": [{"set": {"n": "=n + 1"}}, ask]}})
     _, status, req = fire(d, state={"seen": ""})
     assert status == 0 and req == [("@ask", {"text": "q", "into": "seen"}), ("@ask", {"text": "q", "into": "seen", "trigger": True}), ("@close", {"trigger": True})]
+
+
+def test_a_number_in_a_state_file_or_a_page_past_the_range_is_null_and_never_the_maximum():
+    got = values(["=big", "=big == None", "=abs(big) > 1e99", "=small"], {"big": 1e99, "small": 5})
+    assert got == [None, True, False, 5]      # (the file says 1e+99: the app sees nothing there; a literal in the expression still saturates)

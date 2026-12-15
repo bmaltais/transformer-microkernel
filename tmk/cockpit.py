@@ -2406,6 +2406,8 @@ class Cockpit:
             wrote = {p: b for p, b in self._outbox.items() if not p.endswith("/")}      # (a folder a line made is no file)
             states = {m[1] for p in (*(began.fx.writes if began.fx else ()), *(began.watch.touched if began.watch else ()), *(began.watch.removed if began.watch else ())) if (m := re.match(r"/apps/([^/]+)(?:/state(?:/|$)|$)", p))}      # (open windows of these apps take what the line did to their state files: the writes it is known to make, and the ones the VFS told the watch of)
             self._outbox.clear()
+            if states and self.desktop is not None:      # (whatever the line did next, even one that printed a rejected line: what it wrote is in the files)
+                self.desktop.reread(states)
         self._res = min(self._cur, read, self._res)      # its output is as trusted as the files it read, and the windows it read
         if self._res < Trust.MODEL and why:
             self._cause(why)
@@ -2419,8 +2421,6 @@ class Cockpit:
         if bad:
             raise _Fail(f"`{cmd}` printed a UI1 line that was rejected: {bad}")
         reqs = wrote.pop(uifiles.REQ, None)
-        if states and self.desktop is not None:
-            self.desktop.reread(states)
         if wrote:
             self._apply_files(wrote)
         held = self._serve_requests(reqs.decode("utf-8", "replace")) if reqs else ""

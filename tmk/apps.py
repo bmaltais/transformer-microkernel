@@ -90,6 +90,7 @@ from .uiexpr import (
     Fuel,
     Late,
     as_text,
+    calls,
     check,
     evaluate,
     is_expr,
@@ -949,14 +950,15 @@ class Instance:
         """The `at: open` triggers, in order. The host calls it after `start`, once for each time the window opened or its state started anew (`start`
         may run again as a retry, so it does not fire them)."""
         with self._lock:
-            if not self.live(epoch):
-                return []
-            fuel, out = self._fuel(), []
-            self._clear()
-            for t in self.defn.get("triggers", []):
-                if t.get("at") == "open":
-                    out += self._fire(t, fuel, len(out))
-            return out + self._whens(fuel, len(out))
+            return self._opening() if self.live(epoch) else []
+
+    def _opening(self):
+        fuel, out = self._fuel(), []
+        self._clear()
+        for t in self.defn.get("triggers", []):
+            if t.get("at") == "open":
+                out += self._fire(t, fuel, len(out))
+        return out + self._whens(fuel, len(out))
 
     def timers(self) -> list:
         """[(index, seconds)] of the `every` triggers: the host calls `timer(index)` that often, the first one an interval after the window opened."""
@@ -969,10 +971,13 @@ class Instance:
             triggers = self.defn.get("triggers", [])
             if not self.live(epoch) or not (isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(triggers) and "every" in triggers[index]):
                 return []
-            fuel = self._fuel()
-            self._clear()
-            out = self._fire(triggers[index], fuel, 0)
-            return out + self._whens(fuel, len(out))
+            return self._timed(index)
+
+    def _timed(self, index):
+        fuel = self._fuel()
+        self._clear()
+        out = self._fire(self.defn["triggers"][index], fuel, 0)
+        return out + self._whens(fuel, len(out))
 
     def event(self, rev, block=None, item=None, key=None, values=None, act="click") -> list:
         """A click, a row, a form submit or a key. The callback comes from the frame the client saw (`rev`), the values from our own copy of it:
@@ -1138,11 +1143,11 @@ class Instance:
             start = self.defn.get("state", {})
             return ({} if _host(self.defn) else {k: state_text(v, self.state.get(k, v)) for k, v in start.items()}), self.trust
 
-    def restore(self, files, trust=None) -> bool:
+    def restore(self, files, trust=None, names=None) -> bool:
         """Take the state back from the texts of its files ({variable: text}), before `start`: each variable that reads as its declared type (`state_value`) is
         kept and the rest start from the definition (`_kept`), so a changed type or a damaged file costs that variable only. `trust`: the lowest label of the
         files, which lowers the instance as what touched the state. Nothing is restored (False) for an app that binds host.* or has a `line`, as for a reload,
-        and when the whole would pass 64 KB."""
+        and when the whole would pass 64 KB. `names`: only these variables are taken (one with no file, or a damaged one, starts anew) and the rest of the state stays as it is."""
         with self._lock:
             start, got = self.defn.get("state", {}), {}
             for k, text in files.items():
@@ -1151,11 +1156,13 @@ class Instance:
                         if _jtype(value := state_value(start[k], text)) == _jtype(start[k]):
                             got[k] = value
             state = _kept(got, start)
+            if names is not None:
+                state = {**self.state, **{k: state[k] for k in names if k in state}}
             try:
                 _fits(state)
             except ExprError:
                 return False
-            if _host(self.defn) or not got:
+            if _host(self.defn) or not (got or names):
                 return False
             self.state, self._dirty = state, True
             self.lower(trust)
@@ -1275,10 +1282,13 @@ class Instance:
                 return list(rest.out)
             if not self.live(epoch) or self._closed:
                 return []
-            fuel = self._fuel()
-            effects = self._handler(rest.name, [], "event", fuel, clear=False, rest=rest) if rest.steps else None
-            rest.out = [] if effects is None else effects + self._whens(fuel, len(effects))
+            rest.out = self._resume(rest)
             return list(rest.out)
+
+    def _resume(self, rest):
+        fuel = self._fuel()
+        effects = self._handler(rest.name, [], "event", fuel, clear=False, rest=rest) if rest.steps else None
+        return [] if effects is None else effects + self._whens(fuel, len(effects))
 
     def _fire(self, trigger, fuel, used):
         """The handler of a trigger, with the values of its `with` computed now. `used`: effects the call has made already."""
@@ -1558,6 +1568,7 @@ class Instance:
 
 ACTIONS_MAX = 64          # distinct things a trial fires at most: what a definition asks of the layer's lock is bounded by us, not by its size
 TRIAL_SECONDS = 2.0       # a trial that takes longer refuses the app: seconds of this thread's own work, so a loaded machine refuses nobody
+TRIAL_WALL = 5.0          # and of a kernel app (its work is the lane's, not this thread's): seconds of the clock on the wall, so a trial never holds the lane and the turn that installs the app for long
 
 
 class KernelInstance(Instance):
@@ -1565,50 +1576,26 @@ class KernelInstance(Instance):
     `Effect`s are the same, so the Desktop does not know which engine it has (`make_instance`): an event is posted as a snapshot of the state and the definition, and what it
     printed and requested is turned back into the state and the effects here. The expressions of the view and the title still run in Python (`_build`)."""
 
-    def __init__(self, *a, **kw):
-        super().__init__(*a, **kw)
-        self._lazy = False      # the call in hand is a periodic tick: a lane that is busy may skip it
+    def _opening(self):
+        triggers = self.defn.get("triggers")
+        if not triggers:
+            self._clear()
+            return []
+        return self._event("fire " + " ".join(str(n) for n, t in enumerate(triggers) if t.get("at") == "open"), "tick", False, fire=True)
 
-    def tick(self, data, epoch=None) -> list:
-        with self._lock:
-            self._lazy = True
-            try:
-                return super().tick(data, epoch)
-            finally:
-                self._lazy = False
+    def _timed(self, index):
+        return self._event(f"fire {index}", "tick", False, fire=True)
 
-    def opened(self, epoch=None) -> list:
-        with self._lock:
-            if not self.live(epoch):
-                return []
-            if not self.defn.get("triggers"):
-                self._clear()
-                return []
-            return self._event("fire " + " ".join(str(n) for n, t in enumerate(self.defn["triggers"]) if t.get("at") == "open"), "tick", False, fire=True)
-
-    def timer(self, index, epoch=None) -> list:
-        with self._lock:
-            triggers = self.defn.get("triggers", [])
-            if not self.live(epoch) or not (isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(triggers) and "every" in triggers[index]):
-                return []
-            return self._event(f"fire {index}", "tick", False, fire=True)
-
-    def resume(self, rest, epoch=None) -> list:
-        with self._lock:
-            if rest.out is not None:
-                return list(rest.out)
-            if not self.live(epoch) or self._closed:
-                return []
-            rest.out = self._event(f"resume {rest.name} {rest.path} {json.dumps(rest.args)}", "event", rest.attended)
-            return list(rest.out)
+    def _resume(self, rest):
+        return self._event(f"resume {rest.name} {rest.path} {json.dumps(rest.args)}", "event", rest.attended)
 
     def _call(self, name, args, origin, until=None, fuel=None):
         if name not in self.defn.get("on", {}) and not self.defn.get("triggers"):
             self._dirty = True
             return []
-        return self._event(f"call {name} {json.dumps(args)}", origin, origin == "event", tick=self._lazy and name == "tick", own=name in self.defn.get("on", {}))
+        return self._event(f"call {name} {json.dumps(args)}", origin, origin == "event", own=name in self.defn.get("on", {}))
 
-    def _event(self, event, origin, attended, fire=False, tick=False, own=False) -> list:
+    def _event(self, event, origin, attended, fire=False, own=False) -> list:
         """One event in the lane, as `_call`, `_fire` and `_whens` do it: the variables it set are stored, a failure (its own, or a trigger's) shown, the `when` bits kept, and what it
         asked of the host made into effects. A failed event changes nothing; a failed trigger took back its own work in the kernel. `fire`: the triggers it names run, no handler
         (an `at: open` or an `every`); `own`: the handler it names exists, and its success takes away the error of the origin."""
@@ -1617,11 +1604,9 @@ class KernelInstance(Instance):
         now = self._clock()
         bits = "".join("1" if "when" in t and self._was.get(n) == t["when"] else "0" for n, t in enumerate(triggers))
         try:
-            out = applane.lane().run(applane.snapshot(self.name, event, self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff, bits if "1" in bits else ""), tick=tick, key=id(self))
+            out = applane.lane().run(applane.snapshot(self.name, event, self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff, bits if "1" in bits else ""))
         except applane.LaneError as e:
             return self._fail(origin, e)
-        if out is None:
-            return []
         if out.error:
             return self._fail(origin, out.error)
         try:
@@ -1650,7 +1635,7 @@ class KernelInstance(Instance):
         a, e, t = r.args, self.epoch, self.trust
         attended = attended and not a.get("trigger")
         call = {k: (a[k][0], tuple(a[k][1])) if k in a else None for k in ("reply", "failed")}
-        text = ui_schema.resolve_callback({r.verb: a["tpl"]}, a["slots"])[1] if "tpl" in a else a.get("cmd") or a.get("text") or a.get("url") or a.get("app") or ""
+        text = ui_schema.resolve_callback({r.verb: a["tpl"]}, a["slots"])[1] if "tpl" in a else a.get("text") or a.get("url") or a.get("app") or ""
         if r.verb == "run" and "into" in a:
             return Effect("read", text, a["into"], e, t)
         if r.verb == "run":
@@ -1667,9 +1652,25 @@ def kernel_engine() -> bool:
     return os.environ.get("TMK_APP_ENGINE") == "kernel"
 
 
+def needs_kernel(defn) -> bool:
+    """A definition only the kernel engine can run: a `fetch` step in a handler, or a call of `json` in an expression (the Python engine has neither). The expressions are parsed
+    as the checks of `validate_app` parse them (one cache), so a text that only says "fetch" or "json(" is no such thing."""
+    def fetches(steps):
+        return any(isinstance(s, dict) and ("fetch" in s or fetches(s.get("then")) or fetches(s.get("else"))) for s in steps) if isinstance(steps, list) else False
+
+    def json_in(v):
+        if isinstance(v, str):
+            try:
+                return is_expr(v) and "json" in calls(v)
+            except ExprError:
+                return False
+        return any(json_in(x) for x in (v.values() if isinstance(v, dict) else v)) if isinstance(v, (dict, list)) else False
+    return json_in(defn) or any(isinstance(h, dict) and fetches(h.get("do")) for h in (defn.get("on") or {}).values())
+
+
 def make_instance(name, defn, *a, **kw) -> Instance:
-    """The engine an app runs on: the kernel's when TMK_APP_ENGINE=kernel, and for a definition only it can run (a `fetch` step, `json()`)."""
-    return (KernelInstance if kernel_engine() or '"fetch"' in (text := json.dumps(defn)) or "json(" in text else Instance)(name, defn, *a, **kw)
+    """The engine an app runs on: the kernel's when TMK_APP_ENGINE=kernel, and for a definition only it can run."""
+    return (KernelInstance if kernel_engine() or needs_kernel(defn) else Instance)(name, defn, *a, **kw)
 
 
 class _TooLong(Exception):
@@ -1724,9 +1725,10 @@ def trial(defn) -> list:
     except AppError as e:
         return [str(e)]
     problems, end = [], time.thread_time() + TRIAL_SECONDS
+    wall = time.monotonic() + TRIAL_WALL if kernel_engine() or needs_kernel(defn) else float("inf")
     try:
         for label, data in (("with sample data", {n: SOURCES[s] for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
-            found = _try(defn, data, end)
+            found = _try(defn, data, end, wall)
             problems += [f"{label}: {p}" for p in found if f"{label}: {p}" not in problems]
     except _TooLong:
         problems.append(f"trial: it took more than {TRIAL_SECONDS:g} seconds to try, so the app does too much; make its view or its handlers smaller")
@@ -1743,10 +1745,10 @@ def _shown(inst):
         return inst._cur
 
 
-def _try(defn, data, end):
+def _try(defn, data, end, wall):
     def fresh():
         """(a new instance, opened; what it asked for in opening)"""
-        if time.thread_time() > end:
+        if time.thread_time() > end or time.monotonic() > wall:
             raise _TooLong
         inst = make_instance("trial", defn, clock=lambda: _SAMPLE_NOW, checked=True, cap=end)       # the same limit is in every fuel: no step runs on past it
         return inst, inst.start(data) + inst.opened()
@@ -1757,7 +1759,7 @@ def _try(defn, data, end):
         got = _shown(inst)["error"]
         if got and inst._late:
             got = _shown(inst)["error"]
-        if got and time.thread_time() > end:
+        if got and (time.thread_time() > end or time.monotonic() > wall):
             raise _TooLong
         return got
 

@@ -39,7 +39,9 @@ def test_a_request_of_a_trigger_inside_a_click_is_not_the_users_own():
 def test_a_click_is_drawn_within_the_felt_limit_with_the_engine_warm_and_the_lane_starts_in_seconds():
     from tmk import applane
     applane.stop()
-    start = applane.ready()
+    t0 = time.perf_counter()
+    assert applane.lane().up.wait(applane.START_WAIT)
+    start = time.perf_counter() - t0
     assert start < 15, start      # (a copy of a built engine: 2 s on this machine; the first start of all builds it, which takes longer)
     d = {"title": "T", "state": {"n": 0}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}}, "view": [{"type": "display", "text": "=n"}, {"type": "buttons", "items": [{"label": "+", "on_click": {"on": "inc"}}]}]}
     inst = A.KernelInstance("t", d)
@@ -55,3 +57,43 @@ def test_a_click_is_drawn_within_the_felt_limit_with_the_engine_warm_and_the_lan
     assert inst.state["n"] == 51
     print(f"engine start {start:.2f} s; click to frame: median {statistics.median(times) * 1000:.1f} ms, p95 {times[47] * 1000:.1f} ms")
     assert times[47] < 0.1, times[47]
+
+
+def test_a_lane_that_cannot_open_answers_every_event_at_once_with_one_sentence(tmp_path):
+    from tmk import applane
+    lane = applane.Lane(base=str(tmp_path / "nothing"))
+    t = time.perf_counter()
+    for _ in range(3):
+        with pytest.raises(applane.LaneError, match="the app engine could not start: .*nothing"):
+            lane.run(applane.snapshot("t", "call h", {}, {}, {}, 0, 0))
+    assert time.perf_counter() - t < 5      # (not START_WAIT for each)
+    assert applane.lane() is not lane      # and the process's lane does not stand in for it
+
+
+def test_the_sweep_keeps_a_built_folder_another_checkout_opened_lately_and_a_live_process_folder(tmp_path):
+    from tmk import applane
+    old, fresh, mine, dead, live = (tmp_path / n for n in ("lane-built-old", "lane-built-fresh", "lane-built-mine", "lane-99999999-x", f"lane-{os.getpid()}-x"))
+    for d in (old, fresh, mine, dead, live):
+        d.mkdir()
+    long_ago = time.time() - applane.KEEP - 60
+    os.utime(old, (long_ago, long_ago))
+    os.utime(mine, (long_ago, long_ago))
+    applane._sweep(tmp_path, mine)
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([fresh.name, mine.name, live.name])      # a built folder is swept by its age alone, a process folder by its pid alone, the one in use never
+
+
+def test_a_trial_of_a_kernel_app_stops_on_the_wall_clock(monkeypatch):
+    monkeypatch.setattr(A, "TRIAL_WALL", 0.0)
+    d = {"title": "T", "hosts": ["a.example"], "state": {"p": ""}, "on": {"go": {"do": [{"fetch": "https://a.example/x", "into": "p"}]}},
+         "view": [{"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}]}
+    assert any("took more than" in p for p in A.trial(d))
+    monkeypatch.setattr(A, "TRIAL_WALL", 5.0)
+    assert A.trial(d) == []
+
+
+def test_only_a_fetch_step_or_a_json_call_moves_an_app_to_the_kernel_and_a_text_that_says_so_does_not():
+    base = {"title": "T", "state": {"s": "", "n": 0}, "on": {"go": {"do": [{"set": {"s": "fetch json( here"}}]}}, "view": [{"type": "text", "text": "a \"fetch\" and json( in text"}]}
+    assert not A.needs_kernel(base) and type(A.make_instance("t", base)) is A.Instance
+    fetching = {**base, "on": {"go": {"do": [{"if": "=n", "then": [{"fetch": "https://a.example/x", "into": "s"}]}]}}}
+    assert A.needs_kernel(fetching) and isinstance(A.make_instance("t", fetching), A.KernelInstance)
+    assert A.needs_kernel({**base, "on": {"go": {"do": [{"set": {"s": "=json(s, 'a')"}}]}}}) and A.needs_kernel({**base, "view": [{"type": "text", "text": "=str(json('1'))"}]})

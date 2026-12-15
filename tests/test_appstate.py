@@ -681,3 +681,28 @@ def test_a_typed_echo_into_the_state_of_an_open_window_updates_it_with_no_handle
     assert {k: v for k, v in inst.state.items() if k not in ("n", "name")} == {k: v for k, v in before.items() if k not in ("n", "name")}      # `runs` too: the trigger's handler did not run
     assert next(w for w in b.desk.snapshot()["windows"] if w["win"] == wid)["frame"]["blocks"][0]["text"] == "41"
     assert b.desk._named("multi").kept["n"] == "41\n"      # the writer's record of the files is the window's: its next save does not write the file back
+
+
+def test_a_reread_that_runs_after_a_click_takes_only_what_the_line_wrote_and_a_removed_file_resets_its_variable(box):
+    b = box({"multi": multi()})
+    wid, inst = b.open("multi")
+    b.rt.put_files({"/apps/multi/state/idle": b"typed\n"})      # what a typed line wrote (the writer has not reread it yet) ...
+    frame = next(w for w in b.desk.snapshot()["windows"] if w["win"] == wid)["frame"]
+    inst.event(frame["rev"], block=next(x["id"] for x in frame["blocks"] if x["type"] == "buttons"), item=0)      # ... a click comes first, and its save is not written yet: n is 1
+    win = b.desk._named("multi")
+    b.desk._reread(win)
+    assert (inst.state["idle"], inst.state["n"], inst.state["items"]) == ("typed", 1, [0])      # the click is kept: only `idle` came from the files
+    b.desk._write(win, inst.keep())
+    assert b.cat("/apps/multi/state/n").strip() == "1" and b.cat("/apps/multi/state/idle").strip() == "typed"      # its save writes the click and leaves the line's file alone
+    b.rt.run("rm /apps/multi/state/idle")
+    b.desk._reread(win)
+    assert (inst.state["idle"], inst.state["n"]) == ("same", 1)      # a file the line removed: that variable starts anew from the definition
+
+
+def test_a_line_that_printed_a_rejected_ui1_line_still_makes_the_window_reread_what_it_wrote(box, monkeypatch):
+    b = box({"multi": multi()})
+    _, inst = b.open("multi")
+    monkeypatch.setattr(b.ck, "_show", lambda *a, **k: "a rejected line")      # (the line fails after it ran: the file is written all the same)
+    assert not b.ck.submit("echo 41 > /apps/multi/state/n")["ok"]
+    b.desk.flush()
+    assert inst.state["n"] == 41

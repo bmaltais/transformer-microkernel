@@ -70,7 +70,7 @@ def test_click_to_frame_stays_under_100_ms_while_a_build_of_a_20_kb_tool_holds_t
     try:
         w.ui.put_app("stopwatch", STOPWATCH, "user")
         w.ui.put_app("todo", TODO, "user")
-        applane.ready()
+        applane.lane().up.wait(applane.START_WAIT)
         sw, td = w.desk.open("stopwatch"), w.desk.open("todo")
         assert isinstance(w.desk._wins[sw].inst, A.KernelInstance) and isinstance(w.desk._wins[td].inst, A.KernelInstance)
         form = next(b["id"] for b in w.win(td)["frame"]["blocks"] if b["type"] == "form")

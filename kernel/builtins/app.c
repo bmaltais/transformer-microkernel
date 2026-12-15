@@ -3,9 +3,10 @@
  *   /app/ev          four lines: `app NAME`; `call H [ARGS]` (ARGS: one JSON list), `resume H PLACE~STEPS [ARGS]` or `fire K K...` (triggers by their place, an open or every one); `now SECONDS.FRACTION TZ_OFFSET`; `when BITS`
  *   /app/def/on/H    the JSON of handler H: {"args"?: [names], "do": [steps]}
  *   /app/state/VAR, /app/data/NAME   one JSON value per file
- * Output, a line each: `=VAR JSON` (a variable the event set), `when BITS`, `? WHY` (a trigger failed, the event stands), `! WHY` (the event failed: nothing else is printed, exit 1;
- * the text of a `!` or `?` line has its control bytes escaped). All of it is built first, in one buffer; the request lines are written to /sys/req after that, and the output last,
- * so an event that fails anywhere before the requests are written has made none. Exit 2: no /app (the live shell), or a bad line.
+ * Output, one JSON object with the keys that have something to say: {"soft": [WHY, ...] (a trigger failed, the event stands), "sets": {VAR: JSON, ...} (the variables the event set), "when": BITS};
+ * {"title": JSON} for `title`; {"error": WHY} when the event failed (nothing else is printed, exit 1); nothing when nothing changed, for a `resume` with nothing behind its line, and for a `check` that finds nothing wrong. All of it is built
+ * first, in one buffer; the request lines are written to /sys/req after that, and the output last, so an event that fails anywhere before the requests are written has made none.
+ * Exit 2: no /app (the live shell), or a bad line.
  * Values: null, bool, number (decimal text: 18 integer and 9 fraction digits, in 27 digit bytes), text (UTF-8), list, object, all in one bump arena (the pipe buffers: a
  * `app` never runs in a pipe) and never freed: an event is short. A value is an offset into the arena; 0 is null, 1 and 2 are false and true. A list or an object keeps
  * how many values it holds counted as a tree (a part used twice counts twice), so no walk of a value is longer than MAX_VALUE.
@@ -232,9 +233,10 @@ static int ap_dstr(int x, char *o) {
     if (e > AP_IP) { o[n] = '.'; n++; for (i = AP_IP; i < e; i++) { o[n] = '0' + ap_ar[x + 12 + i]; n++; } }
     return n;
 }
-/* the number in text at p (n bytes): [sign] digits [. digits] [e [sign] digits] and nothing else. 0 when it is not one. A literal past the 18 integer digits saturates to the
- * largest magnitude (sign kept), so a guard such as `abs(x) > 1e99` compares as python's does for every number the kernel can hold; arithmetic that overflows still fails */
-static int ap_pnum(const char *p, int n) {
+/* the number in text at p (n bytes): [sign] digits [. digits] [e [sign] digits] and nothing else. 0 when it is not one. A number past the 18 integer digits is 0 (null) too, except
+ * a literal written in an expression (`lit`): that saturates to the largest magnitude (sign kept), so a guard such as `abs(x) > 1e99` compares as python's does for every number the
+ * kernel can hold, while a number read from a page, a state file or `num()` is never silently changed into another; arithmetic that overflows still fails */
+static int ap_pnum(const char *p, int n, int lit) {
     char t[72];
     int i = 0, neg = 0, c, nt = 0, pt = 0, fr = 0, ex = 0, es = 0, ed = 0, w, r, any = 0, up = 0, sat = 0;
     if (i < n && (p[i] == '-' || p[i] == '+')) { neg = p[i] == '-'; i++; }
@@ -264,6 +266,7 @@ static int ap_pnum(const char *p, int n) {
         else if (w > AP_IP - 1) { if (t[i]) sat = 1; }
         else ap_ar[r + 12 + AP_IP - 1 - w] = t[i];
     }
+    if (sat && !lit) return 0;
     if (sat) { for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = 9; up = 0; }
     if (up && !ap_incf(r)) return 0;
     AP_N(r) = ap_nneg(r);
@@ -351,7 +354,7 @@ static int ap_load(int depth) {
     }
     q = ap_jp;                                          /* a number */
     while (byte_at(ap_jp) > ' ' && byte_at(ap_jp) != ',' && !ap_close(byte_at(ap_jp))) ap_jp++;
-    return ap_pnum(q, ap_jp - q);
+    return ap_pnum(q, ap_jp - q, 0);
 }
 /* a JSON text of n bytes at s: checked, then read. ap_bad on bad JSON */
 static int ap_json(const char *s, int n) {
@@ -386,14 +389,6 @@ static void ap_ojs(const char *s, int n, int q) {             /* a text, escaped
         else ap_oc(c);
     }
     if (q == 1) ap_oc('"');
-}
-static void ap_pt(const char *s) {                            /* a text to show on a line of the output: a control byte is \n, \t, \r or \xHH, so a text never starts another line */
-    int c, e;
-    for (; (c = byte_at(s)); s++) {
-        if (c >= ' ' && c != 127) { ap_oc(c); continue; }
-        ap_oc('\\'); e = ap_ec(c);
-        if (e) ap_oc(e); else { ap_oc('x'); ap_hex2(c); }
-    }
 }
 static void ap_onum(int v) { char b[40]; ap_os(b, ap_dstr(v, b)); }
 static void ap_dump(int v) {
@@ -688,7 +683,7 @@ static int ap_atom(void) {
         if (ap_isid(byte_at(ap_p))) return ap_syn();
         ap_sk();
         if (!ap_ev) return 0;
-        v = ap_pnum(q, n);
+        v = ap_pnum(q, n, 1);
         if (!v && !ap_bad) return ap_syn();
         return v;
     }
@@ -1121,7 +1116,7 @@ static int ap_to_num(int x) {                                /* a text that hold
     t = AP_S(x); n = AP_N(x);
     while (k < n && ap_ws_byte(byte_at(t + k))) k++;
     while (n > k && ap_ws_byte(byte_at(t + n - 1))) n--;
-    return AP_N(x) > 64 || n == k ? 0 : ap_pnum(t + k, n - k);
+    return AP_N(x) > 64 || n == k ? 0 : ap_pnum(t + k, n - k, 0);
 }
 static int ap_digits(int d, const char *what) { d = ap_int(d, what); if (d < 0 || d > 12) { ap_mb(what); ap_ms(" is 0 to 12"); ap_failm(); return 0; } return d; }
 static int ap_sjoin(int *parts, int n, int sep) {   /* the texts parts[0..n) with sep between: one text, at most 8192 bytes (counted before it is made) */
@@ -1695,10 +1690,13 @@ static int ap_handler(const char *name, int args, const char *path) {
 static int ap_ol;                                      /* the bytes of the output built so far (in ap_out) */
 static void ap_obeg(int room) { ap_o = ap_out + ap_ol; ap_oe = ap_o + room; }
 static void ap_oend(void) { ap_ol = ap_o - ap_out; }
-static void ap_line_of(char k, const char *text) {     /* `K TEXT` and an end of line into the output */
+static int ap_ns;                                      /* the soft failures so far: the first opens the object, and `ap_print` closes their list */
+static void ap_soft(const char *text) {                /* why a trigger failed, the next text of "soft" */
     ap_obeg(AP_OUT - ap_ol);
     ap_ofm = "a value is too big";
-    ap_oc(k); ap_oc(' '); ap_pt(text); ap_oc('\n');
+    if (ap_ns) ap_oc(','); else ap_os("{\"soft\":[", 9);
+    ap_ns++;
+    ap_ojs(text, slen(text), 1);
     ap_oend();
 }
 static void ap_runtrig(int t) {                       /* one trigger: its `with` computed now, then its handler, in this event. A failure is its own: it takes back its work and prints `? WHY`, the event stands */
@@ -1720,7 +1718,7 @@ static void ap_runtrig(int t) {                       /* one trigger: its `with`
         ap_undo(mark); ap_rl = rl; ap_ne = ne;
     } else { ap_bad = 0; ap_intr = 0; return; }
     ap_intr = 0;
-    ap_line_of('?', ap_bad);
+    ap_soft(ap_bad);
     ap_bad = 0;
 }
 static void ap_whens(void) {                          /* the `when` triggers that went from false to true: all looked at once, then run in order, each in the same event */
@@ -1744,9 +1742,10 @@ static void ap_whens(void) {                          /* the `when` triggers tha
     ap_bad = 0;
 }
 static void ap_print(void) {                          /* what the event changed: the variables it set that differ from the files, as lines of the output */
-    int n, v, top, same;
+    int n, v, top, same, first = 1;
     ap_obeg(AP_STATE);
     ap_ofm = "the state of an app is at most 64 KB";
+    if (ap_ns) ap_oc(']');
     ap_strict = 1;
     for (n = ap_env; n; n = AP_W(n, 0)) {
         const char *nn = AP_S(AP_W(n, 1));
@@ -1756,9 +1755,12 @@ static void ap_print(void) {                          /* what the event changed:
         same = ap_found && ap_same(v, AP_W(n, 2));
         ap_top = top;                                 /* (the old value is read to compare and then forgotten: the arena does not fill with copies of the state) */
         if (same) continue;
-        ap_oc('='); ap_pt(nn); ap_oc(' '); ap_dump(AP_W(n, 2)); ap_oc('\n');
+        if (first) { ap_oc(ap_o > ap_out ? ',' : '{'); ap_os("\"sets\":{", 8); } else ap_oc(',');
+        first = 0;
+        ap_ojs(nn, slen(nn), 1); ap_oc(':'); ap_dump(AP_W(n, 2));
         if (ap_bad) break;
     }
+    if (!first) ap_oc('}');
     ap_strict = 0;
     ap_oend();
 }
@@ -1766,7 +1768,7 @@ static int ap_fails(const char *prefix) {             /* the event failed: only 
     ap_ol = 0; ap_bad = ap_bad ? ap_bad : "the event failed";
     ap_obeg(AP_OUT);
     ap_ofm = "a value is too big";
-    ap_os("! ", 2); ap_pt(prefix); ap_pt(ap_bad); ap_oc('\n');
+    ap_os("{\"error\":\"", 10); ap_ojs(prefix, slen(prefix), 2); ap_ojs(ap_bad, slen(ap_bad), 2); ap_os("\"}", 2);
     ap_oend();
     write(1, ap_out, ap_ol);
     return 1;
@@ -1778,7 +1780,7 @@ static int ap_title(void) {                           /* the title of the window
     if (ap_bad) return ap_fails("title: ");
     ap_obeg(AP_OUT);
     ap_ofm = "the title is too long";
-    ap_os("title ", 6); ap_dump(v); ap_oc('\n');
+    ap_os("{\"title\":", 9); ap_dump(v); ap_oc('}');
     if (ap_bad) return ap_fails("title: ");
     ap_oend();
     write(1, ap_out, ap_ol);
@@ -1808,7 +1810,7 @@ static int cmd_app(void) {
     int n, v, ok, fd, fire, nfire;
     n = ap_rd(argc > 1 ? argv[1] : "/app/ev");
     if (n < 0) { puts_fd(2, "app: runs in the app engine only\n"); return 2; }
-    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0; ap_jr = 0; ap_ov = 0; ap_rl = 0; ap_ne = 0; ap_args = 0; ap_chk = 0; ap_ol = 0; ap_n0 = 0; ap_intr = 0; ap_strict = 0; ap_dclr = 0; ap_ofm = "a value is too big";
+    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0; ap_jr = 0; ap_ov = 0; ap_rl = 0; ap_ne = 0; ap_args = 0; ap_chk = 0; ap_ol = 0; ap_ns = 0; ap_n0 = 0; ap_intr = 0; ap_strict = 0; ap_dclr = 0; ap_ofm = "a value is too big";
     l = iobuf;
     ap_line(&l, w, 32);                                  /* app NAME */
     while (*l && *l != '\n') l++;
@@ -1837,7 +1839,7 @@ static int cmd_app(void) {
     }
     if (*l) l++;
     ap_line(&l, nm, 32);                                 /* now SECONDS TZ */
-    if (ap_line(&l, nm, 32)) { ap_now = ap_pnum(nm, slen(nm)); if (ap_line(&l, nm, 32)) { v = ap_pnum(nm, slen(nm)); ap_tz = ap_int(v, "tz"); } }
+    if (ap_line(&l, nm, 32)) { ap_now = ap_pnum(nm, slen(nm), 0); if (ap_line(&l, nm, 32)) { v = ap_pnum(nm, slen(nm), 0); ap_tz = ap_int(v, "tz"); } }
     while (*l && *l != '\n') l++;
     if (*l) l++;
     ap_line(&l, ap_was, 16);                             /* when BITS: the word after `when` is the bits */
@@ -1856,9 +1858,10 @@ static int cmd_app(void) {
     ap_now_b[0] = 0;
     ap_whens();
     ap_print();                                          /* the whole output is built before anything is written: a failure here has made no request */
-    if (!ap_bad && ap_now_b[0]) {
+    if (!ap_bad) {
         ap_obeg(AP_OUT - ap_ol);
-        ap_os("when ", 5); ap_os(ap_now_b, slen(ap_now_b)); ap_oc('\n');
+        if (ap_now_b[0]) { ap_oc(ap_o > ap_out ? ',' : '{'); ap_os("\"when\":\"", 8); ap_os(ap_now_b, slen(ap_now_b)); ap_oc('"'); }
+        if (ap_o > ap_out) ap_oc('}');
         ap_oend();
     }
     if (ap_bad) return ap_fails("");
