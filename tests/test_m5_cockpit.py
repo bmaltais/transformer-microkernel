@@ -862,7 +862,7 @@ def test_help_and_completion_know_the_new_lines(mk):
     for word in (":sleep", ":evolve", ":evolution", ":devolve", ":compile"):
         assert word in C.HELP
     assert "two examples" in C.EVOLVE_USAGE and "different outputs" in C.HELP
-    assert ck.complete(":ev") == [":evolution", ":evolve"] and ck.complete(":sl") == [":sleep"] and ck.complete(":co") == [":compile"]
+    assert ck.complete(":ev") == [":evolution", ":evolve"] and ck.complete(":sl") == [":sleep"] and ck.complete(":co") == [":compile", ":component"]
     assert ck.complete(":evolve di") == ["dice"] and ck.complete(":devolve d") == ["dice"] and ck.complete(":compile sq a") == ["a.txt"]
     from tmk import panels
     rows = panels._cockpit_rows(C.HELP)
