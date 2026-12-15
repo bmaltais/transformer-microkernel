@@ -665,3 +665,19 @@ def test_a_hot_reload_during_a_use_reaches_the_test_window_only_and_its_state_is
     assert play(b, "[Go]", inside=reload)["n"] == 2
     b.desk.flush()
     assert b.inst("multi").state["n"] == 1 and b.cat("/apps/multi/state/n") == "1\n" and len(b.desk._wins) == 1
+
+
+def test_a_typed_echo_into_the_state_of_an_open_window_updates_it_with_no_handler_run(box):
+    defn = multi()
+    defn["state"]["runs"] = 0
+    defn["on"]["seen"] = {"do": [{"set": {"runs": "=runs + 1"}}]}
+    defn["triggers"] = [{"when": "=n > 40", "on": "seen"}]
+    b = box({"multi": defn})
+    wid, inst = b.open("multi")
+    before = dict(inst.state)
+    assert b.ck.submit("echo 41 > /apps/multi/state/n")["ok"] and b.ck.submit("echo typed > /apps/multi/state/name")["ok"]
+    b.desk.flush()
+    assert (inst.state["n"], inst.state["name"]) == (41, "typed")      # the open window took the files: no reopen
+    assert {k: v for k, v in inst.state.items() if k not in ("n", "name")} == {k: v for k, v in before.items() if k not in ("n", "name")}      # `runs` too: the trigger's handler did not run
+    assert next(w for w in b.desk.snapshot()["windows"] if w["win"] == wid)["frame"]["blocks"][0]["text"] == "41"
+    assert b.desk._named("multi").kept["n"] == "41\n"      # the writer's record of the files is the window's: its next save does not write the file back

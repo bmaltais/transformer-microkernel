@@ -388,6 +388,12 @@ class _Refused(Exception):
     """The policy stops the turn (no brain may be asked, or the day's spend is used up); not a failure of a brain."""
 
 
+def _state_apps(began):
+    """The apps whose state files the line changed, moved or removed: what the line is known to write, and what the VFS told the watch it really did."""
+    paths = [*(began.fx.writes if began.fx else ()), *(began.watch.touched if began.watch else ()), *(began.watch.removed if began.watch else ())]
+    return {m[1] for p in paths if (m := re.match(r"/apps/([^/]+)(?:/state(?:/|$)|$)", p))}
+
+
 class _Fail(Exception):
     """An action failed in a way the brain could fix; the text goes back to it."""
 
@@ -2404,7 +2410,7 @@ class Cockpit:
             for note in self.gate.end(began, self.runtime.absent, self.runtime.folders):
                 self._status(note)
             wrote = {p: b for p, b in self._outbox.items() if not p.endswith("/")}      # (a folder a line made is no file)
-            states = {m[1] for p in self._outbox if (m := re.match(r"/apps/([^/]+)/state(?:/|$)", p))}      # (open windows of these apps take what the line did to their state files)
+            states = _state_apps(began)      # (open windows of these apps take what the line did to their state files)
             self._outbox.clear()
         self._res = min(self._cur, read, self._res)      # its output is as trusted as the files it read, and the windows it read
         if self._res < Trust.MODEL and why:

@@ -741,3 +741,30 @@ def test_the_weather_app_replaces_the_request_of_the_old_city_when_the_city_chan
     w.svc.sent[3].reply(FORECAST)
     assert state(w, wid, "temp") == "21 °C" and state(w, wid, "city") == "Rome"
     w.ck.close()
+
+
+def fetching(n, **kw):
+    """An app whose click `go` makes `n` fetches in a row (each with an `into` of its own, so none replaces another); a refused one calls `oops` with the reason."""
+    steps = [{"fetch": f"https://a.example/{i}", "into": f"p{i}", "reply": {"on": "got", "with": [i]}, "failed": {"on": "oops"}} for i in range(n)]
+    return {"title": "T", "hosts": ["a.example"], "state": {"note": "", "got": [], **{f"p{i}": "" for i in range(n)}},
+            "on": {"go": {"do": steps}, "got": {"args": ["text", "k"], "do": [{"set": {"got": "=push(got, k, 20)"}}]}, "oops": {"args": ["why"], "do": [{"set": {"note": "=why"}}]}},
+            "view": [{"type": "text", "text": "=note"}, {"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}], **kw}
+
+
+def test_at_most_4_fetches_of_a_window_are_out_at_once_and_a_fifth_is_refused_in_plain_words(world):
+    w = world()
+    w.ui.put_app("a", fetching(5), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    assert [s.request.text for s in w.svc.sent] == [f"https://a.example/{i}" for i in range(4)]      # the fifth was not made
+    assert all(s.request.fetch for s in w.svc.sent) and state(w, wid, "note") == f"at most {D.FETCHES_MAX} fetches of a window are out at once"
+    w.svc.sent[0].reply("one")      # one is answered: a new click may fetch again
+    assert state(w, wid, "got") == [0]
+    w.ui.put_app("b", fetching(1), "user")
+    w.desk.open("b")
+    w.press(w.desk._named("b").id, "Go")
+    assert len(w.svc.sent) == 5 and w.svc.sent[4].request.client == "b"      # the cap is the window's own: another window fetches
+    w.svc.sent[1].reply("two")
+    w.press(wid, "Go")
+    assert [s.request.text for s in w.svc.sent[5:]] == [f"https://a.example/{i}" for i in range(4)]      # two were out, two slots free; a fetch with an `into` that is out replaces it, so it is no more
+    assert w.svc.sent[2].cancelled and w.svc.sent[3].cancelled
