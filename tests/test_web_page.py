@@ -4,6 +4,7 @@ test; every wait is on a condition. Skipped without chromium; slow only because 
 import json
 import re
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -15,7 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 from cdp_page import CHROMIUM, Browser
 from test_desktop import World, panes_app, tables_app, trees_app, world  # noqa: F401 - the fixture
-from test_webui import home, post, req  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
+from test_webui import home, post, req, wait_for  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import policy as P
 from tmk import webui
@@ -533,6 +534,22 @@ def test_the_focus_goes_to_the_next_window_when_one_closes_and_app_keys_keep_wor
     shows(page, "42", c)
 
 
+def test_a_window_the_person_clicks_or_focuses_is_the_one_used_last_and_a_resize_of_the_page_stamps_none(site, page):
+    w, ui = site
+    load(page, ui)
+    a = opened(page, w, "calc")
+    b = opened(page, w, "sysmon")
+    assert w.desk.last_used() == "sysmon"
+    r = rect(page, a)
+    page.click(r["x"] + 6, r["y"] + 6)                                                  # the title bar of the first: no button, no event to the app
+    wait_for(lambda: w.desk.last_used() == "calc", 5)           # the click on the window is told
+    page.eval(f"document.querySelector('.win[data-win={b}]').focus()")                  # a focus alone, as the keys of the page give it
+    wait_for(lambda: w.desk.last_used() == "sysmon", 5)         # and so is a focus
+    page.eval("window.dispatchEvent(new Event('resize'))")                             # a resize of the page may reach every window: it stamps none
+    settle(page)
+    assert w.desk.last_used() == "sysmon"
+
+
 PLACE = """(() => { const a = document.activeElement;
   if (!a || a === document.body) return false;
   if (a.id === 'line') return a.getClientRects().length > 0;
@@ -643,6 +660,24 @@ def test_the_focus_is_in_a_window_or_on_the_prompt_after_every_way_a_window_lose
     w.desk.close(c)                                                                     # the server closes the window that has the focus
     page.wait(f"!document.querySelector('.win[data-win={c}]')")
     in_place(page, "a window the server closes")
+
+
+def test_an_html_app_opens_no_connection_to_a_host_it_names(site, page):
+    """The name of a host can carry data out, so a card reaches nobody: not by a preconnect, not by leaving for another address."""
+    w, ui = site
+    with socket.create_server(("127.0.0.1", 0)) as spy:
+        load(page, ui)
+        url = f"http://127.0.0.1:{spy.getsockname()[1]}"
+        late = "<script>const l=document.createElement('link');l.rel='preconnect';l.href='URL';document.head.append(l)</script>"
+        for leak in ("<link rel=preconnect href=URL>", late, "<script>location.href='URL/nav'</script>", "<a id=a href=URL/a>x</a><script>a.click()</script>"):
+            w.ck._emit_ui({"title": "Mini", "blocks": [{"type": "html", "html": leak.replace("URL", url), "callbacks": {}}]})
+        page.wait("document.querySelectorAll('.card iframe[src]').length === 4", what="the cards' frames")
+        spy.settimeout(1.5)      # nothing says "it will not come": without the header the first one is there in 0.3 s
+        with pytest.raises(TimeoutError):
+            spy.accept()
+    page.pump()
+    assert len(page.errors) == 2 and all("frame-src 'self'" in e for e in page.errors)      # the two that tried to leave, as the console says it
+    page.errors.clear()
 
 
 def test_the_web_mark_of_a_window_follows_the_desktop_in_a_frame_an_open_and_a_snapshot(site, page):

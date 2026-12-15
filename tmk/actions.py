@@ -18,7 +18,7 @@ Kinds (fields):
   open_app name                       open an app that is installed (a typed line of the user may also open one that ships with tmk-os)
   desk     set                        change the function keys, the layout or what opens at start (a patch of the config of ui.tmk)
   style    set                        change the look (a patch of style.tmk)
-  use      name, do                   work the open window of an app the user named or this turn made, in the words of tests.spec; what it would do beyond a quiet read is named, never made
+  use      name, do                   work an open app window (a closed installed app is opened), in the words of tests.spec; what it would do beyond a quiet read is named, never made
   remember text                       keep a fact in memory.tmk; the cockpit accepts it only when the text is quoted from the line the
                                       user typed in this turn (so nothing from a file, a page or a mini-app can be promoted), and only
                                       when memory is on. Everything else about it (secrets, length) is memory.tell()'s to refuse.

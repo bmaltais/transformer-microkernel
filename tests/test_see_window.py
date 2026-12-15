@@ -279,13 +279,13 @@ PAD = {**tiny("Pad"), "view": [{"type": "text", "text": WORDS}]}
 def with_files(w):
     """The mount on a test VFS, read as the kernel reads: `read(path)` is the text of the file, or None when it is not there."""
     v = V.VFS(None, None)
-    v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note))
+    v.mount("/sys/ui", uifiles.mount(v, w.ck._seeing, lambda name: w.desk.seen(name), w.ck._window_note, lambda: w.ck._seeing(True), w.ck._definition))
     k = K(v)
     w.ck.gate.windows = w.ck._window_trust
 
     def read(path="/sys/ui/pad/screen"):
         node = k.open(path, 0)[0]
-        return k.get(node, 0, 9999).decode() if node > 0 else None
+        return k.get(node, 0, 99999).decode() if node > 0 else None
     w.read = read
     return w
 
@@ -305,17 +305,19 @@ def given(w, run):
     return got
 
 
-def test_a_line_the_user_typed_sees_the_apps_it_names_and_makes_and_no_other(world):
-    w = pad_world(world, FakeBrain("b", [reply({"kind": "run", "cmd": "cat /sys/ui/pad/screen"}, {"kind": "run", "cmd": "cat /sys/ui/other/layout"}),
+def test_a_line_the_user_typed_sees_every_open_window_named_or_not_and_a_closed_app_says_how_to_open_it(world):
+    w = pad_world(world, FakeBrain("b", [reply({"kind": "run", "cmd": "cat /sys/ui/pad/screen"}, {"kind": "run", "cmd": "cat /sys/ui/other/layout"},
+                                               {"kind": "run", "cmd": "cat /sys/ui/shut/layout"}, {"kind": "run", "cmd": "cat /sys/ui/nope/layout"}),
                                   reply({"kind": "app", "name": "mine", "def": tiny("Mine")}, {"kind": "run", "cmd": "cat /sys/ui/mine/layout"})]))
     w.ui.put_app("other", tiny("Other"), "user")
+    w.ui.put_app("shut", tiny("Shut"), "user")
     w.desk.open("other")
     got = []
-    w.rt.on_run = lambda cmd: got.append((cmd[-13:], w.read(cmd.split()[-1])))
-    assert w.ck.submit("look at the pad")["ok"]
-    assert got[0] == ("pad/screen", WORDS + "\n") or WORDS in got[0][1]      # named in the line
-    assert got[1][1] is None                                                  # not named: not there
-    assert w.ck.submit("make mine")["ok"] and got[2][1] is not None and "drawn" not in got[2][1] or got[2][1]      # made in the turn
+    w.rt.on_run = lambda cmd: got.append(w.read(cmd.split()[-1]))
+    assert w.ck.submit("make it look right")["ok"]                            # the line names no app
+    assert WORDS in got[0] and got[1] is not None                             # both open windows are read
+    assert "shut is not open: open_app it first" in got[2] and got[3] is None   # an installed app that is closed says why; one that is not there is not there
+    assert w.ck.submit("make mine")["ok"] and got[4] is not None              # made in the turn
 
 
 def test_the_window_text_is_not_given_to_evolve_sleep_a_callback_a_mini_app_or_an_apps_own_quiet_read(world):
@@ -343,7 +345,7 @@ def test_the_text_of_a_window_passes_the_gate_a_secret_is_masked_and_web_text_lo
     assert GHP not in w.ck.router.brains[0].calls[1][1] and "[secret-" in w.ck.router.brains[0].calls[1][1]      # what the brain reads of it is masked
     w.ui.put_app("clean", tiny("Clean"), "user")
     w.desk.open("clean")
-    w.ck._turn_thread, w.ck._see = threading.get_ident(), frozenset({"pad", "clean"})      # as in a turn that was told of both
+    w.ck._turn_thread, w.ck._see = threading.get_ident(), True      # as in a turn of a typed line
     try:
         assert trust_of(w, "cat /sys/ui/clean/screen") == (Trust.LOCAL, "")              # a window with no web text: nothing lowered
         low, why = trust_of(w, "cat /sys/ui/pad/screen")
@@ -360,7 +362,7 @@ def trust_of(w, line, cwd="/"):
 
 def test_a_path_written_in_another_way_still_carries_the_label_of_a_window_with_web_text(world):
     w = pad_world(world, FakeBrain("b", []), web=True)
-    w.ck._turn_thread, w.ck._see = threading.get_ident(), frozenset({"pad"})
+    w.ck._turn_thread, w.ck._see = threading.get_ident(), True
     try:
         for line in ("cat /sys/./ui/pad/layout", "cat /sys/ui/../ui/pad/screen", "cat //sys//ui/pad/screen", "grep -r . /sys/ui", "cat /sys/ui/pad/screen.0"):
             assert trust_of(w, line)[0] == Trust.WEB, line

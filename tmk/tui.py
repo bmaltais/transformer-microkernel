@@ -28,6 +28,7 @@ import time
 from collections import OrderedDict
 from typing import ClassVar
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -40,6 +41,7 @@ from textual.widgets import Button, Label, Static
 from textual.widgets.text_area import Selection
 
 from . import composer, panels, tui_blocks, tui_prompt, tui_windows
+from .bar import Bar
 from .cockpit import Busy
 from .metrics import Metrics
 from .panels import CANVAS_MAX, AppsPanel, Canvas, TextPanel, clean, fmt
@@ -248,6 +250,7 @@ class Tui(App):
         self.since, self.status, self.tele = 0.0, "", {}
         self.cc_at = 0.0                 # when the last idle Ctrl+C came
         self.leaving = False
+        self.inbar, self.hint = None, ""   # the input bar (tmk/bar.py: None not started or turned off by the user, False gone for this session) and the hint it gave for the text
         self.asking, self.asked = None, 0     # the `ask` event of the question that waits (None: none), and the newest number a window was opened for
         self.stop = threading.Event()    # ends the telemetry poller
         self.poke = threading.Event()    # poll now (a turn just ended, a panel opened)
@@ -462,6 +465,7 @@ class Tui(App):
         threading.Thread(target=self.poll, daemon=True).start()
         self.set_interval(0.25, self.refresh_status)
         self.set_interval(0.25, self.refresh_trace)
+        self.bar_ask(None)
         self.set_interval(2, self.poll_theme)
         self.apply_look()
         if self.desktop:
@@ -471,6 +475,8 @@ class Tui(App):
     def on_unmount(self):
         self.stop.set()
         self.poke.set()
+        if self.inbar:
+            self.inbar.close()
         for close in (getattr(self, "unsubscribe", None), self.unsub_desk, self.outbox and self.outbox.stop, self.metrics and self.metrics.close):
             with contextlib.suppress(Exception):      # leaving: nothing here may stop the rest
                 close()
@@ -553,6 +559,8 @@ class Tui(App):
             self.pop_screen()
         elif self.asking and not shown and self.asking["q"] != self.asked:
             self.asked = self.asking["q"]
+            if p := self.base_prompt():
+                p.entering.clear()      # an Enter on its way goes to the window now: its line stays in the prompt, and is not sent by a later Enter
             self.push_screen(Ask(self.asking, self.look.theme is None), lambda r: r and self.start(self.cockpit.submit, r[1], [], None, r[0], status="answering"))
 
     def shown_question(self):
@@ -619,6 +627,8 @@ class Tui(App):
             self.follow(m.value)
             self.show(m.value)
             self.sync_ask()
+            if p := self.base_prompt():
+                p.guard()      # a question may have come: no ghost over the answer
         elif m.kind == "tele":
             self.tele = m.value
             if self.panel == "stats":
@@ -628,6 +638,13 @@ class Tui(App):
             self.refresh_panel()
         elif m.kind == "desk":
             self.on_desk(m.value)
+        elif m.kind == "bar":
+            if isinstance(m.value, str):      # the bar turned itself off: for this session
+                self.inbar = False
+                self.note(m.value)
+            else:
+                if p := self.base_prompt():
+                    p.offer(m.value)
         elif m.kind == "refused":
             self.on_refused(*m.value)
         elif m.kind == "ended":
@@ -661,6 +678,8 @@ class Tui(App):
         info = "" if wide else f" | brain {fmt(t.get('brain'))} | {panels.short(t.get('tok_s'))} tok/s | net {net}"
         hint = "Ctrl+C cancels" if self.turn else "Ctrl+D leaves" if wide else ""   # F10 says it on a narrow bar, where the room is short
         bar = " | ".join(x for x in (self.state(), hint) if x) + info
+        if self.hint and cell_len(self.hint) < self.size.width - len(bar) - 4:      # the bar's hint, when it fits whole
+            bar += " | " + self.hint
         self.query_one("#status").update(Text(f" {bar}".ljust(self.size.width)))
         rows = [("tok/s", fmt(t.get("tok_s"))), ("context tokens", fmt(t.get("context_tokens"))),
                 ("instructions", fmt(t.get("instructions"))), ("weights MB", fmt(t.get("weights_mb"))),
@@ -688,6 +707,27 @@ class Tui(App):
             self.run_worker(self.rebuild_bar, exclusive=True, group="bar")      # the labels that fit changed
         if self.desk:
             self.call_after_refresh(self.desk.fit)      # the breakpoint classes come with this resize
+
+    def bar_ask(self, text):
+        """The prompt changed: the input bar is asked about `text` (None: nothing to offer), started when it is on, closed when the user turned it off."""
+        if self.leaving:      # `leave` stopped it, and `on_unmount` closes it
+            return
+        on = getattr(self.cockpit, "bar_on", False)
+        if self.inbar and not on:
+            self.inbar.stop()      # it ends and cleans up on its own thread
+            self.inbar = None
+        elif on and self.inbar is None:
+            self.inbar = Bar(self.cockpit, lambda o: self.post_message(Incoming("bar", o)))
+        if self.hint:
+            self.hint = ""
+            self.refresh_status()
+        if self.inbar and text is not None:
+            self.inbar.offer(text)
+
+    def base_prompt(self):
+        """The prompt, also under the window of a question; None while the app ends."""
+        with contextlib.suppress(NoMatches):
+            return self.screen_stack[0].query_one(Prompt) if self.screen_stack else None
 
     def searching(self, p: Prompt):
         on, h = p.query_draft is not None, self.cockpit.history
@@ -865,7 +905,7 @@ class Tui(App):
         p = event.prompt
         if p.query_draft is not None:
             return p.accept()
-        full = p.pastes.expand(p.value)         # a big paste goes out in full
+        full = p.pastes.expand(event.value)         # a big paste goes out in full
         line = tui_prompt.tidy(full)
         if not line:
             return
@@ -877,9 +917,9 @@ class Tui(App):
             return self.run_worker(self.action_panel("trace"))      # no row in the transcript, no history, no brain
         if len(full) > composer.MAX_TEXT:
             return self.note(f"error: {len(full):,} characters is over the limit of {composer.MAX_TEXT:,}; nothing was sent, the text is kept", "err")
-        look = tui_prompt.visible(p.value, p.spans)      # a word that a multi-line paste brought is never looked up as a file
+        look = tui_prompt.visible(event.value, event.spans)      # a word that a multi-line paste brought is never looked up as a file
         found, errors = attach(look) if _ATTACH.search(look) else ([], [])
-        pics, bad = tui_prompt.pictures(p.pastes, p.value)
+        pics, bad = tui_prompt.pictures(p.pastes, event.value)
         found, errors = found + pics, errors + bad
         if errors:
             for e in errors:
@@ -887,9 +927,9 @@ class Tui(App):
             return self.note("nothing was sent; the line is kept", "dim")
         if self.turn and self.refused(self.cockpit.beside_problem(line, found)):
             return
-        if left := tui_prompt.unseen(p.value, p.spans):
+        if left := tui_prompt.unseen(event.value, event.spans):
             self.note("not attached, it came in with pasted or recalled text: " + ", ".join("@" + w for w in left) + " (type it to attach it)")
-        if any(composer.reads_like_token(p.pastes.texts[n]) for n in p.pastes.used(p.value, "text")):
+        if any(composer.reads_like_token(p.pastes.texts[n]) for n in p.pastes.used(event.value, "text")):
             p.token_like.add(line)
         p.set("")
         p.pos = None
@@ -959,6 +999,8 @@ class Tui(App):
         if self.leaving:
             return
         self.leaving = True
+        if self.inbar:
+            self.inbar.stop()      # it ends while the session is saved
         if self.turn:
             self.note("leaving: cancelling the running turn", "warn")
             self.cancel()

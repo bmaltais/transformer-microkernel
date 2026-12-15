@@ -62,6 +62,9 @@ class FakeCockpit:
     def keep_line(self, line):
         self.history.append(line)
 
+    def waiting(self):
+        return False
+
     def beside_problem(self, line, atts=()):
         return self.why
 

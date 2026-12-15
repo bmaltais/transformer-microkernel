@@ -1,0 +1,5 @@
+typed ls /h
+prev pwd
+past command 3 0 0 ls /home/docs
+past command 9 4 0 ls /hub
+past command 1 9 0 cat /home/a

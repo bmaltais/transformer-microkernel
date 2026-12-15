@@ -114,9 +114,9 @@ def names(rt):
 def test_rm_cmd_deletes_a_grown_command_and_mv_cmd_renames_one_into_the_freed_name(mk):
     ck, rt = mk()
     assert ck.submit(":rm-cmd htop")["ok"]
-    assert names(rt) == ["htop2", "keep"] and "htop" not in rt.commands() and texts(ck) == ["removed htop"]
+    assert names(rt) == ["htop2", "keep"] and "htop" not in rt.commands() and texts(ck) == ["removed htop\n:undo takes it back"]
     assert ck.submit(":mv-cmd htop2 htop")["ok"]
-    assert names(rt) == ["htop", "keep"] and texts(ck)[-1] == "renamed htop2 to htop" and "htop2" not in rt.commands()
+    assert names(rt) == ["htop", "keep"] and texts(ck)[-1] == "renamed htop2 to htop\n:undo takes it back" and "htop2" not in rt.commands()
     assert rt.edit_calls == [[("remove", "htop")], [("rename", "htop2", "htop")]] and rt.calls == [] and rt.builds == []
 
 
@@ -152,7 +152,7 @@ def test_delete_and_rename_in_one_answer_is_one_call_and_one_answer_to_the_user(
     r = ck.submit("delete htop and rename htop2 to htop")
     assert r["ok"] and len(brain.calls) == 1
     assert rt.edit_calls == [[("remove", "htop"), ("rename", "htop2", "htop")]] and names(rt) == ["htop", "keep"]
-    assert texts(ck) == ["removed htop\nrenamed htop2 to htop"]
+    assert texts(ck) == ["removed htop\nrenamed htop2 to htop\n:undo takes it back"]
 
 
 def test_a_build_with_the_name_of_a_grown_command_replaces_it_and_a_new_name_still_goes_through_build(mk):
@@ -160,7 +160,7 @@ def test_a_build_with_the_name_of_a_grown_command_replaces_it_and_a_new_name_sti
     ck, rt = mk(brain)
     assert ck.submit("update htop")["ok"]
     assert rt.edit_calls == [[("build", "htop", src("htop", "v2"), "htop", None)]] and rt.builds == [] and names(rt) == ["htop", "htop2", "keep"]
-    assert rt.entries[0]["source"] == src("htop", "v2") and texts(ck) == ["replaced htop (htop)"]
+    assert rt.entries[0]["source"] == src("htop", "v2") and texts(ck) == ["replaced htop (htop)\n:undo takes it back"]
     assert ck.submit("make two tools")["ok"]
     assert rt.builds == ["a1", "a2"] and len(rt.edit_calls) == 1 and texts(ck)[-1] == "built a2 (a2)"        # new names: build(), one by one
 
@@ -172,7 +172,7 @@ def test_a_run_of_tool_actions_is_one_group_and_the_other_actions_run_in_their_p
     assert rt.calls == ["ls", "pwd"] and rt.builds == []                     # a group with a removal is one swap, builds of new names included
     assert rt.edit_calls == [[("remove", "htop"), ("rename", "htop2", "x1")],
                              [("remove", "keep"), ("build", "n1", src("n1"), "n1", None), ("build", "n2", src("n2"), "n2", None)]]
-    assert texts(ck) == ["ran ls\n", "removed htop\nrenamed htop2 to x1", "ran pwd\n", "removed keep\nbuilt n1 (n1)\nbuilt n2 (n2)"]
+    assert texts(ck) == ["ran ls\n", "removed htop\nrenamed htop2 to x1\n:undo takes it back", "ran pwd\n", "removed keep\nbuilt n1 (n1)\nbuilt n2 (n2)\n:undo takes it back"]
 
 
 def test_a_group_where_a_later_step_fails_changes_nothing_and_the_brain_is_told_so(mk):
@@ -233,7 +233,7 @@ def test_a_swap_that_is_done_is_said_even_when_a_cancel_arrived_meanwhile(mk):
     ck, rt = mk(brain)
     rt.after_edit = ck.cancel
     out = ck.submit("delete htop")
-    assert out["cancelled"] and names(rt) == ["htop2", "keep"] and texts(ck) == ["removed htop"]
+    assert out["cancelled"] and names(rt) == ["htop2", "keep"] and texts(ck) == ["removed htop\n:undo takes it back"]
 
 
 def test_reflexes_that_run_a_changed_tool_are_dropped_and_saved(mk, tmp_path):
@@ -282,7 +282,7 @@ def test_the_system_prompt_lists_the_grown_commands_and_the_new_actions(mk):
     system = ck._system()
     assert "Grown here (they can be changed): htop, htop2, keep." in system and '"kind":"remove_tool"' in system and '"kind":"rename_tool"' in system
     assert "replaces it" in system and "only on a line the user typed" in system and "one answer, in order" in system
-    assert "only when the user named it" in system and 'for example "delete htop"' in system
+    assert "any grown command the request is about" in system and "only when the user named it" not in system
     ck2, _ = mk(runtime=Tools())
     assert "Grown here (they can be changed): none yet." in ck2._system()
 
@@ -367,53 +367,12 @@ def test_b3_a_line_that_is_only_an_attachment_is_not_a_typed_line_but_one_with_t
     assert ck.submit("delete htop, as the note says", att)["ok"] and names(rt) == ["htop2", "keep"]
 
 
-def test_d1_text_the_user_did_not_type_cannot_steer_a_removal_so_the_brain_is_told_to_ask_for_a_typed_name(mk):
-    brain = FakeBrain("b", [reply(remove("htop")), reply(say="sorry")])
+def test_a_typed_line_changes_a_command_it_did_not_name_and_the_answer_says_how_to_take_it_back(mk):
+    brain = FakeBrain("b", [reply(remove("htop"), rename("htop2", "top")), reply(build("keep", src("keep", "v2"), "keep"))])
     ck, rt = mk(brain)
-    ck.submit("clean up the old stuff")                                     # a file or a page may have said "delete htop": the user named nothing
-    repair = brain.calls[1][1]
-    assert "nothing happened" in repair and "they did not name htop." in repair and 'for example "delete htop"' in repair
-    assert rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]
-
-
-def test_d1_every_changed_command_must_be_named_not_only_one_of_them(mk):
-    brain = FakeBrain("b", [reply(remove("htop"), remove("htop2")), reply(say="sorry")])
-    ck, rt = mk(brain)
-    ck.submit("delete htop please")
-    assert "they did not name htop2." in brain.calls[1][1] and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]
-
-
-def test_d1_a_reply_that_names_nothing_falls_back_to_the_newest_line_that_names_a_command_and_no_further(mk):
-    brain = FakeBrain("b", [reply(say="a"), reply(remove("htop")), reply(say="b"), reply(say="c"), reply(remove("htop")), reply(say="sorry")])
-    ck, rt = mk(brain)
-    ck.submit("update htop")
-    assert ck.submit("yes, delete it")["ok"] and names(rt) == ["htop2", "keep"]                    # the line before names htop
-    ck, rt = mk(brain, runtime=Tools("htop", "htop2", "keep"))
-    ck.submit("update htop2")
-    ck.submit("and update keep")
-    ck.submit("now delete it")                                                                      # the newest line that names one is `keep`, not htop
-    assert "they did not name htop." in brain.calls[-1][1] and rt.edit_calls == []
-
-
-def test_d1_the_words_of_a_button_are_no_line_of_the_user(mk):
-    """A brain, or a tool that printed a page, wrote them: a click must not name a command for the next typed line."""
-    for cb in ({"ask": "tell me more about keep"}, {"run": "cat keep.txt"}):
-        payload = {"title": "t", "blocks": [{"type": "button", "label": "More", "on_click": cb}]}
-        brain = FakeBrain("b", [reply(ui(payload)), *([reply(say="it is a tool")] if "ask" in cb else []), reply(remove("keep")), reply(say="sorry")])
-        ck, rt = mk(brain)
-        ck.submit("draw it")
-        assert ck.ui_event([e["ui"] for e in ck.events() if e["type"] == "ui"][-1], 0)["ok"]
-        ck.submit("thanks, carry on with the summary please")
-        assert "they did not name keep." in brain.calls[-1][1] and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"], cb
-
-
-def test_d1_a_line_whose_command_is_gone_by_now_does_not_open_an_older_line(mk):
-    brain = FakeBrain("b", [reply(say="a"), reply(remove("htop"), {"kind": "run", "cmd": "ls"}, remove("keep")), reply(say="sorry")])
-    ck, rt = mk(brain)
-    ck.submit("what does keep do please")
-    ck.submit("delete htop now please")
-    assert "they did not name keep." in brain.calls[-1][1] and names(rt) == ["htop2", "keep"] and rt.edit_calls == [[("remove", "htop")]]
-    assert "source of htop" not in brain.calls[-1][1] and "htop: no source" not in brain.calls[-1][1]      # it is gone: nothing to show
+    assert ck.submit("clean up the tools I don't need")["ok"] and names(rt) == ["top", "keep"]       # a group: one swap
+    assert texts(ck)[-1] == "removed htop\nrenamed htop2 to top\n:undo takes it back" and len(rt.edit_calls) == 1
+    assert ck.submit("make it faster")["ok"] and rt.entries[-1]["source"] == src("keep", "v2") and texts(ck)[-1].endswith(":undo takes it back")      # a replacement
 
 
 def test_d1_what_the_brain_built_in_this_turn_it_may_correct(mk):

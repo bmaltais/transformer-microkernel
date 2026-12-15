@@ -51,8 +51,8 @@ by: a quiet read of a web file lowers it, and so does the entry's trust before a
 goes up again only when the state is fresh (the window reset by `:forget`, a hot reload that started the state anew, or a window opened again). An effect an
 app makes carries the epoch and the trust of that moment and is judged by them; what the desktop asks of the world for an app (readings, a quiet line) is
 handed back with the epoch it was asked for. The epoch grows at every replace, reset, `:forget` and close, and anything of an older one is dropped: nothing an
-app made or was told before is applied to what it is now. Host data (`host.*`) never goes into a prompt because an app that binds it cannot ask or run a
-visible line; a reload that drops such a binding starts the state anew, so the data cannot move into an app that can.
+app made or was told before is applied to what it is now. Host data (`host.*`) is in no prompt of its own accord: an app that binds it cannot ask or run a
+visible line (a brain sees it only by reading that window on a line the user typed); a reload that drops such a binding starts the state anew, so the data cannot move into an app that can.
 
 Who changes the layers: the user (a typed `:line`, and the chrome of the frontend: launcher, dock, settings) and a brain on a turn of a typed line
 (tmk/cockpit.py checks that). A click in an app, a callback or a mini-app never installs, changes or removes an app, a key or the look: an app's
@@ -121,6 +121,7 @@ class _Win:
         self.timers = []                               # [index of the `every` trigger, seconds, next time] of each, on the desktop's monotonic clock
         self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
         self.want, self.sizing = None, False           # the newest body size not applied yet, and whether a call of `resize` is applying one (under Desktop._lock)
+        self.touched = 0                               # when the user last used it: opened, raised or focused (`Desktop.touch`, from a frontend), or clicked
         self.report = None                             # how the terminal says it drew the window (`Desktop.drew`), in memory only
         self.using = None                              # while a brain's `use` works the window: its `_Using` (`named` is the list of what the app asks, `_apply`), else None
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
@@ -159,6 +160,7 @@ class _Using:
         self.asked, self.hit, self.got = None, None, None      # the room asked of the frontends (`_room`), the newest report of a window of that size, the newest report of any size since
         self.ending, self.newest = False, None      # at the end the host tells the app its size, and a size that a frontend tells then (the user changed it meanwhile) is kept here (`Desktop.resize`)
         self.heard = False      # the app was told the size `asked`
+        self.blind = False      # a size was told to the app as data only: no frontend drew the window at it, so how it looks is not known
         self.cant = None      # the most a refused size could be ((0, 0): no report came)
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
@@ -192,11 +194,12 @@ class _Using:
     def resized(self, cols, rows):
         self.step()
         if self._old is None:
-            raise ValueError("no frontend has told the size of the window yet, so a size told to the app could not be taken back")
+            self._until(lambda: self._inst.size, self._pause)      # (a window opened a moment ago: its frontend tells its size as it draws it)
         if self.sized is None:
             self._old = self._inst.size      # (the user may have changed it since the action began)
-        if not self._desk._draws:      # no frontend draws: the app is told a size, the window stays
+        if not self._desk._draws or self._old is None:      # no frontend draws, or none has told a size: the app is told it as data, the window stays, and nothing is put back
             self.sized = cols, rows
+            self.blind = True
             return self._made(self._inst.resized(cols, rows))
         if self.cant and (cols > self.cant[0] or rows > self.cant[1]):      # (a size that is not smaller than the one refused costs no wait)
             raise Cant(self._why(cols, rows, self.cant))
@@ -249,20 +252,20 @@ class _Using:
         and has a `failed` handler is refused (the handler runs: no window waits for ever for an answer nobody asked for; with none it would show an error that stops the next `use`), what that asks for dropped as for `:requests stop`."""
         many, self.ending = False, True
         if self.alive():
-            if self.sized and self._desk._draws:
+            if self.sized and self._desk._draws and not self.blind:
                 late, many = self.hit is None and self.got is None, self._desk._draws > 1
                 self._room(None, self._old)
                 if late or many:
                     self._until(self._reported, time.sleep)
                     time.sleep(SETTLE * many)
-            if self.newest or self.sized and (self._inst.size == self.sized or many):      # (the newest size of the app may be that of a smaller page)
-                self._made(self._inst.resized(*(self.newest or self._old)))
+            if (back := self.newest or self._old) and (self.newest or self.sized and (self._inst.size == self.sized or many)):      # (the newest size of the app may be that of a smaller page)
+                self._made(self._inst.resized(*back))
         self._made([e for fx in list(self.named) if fx.kind == "request" and fx.failed for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")])
 
     def fits(self):
         """"" when the window as the terminal drew it now needs no more room than it has, else what is wrong, in the words of the app action (`Cockpit._drawing`)."""
-        if self.sized and not self._desk._draws:
-            return "cannot be known here: {size} told the app a size, and no terminal or page is open to draw the window at it"
+        if self.blind:
+            return "cannot be known here: {size} told the app a size, and no terminal or page drew the window at it"
         rev = self.frame()["rev"]      # (not how it was before the click)
         report = self._until(lambda: self._desk.seen(self._w.name, 0, rev)[0], self._pause)
         return "; ".join(uifiles.problems(report)) if report else "cannot be known here: no terminal or page reports how the window is drawn"
@@ -414,6 +417,7 @@ class Desktop:
                     self._n += 1
                     win.id = f"w{self._n}"
                     self._wins[win.id] = win
+            win.touched = time.monotonic_ns()
         try:
             if new and win.kind == "app":
                 self._apply(win, effects, True)      # the app's first reads, with the sync lock let go
@@ -564,6 +568,17 @@ class Desktop:
             w = self._wins.get(win)
         return w.inst.shown()[0] if w and w.kind == "app" else None
 
+    def touch(self, win):
+        """A frontend says the user raised or focused window `win` (not a resize, and not a window that tmk opened or raised by itself): it is the one used last."""
+        with self._lock:
+            if w := self._wins.get(win):
+                w.touched = time.monotonic_ns()
+
+    def last_used(self):
+        """The name of the open app window that was opened, raised or clicked last, or ''."""
+        with self._lock:
+            return max((w for w in self._wins.values() if w.kind == "app"), key=lambda w: w.touched, default=_Win("app", "")).name
+
     def names(self):
         """The names of the apps that have a window open."""
         with self._lock:
@@ -630,6 +645,7 @@ class Desktop:
         if w.kind == "card":
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
+        w.touched = time.monotonic_ns()
         self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True)
 
     def resize(self, win, cols, rows, temp=False):

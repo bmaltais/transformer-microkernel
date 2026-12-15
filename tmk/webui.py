@@ -73,9 +73,12 @@ FRAME_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-
 # CSP has no working `webrtc` directive in Chromium 153 or 159 (it logs "unrecognized"), and ICE/STUN packets ignore connect-src, so
 # the frame's script loses RTCPeerConnection before any of its own code runs. A frame it makes is cross-origin (opaque) and cannot lend it
 # back.
+# Nor does CSP stop a connection that carries no request: `<link rel="preconnect">`, a DNS prefetch and a navigation away reach a host that the
+# frame names, and the name itself can hold data. `Connection-Allowlist: ()` allows none (Chromium; a browser that does not know the header ignores it).
+FRAME_HEADERS = [("Content-Security-Policy", FRAME_CSP), ("Connection-Allowlist", "()"), ("X-DNS-Prefetch-Control", "off")]
 FRAME_HEAD = ('<!doctype html><meta charset="utf-8"><script>window.tmk={call:function(n,v){parent.postMessage('
               '{tmk:"call",name:String(n),values:v||{}},"*")}};'
-              'for(var n of["RTCPeerConnection","webkitRTCPeerConnection"])Object.defineProperty(window,n,{value:undefined})</script>')
+              'for(const n of["RTCPeerConnection","webkitRTCPeerConnection"])Object.defineProperty(window,n,{value:undefined})</script>')
 
 
 _DREW = {"id", "x", "y", "w", "h", "out", "cut"}
@@ -433,7 +436,7 @@ class _Handler(BaseHTTPRequestHandler):
                 html = self.ui._frames.get(path[7:])
                 if html is None:
                     raise HTTPError(404, "No such frame.")
-                return self._send(200, (FRAME_HEAD + html).encode(), "text/html; charset=utf-8", [("Content-Security-Policy", FRAME_CSP)])
+                return self._send(200, (FRAME_HEAD + html).encode(), "text/html; charset=utf-8", FRAME_HEADERS)
             if not path.startswith("/api/"):
                 raise HTTPError(404, "Not found.")
             self._check_origin()
@@ -698,6 +701,12 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     api_desk_size.method = "POST"
+
+    def api_desk_focus(self, body):
+        self._desk().touch(self._win(body))
+        self._json({"ok": True})
+
+    api_desk_focus.method = "POST"
 
     def api_desk_drew(self, body):
         """How the page drew a window: whole numbers and the ids of the frame's blocks, nothing else (a block's type is the frame's own); only for its newest frame."""

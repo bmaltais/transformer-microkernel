@@ -614,7 +614,7 @@ class Desk:
             if win["frame"].get("rev", 0) > pane.rev:
                 pane.show(win["frame"])
             self.room(pane, None)      # (a snapshot has no temporary room left)
-            return self.raise_(pane, focus=self.wants(win))
+            return self.raise_(pane, focus=self.wants(win), user=False)
         docked = self.docks(win)
         pane = Pane(self, win, docked)
         self.panes[win["win"]] = pane
@@ -740,7 +740,10 @@ class Desk:
         self.open(win, again=True)
 
     # -- doing things to a window
-    def raise_(self, pane, focus=False):
+    def raise_(self, pane, focus=False, user=True):
+        """`user`: the person raised it (a click, the next-window key, a key for the app): the desktop notes it as the window used last."""
+        if user:
+            self.app.outbox.put(self.app.desktop.touch, pane.wid)
         g = self.geo.get(pane.wid)
         if g is not None and g.hidden:
             g.hidden = False

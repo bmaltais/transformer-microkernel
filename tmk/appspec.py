@@ -356,9 +356,18 @@ def play_lines(app, lines, wait) -> tuple:
 
 
 def _click(app, frame, label):
-    found = [(b, n) for b in frame["blocks"] for n, item in (enumerate(b["items"]) if b["type"] == "buttons" else [(None, b)] if b["type"] == "button" else []) if item["label"] == label]
+    """`[Label]`; two buttons with one label are told apart by their order in the window: `[Label #2]` is the second (a button that is itself called that wins)."""
+    def named(text):
+        return [(b, n) for b in frame["blocks"] for n, item in (enumerate(b["items"]) if b["type"] == "buttons" else [(None, b)] if b["type"] == "button" else []) if item["label"] == text]
+    found, at = named(label), None
+    if not found and (m := re.fullmatch(r"(.+) #([0-9]{1,3})", label)):
+        label, at, found = m[1], int(m[2]), named(m[1])
+    if at is not None and found:
+        found = found[at - 1:at] if 1 <= at <= len(found) else []
+        if not found:
+            return [], f"there are only {len(named(label))} buttons named {label!r}: [{label} #1] to [{label} #{len(named(label))}]"
     if len(found) != 1:
-        return [], "there is no such button in the window" if not found else f"there are {len(found)} buttons with that name: a word cannot say which"
+        return [], "there is no such button in the window" if not found else f"there are {len(found)} buttons with that name: write [{label} #1] to [{label} #{len(found)}] for the one you mean, in the order of the window"
     return app.event(frame["rev"], block=found[0][0]["id"], item=found[0][1]), ""
 
 
