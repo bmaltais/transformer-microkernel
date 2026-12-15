@@ -44,6 +44,7 @@ from . import style as styles
 from .apps import SIZE_MAX
 from .cockpit import Busy
 from .ui_schema import UIError
+from .uilayer import APP_NAME, PIN_NAME
 
 WEB = Path(__file__).parent / "web"
 JS, CSS = "text/javascript; charset=utf-8", "text/css; charset=utf-8"
@@ -58,7 +59,7 @@ MAX_VALUES, MAX_TEXT = 64, 8192
 _STOP, _DROP = object(), object()
 _MIME = re.compile(r"^[A-Za-z0-9][\w.+-]*/[\w.+-]+$")
 _WIN = re.compile(r"w\d{1,9}")
-_APP = re.compile(r"[a-z][a-z0-9_]{0,15}|pin:[a-z0-9_-]{1,40}|ui:u\d{1,9}")      # what a window is opened by: an app, a pin, a drawn UI
+_APP = re.compile(rf"{APP_NAME.pattern}|pin:{PIN_NAME.pattern}|ui:u\d{{1,9}}")      # what a window is opened by: an app, a pin, a drawn UI
 _KEYNAME = re.compile(r"[!-~]{1,16}")
 
 PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; "

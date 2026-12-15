@@ -108,6 +108,7 @@ from .ui_schema import (
     rewrite_runs,
     validate_payload,
 )
+from .uilayer import PIN_NAME
 from .userfs import quote
 
 HISTORY_MAX = 2000
@@ -117,7 +118,7 @@ RETRY_COMPARE_MAX = 2000           # characters: a longer line is never compared
 EVENTS_MAX = 500
 RETRY_SECONDS = 60
 SHOW_MAX = 20_000                  # characters of a fetched page shown as one output event
-_PIN = re.compile(r"^[a-z0-9_-]{1,40}$")
+_PIN = PIN_NAME      # (fullmatch)
 _SAFE_PATH = re.compile(r"^[\w./-]*$")
 _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.IGNORECASE)
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
@@ -767,7 +768,7 @@ class Cockpit:
             if payload is None:
                 raise UIError("unknown or expired ui")
             return name, payload, trust
-        data = self.store.get(f"/ui/{name}.json") if kind == "pin" and _PIN.match(name) else None
+        data = self.store.get(f"/ui/{name}.json") if kind == "pin" and _PIN.fullmatch(name) else None
         if data is None:
             raise UIError(f"no pinned UI named {name!r}")
         try:
@@ -2638,10 +2639,10 @@ class Cockpit:
         return uid
 
     def pins(self):
-        return sorted(p[len("/ui/"):-len(".json")] for p in self.store.list("/ui/") if p.endswith(".json") and _PIN.match(p[4:-5]))
+        return sorted(p[len("/ui/"):-len(".json")] for p in self.store.list("/ui/") if p.endswith(".json") and _PIN.fullmatch(p[4:-5]))
 
     def pin(self, ui, name):
-        if not _PIN.match(name or ""):
+        if not _PIN.fullmatch(name or ""):
             raise ValueError("a pin name is 1 to 40 characters of a-z, 0-9, _ and -")
         if ui not in self._uis:
             raise UIError("unknown or expired ui")
@@ -2652,7 +2653,7 @@ class Cockpit:
             raise ValueError(str(e)) from None
 
     def open_pin(self, name):
-        data = self.store.get(f"/ui/{name}.json") if _PIN.match(name or "") else None
+        data = self.store.get(f"/ui/{name}.json") if _PIN.fullmatch(name or "") else None
         if data is None:
             raise UIError(f"no pinned UI named {name!r}")
         try:
@@ -2662,7 +2663,7 @@ class Cockpit:
         return self._emit_ui(payload, pinned=name, trust=self.gate.doc_trust(f"/ui/{name}.json"))
 
     def unpin(self, name):
-        gone = bool(_PIN.match(name or "")) and self.store.delete(f"/ui/{name}.json")
+        gone = bool(_PIN.fullmatch(name or "")) and self.store.delete(f"/ui/{name}.json")
         if gone:
             self.gate.drop_doc(f"/ui/{name}.json")
         return gone

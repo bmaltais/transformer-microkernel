@@ -29,7 +29,7 @@ from .security import Trust
 
 NAME = "ui.tmk"
 APP_NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
-PIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
+PIN_NAME = re.compile(r"[a-z0-9_-]{1,40}")      # what `Cockpit.pin` makes; the cockpit and the web server use this one (fullmatch)
 BUILTINS = ("help", "stats", "trace", "canvas", "brains", "layers", "apps", "quit")
 KEY_NAMES = tuple(f"f{i}" for i in range(2, 10))
 DEFAULT_KEYS = {"f1": "help", "f2": "stats", "f3": "canvas", "f4": "brains", "f5": "layers", "f6": "apps", "f7": "none", "f8": "none",
