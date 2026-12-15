@@ -813,6 +813,13 @@ class Cockpit:
         return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, kind == "ask", f"the app {app}"), app=kind == "ask", trust=trust, guard=current,
                              check=lambda: self._beside_why_click(kind, text, trust), own=own and trust >= Trust.MODEL)
 
+    def idle(self, timeout=CLOSE_WAIT):
+        """True once no turn runs and the turn lock is free: what a thread that a turn started waits for before it asks for a quiet read (the turn holds the lock that one would try)."""
+        if not (self._turn_over.wait(timeout) and self._turn_lock.acquire(timeout=timeout)):
+            return False
+        self._turn_lock.release()
+        return True
+
     def peek(self, cmd, trust, current=None):
         """A quiet line of an app: a read of the kernel's files whose text goes to the app. The gate judges it (`Gate.judge`, with the app's
         trust) under the turn lock, with the labels and the tools of that moment; it must write nothing, redirect nothing, splice nothing, run none of tc tas persist write post, and be known (not opaque), else
@@ -999,7 +1006,7 @@ class Cockpit:
                     self._emit("error", text=f"{type(e).__name__}: {e}")
             if self._rec is not None and not cancelled:
                 self._record_turn(ok, via)
-            return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3), low=int(min(self._ran_low, self._turn_low)))
+            return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3), low=int(min(self._ran_low, self._turn_low)), held=bool(self._held))
         finally:
             self._turn_thread, self._rec, self._answering, self._beside = None, None, None, False
             if not aside and self.access is not None:      # the hosts a brain reached on this turn's own request go with it
@@ -3028,6 +3035,7 @@ class Cockpit:
         if talk is not None:
             talk.unfinished = UNFINISHED["cancelled"]      # true if a cancel ends this before the last action
         self._free_hosts([a for a, _, _ in held], held[0][2], approved=True)
+        ran = []
         try:
             at = 0
             for group in _groups([a for a, _, _ in held]):
@@ -3037,10 +3045,15 @@ class Cockpit:
                     self._tool_group(group, [], trust, approved=True)    # as the brain's answer did: one change of the tools, all or nothing
                 else:
                     self._perform(group[0], trust, approved=True)
+                    if group[0].kind == "run":
+                        ran.append(group[0].args["cmd"])
         except _Fail as f:
             if talk is not None:
                 talk.unfinished = UNFINISHED["failed"]      # what ran before it ran, the rest did not
             raise ValueError(f.text) from None
+        finally:
+            if ran and self.desktop is not None:
+                self.desktop.approved(ran)      # an app's visible line that was held goes on with the steps behind it
         if talk is not None:
             talk.unfinished = ""
 

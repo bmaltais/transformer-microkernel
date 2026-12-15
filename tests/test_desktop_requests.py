@@ -302,7 +302,7 @@ def test_requests_of_two_apps_are_made_at_once_while_the_users_turn_runs_and_eac
 
 def test_the_request_of_a_click_does_not_wait_for_the_visible_turn_of_the_same_click(world):
     w = world()
-    w.ui.put_app("a", app(on={"go": {"do": [{"run": "echo hi"}, {"ask": "q {n}", "into": "got"}, {"ask": "visible"}]}}), "user")
+    w.ui.put_app("a", app(on={"go": {"do": [{"ask": "q {n}", "into": "got"}, {"run": "echo hi"}, {"ask": "visible"}]}}), "user")
     wid = w.desk.open("a")
     w.ck._turn_lock.acquire()      # the turn of the run is busy: it is refused, nothing is queued
     try:

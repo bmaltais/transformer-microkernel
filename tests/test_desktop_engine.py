@@ -69,6 +69,26 @@ def test_a_use_reads_quietly_in_the_real_engine_and_names_the_line_that_would_re
         ck.close()
 
 
+def test_a_use_names_every_visible_line_of_a_handler_and_takes_the_steps_between_them_at_once(tmp_path):
+    from tmk import appspec
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([]), DirStore(tmp_path / "docs"))
+    try:
+        rt.write_file("/f", "one\n")
+        rt.write_file("/g", "two\n")
+        desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        ck.desktop = desk
+        desk.ui.put_app("w", {"title": "W", "state": {"note": "", "out": ""}, "on": {"wipe": {"do": [{"run": "rm /f"}, {"set": {"note": "wiped"}}, {"run": "ls /", "into": "out"}, {"run": "rm /g"}]}},
+                              "view": [{"type": "text", "text": "=note"}, {"type": "buttons", "items": [{"label": "Wipe", "on_click": {"on": "wipe"}}]}]}, "user")
+        desk.open("w")
+        with desk.using("w", Trust.MODEL, lambda s: None) as win:
+            right, of, wrong = appspec.play_lines(win, ["[Wipe] | ~ wiped"], win.wait)
+        assert (right, of, wrong) == (1, 1, []) and [str(e.text) for e in win.named] == ["rm /f", "rm /g"]      # a line that is not run has nothing to wait for
+        assert rt.read_file("/f", 100) == b"one\n" and rt.read_file("/g", 100) == b"two\n"
+    finally:
+        ck.close()
+
+
 def test_a_source_and_a_definition_of_10_kb_reach_a_brain_whole_in_the_real_engine(tmp_path):
     src = 'int big() { puts("loud"); return 0; }\n/* ' + "z" * 10000 + " */"
     brain = FakeBrain("b", [more(run("cat /sys/cmd/big"), run("cat /sys/ui/w/definition")), reply(say="ok")])
@@ -151,7 +171,8 @@ def test_a_brain_reads_the_source_of_a_command_the_line_does_not_name_before_it_
 
 
 FILES_DELETE = {"title": "Files", "state": {"clist": "", "note": ""}, "face": "<p>files",
-                "on": {"del": {"args": ["path", "where"], "do": [{"run": "rm {path}"}, {"set": {"note": "='Deleted ' + path"}}, {"run": "ls {where}", "into": "clist"}]}}}
+                "on": {"del": {"args": ["path", "where"], "do": [{"run": "rm {path}", "failed": {"on": "bad", "with": ["=path"]}}, {"set": {"note": "='Deleted ' + path"}}, {"run": "ls {where}", "into": "clist"}]},
+                       "bad": {"args": ["why", "path"], "do": [{"set": {"note": "='Not deleted: ' + path + ': ' + why"}}]}}}
 
 
 def _wait(cond, seconds=10):
@@ -184,5 +205,56 @@ def test_a_delete_click_in_files_removes_the_file_at_once_with_no_brain_and_the_
         kinds = [e["type"] for e in ck.events()]
         assert brain.calls == [] and "ask" not in kinds and "error" not in kinds      # no brain turn, no question, no refusal
         assert [e["text"] for e in ck.events() if e["type"] == "input"] == ["[ui] rm /notes/a.txt"]
+    finally:
+        ck.close()
+
+
+def _files(tmp_path, app=FILES_DELETE):
+    """(the cockpit, the desktop, the Files window, what the page was sent for it): two files in /notes."""
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([FakeBrain("b", [])]), DirStore(tmp_path / "docs"))
+    rt.run("mkdir /notes")
+    rt.write_file("/notes/a.txt", "one\n")
+    rt.write_file("/notes/b.txt", "two\n")
+    desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+    ck.desktop = desk
+    desk.ui.put_app("files", app, "brain:claude")
+    wid, sent = desk.open("files"), []
+    desk.subscribe(lambda m: sent.append(m["frame"]["face"]["state"]) if m.get("type") == "frame" and m.get("win") == wid else None)
+    return ck, desk, wid, sent
+
+
+def _click_del(desk, wid, path="/notes/a.txt", name="del"):
+    desk.call(wid, name, {"path": path, "where": "/notes"}, desk._wins[wid].inst.shown()[0]["face"]["epoch"])
+
+
+def test_the_frame_the_page_is_sent_after_a_delete_click_has_the_listing_read_after_the_line(tmp_path):
+    """The page draws only the frames it is sent (`Desktop._send`): the last one of the click must hold the folder as it is after `rm`, and no frame may say "Deleted" before the
+    line has run (owner's Files app, 2026-12-15: a real click left the file in the list, and the note said Deleted at once)."""
+    ck, desk, wid, sent = _files(tmp_path)
+    try:
+        _click_del(desk, wid)
+        assert _wait(lambda: sent and sent[-1]["clist"].split() == ["b.txt"] and sent[-1]["note"] == "Deleted /notes/a.txt"), sent
+        assert not any(s["note"] == "Deleted /notes/a.txt" and "a.txt" in s["clist"] for s in sent)      # never "Deleted" beside a list that still has it
+        assert not any(p.endswith("a.txt") for p in ck.runtime.paths("/notes/"))
+    finally:
+        ck.close()
+
+
+def test_a_line_that_does_not_run_gives_the_rest_of_the_handler_up_and_tells_its_failed_handler_why(tmp_path):
+    """Like a shell's `&&`: an unknown command, a line refused because a turn is on, each skip the note and the listing, and `failed` hears the reason."""
+    app = {**FILES_DELETE, "on": {**FILES_DELETE["on"], "trash": {"args": ["path", "where"], "do": [{"run": "nosuchcmd {path}", "failed": {"on": "bad", "with": ["=path"]}}, {"set": {"note": "deleted"}}]}}}
+    ck, desk, wid, sent = _files(tmp_path, app)
+    try:
+        _click_del(desk, wid, name="trash")
+        assert _wait(lambda: sent and sent[-1]["note"].startswith("Not deleted: /notes/a.txt: ")), sent
+        assert "unknown command: nosuchcmd" in sent[-1]["note"] and not any(s["note"] == "deleted" for s in sent) and sent[-1]["clist"] == ""
+        ck._turn_lock.acquire()      # a turn is on: the line is refused, and nothing after it is made
+        try:
+            _click_del(desk, wid)
+            assert _wait(lambda: sent[-1]["note"].startswith("Not deleted: /notes/a.txt: busy")), sent
+        finally:
+            ck._turn_lock.release()
+        assert any(p.endswith("a.txt") for p in ck.runtime.paths("/notes/")) and sent[-1]["clist"] == ""
     finally:
         ck.close()

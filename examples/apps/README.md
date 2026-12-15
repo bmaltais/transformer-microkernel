@@ -142,13 +142,33 @@ A handler (`[on.NAME]`, `do = [ ... ]`) is a list of steps, run in order:
 |---|---|
 | `{ set = { var = value } }` | changes the state (`"=..."` is an expression) |
 | `{ if = "=...", then = [ ... ], else = [ ... ] }` | chooses |
-| `{ run = "cmd {var}" }` | a visible line, the way an app **writes** (`rm`, `mkdir`, `cp`, `mv`, `touch`): the user's own click, key or form runs it at once, with no brain; the transcript shows it, and it waits for `:approve` when it needs more trust than the window has (a window marked `web`, or one that read a web file) |
-| `{ run = "cmd {var}", into = "var" }` | a quiet read of the kernel (it can only read: use a visible `run` to write, and put the read after it to see the result: a read waits for the visible lines before it in the same handler, so `rm`, then `ls` shows the folder as it is now): its text goes to `var`, then `[on.ready]` runs (an answer may lead to more reads: 32 for one event in all, then the window says so) |
+| `{ run = "cmd {var}", failed = { on = "h", with = [ ... ] } }` | a visible line, the way an app **writes** (`rm`, `mkdir`, `cp`, `mv`, `touch`): the user's own click, key or form runs it at once, with no brain; the transcript shows it, and it waits for `:approve` when it needs more trust than the window has (a window marked `web`, or one that read a web file). **The steps after it wait until it has run**, like `&&` in a shell: sets, quiet reads and more lines come after the line, on the state as it is then. A line that did not run (refused, an unknown command, held for `:approve`, a cockpit that was busy) skips them, and `failed` (optional) names the handler that hears the reason (its first value) and then the `with` values; without it the window shows the reason. The kernel has no exit status: `rm` of a file that is not there prints a line and counts as run, so read the folder after it (see the example below). |
+| `{ run = "cmd {var}", into = "var" }` | a quiet read of the kernel (it can only read: use a visible `run` to write, and put the read after it to see the result: a read behind a visible line waits for it, so `rm`, then `ls` shows the folder as it is now): its text goes to `var`, then `[on.ready]` runs (an answer may lead to more reads: 32 for one event in all, then the window says so) |
 | `{ ask = "text {var}" }` | a visible question for a brain: the answer is drawn in the transcript (only in a handler that a click, key or form calls, never in one that a trigger or an answer calls) |
 | `{ ask = "text {var}", into = "var" }`, `reply`, `failed`, `attach` | a request to a brain, from any handler: the answer goes to `var` and to the handler `reply` names, a failure to the one `failed` names. See [Asking the brain](#asking-the-brain). A window that got an answer after the brain read a page is marked `web` |
 | `{ open = "calc" }`, `{ close = true }` | opens another installed app, closes this window (not in a handler that a trigger or an answer calls) |
 
 `tick`, `start` and `resized` only read: `set`, `if`, `run` with `into` and requests. `ready` does `set`, `if` and requests. A handler that a trigger or an answer calls does what `tick` does. An app that asks needs `ask = true` under `[permissions]`.
+
+### Steps after a visible line: Delete in a file list
+
+A handler is read like a shell script joined by `&&`: what follows a visible `run` happens once that line has run, and not at all when it did not.
+
+```toml
+[on.del]
+args = ["path", "where"]
+do = [
+  { run = "rm {path}", failed = { on = "oops", with = [ "=path" ] } },     # the line itself, the user's own act: no brain
+  { set = { note = "='Deleted ' + path", cpath = "=where" } },                # only after rm ran, so the note is true
+  { run = "ls {where}", into = "clist" },                                      # a quiet read after it: the folder as it is now
+]
+
+[on.oops]                                                                      # a handler that `failed` names: only set, if, quiet reads and requests
+args = ["why", "path"]
+do = [ { set = { note = "='Not deleted: ' + path + ': ' + why" } } ]
+```
+
+Delete shows the folder without the file and "Deleted" at once, never "Deleted" beside a list that still has it. If the line was refused, held for `:approve` or unknown, the note and the read do not happen and `oops` gets the reason. A brain's `use` names every visible line and takes the steps between them at once, since none of them runs. A line that is held for `:approve` tells `oops` too (the reason is "held: it needs :approve"), and when the user approves it the steps behind it run then: the note and the listing come right after `:approve`. A handler that is changed while a line waits (the app is edited, or `:forget` finds nothing in it) tells `oops` "ended: ..." if the window keeps its state. The lines behind the first are not marked as the user's own act (a `:style` or `:component` button must be the first line of its handler), and one click makes at most 32 quiet reads across all its lines.
 
 ### Knowing the size of the window: `resized`
 

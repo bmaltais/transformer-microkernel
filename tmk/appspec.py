@@ -269,11 +269,13 @@ def _later(app, data, now, seconds):
 def _play(app, given, effects, wait, data=None, end=float("inf")):
     """The words of `given` fired at `app` in order: (the effects of the last, why one failed). `data`: the sample readings of a test; None is an open window
     (`play_lines`), which has no sample words (`<answer>`, `fail`, `tick`, `every` invent what the app got)."""
-    words = WORD.finditer(given)
+    words, raw = WORD.finditer(given), False      # `raw`: `effects` are as the last word made them, the steps behind their visible lines not yet taken
     for m in words:
         button, form, answer, row, key = m.groups()
         if key == "|" and "|" not in app.defn.get("keys", {}):      # (a bar between two words, as a brain writes `(name=milk) | [Save] | ~ milk`: the words are in order anyway; an app may still map the key `|`)
             continue
+        if raw and not (key == "fail" and _failing_line(effects)):      # a test runs no line: the steps behind one go on as if it ran, unless the next word is that line failing
+            effects, raw = ran(app, effects), False
         frame, why = app.frame(), ""
         if frame["error"] or time.thread_time() > end:
             break
@@ -301,13 +303,31 @@ def _play(app, given, effects, wait, data=None, end=float("inf")):
         elif key == "every":
             effects = [e for n, _ in app.timers() for e in app.timer(n)]
         elif key == "fail":
-            failed = next((e for e in reversed(effects) if e.kind == "request"), None)
+            failed = _failing_line(effects) or next((e for e in reversed(effects) if e.kind == "request"), None)
             effects, why = (app.refused(failed, "sample problem", None), "") if failed else ([], "no request waits to fail")
         else:
             why = "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, wait SECONDS, tick, every or fail"
         if why:
             return effects, f"{m[0]}: {why}"
-    return effects, ""
+        raw = True
+    return (ran(app, effects) if raw else effects), ""
+
+
+def _failing_line(effects):
+    """The last visible `run` of `effects` that has a `failed` handler, or None."""
+    return next((e for e in reversed(effects) if e.kind == "run" and e.failed), None)
+
+
+def ran(app, effects) -> list:
+    """`effects` with the steps behind each visible `run` after it, as if the line ran (a test runs no line), and those steps' own lines the same way. The steps are taken once
+    (`Instance.resume`): those that an open window took already (`Desktop._apply` names the line and takes what is behind it) come back as they were made, and nothing runs twice."""
+    out, queue = [], list(effects)
+    while queue:
+        fx = queue.pop(0)
+        out.append(fx)
+        if fx.then is not None:
+            queue[:0] = app.resume(fx.then)
+    return out
 
 
 def did(effects) -> list:

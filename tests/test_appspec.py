@@ -574,3 +574,10 @@ def test_a_part_may_be_what_a_person_reads_in_a_button_a_field_or_a_meter_not_on
 def test_a_bar_between_two_words_is_only_a_separator_unless_the_app_maps_that_key():
     defn = {"title": "T", "state": {"n": 0}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}}, "view": [{"type": "text", "text": "=n"}, {"type": "button", "label": "Go", "on_click": {"on": "go"}}]}
     assert run_tests(defn, "[Go] | [Go] | ~ 2") == (1, [])      # as a brain writes `(name=milk) | [Save] | ~ milk`
+
+
+def test_tests_spec_runs_the_steps_behind_a_visible_line_as_if_it_ran_and_a_fail_word_makes_the_line_fail_instead():
+    defn = {"title": "T", "state": {"note": "", "seen": ""}, "view": [{"type": "text", "text": "=note"}, {"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}],
+            "on": {"go": {"do": [{"run": "rm x", "failed": {"on": "bad"}}, {"set": {"note": "done"}}, {"run": "ls"}]}, "bad": {"args": ["why"], "do": [{"set": {"note": "=why"}}]}}}
+    assert run_tests(defn, "[Go] | ~ done\n[Go] | ! run ls\n[Go] fail | ~ sample problem\n") == (3, [])
+    assert run_tests(defn, "[Go] fail | ~ done\n")[1] == ["tests.spec line 1: expected a text with 'done', the window shows ['T', 'sample problem', '[Go]']"]      # the steps behind the line did not run
