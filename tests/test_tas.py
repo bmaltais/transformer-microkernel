@@ -5,15 +5,23 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import splice as S  # noqa: E402
-from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, input_tokens, ksyms_path, reference_trace  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+from tmk import splice as S
+from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
+from tmk.kernel import (
+    BUILD,
+    KERNEL_BIN,
+    KERNEL_TXT,
+    input_tokens,
+    ksyms_path,
+    reference_trace,
+)
+from tmk.runner import ENGINE
+from tmk.shell import LiveShell, strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
@@ -35,7 +43,7 @@ def batch(model, program, script):
     tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
     with open(tok, "w") as f:
         f.write(" ".join(input_tokens(script)))
-    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True)
+    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True, check=False)
     assert p.returncode == 0, p.stderr
     return open(tr).read().split()
 
@@ -51,9 +59,9 @@ def tas_session():
     sh.run("mkdir /src")
     sh.run("cd /src")
     sh.run("echo kept > k.txt")
-    sh.run('echo "%s" > xs.s' % SRC[0])
+    sh.run(f'echo "{SRC[0]}" > xs.s')
     for ln in SRC[1:]:
-        sh.run('echo "%s" >> xs.s' % ln)
+        sh.run(f'echo "{ln}" >> xs.s')
     ctx = sh.sh.steps[-1]["context_tokens"]
     st = sh.run("tas xs.s")
     after = [sh.run(x) for x in ("xs", "pwd", "cat k.txt")]
@@ -93,13 +101,13 @@ def test_tas_frame_verifier_rejects_tampering(tas_session):
     with pytest.raises(ValueError, match="unknown extern"):
         verify_body({**fr, "ins": [(o, i, "slurp" if r else None) for o, i, r in fr["ins"]]}, {"funcs": {"tmk_putc": {"pc": 1}}})
     with pytest.raises(ValueError, match="falls through"):
-        verify_body({**fr, "ins": fr["ins"][:-1] + [("drop", 0, None)]}, json.load(open(ksyms_path())))
+        verify_body({**fr, "ins": fr["ins"][:-1] + [("drop", 0, None)]}, json.loads(Path(ksyms_path()).read_text()))
 
 
 @pytest.mark.slow
 def test_tas_tool_persists_across_cold_boot(tas_session):
     live = tas_session["live"]
-    journal = json.load(open(os.path.join(live.out_dir, "ext_tools.json")))
+    journal = json.loads(Path(os.path.join(live.out_dir, "ext_tools.json")).read_text())
     assert journal[-1]["kind"] == "tas" and journal[-1]["name"] == "xs"
     toks = batch(live.path("bin"), live.path("txt"), "xs\n")             # brand-new engine, no session, no replay
     _, ref, out = reference_trace(S.to_ref(S.read_program(live.path("txt"))), "xs\n")
@@ -120,16 +128,16 @@ def test_clang_grow_after_tas_and_persist_keeps_them(monkeypatch):
     monkeypatch.setenv("TMK_MILP_CACHE", cache)
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, cooldown=0)
     src = [".tool yo", "i32.const 89", "call tmk_putc", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]
-    sh.run('echo "%s" > /tmp/yo.s' % src[0])
+    sh.run(f'echo "{src[0]}" > /tmp/yo.s')
     for ln in src[1:]:
-        sh.run('echo "%s" >> /tmp/yo.s' % ln)
+        sh.run(f'echo "{ln}" >> /tmp/yo.s')
     assert sh.run("tas /tmp/yo.s")["tas"]["pass"]
     sh.run("mkdir /tmp/w")
     sh.run("cd /tmp/w")
     sh.run("echo hello there > f")
     assert sh.run("persist f")["persist"][0]["pass"]
     st = sh.run("rev f")                                   # unknown -> clang grow -> gate -> promote -> hot-swap
-    grow = [json.loads(x) for x in open(os.path.join(tmp, "evo.jsonl")) if '"grow"' in x][-1]
+    grow = [json.loads(x) for x in Path(os.path.join(tmp, "evo.jsonl")).read_text().splitlines() if '"grow"' in x][-1]
     assert grow["pass"] and grow["resplice"] == 2, grow
     assert st.get("rerun") and strip_echo(st["stdout"]) == "ereht olleh\n"
     assert strip_echo(sh.run("yo")["stdout"]) == "Y\n"     # tas tool survived the clang rebuild
@@ -141,9 +149,9 @@ def test_clang_grow_after_tas_and_persist_keeps_them(monkeypatch):
 
 
 def _tas(sh, path, lines):
-    sh.run('echo "%s" > %s' % (lines[0], path))
+    sh.run(f'echo "{lines[0]}" > {path}')
     for ln in lines[1:]:
-        sh.run('echo "%s" >> %s' % (ln, path))
+        sh.run(f'echo "{ln}" >> {path}')
     return sh.run("tas " + path)
 
 
@@ -158,7 +166,7 @@ def test_b2_b4_output_rejected_putc_filters_label_line():
     # B2: tmk_putc drops control bytes (4, 5, 0x1e, 0x7f) but keeps printable, \t and \n; session stays in sync
     body = []
     for ch in (65, 4, 5, 9, 30, 127, 66, 10):
-        body += ["i32.const %d" % ch, "call tmk_putc"]
+        body += [f"i32.const {ch:d}", "call tmk_putc"]
     st = _tas(sh, "/tmp/p.s", [".tool pp"] + body + ["i32.const 0", "return"])
     assert st["tas"]["pass"], st["tas"]
     assert strip_echo(sh.run("pp")["stdout"]) == "A\tB\n"
@@ -178,7 +186,7 @@ def test_the_mnemonic_chain_matches_the_host_tables():
     from tmk.splice import IMM_OPS
     from tmk.tas import OPBYTE
 
-    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kernel", "builtins", "tas.c")).read()
+    src = Path(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kernel", "builtins", "tas.c")).read_text()
     rows = re.findall(r"if \(h == (\d+)u\) \{ tas_cls = (\d); return 0x([0-9a-f]+); \} /\* (\S+) \*/", src)
     assert sorted(r[3] for r in rows) == sorted(OPBYTE) and len({r[0] for r in rows}) == len(rows)
     for h, cls, op, name in rows:
@@ -209,7 +217,7 @@ def test_verifier_takes_a_full_frame_in_well_under_a_second():
             else:
                 ins.append(("i32.const", 1, None))
     ins += [("i32.const", 0, None)] * (16384 - len(ins) - 1) + [("return", (~(16384 - 1 - starts[-1])) & 0xFFFFFFFF, None)]
-    ks = json.load(open(ksyms_path()))
+    ks = json.loads(Path(ksyms_path()).read_text())
     t0 = time.time()
     from tmk.tas import verify_body
 
@@ -256,6 +264,7 @@ def test_tas_costs_at_most_5000_tokens_per_instruction_on_a_realistic_mix():
     """35M tokens a turn, 5000 instructions a program: the assembler's budget. The host's parser checks the frame (hex form, counts,
     checksum)."""
     import dma_mount
+
     from tmk import userfs as U
     from tmk.tas import find_frame, parse_frame
 
@@ -277,7 +286,7 @@ def test_verifier_refuses_a_relocation_that_is_not_on_a_call():
     """Linking replaces the immediate of a relocated instruction, after it was checked: a `br` with one would jump into the kernel."""
     from tmk.tas import verify_body
 
-    ks = json.load(open(ksyms_path()))
+    ks = json.loads(Path(ksyms_path()).read_text())
     for op in ("br", "br_if", "return", "i32.store", "local.get"):
         for rel in ("tmk_putc", "no_such"):
             with pytest.raises(ValueError, match="relocation on"):
@@ -396,7 +405,7 @@ def test_an_internal_call_takes_the_parameters_its_callee_sets_first():
 
 
 def test_verify_append_refuses_a_packed_local_index_of_64_in_a_region_that_never_met_the_verifier():
-    base, ks = S.read_program(KERNEL_TXT), json.load(open(ksyms_path()))
+    base, ks = S.read_program(KERNEL_TXT), json.loads(Path(ksyms_path()).read_text())
 
     def region(index):
         return S._region(base, ks, b"zz", lambda t0: [S._ins("local.addi", index << 24 | 1), S._ins("i32.const", 0), S._ins("return", ~2 & 0xFFFFFFFF)])
@@ -409,7 +418,7 @@ def _assemble(sources):
     """tas on the engine for each source (lines); the text it printed: a frame, or its error."""
     from tmk.runner import run_engine
 
-    scripts = ["".join('echo "%s" %s a.s\n' % (ln, ">" if i == 0 else ">>") for i, ln in enumerate(src)) + "tas a.s\n" for src in sources]
+    scripts = ["".join(f'echo "{ln}" {">" if i == 0 else ">>"} a.s\n' for i, ln in enumerate(src)) + "tas a.s\n" for src in sources]
     res, _ = run_engine(scripts, jobs=3)
     return [r["stdout"].replace("\x1e", "").split("$ tas a.s\n")[-1] for r in res]
 

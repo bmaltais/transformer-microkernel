@@ -7,8 +7,9 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import dma
 import dma_mount
+
+from tmk import dma
 from tmk import userfs as U
 from tmk.kernel import FCAP, KERNEL_BIN, KERNEL_TXT
 from tmk.runner import ENGINE

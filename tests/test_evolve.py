@@ -1,20 +1,21 @@
 """Self-growing / self-optimizing loop (offline mock proposer)."""
+import glob
 import hashlib
 import json
 import os
-import glob
 import shutil
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.evolve import Evolver, EvolvingShell, Ledger, LiveKernel, make_proposer  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, ROOT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import strip_echo  # noqa: E402
+from tmk.evolve import Evolver, EvolvingShell, Ledger, LiveKernel, make_proposer
+from tmk.kernel import BUILD, KERNEL_BIN, ROOT
+from tmk.runner import ENGINE
+from tmk.shell import strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
@@ -54,7 +55,7 @@ def test_grow_then_optimize(tmp_path, monkeypatch):
     grow = read_log(log)[0]
     assert grow["action"] == "grow" and grow["pass"] and grow["generation"] == 1
     assert grow["instruction_count"] > 0 and grow["nonzero_weights"] > 0
-    assert "rev" in open(os.path.join(live.builtins, "builtins.txt")).read().split()
+    assert "rev" in Path(os.path.join(live.builtins, "builtins.txt")).read_text().split()
     assert strip_echo(es.run("pwd")["stdout"]) == "/tmp/w\n"  # state survived the hot-swap
     # hot command -> tighter rewrite -> bit-exact + strictly fewer tokens -> promote
     before = es.run("rev f")
@@ -68,7 +69,7 @@ def test_grow_then_optimize(tmp_path, monkeypatch):
     after = es.run("rev f")
     assert after["stdout"] == before["stdout"]
     assert after["generated_tokens"] < before["generated_tokens"]
-    assert "write(1, iobuf, n);" in open(os.path.join(live.builtins, "rev.c")).read()
+    assert "write(1, iobuf, n);" in Path(os.path.join(live.builtins, "rev.c")).read_text()
     es.close()
 
 
@@ -113,7 +114,7 @@ def test_background_workers_race_and_promote(tmp_path, monkeypatch):
     assert {r["worker"] for r in recs} == {"w0", "w1"} and es.pool.max_active == 2  # raced in parallel
     # losers of the promotion race are logged as stale and retried on the new base
     assert all(r["reason"].startswith("stale") for r in recs if not r["pass"]), [(r["tool_name"], r.get("reason")) for r in recs if not r["pass"]]
-    names = open(os.path.join(live.builtins, "builtins.txt")).read().split()
+    names = Path(os.path.join(live.builtins, "builtins.txt")).read_text().split()
     assert "rev" in names and "uniq" in names
     notes = es.poll()  # atomic swap to generation 2 + re-run of the missing lines
     assert notes[0]["hot_swap"]["generation"] == 2

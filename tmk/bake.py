@@ -108,21 +108,19 @@ def template_schedule(workdir=None):
     is still checked bit-exact, so a stale cache cannot promote a wrong model."""
     import pickle
 
-    import transformer_vm.scheduler.milp as milp
+    from transformer_vm.scheduler import milp
 
     if "v" in _TEMPLATE_CACHE:
         return _TEMPLATE_CACHE["v"], 0.0
     t0 = time.time()
     CACHE_PATH = cache_path()
     if os.path.exists(CACHE_PATH):
-        try:
+        with contextlib.suppress(Exception):
             with open(CACHE_PATH, "rb") as f:
                 tpl_pg, sched = pickle.load(f)
             if _expandable(tpl_pg, sched):
                 _TEMPLATE_CACHE["v"] = (tpl_pg, sched)
                 return _TEMPLATE_CACHE["v"], time.time() - t0
-        except Exception:  # noqa: BLE001
-            pass
     workdir = workdir or tempfile.mkdtemp(prefix="tmk_milp_")
     for attempt in range(5):  # the time-limited MILP is not deterministic; keep a schedule we can expand
         tpl_pg = build_graph(template_program())
@@ -134,14 +132,12 @@ def template_schedule(workdir=None):
     else:
         raise RuntimeError("could not find an expandable template schedule")
     _TEMPLATE_CACHE["v"] = (tpl_pg, sched)
-    try:
+    with contextlib.suppress(Exception):
         os.makedirs(os.path.dirname(CACHE_PATH), exist_ok=True)
         tmp = CACHE_PATH + f".{os.getpid()}.tmp"
         with open(tmp, "wb") as f:
             pickle.dump((tpl_pg, sched), f)
         os.replace(tmp, CACHE_PATH)
-    except Exception:  # noqa: BLE001
-        pass
     return _TEMPLATE_CACHE["v"], time.time() - t0
 
 
@@ -197,8 +193,8 @@ def expanded_schedule(real_pg, workdir=None):
 
 def bake(program, workdir=None):
     """Return (model, all_tokens, tok_to_idx_map, stats)."""
-    import transformer_vm.scheduler.milp as milp
     from transformer_vm.model import weights as W
+    from transformer_vm.scheduler import milp
 
     t0 = time.time()
     real_pg = build_graph(program)
@@ -218,15 +214,15 @@ def bake(program, workdir=None):
 def model_stats(model):
     n_params = sum(p.numel() for p in model.parameters())
     nnz = int(sum((p != 0).sum().item() for p in model.parameters()))
-    return dict(
-        d_model=int(model.tok.weight.shape[1]),
-        n_layers=len(model.attn),
-        n_heads=int(model.attn[0].num_heads),
-        d_ffn=int(model.ff_in[0].weight.shape[0] // 2),
-        params=int(n_params),
-        nonzero=nnz,
-        sparsity_pct=round(100.0 * (1 - nnz / n_params), 3),
-    )
+    return {
+        "d_model": int(model.tok.weight.shape[1]),
+        "n_layers": len(model.attn),
+        "n_heads": int(model.attn[0].num_heads),
+        "d_ffn": int(model.ff_in[0].weight.shape[0] // 2),
+        "params": int(n_params),
+        "nonzero": nnz,
+        "sparsity_pct": round(100.0 * (1 - nnz / n_params), 3),
+    }
 
 
 def file_stats(path):

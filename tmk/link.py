@@ -109,7 +109,11 @@ def fuse_local_addi(program, pinned=()):
 def link_program(wasm_path):
     """wasm -> lowered program with the never-run block, the guard and the relocated ext_dispatch, before the peephole.
     Returns (program [(op, 4 bytes)], input_base, ksyms)."""
-    from transformer_vm.compilation.compile_wasm import build_program, compile_function, _func_global_temp
+    from transformer_vm.compilation.compile_wasm import (
+        _func_global_temp,
+        build_program,
+        compile_function,
+    )
     from transformer_vm.compilation.decoder import decode
     from transformer_vm.compilation.lower import lower_hard_ops
 
@@ -168,7 +172,7 @@ def link_program(wasm_path):
     check_guard(final)
 
     def pc_of(fi):
-        st, en, _ = ext[fi]
+        st, _, _ = ext[fi]
         if st == s:
             return F0
         return st - n_cut if st >= e else st

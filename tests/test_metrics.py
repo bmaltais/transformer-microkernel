@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from tmk.metrics import Metrics, command_names  # noqa: E402
+from tmk.metrics import Metrics, command_names
 
 
 class Fake:
@@ -115,7 +115,7 @@ def test_memory_is_bounded():
     for _ in range(60):
         ck.turn_of("same", out("same", 1, 0.1))
     s = m.snapshot()
-    assert len(s["series"]) == 120 and len(s["speed"]) == 120 and len(s["latency"]) == 20 and len(m._cmds) == 131 <= 200
+    assert len(s["series"]) == 120 and len(s["speed"]) == 120 and len(s["latency"]) == 20 and len(m._cmds) == 131
     assert s["latency"][0]["cmd"] == "same" and s["latency"][0]["runs"] == 60 and len(m._cmds["same"]["times"]) == 50
     for i in range(300):
         ck.turn_of("n", out(f"n{i}", 1, 0.1))

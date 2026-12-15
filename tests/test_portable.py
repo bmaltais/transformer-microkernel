@@ -9,10 +9,10 @@ import tempfile
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import hostos  # noqa: E402
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens, session_input  # noqa: E402
-from tmk.runner import ENGINE, decode_stdout  # noqa: E402
-from tmk.userfs import StateDir, StateLocked, lock_state  # noqa: E402
+from tmk import hostos
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens, session_input
+from tmk.runner import ENGINE, decode_stdout
+from tmk.userfs import StateDir, StateLocked, lock_state
 
 needs_engine = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
@@ -88,7 +88,7 @@ def test_state_lock_is_exclusive():
 
 def test_userfs_imports_without_fcntl():
     code = "import sys; sys.modules['fcntl'] = None; import tmk.userfs, tmk.shell, tmk.dma, tmk.layers"
-    r = subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), capture_output=True, text=True, check=False)
     assert r.returncode == 0, r.stderr
 
 
@@ -100,7 +100,7 @@ def test_engine_input_file_is_binary(tmp_path):
         f.write(" ".join(input_tokens("")))
     with open(inp, "wb") as f:
         f.write(session_input(["echo a\x1ab\r", "echo after"]))
-    p = subprocess.run([ENGINE, KERNEL_BIN, "--program", KERNEL_TXT, "--input", inp, "--max-tokens", "5000000", tok, out], capture_output=True)
+    p = subprocess.run([ENGINE, KERNEL_BIN, "--program", KERNEL_TXT, "--input", inp, "--max-tokens", "5000000", tok, out], capture_output=True, check=False)
     assert p.returncode == 0 and b"\r" not in p.stdout
     with open(out, "rb") as f:
         raw = f.read()
@@ -115,6 +115,6 @@ def test_engine_counts_beyond_32_bits_clamp(tmp_path):
     tok, out = str(tmp_path / "a.tok"), str(tmp_path / "a.trace")
     with open(tok, "w") as f:
         f.write(" ".join(input_tokens("echo big\n")))
-    p = subprocess.run([ENGINE, KERNEL_BIN, "--max-gen", "99999999999", "--timeout-ms", "99999999999", tok, out], capture_output=True, text=True)
+    p = subprocess.run([ENGINE, KERNEL_BIN, "--max-gen", "99999999999", "--timeout-ms", "99999999999", tok, out], capture_output=True, text=True, check=False)
     assert p.returncode == 0, p.stderr
     assert '"halted": true' in p.stdout

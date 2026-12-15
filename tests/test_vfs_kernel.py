@@ -6,17 +6,26 @@ import re
 import struct
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from tmk import tas as T  # noqa: E402
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT, load_program, reference_trace, session_input, wasmtime_stdout  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import strip_echo  # noqa: E402
-import vfs_host  # noqa: E402
-from vfs_host import HostShell, TinyHost, serve_call, vfs_addresses  # noqa: E402
+import vfs_host
+from vfs_host import HostShell, TinyHost, serve_call, vfs_addresses
+
+from tmk import tas as T
+from tmk.kernel import (
+    KERNEL_BIN,
+    KERNEL_TXT,
+    load_program,
+    reference_trace,
+    session_input,
+    wasmtime_stdout,
+)
+from tmk.runner import ENGINE
+from tmk.shell import strip_echo
 
 built = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 pytestmark = built
@@ -94,10 +103,11 @@ def test_the_lowering_of_or_and_of_a_sign_shift():
 def test_no_function_of_the_kernel_has_a_signed_shift_the_lowering_gets_wrong():
     """the lowering makes an i32.shr_s by anything but a multiple of 8 or 31 a logical shift (31 too, before #42: clang turns `r < 0 ? -1 : 0` into
     `r >> 31`, so a failed mkdir reported success). tests/test_tc.py scans only the tmk_ functions; this is every one."""
-    from tmk.kernel import KERNEL_WASM
     from transformer_vm.compilation.decoder import decode
 
-    raw = open(KERNEL_WASM, "rb").read()
+    from tmk.kernel import KERNEL_WASM
+
+    raw = Path(KERNEL_WASM).read_bytes()
     mod = decode(raw)
     for fi, func in enumerate(mod.functions):
         ins = func.instructions
@@ -173,7 +183,7 @@ def test_a_line_over_128_kib_is_refused_by_grep_not_cut_and_tools_that_need_a_bu
 
 
 def test_more_than_32_files_and_names_up_to_255_bytes():
-    h, sh = new()
+    _, sh = new()
     sh.run("mkdir /m")
     for i in range(40):
         sh.run(f"echo {i} > /m/f{i:02d}")
@@ -238,7 +248,7 @@ def test_a_streaming_command_stops_at_the_size_its_input_had_over_the_host_and_t
 
 
 def test_a_tool_reading_a_file_it_is_writing_sees_its_own_writes_and_a_failed_open_leaves_nothing():
-    h, sh = new()
+    _, sh = new()
     sh.run("echo one > /f")
     for _ in range(40):
         sh.run("echo a | cat > /nodir/x")
@@ -264,7 +274,7 @@ def test_four_stage_pipelines_two_pipes_alive_and_many_times():
 
 
 def test_the_working_folder_removed_and_ps():
-    h, sh = new()
+    _, sh = new()
     sh.run("mkdir /w")
     sh.run("cd /w")
     sh.run("echo x > f")
@@ -301,7 +311,7 @@ def test_errors_are_said_in_words_and_a_write_that_fails_is_never_silent():
 
 
 def test_a_stop_answered_with_end_of_input_fails_the_call_and_the_session_ends_cleanly(monkeypatch):
-    h, sh = new()
+    _, sh = new()
     monkeypatch.setattr(vfs_host, "serve_stop", lambda shell: shell.p.stdin.close())   # nobody answers: the engine reads the end of its input
     r = sh.run("cat /anything")
     assert "cat: /anything: no such file" in r["stdout"]                                # the call failed with -1
@@ -342,8 +352,9 @@ def test_token_costs_of_cat_and_of_a_small_write():
 # ---------------------------------------------------------------- a turn that is undone takes the host call's pokes with it
 def kernel_memory(sh):
     """The kernel's statics and stack, the file buffers and the I/O buffer: what a host call writes into, and what a turn changes."""
-    from tmk.kernel import ksyms_path
     import json
+
+    from tmk.kernel import ksyms_path
 
     with open(ksyms_path(sh.program)) as f:
         ks = json.load(f)
@@ -494,7 +505,7 @@ def test_the_ramfs_and_the_host_files_answer_every_command_alike():
     from tmk.shell import LiveShell
 
     ram = LiveShell()
-    h, sh = new()
+    _, sh = new()
     sh.run("mkdir /tmp")
     for ln in BATTERY:
         a, b = out(ram, ln), out(sh, ln)
@@ -519,8 +530,9 @@ def show(*lines):
 
 
 def ram_base():
-    from tmk.kernel import ksyms_path
     import json
+
+    from tmk.kernel import ksyms_path
 
     with open(ksyms_path()) as f:
         return json.load(f)["tool_ram"][0]
@@ -621,6 +633,7 @@ WANT_ABI = "0 6 -1 0 0 0 -1 104 101 3 0 6 0 1 b 0 0 0 -1 -1 -2 0 0 -1 hello\n6 "
 @pytest.mark.slow
 def test_a_tool_replaces_a_file_by_rename_and_a_byte_copy_asks_the_host_once_per_buffer(monkeypatch):
     from test_limits import _session, _tas
+
     from tmk.shell import LiveShell
 
     monkeypatch.setattr(LiveShell, "_read_until_wait", vfs_host.read_until_wait)
@@ -655,6 +668,7 @@ def test_a_tool_replaces_a_file_by_rename_and_a_byte_copy_asks_the_host_once_per
 @pytest.mark.slow
 def test_the_tool_abi_is_the_same_over_the_ramfs_and_over_the_host(monkeypatch):
     from test_limits import _session, _tas
+
     from tmk.shell import LiveShell
 
     monkeypatch.setattr(LiveShell, "_read_until_wait", vfs_host.read_until_wait)

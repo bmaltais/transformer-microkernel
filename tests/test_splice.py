@@ -5,14 +5,24 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import splice as S  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, input_tokens, ksyms_path, load_program, reference_trace, reference_trace_swaps  # noqa: E402
-from tmk.runner import ENGINE, decode_stdout  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+from tmk import splice as S
+from tmk.kernel import (
+    BUILD,
+    KERNEL_BIN,
+    KERNEL_TXT,
+    input_tokens,
+    ksyms_path,
+    load_program,
+    reference_trace,
+    reference_trace_swaps,
+)
+from tmk.runner import ENGINE, decode_stdout
+from tmk.shell import LiveShell, strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 ALLOC = os.path.join(BUILD, "allocation.yaml")
@@ -26,11 +36,11 @@ def engine(model, script, extra=(), program=None):
     with open(tok, "w") as f:
         f.write(" ".join(input_tokens(script)))
     args = [ENGINE, model, *extra] + (["--program", program] if program else []) + [tok, tr]
-    p = subprocess.run(args, capture_output=True, text=True)
+    p = subprocess.run(args, capture_output=True, text=True, check=False)
     assert p.returncode == 0, p.stderr
     js = [json.loads(ln) for ln in p.stdout.splitlines()]
-    toks = open(tr).read().split()
-    return toks, js[0]["model"], [j for j in js if "job" in j][0]
+    toks = Path(tr).read_text().split()
+    return toks, js[0]["model"], next(j for j in js if "job" in j)
 
 
 @pytest.fixture(scope="module")
@@ -67,7 +77,7 @@ def knots_equal_a_fresh_bake(prog, new):
     # fresh MILP bake of the spliced program (unmerged pairs) in its own dir
     t0 = time.time()
     p = subprocess.run([sys.executable, "-m", "tmk.bake", "spliced.txt", "--out", "milp.bin", "--no-merge", "--stats", "st.json"],
-                       cwd=tmp, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.dirname(BUILD)})
+                       cwd=tmp, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.dirname(BUILD)}, check=False)
     t_bake = time.time() - t0
     assert p.returncode == 0, p.stderr[-500:]
     a = S.TMK1(os.path.join(tmp, "spliced.bin"))
@@ -88,7 +98,7 @@ def test_zero_milp_synthesis_bit_exact_vs_milp_bake(spliced):
     prog, new = spliced
     c = S.compare_synthesis(KERNEL_BIN, ALLOC, prog)
     assert c["knots_equal"] and c["base_equal"]
-    tmp, t_rows, t_bake = knots_equal_a_fresh_bake(prog, new)
+    tmp, _, _ = knots_equal_a_fresh_bake(prog, new)
     script = "hello\nhello > /tmp/h\ncat /tmp/h\nfoo\n"
     _, ref, ref_out = reference_trace(S.to_ref(new), script)
     for model in ("spliced.bin", "milp.bin"):
@@ -99,13 +109,13 @@ def test_zero_milp_synthesis_bit_exact_vs_milp_bake(spliced):
 
 def test_shared_knot_merge_halves_layer2():
     prog = S.read_program(KERNEL_TXT)
-    st = json.load(open(os.path.join(BUILD, "bake_stats.json")))
-    base, knots, rows = S.synthesize(prog)
+    st = json.loads(Path(os.path.join(BUILD, "bake_stats.json")).read_text())
+    _, knots, _ = S.synthesize(prog)
     pairs = S.pair_count(prog)
     aux = st["l2_neurons"] - len(knots)                   # merged: 1 knot per non-zero second difference + a few others
     assert 0 < aux <= 16                                  # (which ones share the layer is up to the MILP schedule)
     assert st["l2_neurons_pairs"] == pairs + aux          # MILP layout: 2 per live instruction + the same others
-    _, model, _ = engine(KERNEL_BIN, "pwd\n", ["--no-fastpath"])
+    engine(KERNEL_BIN, "pwd\n", ["--no-fastpath"])
     assert len(knots) <= len(prog) - 1 and (len(knots) + aux) / (pairs + aux) < 0.52
 
 
@@ -169,7 +179,7 @@ def _meta(sh, cmd):
 
 def test_consecutive_live_splices(spliced):
     prog, new = spliced
-    ks = json.load(open(ksyms_path()))
+    ks = json.loads(Path(ksyms_path()).read_text())
     new2 = S.ext_tool_program(new, ks, "bye", "bye\n")
     S.verify_append(new, new2)
     tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
@@ -190,7 +200,7 @@ def test_malformed_records_rejected_without_mutation(spliced):
     prog, new = spliced
     tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
     lay = S.discover(S.TMK1(KERNEL_BIN), ALLOC)
-    good = open(S.write_record(os.path.join(tmp, "g.splice"), lay, S.splice_rows(prog, new), prog, new)).read()
+    good = Path(S.write_record(os.path.join(tmp, "g.splice"), lay, S.splice_rows(prog, new), prog, new)).read_text()
     lines = good.splitlines()
     knot_i = next(i for i, ln in enumerate(lines) if ln.startswith("knot "))
     bad = {
@@ -203,7 +213,7 @@ def test_malformed_records_rejected_without_mutation(spliced):
     sh = LiveShell()
     for k, txt in bad.items():
         p = os.path.join(tmp, k + ".splice")
-        open(p, "w").write(txt)
+        Path(p).write_text(txt)
         r = sh.splice(p)
         assert not r["ok"], (k, r)
     assert "sha256" in sh.splice(os.path.join(tmp, "sha.splice"))["error"]
@@ -230,7 +240,7 @@ def test_unmerged_bin_splice_leaves_no_stale_duplicates(spliced):
     prog, new = spliced
     tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
     p = subprocess.run([sys.executable, "-m", "tmk.bake", KERNEL_TXT, "--out", "pairs.bin", "--no-merge"],
-                       cwd=tmp, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.dirname(BUILD)})
+                       cwd=tmp, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.dirname(BUILD)}, check=False)
     assert p.returncode == 0, p.stderr[-500:]
     alloc = os.path.join(tmp, "allocation.yaml")
     edits = S.splice_rows(prog, new)
@@ -262,7 +272,7 @@ def test_unmerged_bin_splice_leaves_no_stale_duplicates(spliced):
 def test_bake_stats_post_merge():
     from tmk.bake import file_stats
 
-    st = json.load(open(os.path.join(BUILD, "bake_stats.json")))
+    st = json.loads(Path(os.path.join(BUILD, "bake_stats.json")).read_text())
     fs = file_stats(KERNEL_BIN)
     assert (st["nonzero"], st["params"], st["sparsity_pct"], st["d_ffn"]) == (fs["nonzero"], fs["params"], fs["sparsity_pct"], fs["d_ffn"])
 
@@ -278,7 +288,7 @@ def test_rebuild_resplices_text_tools_and_sanitizes(tmp_path):
     for e in ("txt", "bin"):
         shutil.copy(os.path.join(BUILD, "microkernel." + e), tmp_path)
     txt, binp = str(tmp_path / "microkernel.txt"), str(tmp_path / "microkernel.bin")
-    assert S.resplice_journal(txt, binp, ALLOC, json.load(open(ksyms_path())), str(j)) == 2
+    assert S.resplice_journal(txt, binp, ALLOC, json.loads(Path(ksyms_path()).read_text()), str(j)) == 2
     toks, _, _ = engine(binp, "hello\nbye\n", program=txt)
     _, ref, out = reference_trace(S.to_ref(S.read_program(txt)), "hello\nbye\n")
     assert toks == ref and HELLO in out and "bye\n" in out
@@ -334,7 +344,7 @@ def test_a_tool_that_uses_the_new_operations_splices_live_and_equals_the_referen
         assert out == "AAB00i", repr(out)
         assert sh.run("cat /f")["stdout"].endswith("kept\n\x1e")
         got = sh.close()["tokens"]
-    _, ref, ref_out = reference_trace_swaps(S.to_ref(prog), ["echo kept > /f"], [(S.to_ref(new), ["ops", "cat /f"])])
+    _, ref, _ = reference_trace_swaps(S.to_ref(prog), ["echo kept > /f"], [(S.to_ref(new), ["ops", "cat /f"])])
     assert got == ref
 
 
@@ -349,7 +359,7 @@ def test_splice_rows_equal_the_synthesis_for_random_regions_one_on_another():
     """Whatever follows a local.addi (it leaves the local's index in the immediate column): the edits of splice_rows give the knots of the new program."""
     import random
 
-    prog, ks = ops_program()[0], json.load(open(ksyms_path(KERNEL_TXT)))
+    prog, ks = ops_program()[0], json.loads(Path(ksyms_path(KERNEL_TXT)).read_text())
 
     def knots(p):
         _, a, s = S.synthesize(p)
@@ -371,7 +381,7 @@ def test_splice_rows_equal_the_synthesis_for_random_regions_one_on_another():
 def test_a_callee_cannot_reach_its_callers_locals(tmp_path):
     """The caller's local 1 holds 'A'; the callee runs a local.addi and then writes its own local 1. The splice must keep the frames apart."""
     prog = S.read_program(KERNEL_TXT)
-    ks = json.load(open(ksyms_path(KERNEL_TXT)))
+    ks = json.loads(Path(ksyms_path(KERNEL_TXT)).read_text())
     putc = ks["funcs"]["tmk_putc"]["pc"]
     callee = [S._ins("i32.const", 0x20000), S._ins("i32.load8_u", 67), S._ins("drop"), S._ins("local.addi", 3 << 24), S._ins("i32.const", 0),
               S._ins("i32.const", ord("Z")), S._ins("local.set", 1), S._ins("drop"), S._ins("return", ~8 & 0xFFFFFFFF)]

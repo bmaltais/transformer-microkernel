@@ -5,16 +5,17 @@ import os
 import random
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from test_fused import INPUT_BASE, first_diff, run, write_model
+
 from tmk import splice as S
 from tmk.kernel import KERNEL_BIN
 from tmk.runner import ENGINE
-
-from test_fused import INPUT_BASE, first_diff, run, write_model
 
 LO, HI = 0x20000, 0x40000   # tool RAM: [LO, HI)
 SCRATCH = 4096
@@ -206,7 +207,7 @@ def test_the_range_the_machine_checks_is_the_range_the_kernel_gives_tools():
 
     from tmk.kernel import ksyms_path
 
-    lo, size = json.load(open(ksyms_path()))["tool_ram"]
+    lo, size = json.loads(Path(ksyms_path()).read_text())["tool_ram"]
     assert interpreter.TOOL_RAM == (lo, lo + size) == (LO, HI)
 
 

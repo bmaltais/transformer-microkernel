@@ -9,11 +9,11 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
-from tmk.runner import ENGINE
-
 from test_fused import random_program, write_model
 from test_tool_store import addi_program, as_dicts, edge_program, frames_program
+
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens
+from tmk.runner import ENGINE
 
 LIB = os.path.join(os.path.dirname(ENGINE), "libtmk_cuda.so")
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE) and os.path.exists(LIB)), reason="run ./build.sh first (needs nvcc)")
@@ -21,8 +21,9 @@ pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exis
 BENCH = "mkdir /tmp/x\necho alpha beta gamma > /tmp/x/f\ncat /tmp/x/f | wc\nls /tmp/x\npwd\nuname\npost 907\n"
 TAS = "\n".join(["mkdir /src", "cd /src", 'echo ".tool xs" > xs.s'] + [f'echo "{ln}" >> xs.s' for ln in
                  ["i32.const 120", "call tmk_putc", "i32.const 10", "call tmk_putc", "i32.const 0", "return"]] + ["tas xs.s", "xs", "ls"]) + "\n"
-TC = "\n".join(["mkdir /src", "cd /src", 'echo "int ar() {" > ar.c', 'echo "  puti(7 + 3 * 2); putc(10);" >> ar.c', 'echo "  return 0;" >> ar.c',
-                'echo "}" >> ar.c', "tc ar.c -o ar.tas", "ls"]) + "\n"
+TC = ("mkdir /src\ncd /src\n"
+      'echo "int ar() {" > ar.c\necho "  puti(7 + 3 * 2); putc(10);" >> ar.c\necho "  return 0;" >> ar.c\n'
+      'echo "}" >> ar.c\ntc ar.c -o ar.tas\nls\n')
 MIXED = [BENCH, "post 1\n", "post 907\n", "post 4660\n", "echo a b c > /f\ncat /f /f | wc\nls /\n", "mkdir /d\ncd /d\necho x > y\npwd\nls\ncat y\n", TAS, TC, "nosuchcmd\n", "uname\n"]
 
 

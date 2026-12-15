@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -219,7 +220,7 @@ def test_every_store_and_increment_form_runs_on_the_engine_as_in_c_and_the_frame
     still gives its value."""
     built(rt, "stores", source("stores"))
     assert out(rt, "stores") == STORES_OUT
-    frame = next(t["frame"] for t in json.load(open(os.path.join(rt.live.out_dir, "ext_tools.json"))) if t["name"] == "stores")
+    frame = next(t["frame"] for t in json.loads(Path(os.path.join(rt.live.out_dir, "ext_tools.json")).read_text()) if t["name"] == "stores")
     assert "R1:tmk_sb" not in frame and "R1:tmk_sw" not in frame
     ops = {ln.split()[0] for ln in frame.splitlines()[1:-1]}
     assert {"e0", "e1", "e2"} <= ops and not ops & {"36", "3a", "3b", "ff"}      # local.addi, tool.store8, tool.store; no raw store, no output

@@ -11,20 +11,21 @@ import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import blobs as B  # noqa: E402
-from tmk import layers as L  # noqa: E402
-from tmk import policy as P  # noqa: E402
-from tmk import userfs as U  # noqa: E402
-from tmk import vfs as V  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ROOT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.runtime import Runtime  # noqa: E402
-from tmk.shadow import Shadow  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+from tmk import blobs as B
+from tmk import layers as L
+from tmk import policy as P
+from tmk import userfs as U
+from tmk import vfs as V
+from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ROOT
+from tmk.runner import ENGINE
+from tmk.runtime import Runtime
+from tmk.shadow import Shadow
+from tmk.shell import LiveShell, strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
@@ -336,7 +337,7 @@ def test_an_index_that_cannot_be_read_is_never_overwritten(tmp_path):
     if os.geteuid() == 0:
         pytest.skip("root reads everything")
     st = seed(tmp_path / "s", {"/home/a": b"precious\n"})
-    before = open(st.fs_path, "rb").read()
+    before = Path(st.fs_path).read_bytes()
     os.chmod(st.fs_path, 0)
     try:
         with LiveShell(state_dir=st) as sh:
@@ -346,19 +347,19 @@ def test_an_index_that_cannot_be_read_is_never_overwritten(tmp_path):
                 sh.sync()
     finally:
         os.chmod(st.fs_path, 0o600)
-    assert open(st.fs_path, "rb").read() == before
+    assert Path(st.fs_path).read_bytes() == before
     with Runtime(st.path) as rt:
         assert rt.run("cat /home/a")["text"] == "precious\n"
 
 
 def test_an_entry_that_cannot_be_mounted_disables_write_back_and_is_said(tmp_path):
     st = seed(tmp_path / "s", {"/home/a": b"a\n", "/home/bad\x01name": b"x\n"})
-    before = open(st.fs_path, "rb").read()
+    before = Path(st.fs_path).read_bytes()
     with Runtime(st.path) as rt:
         assert any("could not be loaded" in n and "bad" in n for n in rt.notes), rt.notes
         assert rt.run("echo b > /home/b")["text"] == ""
         assert rt.run("cat /home/a")["text"] == "a\n"
-    assert open(st.fs_path, "rb").read() == before
+    assert Path(st.fs_path).read_bytes() == before
 
 
 # ------------------------------------------------------------------ the policy's scopes bind every turn
@@ -382,7 +383,7 @@ def test_read_and_write_scopes_refuse_a_typed_line_and_a_grown_tool(tmp_path):
         assert rt.build("rd", src)["ok"]
         assert rt.run("rd /etc/x")["text"] == "-1\n" and rt.run("rd /home/f")["text"] not in ("-1\n", "")      # a tool's tmk_open is bound too
         assert "denied by policy" in rt.run("cat /etc/x")["text"] and rt.run("cat /home/f")["text"] == "ok\n"
-        assert rt.run("ls /tmp")["text"] == "denied by policy".join(["ls: /tmp: ", "\n"]) and rt.shell.sh.vfs.exists("/tmp") and not rt.shell.sh.vfs.exists("/tmp/_b.c")
+        assert rt.run("ls /tmp")["text"] == "ls: /tmp: denied by policy\n" and rt.shell.sh.vfs.exists("/tmp") and not rt.shell.sh.vfs.exists("/tmp/_b.c")
 
 
 def test_pending_lines_keep_the_scopes_they_ran_under_and_an_old_file_without_scopes_is_still_read(tmp_path):

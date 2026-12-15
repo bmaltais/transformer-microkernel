@@ -166,7 +166,7 @@ def test_the_terminal_opens_selects_previews_and_closes_with_the_mouse_and_the_k
         async with desktop(w, size=(120, 35)) as (app, pilot):
             p = pane(app, "shelves")
             tree, table = p.query_one(tui_blocks.Tree), p.query_one(tui_blocks.Rows)
-            st = lambda: tui_state(w, wid)  # noqa: E731
+            st = lambda: tui_state(w, wid)
             assert [x.split()[-1] for x in lines(tree)] == ["Fiction", "Novels", "Poetry", "Science", "Reference"]
             await pilot.click(tree, offset=(0, 3))                       # the arrow of Science
             await until(pilot, lambda: "science" in st()["opened"], "Science open")

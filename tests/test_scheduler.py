@@ -13,7 +13,15 @@ import pytest
 import run as run_py
 from tmk import runner
 from tmk.hardware import Gpu, Hardware, probe, set_backend
-from tmk.scheduler import BACKGROUND, NORMAL, URGENT, Scheduler, background_cpus, lower_priority, place
+from tmk.scheduler import (
+    BACKGROUND,
+    NORMAL,
+    URGENT,
+    Scheduler,
+    background_cpus,
+    lower_priority,
+    place,
+)
 
 WAIT = 20   # seconds: a bound for a wait that normally ends at once
 
@@ -203,7 +211,7 @@ class FakeRemote:
         self.fail, self.calls = fail, []
 
     def run_engine(self, scripts, *, model, tokens, max_gen, timeout, device, fastpath):
-        self.calls.append(dict(scripts=list(scripts), model=model, tokens=tokens, max_gen=max_gen, timeout=timeout, device=device, fastpath=fastpath))
+        self.calls.append({"scripts": list(scripts), "model": model, "tokens": tokens, "max_gen": max_gen, "timeout": timeout, "device": device, "fastpath": fastpath})
         if self.fail:
             raise self.fail
         return [{"stdout": "remote"}], {"wall_seconds": 1.0}
@@ -318,7 +326,7 @@ def test_a_lowered_thread_can_be_pinned_and_its_children_inherit_it():
         seen["ok"] = lower_priority(cpus=allowed[:1])
         seen["thread"] = os.sched_getaffinity(threading.get_native_id())
         out = subprocess.run(["sh", "-c", "grep Cpus_allowed_list /proc/self/status; cat /proc/self/stat | cut -d' ' -f19"],
-                             capture_output=True, text=True).stdout.split()
+                             capture_output=True, text=True, check=False).stdout.split()
         seen["child"], seen["child_nice"] = out[1], int(out[2])
 
     t = threading.Thread(target=work)
@@ -438,7 +446,7 @@ def test_connect_offload(monkeypatch):
 
 
 def _run_py(*args):
-    return subprocess.run([sys.executable, "run.py", *args], capture_output=True, text=True, timeout=60)
+    return subprocess.run([sys.executable, "run.py", *args], capture_output=True, text=True, timeout=60, check=False)
 
 
 def test_run_py_flags():

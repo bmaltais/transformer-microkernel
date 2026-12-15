@@ -7,15 +7,17 @@ import math
 import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.cockpit import NO_PROGRAM  # noqa: E402
-from tmk import layers as L, userfs as U  # noqa: E402
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.runtime import Runtime  # noqa: E402
+from tmk import layers as L
+from tmk import userfs as U
+from tmk.cockpit import NO_PROGRAM
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT
+from tmk.runner import ENGINE
+from tmk.runtime import Runtime
 
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
               pytest.mark.xdist_group("pseudo")]   # one shared session: one worker, in order
@@ -44,7 +46,7 @@ def rt(tmp_path_factory):
     yield r
     r.close()
     for row in COSTS:
-        print("cost %-12s %3d lines: %9d tokens %6.2fs" % row)
+        print("cost {:<12} {:3d} lines: {:9d} tokens {:6.2f}s".format(*row))
 
 
 def out(rt, cmd):
@@ -74,7 +76,7 @@ def compile_text(rt, program):
 
 @pytest.fixture(scope="module")
 def compiler(rt):
-    src = open(os.path.join(PACK, "pseudo.c")).read()
+    src = Path(os.path.join(PACK, "pseudo.c")).read_text()
     steps, real = [], Runtime._raw
 
     def raw(self, sh, line):

@@ -77,7 +77,7 @@ class SessionStore:
                 with open(self.file) as f:
                     loaded = json.load(f)
                 if not isinstance(loaded, dict) or not isinstance(loaded.get("replay", []), list):
-                    raise ValueError("unexpected session layout")
+                    raise ValueError("unexpected session layout")  # noqa: TRY004  (caught below with a corrupt file)
                 self.data.update(loaded)
             except (OSError, ValueError) as e:  # corrupt / truncated: keep a copy, start fresh
                 bad = self.file + f".corrupt-{int(time.time())}"

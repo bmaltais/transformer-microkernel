@@ -29,6 +29,7 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 
 from .hostos import group_kwargs, kill_group
 from .kernel import ROOT, compile_kernel, input_tokens, session_input
@@ -50,10 +51,10 @@ def valid_name(name) -> bool:
 
 # ------------------------------------------------------------------ regression corpus
 REGRESSION_BATCH = [
-    "uname\nmkdir /tmp/lab\necho hello from weights > /tmp/lab/hi\necho second line >> /tmp/lab/hi\n"
-    "cat /tmp/lab/hi\nls /tmp/lab\ncat /tmp/lab/hi | wc\nrm /tmp/lab/hi\nls /tmp/lab\n",
-    "mkdir /home/p\ncd /home/p\npwd\necho the quick brown fox > n\necho jumps over >> n\n"
-    "grep o n\ncat n | tr abc XYZ | head -n 1\nstat n\nps\nnosuchcmd\n",
+    ("uname\nmkdir /tmp/lab\necho hello from weights > /tmp/lab/hi\necho second line >> /tmp/lab/hi\n"
+     "cat /tmp/lab/hi\nls /tmp/lab\ncat /tmp/lab/hi | wc\nrm /tmp/lab/hi\nls /tmp/lab\n"),
+    ("mkdir /home/p\ncd /home/p\npwd\necho the quick brown fox > n\necho jumps over >> n\n"
+     "grep o n\ncat n | tr abc XYZ | head -n 1\nstat n\nps\nnosuchcmd\n"),
 ]
 REGRESSION_LIVE = ["mkdir /tmp/r", "cd /tmp/r", "echo a b c > f", "cat f | wc", "ls", "pwd"]
 
@@ -199,7 +200,7 @@ def build_prompt(action, name, current_source=None):
     return PROMPT.format(name=name, action="new command" if action == "grow" else "optimize", extra=extra, example=example)
 
 
-_C_BLOCK = re.compile(FENCE + r"(?:c|C|c\+\+|cpp)?[ \t]*\n(.*?)" + FENCE, re.S)
+_C_BLOCK = re.compile(FENCE + r"(?:c|C|c\+\+|cpp)?[ \t]*\n(.*?)" + FENCE, re.DOTALL)
 
 
 def extract_c(text, name):
@@ -338,7 +339,7 @@ class OpenAIProposer:
             if 300 <= e.code < 400:
                 raise ProposerError(f"openai: refusing to follow HTTP {e.code} redirect from {self.url}") from None
             raise ProposerError(f"openai: HTTP {e.code} from {self.url}") from None
-        except (TimeoutError, socket.timeout):
+        except TimeoutError:
             raise ProposerError(f"openai: timed out after {self.timeout:g}s ({self.url})") from None
         except urllib.error.URLError as e:
             reason = e.reason
@@ -518,7 +519,7 @@ def build_candidate(kernel_dir, builtins_dir, out_dir):
     t1 = time.time()
     p = subprocess.run([sys.executable, "-m", "tmk.bake", os.path.join(out_dir, "microkernel.txt"),
                         "--out", os.path.join(out_dir, "microkernel.bin"), "--stats", os.path.join(out_dir, "bake_stats.json")],
-                       cwd=out_dir, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ROOT})
+                       cwd=out_dir, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": ROOT}, check=False)
     if p.returncode != 0:
         raise RuntimeError("bake failed: " + p.stderr[-500:])
     with open(os.path.join(out_dir, "bake_stats.json")) as f:
@@ -562,7 +563,7 @@ def run_batch(model, program, scripts, inputs=None, max_gen=GATE_MAX_GEN, timeou
                 raise GateTimeout(f"engine exceeded {timeout:.0f}s") from None
             if p.returncode not in (0, 2):
                 raise RuntimeError(f"engine failed ({p.returncode}): {se[-300:]}")
-            meta = [json.loads(ln) for ln in so.splitlines() if '"job"' in ln][0]
+            meta = next(json.loads(ln) for ln in so.splitlines() if '"job"' in ln)
             with open(tr) as f:
                 toks = f.read().split()
             out.append({"tokens": toks, "stdout": decode_stdout(toks), **meta})
@@ -697,7 +698,7 @@ def run_with_files(model, program, ksyms, script, after, max_gen, timeout):
     own, made here and removed), then the kernel's ramfs comes back and the lines of `after` run on it. `ksyms`: where the program's
     symbols are (a staged program has none beside it). Bounded as run_batch is: `max_gen` tokens and `timeout` seconds in all.
     Nothing of the user's is opened: the state dir is new. Same result shape as run_batch; "halted" is False after an abort."""
-    from .runtime import link_or_copy      # (a symlink needs a privilege on Windows)
+    from .runtime import link_or_copy  # (a symlink needs a privilege on Windows)
     from .shell import LiveShell
 
     tmp = tempfile.mkdtemp(prefix="tmk_gate_")
@@ -1114,9 +1115,8 @@ class Evolver:
 
     def log(self, rec):
         rec = {k: v for k, v in rec.items() if not k.startswith("_")}
-        with self.log_lock:
-            with open(self.log_path, "a") as f:
-                f.write(json.dumps(rec) + "\n")
+        with self.log_lock, open(self.log_path, "a") as f:
+            f.write(json.dumps(rec) + "\n")
         return rec
 
     def attempt(self, action, name, worker="fg", log=True):
@@ -1223,7 +1223,7 @@ class Ledger:
         with self.lock:
             for n, d in (snap or {}).items():
                 avg = d.get("avg_tokens", 0.0)
-                self.u[n] = Usage(times_used=d.get("times_used", 0), total_tokens=int(round(avg * d.get("times_used", 0))),
+                self.u[n] = Usage(times_used=d.get("times_used", 0), total_tokens=round(avg * d.get("times_used", 0)),
                                   missing=d.get("missing", False), failures=d.get("failures", 0), optimized=d.get("optimized", 0))
 
     def snapshot(self):
@@ -1468,10 +1468,8 @@ class EvolvingShell:
                     info["reason"] = str(e)[:300]
                     failed.append(info)
                 finally:
-                    try:
+                    with contextlib.suppress(Exception):
                         _raw(self.sh, f"rm {tas}")
-                    except Exception:  # noqa: BLE001
-                        pass
         meta = {"tools": ok, "failed": failed, "prev_base_abi_hash": prev_hash.hex() if prev_hash else None,
                 "prev_tools": (prev_meta or {}).get("tools", []), "generation": self.live.generation}
         reason = ("created the layer" if prev_hash is None else "moved the tools onto the new base kernel" if prev_hash != self.base_abi
@@ -1769,7 +1767,6 @@ class EvolvingShell:
         If the live splice is refused, falls back to a full hot-swap (replay) onto the spliced weights.
         Replacing / optimizing existing code still goes through evaluate() + hot_swap()."""
         from . import splice as S
-
         from .selfcheck import RESERVED
 
         if name in RESERVED:
@@ -1826,9 +1823,7 @@ class EvolvingShell:
 
     def run_post(self, sh=None):
         """In-weights POST on the live engine under the C++ watchdog. The turn is not part of history/replay."""
-        from .selfcheck import post_ok
-
-        from .selfcheck import nonce, post_cmd
+        from .selfcheck import nonce, post_cmd, post_ok
 
         sh = sh or self.sh
         t0 = time.time()
@@ -2000,7 +1995,7 @@ class EvolvingShell:
                     shutil.copy(binp, prev_files["bin"])
                     shutil.copy(txt, prev_files["txt"])
                 journal = os.path.join(self.live.out_dir, "ext_tools.json")
-                tools = json.load(open(journal)) if os.path.exists(journal) else []
+                tools = json.loads(Path(journal).read_text()) if os.path.exists(journal) else []
                 with self._splicing():
                     _install({os.path.join(stage, "microkernel.bin"): binp, os.path.join(stage, "microkernel.txt"): txt})
                     self.live.generation += 1

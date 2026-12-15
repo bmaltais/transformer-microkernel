@@ -4,18 +4,22 @@ import contextlib
 import json
 import os
 import sys
+from pathlib import Path
 from unittest import mock
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import dma, kernel as K, userfs as U  # noqa: E402
-import dma_mount  # noqa: E402
-from tmk.evolve import EvolvingShell, make_proposer  # noqa: E402
-from tmk.kernel import KERNEL_BIN, shell_segments  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
-from test_tas import live_copy  # noqa: E402
+import dma_mount
+from test_tas import live_copy
+
+from tmk import dma
+from tmk import kernel as K
+from tmk import userfs as U
+from tmk.evolve import EvolvingShell, make_proposer
+from tmk.kernel import KERNEL_BIN, shell_segments
+from tmk.runner import ENGINE
+from tmk.shell import LiveShell, strip_echo
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bench"))
 from wasmmap import wasm_names
@@ -28,9 +32,9 @@ def q(s):
 
 
 def write_src(sh, path, lines):
-    sh.run('echo "%s" > %s' % (q(lines[0]), path))
+    sh.run(f'echo "{q(lines[0])}" > {path}')
     for ln in lines[1:]:
-        sh.run('echo "%s" >> %s' % (q(ln), path))
+        sh.run(f'echo "{q(ln)}" >> {path}')
 
 
 AR = ["int ar() {", "  int a = 7, b = 3;", "  puti(a + b * 2 - (a - b) / 2); putc(' ');", "  puti(-a % b); print(\" \");",
@@ -148,7 +152,7 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
     produced garbage (puti(42) printed 1, 7/2 gave 1). The integer runtime and tc must never contain either pattern."""
     from transformer_vm.compilation.decoder import decode
 
-    raw = open(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm"), "rb").read()
+    raw = Path(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm")).read_bytes()
     mod = decode(raw)
     names = wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
@@ -180,7 +184,7 @@ def test_kernel_has_no_shift_by_a_variable():
     round: about 1100 tokens for one character (it was a fifth of a shell session). An empty asm barrier between the compares stops the fold."""
     from transformer_vm.compilation.decoder import decode
 
-    raw = open(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm"), "rb").read()
+    raw = Path(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm")).read_bytes()
     mod, names = decode(raw), wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
     bad = [(names.get(fi + nimp, fi), j) for fi, func in enumerate(mod.functions) for j, x in enumerate(func.instructions)
@@ -233,7 +237,7 @@ def test_tc_safety_reserved_post_and_control_bytes(tc_session):
 @pytest.mark.slow
 def test_tc_tools_survive_cold_boot(tc_session):
     live = tc_session["live"]
-    journal = json.load(open(os.path.join(live.out_dir, "ext_tools.json")))
+    journal = json.loads(Path(os.path.join(live.out_dir, "ext_tools.json")).read_text())
     assert [t["name"] for t in journal if t["kind"] == "tas"] == ["ar", "fib", "hc", "cb"]
     with mock.patch.object(K, "reference_trace", boom), mock.patch.object(K, "wasmtime_stdout", boom):
         cold = LiveShell(live.path("bin"), live.path("txt"))   # fresh engine on the spliced weights, no replay
@@ -243,9 +247,9 @@ def test_tc_tools_survive_cold_boot(tc_session):
 
 
 # ---- tc against gcc: the kernel's own tc compiles each program, a small tas interpreter runs it, gcc runs the same source.
-import shutil  # noqa: E402
-import subprocess  # noqa: E402
-import tempfile  # noqa: E402
+import shutil
+import subprocess
+import tempfile
 
 SHIM = r'''#include <stdio.h>
 #include <string.h>
@@ -314,7 +318,7 @@ class TasRun:
         a &= 0xFFFFFFFF
         if RAM <= a < RAM + RAMSZ:
             return self.ram[a - RAM]
-        assert a < 0x10000, "bad read %x" % a
+        assert a < 0x10000, f"bad read {a:x}"
         return self.kmem[a]
 
     def cstr(self, a):
@@ -372,7 +376,7 @@ class TasRun:
         elif n == "tmk_getc":
             d, o = self.fds[pop()]
             st.append(d[o] if o < len(d) else -1)
-            self.fds[0 if d is self.fds[0][0] else [k for k, v in self.fds.items() if v[0] is d][0]] = (d, o + (o < len(d)))
+            self.fds[0 if d is self.fds[0][0] else next(k for k, v in self.fds.items() if v[0] is d)] = (d, o + (o < len(d)))
         elif n == "tmk_close": pop(); st.append(0)
         elif n == "tmk_strlen": st.append(len(self.cstr(pop())))
         elif n == "tmk_strcmp": b, a = self.cstr(pop()), self.cstr(pop()); st.append((a > b) - (a < b))
@@ -417,7 +421,7 @@ def tc_batch(sources, jobs=3):
 
     scripts = []
     for src in sources:
-        w = "".join('echo "%s" %s a.c\n' % (q(ln), ">" if i == 0 else ">>") for i, ln in enumerate(src.split("\n")))
+        w = "".join(f'echo "{q(ln)}" {">" if i == 0 else ">>"} a.c\n' for i, ln in enumerate(src.split("\n")))
         scripts.append(w + "tc a.c -o a.s\ncat a.s\n")
     res, _ = run_engine(scripts, jobs=jobs)
     out = []
@@ -430,11 +434,11 @@ def tc_batch(sources, jobs=3):
 def gcc_run(src, argv=(), stdin=b"", files=None):
     d = tempfile.mkdtemp(prefix="tc_gcc_")
     try:
-        open(d + "/n.c", "w").write(SHIM + src)
+        Path(d + "/n.c").write_text(SHIM + src)
         subprocess.run(["gcc", "-w", "-O0", "-o", d + "/n", d + "/n.c"], check=True)
         for k, v in (files or {}).items():
-            open(d + "/" + k, "wb").write(v)
-        p = subprocess.run([d + "/n", *argv], input=stdin, capture_output=True, cwd=d, timeout=20)
+            Path(d + "/" + k).write_bytes(v)
+        p = subprocess.run([d + "/n", *argv], input=stdin, capture_output=True, cwd=d, timeout=20, check=False)
         return p.stdout, p.returncode
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -659,7 +663,7 @@ GCC = pytest.mark.skipif(shutil.which("gcc") is None, reason="gcc not found")
 CASES = [  # (source, argv, stdin, files)
     (CORPUS_C1, ("x",), b"", None), (CORPUS_QUALS, ("x",), b"", None), (CORPUS_PEEP1, (), b"", None), (CORPUS_PEEP2, ("a", "b"), b"", None),
     (CORPUS_TOPWORDS, ("t.txt",), b"", {"t.txt": TEXT}), (CORPUS_TOPWORDS, (), TEXT, None), (CORPUS_TOPWORDS, ("nofile",), b"", None),
-    (open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools", "stores.c")).read(), (), b"", None)]   # every store and increment form
+    (Path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools", "stores.c")).read_text(), (), b"", None)]   # every store and increment form
 
 
 @pytest.fixture(scope="module")
@@ -698,7 +702,7 @@ ERRORS = [
     ("int main() { return " + deep(201, "(", ")") + "; }", "too complex"),
     ("int main() {\n" + "{\n" * 401 + "}\n" * 401 + "}", "too complex"),
     ("int main() { return " + "!" * 400 + "1; }", "too complex"),
-    ("int main() { int x = 0; " + "".join("if (x == %d) x = 1; else " % i for i in range(5)) + "x = 2; return x; }" + "\n" * 3 + "int f() { return 0 }", "line 4: expected ';'"),
+    ("int main() { int x = 0; " + "".join(f"if (x == {i:d}) x = 1; else " for i in range(5)) + "x = 2; return x; }" + "\n" * 3 + "int f() { return 0 }", "line 4: expected ';'"),
     ("char b[4000] = {\n" + ("1," * 200 + "\n") * 17 + "};\nint main() { return 0; }", "program too big"),
 ]
 
@@ -711,7 +715,7 @@ def test_tc_errors_limits_and_no_output(tc_out):
 
 @GCC
 def test_tc_deep_nesting_and_else_if_chain_compile_and_run():
-    chain = "int main() { int x = 7;\n" + "".join("if (x == %d) puti(%d); else\n" % (i, i) for i in range(200)) + "puti(-1); return 0; }"
+    chain = "int main() { int x = 7;\n" + "".join(f"if (x == {i:d}) puti({i:d}); else\n" for i in range(200)) + "puti(-1); return 0; }"
     nest = "int main() { puti(" + deep(150, "(", ")") + ");\n{ { { { puti(2); } } } }\n" + "{" * 150 + "puti(3);" + "}" * 150 + "\nreturn 0; }"
     for src, (tas, err) in zip((chain, nest), tc_batch([chain, nest])):
         assert_same(src, tas)
@@ -721,7 +725,7 @@ def test_tc_uses_no_c_stack():
     """Nesting is bounded by TC_DEP (calls, 256 local keys each), not by the 4 KiB C stack: no tc function has a stack frame."""
     from transformer_vm.compilation.decoder import decode
 
-    raw = open(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm"), "rb").read()
+    raw = Path(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm")).read_bytes()
     mod, names = decode(raw), None
     names = wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
@@ -733,7 +737,7 @@ def test_tc_uses_no_c_stack():
 
 def test_tc_negative_exit_code_becomes_1():
     """ext_dispatch reads a negative result as "no such tool": the entry stub turns it into 1 and keeps 0 and positive values."""
-    srcs = ["int main() { return %d; }" % v for v in (-1, -300, 0, 5)]
+    srcs = [f"int main() {{ return {v:d}; }}" for v in (-1, -300, 0, 5)]
     got = [TasRun(t[0][t[0].find("call F0\n"):]).run() for t in tc_batch(srcs)]
     assert got == [1, 1, 0, 5]
 
@@ -776,7 +780,7 @@ def test_tc_refuses_what_it_would_get_wrong():
 @GCC
 def test_tc_more_than_a_thousand_labels():
     """Ids are counted as text in one 4 byte word: the four-digit ones must not run into the next variable."""
-    src = "int f(int x) {\n  int n = 0;\n" + "".join("  if (x == %d) n += %d;\n" % (i, i % 7) for i in range(1300)) + "  return n;\n}\nint main() { puti(f(5)); putc(32); puti(f(998)); putc(32); puti(f(1299)); return 0; }"
+    src = "int f(int x) {\n  int n = 0;\n" + "".join(f"  if (x == {i:d}) n += {i % 7:d};\n" for i in range(1300)) + "  return n;\n}\nint main() { puti(f(5)); putc(32); puti(f(998)); putc(32); puti(f(1299)); return 0; }"
     sh = LiveShell(max_gen=200_000_000)
     fs = U.UserFS()
     fs.set_file("/tmp/l.c", src.encode())
@@ -815,7 +819,7 @@ def test_old_sources_compile_to_the_same_bytes_and_a_function_of_a_new_name_wins
             with sh.vfs.unscoped():
                 return err, sh.vfs.read_file("/tmp/g.tas") if not err else b""
         for path, want in SAME_BYTES.items():
-            err, tas = compile_(open(os.path.join(root, path)).read())
+            err, tas = compile_(Path(os.path.join(root, path)).read_text())
             assert err == "" and hashlib.sha256(tas).hexdigest()[:16] == want, path
         err, tas = compile_(SHADOWING)
         assert err == "" and b"call tmk_write" not in tas and b"call tmk_rename" not in tas and b"call tmk_readdir" not in tas   # the source's own ones

@@ -5,16 +5,20 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import dma, splice as S, userfs as U  # noqa: E402
-import dma_mount  # noqa: E402
-from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, input_tokens, ksyms_path, reference_trace  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+import dma_mount
+
+from tmk import dma
+from tmk import splice as S
+from tmk import userfs as U
+from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
+from tmk.kernel import BUILD, KERNEL_BIN, input_tokens, ksyms_path, reference_trace
+from tmk.runner import ENGINE
+from tmk.shell import LiveShell, strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
@@ -36,7 +40,7 @@ def batch(model, program, script):
     tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
     with open(tok, "w") as f:
         f.write(" ".join(input_tokens(script)))
-    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True)
+    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True, check=False)
     assert p.returncode == 0, p.stderr
     return open(tr).read().split()
 
@@ -103,7 +107,7 @@ def test_rebuild_resplices_persisted_files(wfs):
     for e in ("txt", "bin", "ksyms.json"):
         shutil.copy(os.path.join(BUILD, "microkernel." + e), out)
     txt, binp = os.path.join(out, "microkernel.txt"), os.path.join(out, "microkernel.bin")
-    n = S.resplice_journal(txt, binp, os.path.join(BUILD, "allocation.yaml"), json.load(open(ksyms_path())),
+    n = S.resplice_journal(txt, binp, os.path.join(BUILD, "allocation.yaml"), json.loads(Path(ksyms_path()).read_text()),
                            os.path.join(live.out_dir, "ext_tools.json"))
     assert n == 5
     toks = batch(binp, txt, "cat /home/u/ver\n")

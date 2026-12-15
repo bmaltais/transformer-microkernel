@@ -2,18 +2,21 @@
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.evolve import EvolvingShell, make_proposer  # noqa: E402
-from tmk.kernel import KERNEL_BIN  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.session import READ_ONLY, SessionStore, changes_state, sha256  # noqa: E402
-from tmk.shell import strip_echo  # noqa: E402
+from test_evolve import live_copy
 
-from test_evolve import live_copy  # noqa: E402
-from tmk.shell import missing_commands  # noqa: E402
+from tmk.evolve import EvolvingShell, make_proposer
+from tmk.kernel import KERNEL_BIN
+from tmk.runner import ENGINE
+from tmk.session import READ_ONLY, SessionStore, changes_state, sha256
+from tmk.shell import (
+    missing_commands,
+    strip_echo,
+)
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
@@ -47,7 +50,7 @@ def test_replay_fidelity_and_not_found_detection(tmp_path):
     assert st.warning and st.replay == [] and list(d.glob("session.json.corrupt-*"))
     st.record("mkdir /z")
     st.save()
-    assert json.load(open(d / "session.json"))["replay"] == ["mkdir /z"]
+    assert json.loads(Path(d / "session.json").read_text())["replay"] == ["mkdir /z"]
 
 
 @pytest.mark.slow
@@ -59,7 +62,7 @@ def test_persist_across_restart_and_weight_upgrade(tmp_path, monkeypatch):
     for ln in ["mkdir /home/s", "cd /home/s", "echo kept across sessions > notes", "ls", "echo b >> notes"]:
         sh.run(ln)
     sh.close()
-    data = json.load(open(os.path.join(sdir, "session.json")))
+    data = json.loads(Path(os.path.join(sdir, "session.json")).read_text())
     assert data["history"] == ["mkdir /home/s", "cd /home/s", "echo kept across sessions > notes", "ls", "echo b >> notes"]
     assert data["replay"] == ["mkdir /home/s", "cd /home/s", "echo kept across sessions > notes", "echo b >> notes"]
     assert data["ramfs"]["cwd"] == "/home/s" and "s/" in data["ramfs"]["/home"]
@@ -77,7 +80,7 @@ def test_persist_across_restart_and_weight_upgrade(tmp_path, monkeypatch):
     assert strip_echo(sh.run("pwd")["stdout"]) == "/home/s\n"
     sh.run("touch after_upgrade")
     sh.close()
-    data = json.load(open(os.path.join(sdir, "session.json")))
+    data = json.loads(Path(os.path.join(sdir, "session.json")).read_text())
     assert data["weights_sha256"] != w0 and data["weights_sha256"] == sha256(live.path("bin"))
     assert data["generation"] == 1 and "rev" in data["ledger"]
 
@@ -87,6 +90,6 @@ def test_persist_across_restart_and_weight_upgrade(tmp_path, monkeypatch):
     assert strip_echo(sh.run("ls")["stdout"]) == "notes\nafter_upgrade\n"
     assert strip_echo(sh.run("rev notes")["stdout"]) == "snoisses ssorca tpek\nb\n"
     assert sh.ledger.snapshot()["rev"]["times_used"] >= 2  # ledger persisted too
-    hist = json.load(open(os.path.join(sdir, "session.json")))["history"]
+    hist = json.loads(Path(os.path.join(sdir, "session.json")).read_text())["history"]
     assert hist[:5] == ["mkdir /home/s", "cd /home/s", "echo kept across sessions > notes", "ls", "echo b >> notes"]
     sh.close()

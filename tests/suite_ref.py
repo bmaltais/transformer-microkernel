@@ -57,8 +57,8 @@ def _suite():
     out.append(f"sorted 1 1 {sum((i + 1) * v for i, v in enumerate(srt)) % 100003} {srt[0]} {srt[-1]}")
     out.append("tiny c compiler"[::-1])
     names = ["level", "tiny", "noon", "compiler", "radar", "weights"]
-    out.append(f"pal {sum(n == n[::-1] for n in names)} {sum(c in 'aeiou' for n in names for c in n)} "
-               f"{len('the quick brown fox jumps over the lazy dog'.split())}")
+    words = ["the", "quick", "brown", "fox", "jumps", "over", "the", "lazy", "dog"]
+    out.append(f"pal {sum(n == n[::-1] for n in names)} {sum(c in 'aeiou' for n in names for c in n)} {len(words)}")
     out += ["".join(chr((ord(c) - 97 + 3) % 26 + 97) if c.islower() else c for c in "hello tiny world"), "hello tiny world", "a3b1c2d5"]
     m1 = [[i % 5 + 1 for i in range(r * 4, r * 4 + 4)] for r in range(4)]
     m2 = [[(i * 3) % 7 for i in range(r * 4, r * 4 + 4)] for r in range(4)]
@@ -76,7 +76,7 @@ def _suite():
             cnt += not dead[pos]
         dead[pos], left, last = 1, left - 1, pos + 1
     out.append(f"vm {r2[0]} {r2[2]} {r1[0]} {r1[1]} {r1[2]} {last}")
-    out.append(f"base {bin(2024)[2:]} {oct(2024)[2:]} {hex(2024)[2:]} {sum(bin(i).count('1') for i in range(256))}")
+    out.append(f"base {bin(2024)[2:]} {oct(2024)[2:]} {hex(2024)[2:]} {sum(i.bit_count() for i in range(256))}")
     return "\n".join(out) + "\n"
 
 

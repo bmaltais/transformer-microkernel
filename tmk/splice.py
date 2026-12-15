@@ -25,6 +25,7 @@ import json
 import os
 import struct
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -91,7 +92,7 @@ class TMK1:
     """Dense TMK1 (transformer_vm save_weights) as numpy arrays."""
 
     def __init__(self, path):
-        b = open(path, "rb").read()
+        b = Path(path).read_bytes()
         self.V, self.D, self.L, self.H, self.F, self.stop = struct.unpack("<6i", b[:24])
         off = 24
         for _ in range(self.V):
@@ -260,7 +261,7 @@ def compare_synthesis(bin_path, alloc_path, program):
     ok = len(baked_a) == len(a) and np.array_equal(baked_a, a) and np.array_equal(np.stack([S[x] for x in baked_a]), s)
     bconst = [o for g, v, o in aux if np.count_nonzero(g) == 1 and g[lay.one] == 1 and np.count_nonzero(v) == 1 and v[lay.one] == 1]
     base_ok = len(bconst) == 1 and all(bconst[0][sl] == base[c] for c, sl in enumerate(lay.slots))
-    return {"knots_equal": bool(ok), "base_equal": bool(base_ok), "knots": int(len(a)), "synth_seconds": t_syn,
+    return {"knots_equal": bool(ok), "base_equal": bool(base_ok), "knots": len(a), "synth_seconds": t_syn,
             "pair_neurons": pair_count(program)}
 
 
@@ -349,8 +350,8 @@ def write_record(path, lay, edits, prog_old, prog_new, gen=1):
         outs = [(lay.slots[c], int(row[c])) for c in range(10) if row[c] != 0]
         knot_l.append(f"knot {lay.layer} {lay.cur} {lay.one} {a} {len(outs)} " + " ".join(f"{s} {w}" for s, w in outs))
     # M2/M3: header carries the base program sha256 and the declared line counts; END trailer = complete record
-    lines = [f"TMKSPLICE 2 gen {gen} base_n {len(prog_old)} new_n {len(prog_new)} base_sha {program_sha256(prog_old)} "
-             f"n_ins {len(ins_l)} n_knot {len(knot_l)}"] + ins_l + knot_l + ["END"]
+    lines = [(f"TMKSPLICE 2 gen {gen} base_n {len(prog_old)} new_n {len(prog_new)} base_sha {program_sha256(prog_old)} "
+              f"n_ins {len(ins_l)} n_knot {len(knot_l)}")] + ins_l + knot_l + ["END"]
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         f.write("\n".join(lines) + "\n")
