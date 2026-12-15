@@ -2817,7 +2817,7 @@ class Cockpit:
         try:
             self.runtime.put_file(path, text.encode(), parents=True)
             kernel = ""
-        except ValueError as e:
+        except (ValueError, OSError) as e:     # OSError: the write-ahead file could not be written, so nothing was
             self._check_cancel()
             kernel = str(e)
             if note := self.gate.unwritten(path, self.runtime.absent):     # nothing was written to the kernel: no label on a file that is not there
@@ -2901,11 +2901,11 @@ class Cockpit:
             self._label(self.gate.mark_file, path, Trust.WEB)     # what came from the web is web, before it is written
             try:
                 self.runtime.put_file(outfile, text.encode())
-            except ValueError as e:
+            except (ValueError, OSError) as e:
                 if note := self.gate.unwritten(path, self.runtime.absent):     # nothing was written: no label on a file that is not there
                     self._status(note)
                 raise _Fail(f"cannot save {outfile}: {e}") from None
-            self._emit("output", trust=Trust.WEB, text=f"saved {len(text)} bytes to {outfile}{note}", cmd=f"curl -o {outfile}", tokens=0, seconds=0)
+            self._emit("output", trust=Trust.WEB, text=f"saved {len(text.encode())} bytes to {outfile}{note}", cmd=f"curl -o {outfile}", tokens=0, seconds=0)
         else:
             shown = _clip(text, SHOW_MAX) + note
             # a brain's fetch is raw material for its next step, not the answer: frontends fold it (the full text stays one click away)

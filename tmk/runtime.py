@@ -52,7 +52,7 @@ from .userfs import (
     lock_state,
     refresh_code_dir,
 )
-from .vfs import DIR, E_FULL, E_POLICY, VFSError
+from .vfs import DIR, E_DAMAGED, E_FULL, E_POLICY, VFSError
 
 # kernel limits (kernel/microkernel.c): FCAP 131072 (what tc and tas read), ARGCAP 512 (one input line, 511 bytes usable), NAMELEN 16 (a tool name)
 LINE_MAX, FILE_MAX, NAME_MAX = 511, FCAP, 15
@@ -627,7 +627,7 @@ class Runtime:
                 vfs.rollback()
                 if not isinstance(e, VFSError):
                     raise     # the pending file could not be written: nothing was kept
-                why = {E_POLICY: "denied by policy", E_FULL: "no room left"}.get(e.code, "a file cannot have that name, or a control character (other than tab and newline) in it")
+                why = {E_POLICY: "denied by policy", E_FULL: "no room left", E_DAMAGED: "the file is damaged"}.get(e.code, "it is a folder, its folder is a file, or the name or bytes are not allowed (control characters other than tab and newline)")
                 raise ValueError(f"cannot write {path}: {why}") from None
             self._npend += 1
             self._pend_tokens += len(data)     # a pending byte weighs a token against PENDING_SYNC_TOKENS: the pending file stays small
