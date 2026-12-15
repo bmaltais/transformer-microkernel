@@ -1,4 +1,4 @@
-"""skills.tmk: know-how a brain gets only when a request needs it. A skill is a name, `when` (one line: what requests need it), `text` (what to do, 4 KB at
+"""skills.tmk: know-how a brain gets only when a request needs it. A skill is a name, `when` (one line: what requests need it), `text` (what to do, 16 KB at
 most) and reference files (each a bounded text, in at most two folders deep). A TMK2 PACK layer in the root of the state dir, mode 0600, one canonical JSON
 document (tmk/livelayer.py holds what it shares with ui.tmk and style.tmk: the change, the rollback slot per change, undo, the quarantine of a damaged
 file, poll).
@@ -15,7 +15,8 @@ knowledge and no rights: every action it leads to is judged by the gates as befo
 
 `matching(request, skill)` is the choice made on the machine, with no brain: the request's words against the words of the skill's name and `when` (what is in
 brackets is left out, and so are the words that every request has), so a sure match puts the whole text into the request and no extra round is needed. A
-wrong choice costs some characters, never a refusal: every skill that is on is listed in every request."""
+wrong choice costs some characters, never a refusal: every skill that is on is listed in every request. `core` (`CORE`) is the exception: the system prompt of every
+brain, always sent, never matched or listed, and changed only by a line the person typed (not a brain's answer, a grown tool, a click or web text: `Cockpit._apply_files`)."""
 
 from __future__ import annotations
 
@@ -29,9 +30,10 @@ from .manifest import Capability
 from .security import Trust
 
 NAME = "skills.tmk"
+CORE = "core"      # the skill that is the system prompt of every brain (`Cockpit._system`)
 SKILL_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 REF_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,39}){0,2}")
-WHEN_MAX, TEXT_MAX, REF_FILE_MAX, REF_FILES_MAX, MAX_SKILLS = 200, 4096, 8192, 8, 32
+WHEN_MAX, TEXT_MAX, REF_FILE_MAX, REF_FILES_MAX, MAX_SKILLS = 200, 16384, 8192, 8, 32
 SHIPPED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "skills")
 SUMMARY = ("Know-how that a brain reads only when a request needs it: skills of text and reference files, as /skills/NAME/skill.md and ref/... "
            "The ones tmk ships are read from its folder; yours replace them by name.")
@@ -126,7 +128,7 @@ STOP = frozenset({
     "as", "by", "from", "not", "no", "my", "me", "i", "you", "your", "we", "can", "could", "would", "will", "should", "do", "does", "did", "have",
     "has", "had", "make", "makes", "build", "create", "want", "need", "show", "give", "get", "new", "use", "used", "please", "some", "any", "one",
     "more", "other", "into", "how", "what", "when", "which", "who", "where", "why", "example", "examples", "like", "just", "also", "about", "then",
-    "than", "so", "but", "if", "all", "each",
+    "than", "so", "but", "if", "all", "each", "help",
 })
 _SUFFIXES = (("ies", "y"), ("ier", "y"), ("ing", ""), ("est", ""), ("ed", ""), ("er", ""), ("s", ""))
 

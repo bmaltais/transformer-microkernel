@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+import prompt_text as PT
 from test_cockpit import FakeBrain, FakeRuntime, reply, run
 from test_m5_cockpit import Router
 
@@ -138,7 +139,7 @@ def test_help_and_completion_know_the_new_lines(mk):
     ck, _rt = mk()
     assert ck.submit(":help")["ok"]
     assert ":rm-cmd NAME" in texts(ck)[-1] and ":mv-cmd OLD NEW" in texts(ck)[-1]
-    typed = panels.help_text(100, None, C.HELP).plain
+    typed = panels.help_text(100, None, PT.help_text()).plain
     assert ":rm-cmd NAME" in typed and ":mv-cmd OLD NEW" in typed
     assert ck.complete(":rm") == [":rm-app", ":rm-cmd"] and ck.complete(":mv") == [":mv-cmd"]
     assert ck.complete(":rm-cmd h") == ["htop", "htop2"] and ck.complete(":mv-cmd k") == ["keep"] and ck.complete(":rm-cmd ") == ["htop", "htop2", "keep"]
@@ -283,11 +284,11 @@ def test_pinned_and_drawn_uis_follow_a_rename_and_a_deleted_command_names_its_pi
 def test_the_system_prompt_lists_the_grown_commands_and_the_new_actions(mk):
     ck, _rt = mk()
     system = ck._system()
-    assert "Grown here (they can be changed): htop, htop2, keep." in system and '"kind":"remove_tool"' in system and '"kind":"rename_tool"' in system
-    assert "replaces it" in system and "on the user's own request" in system and "web page's button" in system and "one answer, in order" in system
-    assert "any grown command the request is about" in system and "only when the user named it" not in system
+    assert "Grown here: htop, htop2, keep." in system and '"kind":"remove_tool"' in system and '"kind":"rename_tool"' in system
+    assert "on the user's own request" in system and "page's button" in system and "one answer, in order" in system
+    assert "replaces it" in PT.text("tiny-c") and "only when the user named it" not in system
     ck2, _ = mk(runtime=Tools())
-    assert "Grown here (they can be changed): none yet." in ck2._system()
+    assert "Grown here: none yet." in ck2._system()
 
 
 def test_the_prompt_carries_the_stored_source_of_the_command_the_request_names_as_data(mk):

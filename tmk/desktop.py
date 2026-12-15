@@ -191,10 +191,9 @@ class _Using:
         self._desk, self._w, self._inst, self._turn, self._pause = desk, w, w.inst, trust, pause
         self.named, self.left, self.cut, self.sized = [], WAIT_MAX, False, None      # the effects named; seconds of waiting left; whether a wait was cut; the size it set
         self._old, self._low = w.inst.size, Trust.KEYBOARD
-        self.asked, self.hit, self.got = None, None, None      # the room asked of the frontends (`_room`), the newest report of a window of that size, the newest report of any size since
-        self.heard = False      # the app was told the size `asked`
+        self.asked, self.hit, self.got, self.heard = None, None, None, False      # the room asked of the frontends (`_room`), the newest report of a window of that size, the newest report of any size since, whether the app was told the size `asked`
         self.blind = False      # a size was told to the app as data only: no frontend drew the window at it, so how it looks is not known
-        self.cant = None      # the most a refused size could be ((0, 0): no report came)
+        self.cant = None      # the most a refused size could be (None: no report came, so no limit is known)
         self._plock, self._press = threading.Lock(), None      # the press that is open (`press`), under its lock: the page's calls come on threads of the web server
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
@@ -236,11 +235,11 @@ class _Using:
             raise Cant(self._why(cols, rows, self.cant))
         n = len(self.named)
         self._room([cols, rows], (cols, rows))      # the frontends make it; the app hears it from their own report of it (`Desktop.resize`)
-        if not self._until(self._reported, self._pause):
+        if not self._until(self._reported, self._pause, 2):      # (a resize is a round trip through the page, and a busy page is slow)
             at = (self.got["cols"], self.got["rows"]) if self.got else (0, 0)
             with self._desk._drawn:
                 self.asked = None      # the page is as it reports itself now, whatever its size: what the next press or `fits` reads (`Desktop.seen`)
-            self.cant = at if at[0] <= cols and at[1] <= rows else None
+            self.cant = at if at[0] and at[0] <= cols and at[1] <= rows else None      # (no report at all, (0, 0), says nothing of what the window can be)
             raise Cant(self._why(cols, rows, at))
         return self.named[n:]
 
@@ -261,9 +260,9 @@ class _Using:
     def _reported(self):
         return self.hit is not None and not self._w.sizing and self.heard      # (the drawing may be told before the size)
 
-    def _until(self, get, pause):
-        """`get()` once it is true: waits up to DRAW_WAIT seconds while a frontend that draws is open, `pause` by 0.05 (a cancel ends it)."""
-        end = time.monotonic() + DRAW_WAIT * bool(self._desk._draws)
+    def _until(self, get, pause, waits=1):
+        """`get()` once it is true: waits up to `waits` times DRAW_WAIT seconds while a frontend that draws is open, `pause` by 0.05 (a cancel ends it)."""
+        end = time.monotonic() + DRAW_WAIT * waits * bool(self._desk._draws)
         while not (got := get()) and time.monotonic() < end:
             pause(0.05)
         return got

@@ -10,6 +10,8 @@ from test_desktop import QRuntime
 from test_m5_cockpit import Router
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import prompt_text as PT
+
 from tmk import apps as A
 from tmk import brains as B
 from tmk import cockpit as C
@@ -168,7 +170,7 @@ def test_an_app_on_tmk_brains_shows_what_a_brain_call_used(tmp_path):
 
 # ---- the guide a brain reads -----------------------------------------------------------------------------------------------------------------
 def test_the_guide_lists_every_source_with_its_fields_made_from_the_samples():
-    guide = A.REFERENCE
+    guide = PT.app_reference()
     for name in A.SOURCES:
         assert f"\n{name} " in guide
     assert "tmk.stats {turns{local,brain,other,local_pct},series[{t,turn,label:text,tokens,seconds,kind:text,ok:bool,cancelled:bool}]" in guide

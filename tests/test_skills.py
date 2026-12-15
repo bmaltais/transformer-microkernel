@@ -98,7 +98,7 @@ def test_the_layer_survives_a_restart_and_an_outside_edit_is_picked_up(tmp_path)
     put(a, "mine", own(ref={"d/f.txt": "ref"}))
     switch(a, "gui-app", False)
     b = S.SkillLayer(state, H)
-    assert list(b.skills()) == ["mine"] and b.skills()["mine"].ref == {"d/f.txt": "ref"}
+    assert "gui-app" not in b.skills() and b.skills()["mine"].ref == {"d/f.txt": "ref"}
     switch(b, "gui-app", True)
     assert "gui-app" in a.skills()      # `skills()` polls: the other writer's change is seen at once
 
@@ -106,7 +106,7 @@ def test_the_layer_survives_a_restart_and_an_outside_edit_is_picked_up(tmp_path)
 @pytest.mark.parametrize("name,entry,why", [
     ("Bad", own(), "skill name"), ("a" * 40, own(), "skill name"),
     ("ok", {**own(), "extra": 1}, "no setting called extra"), ("ok", own(when="two\nlines"), "plain text on one line"), ("ok", own(when="x" * 201), "at most 200"),
-    ("ok", own(text=""), "must be text"), ("ok", own(text="x" * 4097), "at most 4096"), ("ok", own(text="a\x01b"), "plain text"),
+    ("ok", own(text=""), "must be text"), ("ok", own(text="x" * (S.TEXT_MAX + 1)), f"at most {S.TEXT_MAX}"), ("ok", own(text="a\x01b"), "plain text"),
     ("ok", own(by="web"), "by: user, host or brain"), ("ok", own(ref={"../x": "t"}), "reference file is named"), ("ok", own(ref={"a/b/c/d": "t"}), "reference file is named"),
     ("ok", own(ref={"f": "x" * 8193}), "at most 8192"), ("ok", own(ref={f"f{i}": "t" for i in range(9)}), "at most 8 files")])
 def test_a_skill_that_is_not_valid_is_refused_and_the_file_is_as_it_was(layer, name, entry, why):
@@ -204,7 +204,8 @@ def test_every_request_lists_the_skills_that_are_on_and_a_request_that_needs_one
     assert plain.index("Skills (") < plain.index("Request: ") and matched.index(text) < matched.index("Request: ")
     switch(w.skills, "gui-app", False)
     again = prompt(w, "make me an app to track my habits")
-    assert line not in again and text not in again and "Skills (" not in again      # off: not listed, not given, and no empty heading
+    assert line not in again and text not in again and "gui-app" not in again      # off: not listed, not given
+    assert "core: " not in plain and "tiny-c: " in plain      # (core is the system prompt: not in the index)
 
 
 def test_the_text_of_a_skill_a_brain_wrote_is_not_above_model_trust_and_nothing_gives_it_rights(world):

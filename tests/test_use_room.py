@@ -11,6 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import prompt_text as PT
 from test_cockpit import FakeBrain, reply
 from test_see_window import world  # noqa: F401
 from test_use_window import LIFE, inst, life_world, said, use, wait_for
@@ -108,6 +109,28 @@ def test_a_size_that_the_window_cannot_have_fails_with_what_there_is_and_the_res
     assert inst(w).size == (47, 12) and w.screens[0].got == [[100, 30], [50, 20]]
 
 
+def test_a_size_with_no_report_in_time_does_not_make_every_later_size_fail(world):  # noqa: F811
+    w = room_world(world)
+    s = w.screens[0]
+    with w.desk.using("life", Trust.MODEL, w.ck._pause) as win:
+        assert wait_for(lambda: win._inst.size and win._w.report)      # (it is drawn and has told how)
+        s.mute = True      # a page that is busy or in the background says nothing about this size
+        first = appspec.play_lines(win, ["{size 40x20} | fits"], win.wait)
+        s.mute = False
+        again = appspec.play_lines(win, ["{size 40x20} | fits"], win.wait)
+    assert first[2] and "cannot be known here" in first[2][0]      # (this one is lost)
+    assert again == (1, 1, [])      # but the next one asks the page again, as a size that nobody refused
+
+
+def test_a_report_that_comes_after_one_wait_but_inside_two_still_counts(world):  # noqa: F811
+    w = room_world(world, {"delay": 0})
+    with w.desk.using("life", Trust.MODEL, w.ck._pause) as win:
+        assert wait_for(lambda: win._inst.size)      # (the test window is drawn and has told its size: only the report of the new size is slow)
+        w.screens[0].delay = 0.45      # (DRAW_WAIT is 0.3 here: after one wait, inside two)
+        got = appspec.play_lines(win, ["{size 40x20} | fits"], win.wait)
+    assert got == (1, 1, [])
+
+
 def test_what_the_app_asks_when_told_a_size_is_named_not_made_and_a_size_by_hand_is_made(world):  # noqa: F811
     w = room_world(world)
     made = []
@@ -142,8 +165,7 @@ def test_the_terminal_and_the_page_both_make_the_room_and_one_that_is_smaller_do
 
 
 def test_the_prompt_line_has_the_size_and_stays_short():
-    from tmk import cockpit as C
-    line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
+    line = next(x for x in PT.app_actions().splitlines() if '"kind":"use"' in x)
     assert '"{size 40x20} | fits"' in line and len(line) <= 450
 
 

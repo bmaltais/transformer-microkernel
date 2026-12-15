@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 
+import prompt_text as PT
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -633,16 +634,18 @@ def test_what_sources_reads_is_cleaned_at_its_own_door_too():
 
 # ---- the prompt, the actions, the typed lines ----------------------------------------------------------------------------------------------
 def test_the_reference_is_short_and_its_example_builds_and_the_prompt_names_the_apps(world):
-    # 5300: the sources' fields (#102, about 1,000 characters) are told here until this text becomes the terminal-app skill (skills layer); +80 for the visible line's `failed` and the steps that wait for it
-    assert len(A.REFERENCE) <= 6030 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
-    assert "passed as one quoted word" in A.REFERENCE and '"line"?' in A.REFERENCE and "attach: at most 4 paths" in A.REFERENCE      # a run quotes a value with shell characters, an app has a line bar, and files are few
+    # the guide is the second half of the skill gui-app (what a request for an app carries), no longer in every system prompt; 6250: a request's {var} takes no list (trial 9a-2), and it is sent once per conversation
+    guide = PT.app_reference()
+    assert len(guide) <= 6250 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
+    assert "passed as one quoted word" in guide and '"line"?' in guide and "attach: at most 4 paths" in guide      # a run quotes a value with shell characters, an app has a line bar, and files are few
+    assert json.dumps(A.EXAMPLE, separators=(",", ":")) in guide and A.source_guide() in guide      # the example and the sources it lists are the code's
     w = world()
-    assert "Apps" not in w.ck._system() or True
+    assert "Apps now: none yet." in w.ck._system()
     w.ui.put_app("tally", A.EXAMPLE, "user")
     system = w.ck._system()
-    assert "Apps now: tally." in system and A.REFERENCE in system and '"kind":"app"' in system
+    assert "Apps now: tally." in system and guide not in system and "/skills/gui-app" in system
     bare = C.Cockpit(w.rt, w.ck.router, w.ck.store)
-    assert "Apps now" not in bare._system() and '"kind":"app"' not in bare._system()
+    assert "Apps now" not in bare._system()
 
 
 def test_a_request_that_names_an_app_shows_its_definition_as_it_is_and_with_its_trust(world):

@@ -1876,11 +1876,8 @@ def _after(v) -> str:
 
 
 def source_guide() -> str:
-    """The sources an app may bind, one line each from SOURCES: name, fields and their types, and what the sample cannot say (`_SOURCE_NOTES`)."""
+    """The sources an app may bind, one line each from SOURCES: name, fields and their types, and what the sample cannot say (`_SOURCE_NOTES`). The skill gui-app lists them (a test holds the two together)."""
     return "\n".join(f"{name} {_shape(sample)}" + (f" ({_SOURCE_NOTES[name]})" if name in _SOURCE_NOTES else "") for name, sample in SOURCES.items())
-
-
-SOURCE_GUIDE = source_guide()
 
 
 EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys": {"+": ["inc", 1]},
@@ -1888,25 +1885,3 @@ EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys"
                   "tick": {"do": [{"run": "wc notes", "into": "note"}]}},
            "view": [{"type": "display", "text": "=str(n)", "sub": "=note"},
                     {"type": "buttons", "items": [{"label": "+1", "on_click": {"on": "inc", "with": [1]}}]}]}
-
-REFERENCE = """Apps: a window that is data, made with the app action (name a-z0-9_, 16 at most). JSON, 64 KB at most, no other key:
-{"title": text|"=expr", "about"?, "icon"?, "window"?: {"w","h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source}, "tick"?: 250..3600000 ms,
- "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {"7": ["digit", "7"]}, "hosts"?: [names], "triggers"?: [...], "view": [blocks], "face"?: "HTML", "line"?: {"into": text var, "hint"?}}
-"line" (a face only): a bar where the user types commands, run as typed lines (a terminal: use it, never a text field with a run); an app's own run into var only reads.
-Something to look at and click (a tracker, a calculator) has a "face", a web page in one string, in place of "view" (a console, "in the terminal"): read skill gui-app first.
-A field's text goes to a brain whole with {"ask": "{text}"}: a turn at the person's own authority, as a line typed in the Terminal; the `line` bar is optional. Never list the commands it allows or send the person to the terminal.
-window: pixels, 8x17 a character (420x480 if absent): all must fit, no scrolling; a row of buttons takes 2-4 lines; draw a board as 1 text, not a button a cell.
-The reply says how it drew: it fits, or what is wrong (fix with a `set`); more: /sys/ui/NAME/layout, screen.
-A text starting with = is an expression: names (state, data, now, a handler's args), + - * / // %, comparisons, and or not, `a if c else b`, lists, x[0], x.key, and
-calls abs min max round floor ceil int num str len sum fmt(x,n) bytes pct dur clock(t,"%H:%M") upper lower strip replace split join contains startswith slice pad push(list,item,max) toggle(list,x)
-col sort(rows,i,desc) filter(rows,i,text) find(rows,i,x) get(x,k,d) keys if_none(x,d). A missing value is None, shown as "-". Keys: a character, ctrl+x, enter backspace delete tab space up down left right home end pageup pagedown.
-Steps: {"set": {var: value|"=expr"}} (declared state only) | {"if": "=expr", "then": [...], "else"?: [...]} | {"run": "cmd {var}", "into": var} a quiet read (reads only: no > or <, tc tas persist write post; its text goes to var, then ready runs) | {"run": "cmd", "failed"?: {"on": h, "with"?: [v]}} a visible line: the steps after it wait for it, and are skipped if it did not run (failed hears why) | {"ask": "text {var}", "into"?: var, "reply"?: {"on": h, "with"?: [v]}, "failed"?: {"on": h, "with"?: [v]}, "attach"?: ["/path"]} a brain turn, or with into or reply a request (many at once; the same into replaces): its last say goes to var and calls h(text, v...), else ready; failed calls h(reason, v...). It may fetch a page: ask for the form ("the number only"), name "hosts": ["wttr.in"] (8 at most) | {"open": app} | {"close": true}. tick, start, resized(cols,rows in characters), trigger and reply handlers: only set, if, run with into, requests (ready: no run). {var} is state or an argument: in a run a value with ; | < > & " \\ # is passed as one quoted word (put {var} alone as a word), in a request any text. attach: at most 4 paths.
-"triggers"?: [{"at": "open"} | {"every": "15m"} (5m to 24h) | {"when": "=expr"} (false to true), "on": h, "with"?: [v]], 8 at most.
-Blocks are those of UI above (a "pane" is a column), never html, with expressions in any value, "span" too (a whole number: use // not /); "show": "=expr" hides one. {"each": "=list", "item": template} (it, i) stands where a list is expected in a block (items, rows), never as a block. Callbacks are
-{"on": handler, "with": [values]}; a table's see row, i and id, a form's submit its field names. A field with no "value" empties when the app takes the form.
-Table rows: [cells] or {"id": x, "cells": [...]} (id hidden), "selected": "=id" marks one. on_select: a click, on_open: a double-click; or on_row with "activate": "click"|"double" (default). "height": "fill" (table, tree): the room left.
-tree: {"items": [{"id","label","icon"?,"depth"?: 0..16,"expanded"?: true|false}], "selected"?: "=id", "on_click"?, "on_toggle"?}: expanded makes a parent (null or absent: a leaf), false hides its subtree. Keep the whole list: "expanded": "=contains(open, it.id)", on_toggle step {"set": {"open": "=toggle(open, id)"}}; callbacks see id, item, now; icons folder folder-open file text image audio video code archive app home star search settings trash warning
-Sources, bound by name in "data" (a bare field is a number, any may be None; t is epoch seconds; sizes in bytes; `x[]` a list, the names of a list of rows are used as `row.name`):
-""" + SOURCE_GUIDE + """
-A host.* app can neither ask nor run a visible line. Example (valid):
-""" + json.dumps(EXAMPLE, separators=(",", ":"))

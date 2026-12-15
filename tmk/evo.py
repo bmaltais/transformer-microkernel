@@ -295,7 +295,7 @@ class _Cand:
 
 class Evolution:
     """The arena of one state dir. note: what the user should know about evo.tmk after a recovery, else "". `system()` gives the Tiny C
-    description a brain is told (tmk.cockpit.SYSTEM filled in); `trace` is a tmk.trace.Trace; `router` a tmk.brains.Router; `gate` the
+    description a brain is told (the system prompt plus the skill tiny-c); `trace` is a tmk.trace.Trace; `router` a tmk.brains.Router; `gate` the
     tmk.gate.Gate every brain call goes through (the policy, the day's calls, the secret check)."""
 
     def __init__(self, runtime, brains, router, trace, state, base_abi, system, gate=None):

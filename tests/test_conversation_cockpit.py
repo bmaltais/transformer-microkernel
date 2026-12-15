@@ -24,6 +24,8 @@ from test_cockpit import (
 from test_gate import evil, fetch, held, more
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import prompt_text as PT
+
 from tmk import cockpit as C
 from tmk import memory as M
 from tmk import policy as P
@@ -250,7 +252,7 @@ def disturb_cancel(ck, fake):
 
 
 def disturb_compaction(ck, fake):
-    talk(ck).brain.context = 1000
+    talk(ck).brain.context = 200
 
 
 def disturb_process_death(ck, fake):
@@ -384,7 +386,7 @@ def test_a_conversation_over_its_limit_goes_on_from_a_summary_with_one_status_li
     for i in range(3):
         ck.submit(f"question number {i}")
     first = fake.starts()[0]["pid"]
-    brain.context = 1000
+    brain.context = 200
     assert not statuses(ck, "summary")
     ck.submit("the next one")
     assert len(statuses(ck, "summary")) == 1 and "(3 questions, about " in statuses(ck, "summary")[0]
@@ -420,7 +422,7 @@ def test_a_command_the_brain_grew_is_announced_once_in_the_next_question(make, f
     assert second.startswith("The system text has changed") and "roll" in second.split("\n\n")[0] and "You are the brain" not in second.split("\n\n")[0]
     assert not third.startswith("The system text has changed")
     began = fake.starts()[0]["argv"][fake.starts()[0]["argv"].index("--system-prompt") + 1]
-    assert "Grown here (they can be changed): none yet." in began and "changed): roll" not in began      # the process keeps the text it began with
+    assert "Grown here: none yet." in began and "Grown here: roll" not in began      # the process keeps the text it began with
     ck.close()
 
 
@@ -560,7 +562,7 @@ def test_brains_without_a_conversation_is_as_before(make, fake):
 
 def test_the_meta_list_and_the_help_know_clear(make):
     ck, _ = make()
-    assert ":clear" in C._META and ":clear" in C.HELP and ":clear" in ck.complete(":cl")
+    assert ":clear" in C._META and ":clear" in PT.help_text() and ":clear" in ck.complete(":cl")
 
 
 # ---- review findings ---------------------------------------------------------------------------------------------------------------------------
@@ -582,7 +584,7 @@ def test_after_a_compaction_the_new_process_is_shown_the_recent_turns_again(make
     fake.script(more(run("echo IMPORTANT-OUTPUT")), say("done"), say("ok"))
     ck, _ = make(fake.brain())
     ck.submit("do the first thing")
-    talk(ck).brain.context = 1000
+    talk(ck).brain.context = 200
     ck.submit("what did it print")
     assert "ran echo IMPORTANT-OUTPUT" in fake.lines()[-1]["text"]         # the recap quotes the command, not the output: the new process is shown it again
     ck.close()

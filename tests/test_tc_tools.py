@@ -13,11 +13,12 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import prompt_text as PT
+
 from tmk import layers as L
 from tmk import manifest as M
 from tmk import ui_schema
 from tmk import userfs as U
-from tmk.cockpit import SYSTEM, TINY_C_EXAMPLE, WRITES_EXAMPLE
 from tmk.kernel import KERNEL_BIN, KERNEL_TXT
 from tmk.runner import ENGINE
 from tmk.runtime import Runtime
@@ -272,19 +273,21 @@ def test_divide_and_remainder_follow_c_for_every_sign_size_and_zero(rt):
 
 
 def test_the_example_in_the_prompt_compiles_and_runs(rt):
-    name = re.search(r"int (\w+)\(", TINY_C_EXAMPLE)[1]
-    assert len(TINY_C_EXAMPLE) < 600 and "argv" in TINY_C_EXAMPLE
-    built(rt, name, TINY_C_EXAMPLE)
+    example = PT.tiny_c_example()[0]
+    name = re.search(r"int (\w+)\(", example)[1]
+    assert len(example) < 600 and "argv" in example
+    built(rt, name, example)
     assert out(rt, f"{name} /home/words.txt") == f"{TEXT.count(chr(10))} lines\n"
     assert out(rt, f"{name} /home/nothing").endswith("no such file\n") and out(rt, name).startswith("usage")
 
 
 def test_the_example_of_the_calls_that_write_compiles_runs_and_the_prompt_names_every_call(rt):
-    name = re.search(r"int (\w+)\(", WRITES_EXAMPLE)[1]
-    assert len(WRITES_EXAMPLE) < 400 and WRITES_EXAMPLE in SYSTEM.replace("{writes}", WRITES_EXAMPLE)
+    writes, skill = PT.tiny_c_example()[1], PT.text("tiny-c")
+    name = re.search(r"int (\w+)\(", writes)[1]
+    assert len(writes) < 400 and writes in skill
     for call in ("fopen(", "write(", "unlink(", "mkdir(", "rename(", "opendir(", "readdir(", "to anywhere"):
-        assert call in SYSTEM, call
-    built(rt, name, WRITES_EXAMPLE)
+        assert call in skill, call
+    built(rt, name, writes)
     assert out(rt, f"{name} /home/n.txt hello") == "" and out(rt, f"{name} /home/n.txt there") == "" and out(rt, "cat /home/n.txt") == "hellothere"
     assert out(rt, name).startswith("usage") and out(rt, f"{name} /nodir/x y") == f"{name}: cannot write\n"
 
