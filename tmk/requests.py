@@ -1,6 +1,7 @@
 """Request lines: how the OS asks the host for what it cannot do itself (docs/HOST-BOUNDARY.md). A line or a grown tool writes lines to the file /sys/req (`echo "@open calc" > /sys/req`); after the
 line the cockpit serves each as the action it is, judged by the gate (`Cockpit._serve_requests`). Pure: the one parser. A request is one line, at most 8 to a line and 64 KiB each:
     "@" verb [" " (words | one JSON object)]    verb: run | fetch | open; words: @run CMD, @fetch URL [FILE], @open APP; the object (text after the verb starts with "{") has the keys of KEYS
+An app's lines (`app=True`: what the `app` builtin of the lane writes, tmk/applane.py) add the verbs ask and close and the keys of APP_KEYS: a callback is [handler, [values]], `then` is [handler, place, [values]].
 """
 
 from __future__ import annotations
@@ -10,9 +11,23 @@ import re
 from typing import NamedTuple
 
 MAX_LINES, MAX_LINE = 8, 64 * 1024
-KEYS = {"run": ("cmd", "tpl", "slots"), "fetch": ("url", "out"), "open": ("app",)}      # (an app's request lines add keys and verbs at step 7)
-_WORDS = {"fetch": ("url", "out"), "open": ("app",)}      # the words of a verb, in order (`@run` takes the rest of the line)
+KEYS = {"run": ("cmd", "tpl", "slots"), "fetch": ("url", "out"), "open": ("app",)}
+APP_KEYS = {"run": (*KEYS["run"], "into", "failed", "then"), "ask": ("tpl", "slots", "text", "into", "reply", "failed", "attach"), "fetch": (*KEYS["fetch"], "into", "reply", "failed"), "open": ("app",), "close": ()}
+_WORDS = {"fetch": ("url", "out"), "open": ("app",), "close": (), "ask": ()}      # the words of a verb, in order (`@run` takes the rest of the line)
 LINE = re.compile(r"@([a-z]+)(?:\s+(.*))?", re.DOTALL)
+
+
+def _text(v):
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _call(v):      # a callback: [handler, [values]]
+    return isinstance(v, list) and len(v) == 2 and _text(v[0]) and isinstance(v[1], list)
+
+
+_SHAPE = {"slots": lambda v: isinstance(v, dict), "then": lambda v: isinstance(v, list) and len(v) == 3 and _text(v[0]) and _text(v[1]) and isinstance(v[2], list), "reply": _call, "failed": _call,
+          "attach": lambda v: isinstance(v, list) and all(_text(x) for x in v)}
+_WHY = {"slots": "an object", "then": "[handler, place, [values]]", "reply": "[handler, [values]]", "failed": "[handler, [values]]", "attach": "a list of paths"}
 
 
 class Req(NamedTuple):
@@ -20,7 +35,7 @@ class Req(NamedTuple):
     args: dict
 
 
-def parse(text) -> list[Req]:
+def parse(text, app=False) -> list[Req]:
     """The requests of the lines of `text` (blank lines are none). ValueError, `bad request line N: why`, refuses the whole batch."""
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     if len(lines) > MAX_LINES:
@@ -28,18 +43,18 @@ def parse(text) -> list[Req]:
     out = []
     for n, ln in enumerate(lines, 1):
         try:
-            out.append(_one(ln))
+            out.append(_one(ln, APP_KEYS if app else KEYS))
         except ValueError as e:
             raise ValueError(f"bad request line {n}: {e}") from None
     return out
 
 
-def _one(ln) -> Req:
+def _one(ln, keys) -> Req:
     if len(ln.encode()) > MAX_LINE:
         raise ValueError(f"over {MAX_LINE // 1024} KiB")
     m = LINE.fullmatch(ln)
-    if not m or m[1] not in KEYS:
-        raise ValueError("a request is @" + "|".join(KEYS) + " and its words or one JSON object")
+    if not m or m[1] not in keys:
+        raise ValueError("a request is @" + "|".join(keys) + " and its words or one JSON object")
     verb, rest = m[1], (m[2] or "").strip()
     if rest.startswith("{"):
         try:
@@ -54,10 +69,10 @@ def _one(ln) -> Req:
         raise ValueError(f"@{verb} takes {' '.join(_WORDS[verb]).upper()}, not more words")
     else:
         a = dict(zip(_WORDS[verb], words))
-    if bad := next((k for k in a if k not in KEYS[verb]), None):
-        raise ValueError(f"@{verb} has no key {bad!r}; it takes {', '.join(KEYS[verb])}")
-    if not (all(isinstance(v, str) and v.strip() for k, v in a.items() if k != "slots") and isinstance(a.get("slots", {}), dict)):
-        raise ValueError(f"@{verb}: a text holds one non-empty string, slots an object")
-    if not {"run": "cmd" in a or {"tpl", "slots"} <= a.keys(), "fetch": "url" in a, "open": "app" in a}[verb]:
-        raise ValueError(f"@{verb} needs {KEYS[verb][0]}" + (" (or tpl and slots)" if verb == "run" else ""))
+    if bad := next((k for k in a if k not in keys[verb]), None):
+        raise ValueError(f"@{verb} has no key {bad!r}; it takes {', '.join(keys[verb]) or 'no key'}")
+    if bad := next((k for k, v in a.items() if not _SHAPE.get(k, _text)(v)), None):
+        raise ValueError(f"@{verb}: {bad} is {_WHY.get(bad, 'one non-empty string')}")
+    if not {"run": "cmd" in a or {"tpl", "slots"} <= a.keys(), "ask": "text" in a or {"tpl", "slots"} <= a.keys(), "fetch": "url" in a, "open": "app" in a, "close": True}[verb]:
+        raise ValueError(f"@{verb} needs {(keys[verb] or ('',))[0]}" + (" (or tpl and slots)" if verb in ("run", "ask") else ""))
     return Req(verb, a)

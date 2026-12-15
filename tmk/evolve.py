@@ -1342,6 +1342,7 @@ class EvolvingShell:
         self.post_check, self.post_max_tokens, self.post_timeout_ms = post_check, post_max_tokens, post_timeout_ms
         self.turn_max_tokens, self.turn_timeout_ms = gate.pop("turn_max_tokens", None), gate.pop("turn_timeout_ms", None)
         self.max_gen = gate.pop("max_gen", None)   # the live engine's session limit (--max-gen); None = the engine's default
+        engine = gate.pop("engine", None)      # the engine of another Base ROM (the app lane's); None: the repo's
         repair = gate.pop("repair", None) or ("host", None)   # (by, reason) of the manifest commit at open: who changed the tools before it
 
         self.live = live
@@ -1370,7 +1371,7 @@ class EvolvingShell:
                 lost = refresh_code(self.state, base_dir, live, left)   # the marker stays until rebuild_user_code is done
                 recovered = self.interrupted
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
-                            state_dir=self.state, base_abi=getattr(self, "base_abi", None), max_gen=self.max_gen)
+                            state_dir=self.state, base_abi=getattr(self, "base_abi", None), max_gen=self.max_gen, **({"engine": engine} if engine else {}))
         if self.state is not None:
             self.restored = {"mount": self.sh.mounted}
         self.gen = live.generation
