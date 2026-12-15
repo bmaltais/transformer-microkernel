@@ -14,6 +14,12 @@ type = "text"
 tone = "dim"
 text = '="updated " + updated if updated != "" else "waiting for the first answer"'
 
+# The next 7 days: the day, the sky, the lowest and highest temperature.
+[[view]]
+type = "table"
+columns = [ "Day", "Sky", "Min / max" ]
+rows = { each = "=dates", item = { id = "=it", cells = [ "=slice(it, 5, 10)", '=get(codes, str(get(dcode, i)), "-")', '=str(round(get(tmin, i), 0)) + " / " + str(round(get(tmax, i), 0)) + " °C"' ] } }
+
 # What went wrong, only while something did.
 [[view]]
 type = "text"

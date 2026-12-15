@@ -1667,9 +1667,9 @@ def kernel_engine() -> bool:
     return os.environ.get("TMK_APP_ENGINE") == "kernel"
 
 
-def make_instance(*a, **kw) -> Instance:
-    """The engine an app runs on."""
-    return (KernelInstance if kernel_engine() else Instance)(*a, **kw)
+def make_instance(name, defn, *a, **kw) -> Instance:
+    """The engine an app runs on: the kernel's when TMK_APP_ENGINE=kernel, and for a definition only it can run (a `fetch` step, `json()`)."""
+    return (KernelInstance if kernel_engine() or '"fetch"' in (text := json.dumps(defn)) or "json(" in text else Instance)(name, defn, *a, **kw)
 
 
 class _TooLong(Exception):
@@ -1748,7 +1748,7 @@ def _try(defn, data, end):
         """(a new instance, opened; what it asked for in opening)"""
         if time.thread_time() > end:
             raise _TooLong
-        inst = Instance("trial", defn, clock=lambda: _SAMPLE_NOW, checked=True, cap=end)       # the same limit is in every fuel: no step runs on past it
+        inst = make_instance("trial", defn, clock=lambda: _SAMPLE_NOW, checked=True, cap=end)       # the same limit is in every fuel: no step runs on past it
         return inst, inst.start(data) + inst.opened()
 
     def error(inst):
@@ -1767,7 +1767,7 @@ def _try(defn, data, end):
         queue, left = list(effects), ACTIONS_MAX
         while queue and left:
             fx = queue.pop(0)
-            if fx.kind == "request":
+            if fx.kind in ("request", "fetch"):
                 left -= 1
                 for how in (lambda fx=fx: inst.reply(fx, "sample text", None), lambda fx=fx: inst.refused(fx, "sample problem", None) if fx.failed else []):
                     queue += how()

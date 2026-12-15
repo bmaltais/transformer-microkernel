@@ -254,7 +254,7 @@ def run_tests(defn, text) -> tuple:
 def _test(defn, given, expected, end) -> str:
     data = {name: A.SOURCES[source] for name, source in A.bindings(defn).items()}
     now = [A._SAMPLE_NOW]
-    app = A.Instance("test", defn, clock=lambda: now[0], checked=True, cap=end)
+    app = A.make_instance("test", defn, clock=lambda: now[0], checked=True, cap=end)
     effects, why = _play(app, given, app.start(data) + app.opened(), lambda seconds: _later(app, data, now, seconds), data, end)
     return why or _expect(app, effects, expected)
 
@@ -290,8 +290,8 @@ def _play(app, given, effects, wait, data=None, end=float("inf")):
         elif row:
             effects, why = _row(app, frame, row)
         elif answer is not None:
-            read = next((e for e in reversed(effects) if e.kind in ("read", "request")), None)      # a quiet read, or a request
-            effects, why = ((app.reply(read, answer, None) if read.kind == "request" else app.result(read.into, answer)), "") if read else ([], "no quiet read or request waits for an answer")
+            read = next((e for e in reversed(effects) if e.kind in ("read", "request", "fetch")), None)      # a quiet read, or a request
+            effects, why = ((app.reply(read, answer, None) if read.kind != "read" else app.result(read.into, answer)), "") if read else ([], "no quiet read or request waits for an answer")
         elif key in app.defn.get("keys", {}):      # (a key of the app comes first: the words below are longer than any key name, so none is ever one)
             effects = app.event(frame["rev"], key=key)
         elif key == "wait":
@@ -303,7 +303,7 @@ def _play(app, given, effects, wait, data=None, end=float("inf")):
         elif key == "every":
             effects = [e for n, _ in app.timers() for e in app.timer(n)]
         elif key == "fail":
-            failed = _failing_line(effects) or next((e for e in reversed(effects) if e.kind == "request"), None)
+            failed = _failing_line(effects) or next((e for e in reversed(effects) if e.kind in ("request", "fetch")), None)
             effects, why = (app.refused(failed, "sample problem", None), "") if failed else ([], "no request waits to fail")
         else:
             why = "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, wait SECONDS, tick, every or fail"
