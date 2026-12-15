@@ -79,7 +79,6 @@ from .gate import defang
 from .jsonlayer import same_json
 from .security import Trust
 from .sources import Sources
-from .style import Look
 from .ui_schema import UIError
 from .uiexpr import deadline
 
@@ -290,7 +289,6 @@ class Desktop:
     def __init__(self, cockpit, ui, style, components, sources=None, clock=time.time, monotonic=time.monotonic, thread=True):
         self.cockpit, self.ui, self.style, self.components = cockpit, ui, style, components
         self._clock, self._mono = clock, monotonic
-        self.look = Look(style)
         self._lock, self._sync_lock, self._mlock = threading.Lock(), threading.RLock(), threading.Lock()
         self._rlock, self._blk, self._bseq = threading.Lock(), threading.Lock(), 0      # the requests of the windows; the busy messages and their number
         self._wins, self._n, self._subs, self._closed, self._gen = {}, 0, [], False, 0
@@ -358,9 +356,7 @@ class Desktop:
             todo = self._sync()
             with self._lock:
                 wins, gen = list(self._wins.values()), self._gen
-            self.look.poll()
-            out = {"gen": gen, "windows": [self._public(w) for w in wins], "config": self.ui.config, "apps": self._apps(wins), "pins": self.cockpit.pins(),
-                   "look": dict(self.look.tokens), "busy": self._busy()}
+            out = {"gen": gen, "windows": [self._public(w) for w in wins], "config": self.ui.config, "apps": self._apps(wins), "busy": self._busy()}
         self._finish(todo)
         return safe(out)
 
@@ -1053,7 +1049,7 @@ class Desktop:
                     if w.kind == "app":
                         self._reload(w, entries.get(w.name), todo)
                 self._cards()
-                self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows()), "pins": self.cockpit.pins()})
+                self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows())})
             if gen == (self.ui.generation, self.style.generation, self.components.generation):
                 break
         return todo

@@ -3,13 +3,13 @@
 quarantine of a damaged file, poll). Every key is optional.
 
   {"subtype": "style", "version": 1, "theme": "auto"|NAME, "themes": {NAME: {"dark": bool, "colors": {the keys of an Omarchy colors.toml}}},
-   "font": {"mono": FAMILY, "sans": FAMILY, "size": points}, "density": "compact"|"normal"|"roomy",
+   "font": {"mono": FAMILY, "sans": FAMILY}, "density": "compact"|"normal"|"roomy",
    "window": {"radius": 0..24, "title": 24..48, "gap": 0..32, "shadow": 0..3, "opacity": 0.6..1, "buttons": "right"|"left",
               "wallpaper": "plain"|"gradient"|"dots"}}
 
 The look of the app faces is no part of this layer: it is in components.tmk (tmk/components.py), the named elements that every face uses. A style.tmk
 written by the first form of faces, with a `components` CSS key, still loads: the key is ignored (never quarantined) and nothing reads it; a change that
-names it is refused.
+names it is refused. The same holds for `font.size` (points; the old `:style font-size`): a file that holds one loads, nothing reads it, and no line sets it.
 
 Only validated values reach CSS: `#rgb`/`#rrggbb` colours, a font family of tmk.theme.FAMILY, numbers in range (a bool is not a number, nor is
 NaN) and fixed words; the document is checked when it is written and again when it is read, so a file edited by hand cannot put anything else
@@ -78,8 +78,8 @@ def _check(doc):
     for k in ("mono", "sans"):
         if k in font:
             _family(f"font {k}", font[k])
-    if "size" in font:
-        real("font size", font["size"], *theme.SIZE_RANGE)
+    if "size" in font:      # the old key of `font-size`: nothing draws it any more (the terminal and /desk/ have their own), a file that holds one still loads
+        real("font size", font["size"], 5.0, 40.0)
     if "density" in doc:
         word("density", doc["density"], DENSITY)
     win = keys_in("window", doc.get("window", {}), WINDOW_DEFAULTS)
@@ -185,7 +185,6 @@ def _number(key):
 # typed key -> (where in the document, how its text is read, what it takes)
 SETTINGS = {"theme": (("theme",), _text, "auto, or the name of a theme"),
             "density": (("density",), _text, " | ".join(DENSITY)),
-            "font-size": (("font", "size"), _number("font-size"), "points, 5 to 40"),
             "font-mono": (("font", "mono"), _text, "a font name"),
             "font-sans": (("font", "sans"), _text, "a font name"),
             **{k: (("window", k), _whole(k), f"{lo} to {hi}") for k, (lo, hi) in WINDOW.items() if k != "opacity"},
@@ -217,7 +216,7 @@ def describe(doc):
     lines = [f"theme    {doc.get('theme', 'auto')}" + (" (the Omarchy theme when there is one, else the built-in look)" if doc.get("theme", "auto") == "auto" else ""),
              f"density  {doc.get('density', 'normal')}"]
     font = doc.get("font", {})
-    lines.append("font     " + (", ".join(f"{k} {v}" + ("pt" if k == "size" else "") for k, v in font.items()) or "the terminal's (Omarchy), else built in"))
+    lines.append("font     " + (", ".join(f"{k} {v}" for k, v in font.items() if k != "size") or "the terminal's (Omarchy), else built in"))
     win = {**WINDOW_DEFAULTS, **doc.get("window", {})}
     lines.append("window   " + ", ".join(f"{k} {v}" for k, v in win.items()))
     lines += ["", "Set one with :style KEY VALUE (VALUE `default` takes it out):"]
@@ -261,9 +260,9 @@ class Look:
         palette = doc.get("themes", {}).get(doc.get("theme", "auto"))
         base = self._watch.theme
         if palette is not None and (named := theme.from_palette(doc["theme"], palette["dark"], palette["colors"])):
-            base = dataclasses.replace(named, font=found[0], size=found[1])
-        if base is not None and ("mono" in font or "size" in font):
-            base = dataclasses.replace(base, font=font.get("mono", base.font), size=font.get("size", base.size))
+            base = dataclasses.replace(named, font=found)
+        if base is not None and "mono" in font:
+            base = dataclasses.replace(base, font=font["mono"])
         self.theme = base
         win = {**WINDOW_DEFAULTS, **doc.get("window", {})}
         self.tokens = {"density": doc.get("density", "normal"), **win}

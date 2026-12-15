@@ -81,7 +81,7 @@ def readable(ink):
 def test_the_active_theme_becomes_readable_roles_and_eight_distinct_series_colours(home):
     put(home, RETRO)
     t = T.load()
-    assert (t.name, t.dark, t.font, t.size) == ("retro-82", True, None, None) and t.colors["background"] == "#05182e"
+    assert (t.name, t.dark, t.font) == ("retro-82", True, None) and t.colors["background"] == "#05182e"
     ink = t.ink
     assert readable(ink) and T.contrast(ink["on_accent"], ink["accent"]) >= 4.5 and T.contrast(ink["line"], ink["bg"]) >= 1.3
     assert ink["fg"] == "#f6dcac" and ink["dim"] != ink["fg"] and ink["surface"] == "#0a2540" and ink["line"] == "#2a6b78"
@@ -115,13 +115,11 @@ def test_nothing_from_a_user_file_can_reach_the_stylesheet(home, monkeypatch):
     put(home, bad + f'\nextra = "{evil}"\n[t]\nred = "{evil}"\n')
     tool(home, "omarchy", 'Evil"}; x{y:z')
     tool(home, "fc-match", "a;b")
-    (home / ".config/ghostty").mkdir(parents=True)
-    (home / ".config/ghostty/config").write_text("font-size = 9; x\n")
     t = T.load(fonts=True)
-    assert (t.font, t.size) == (None, None) and evil not in str(t.colors.values()) and "extra" not in t.colors and "t" not in t.colors
+    assert t.font is None and evil not in str(t.colors.values()) and "extra" not in t.colors and "t" not in t.colors
     css = T.desk_css(t)
     assert "url" not in css and "body" not in css and "Evil" not in css and "display" not in css
-    t = T.Theme("x", True, {"background": "#000000", "foreground": "#ffffff"}, font='A"; } body {', size=9999.0)   # even a hand-made Theme
+    t = T.Theme("x", True, {"background": "#000000", "foreground": "#ffffff"}, font='A"; } body {')   # even a hand-made Theme
     assert "body" not in T.desk_css(t) and "--font-mono" not in T.desk_css(t)
     values = re.findall(r"--[a-z0-9-]+: ([^;]*);", T.desk_css(T.load()))
     assert all(re.fullmatch(r"#[0-9a-f]{6}(?:[0-9a-f]{2})?|var\(--font-mono\)|none", v) for v in values)
@@ -141,38 +139,11 @@ def test_the_font_family_comes_from_omarchy_then_fontconfig(home, monkeypatch):
     assert T.load(fonts=True).font is None
 
 
-def test_the_font_size_comes_from_the_default_terminal_first(home):
-    put(home, RETRO)
-    cfg = home / ".config"
-    files = {"ghostty/config": "# font-size = 30\nfont-size = 11\n", "alacritty/alacritty.toml": '[font]\n# size = 30\nsize = 12.5\n',
-             "foot/foot.ini": "[main]\n# font=x:size=30\nfont=Mono:size=13\nfont-bold=Mono:size=30\n",
-             "kitty/kitty.conf": "# font_size 30\nfont_size 14\n"}
-    for name, text in files.items():
-        (cfg / name).parent.mkdir(parents=True)
-        (cfg / name).write_text(text)
-    assert T.load(fonts=True).size == 11                                    # no default terminal: ghostty, alacritty, foot, kitty
-    for term, want in (("kitty", 14), ("foot", 13), ("alacritty", 12.5), ("ghostty", 11)):
-        (cfg / "xdg-terminals.list").write_text(f"# first valid wins\ncom.example.{term}.desktop\n")
-        assert T.load(fonts=True).size == want, term
-    (cfg / "xdg-terminals.list").write_text("kitty.desktop\n")
-    (cfg / "kitty/kitty.conf").write_text("font_size 4\n")                  # out of 5..40: the next terminal answers
-    assert T.load(fonts=True).size == 11
-    (cfg / "kitty/kitty.conf").write_text("font_size 41\n")
-    (cfg / "ghostty/config").write_text("font-size = 8 # small\nfont-size=nine\n")
-    assert T.load(fonts=True).size == 8
-    (cfg / "ghostty/config").write_text("# font-size = 9\n")
-    (cfg / "alacritty/alacritty.toml").write_text("[font")                  # damaged
-    (cfg / "foot/foot.ini").write_text("font=Mono:size=9:weight=bold\n")
-    assert T.load(fonts=True).size == 9
-
-
 def test_desk_css_writes_only_unkernels_variables_with_the_scheme_the_palette_has(home):
     put(home, RETRO)
     tool(home, "omarchy", "JetBrainsMono Nerd Font")
-    (home / ".config/ghostty").mkdir(parents=True)
-    (home / ".config/ghostty/config").write_text("font-size = 9\n")
     css = T.desk_css(T.load(fonts=True))
-    assert all(p.startswith(("color-", "font-", "wm-")) for p in re.findall(r"--([a-z0-9-]+):", css))      # no name of the old sheet, no size (the desk has no counterpart)
+    assert all(p.startswith(("color-", "font-", "wm-")) for p in re.findall(r"--([a-z0-9-]+):", css))      # no name of the old sheet
     assert css.startswith(":root[data-theme] { color-scheme: dark; --color-bg: #05182e;") and '--font-mono: "JetBrainsMono Nerd Font", ui-monospace' in css
     assert "--font-sans: var(--font-mono);" in css and "size" not in css
     assert "color-scheme: light" in T.desk_css(T.Theme("l", False, {"background": "#ffffff", "foreground": "#000000"}))
@@ -213,7 +184,7 @@ def test_the_watcher_runs_the_font_commands_only_when_a_font_file_changed(home):
     tool(home, "omarchy", "Mono Two", counter)
     cfg = home / ".config/foot"
     cfg.mkdir(parents=True)
-    (cfg / "foot.ini").write_text("font=Mono Two:size=10\n")                # a terminal config changes: font and size are read again
-    assert w.poll() and (w.theme.font, w.theme.size) == ("Mono Two", 10) and calls() == 2
+    (cfg / "foot.ini").write_text("font=Mono Two:size=10\n")                # a terminal config changes (Omarchy rewrites it when the font is set): the font is read again
+    assert w.poll() and w.theme.font == "Mono Two" and calls() == 2
     put(home, LATTE, "latte")
     assert w.poll() and w.theme.name == "latte" and w.theme.font == "Mono Two" and calls() == 2   # a new theme keeps the font, no command

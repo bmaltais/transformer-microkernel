@@ -518,7 +518,7 @@ view, a little state and what each click or key does. Three ship with tmk-os and
 - **Apps and the brain:** the brain is a service apps are clients of. An app may ask it from any handler, when it opens and on a timer, and many requests run at once beside what you
   type (`examples/apps/weather` updates itself every 15 minutes). A window with requests out is marked in its title bar. `:requests` lists them (the last 50, with the app, who asked, the
   brain, the hosts fetched and how it ended) and `:requests stop [APP]` takes them back; the app is told. An app that asks by itself has an hour's budget of 30 requests (120 for all apps).
-- **Restyle:** `:style` shows the settings. `:style theme nord`, `:style density roomy`, `:style font-size 14`, `:style radius 4`, `:style opacity 0.9`
+- **Restyle:** `:style` shows the settings. `:style theme nord`, `:style density roomy`, `:style radius 4`, `:style opacity 0.9`
   and so on; `default` takes one out again. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
   when there is one. In the browser, `:layout desktop` turns the page into a desktop (the console and the canvas become windows over a wallpaper,
   with a dock); `:layout split` goes back to the prompt on the left and the canvas on the right. In the split page of the browser `layout.side` (20 to 60, in

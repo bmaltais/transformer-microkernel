@@ -76,7 +76,7 @@ def test_open_event_and_close_go_through_the_desktop(site):
     snap = get(ui, "/api/desk")[2]
     assert snap["desktop"] is True and [x["win"] for x in snap["windows"]] == [d["win"]] and {a["name"] for a in snap["apps"]} >= {"calc", "sysmon"}
     win = snap["windows"][0]
-    assert snap["look"]["tokens"]["radius"] == 10 and snap["config"]["layout"]["web"] == "split"
+    assert re.fullmatch(r"[0-9a-f]{10}", snap["look"]["stamp"]) and set(snap["look"]) <= {"stamp", "dark"} and "pins" not in snap and snap["config"]["layout"]["web"] == "split"
     block, item = block_of(win, "7")
     assert post(ui, "desk_event", {"win": d["win"], "rev": win["frame"]["rev"], "block": block, "item": item})[0] == 200
     assert w.text(d["win"]).startswith("7")
@@ -303,8 +303,7 @@ def test_a_change_of_the_layers_tells_every_page(site):
     for key, value in (("theme", "mocha"), ("wallpaper", "dots"), ("radius", 4), ("buttons", "left")):      # what `:style` does
         w.desk.restyle(styles.parse_setting(key, value), "user")
     looks = [m[2] for m in desk_events(s, 4, timeout=1, kind="look")]
-    assert looks and looks[-1]["stamp"] != stamp0 and looks[-1]["tokens"]["wallpaper"] == "dots" and looks[-1]["tokens"]["radius"] == 4
-    assert looks[-1]["theme"] == "mocha" and "nord" in looks[-1]["themes"] and looks[-1]["tokens"]["buttons"] == "left"
+    assert looks and looks[-1]["stamp"] != stamp0 and looks[-1]["dark"] is True and set(looks[-1]) <= {"type", "gen", "stamp", "dark"}      # (the stamp follows the tokens: wallpaper, radius, buttons; the page reads nothing else)
     css = get(ui, "/desk/theme.css", token=False)[2].decode()
     assert "color-scheme: dark" in css                                                  # mocha is a dark palette, painted over whatever Omarchy had
     assert get(ui, "/api/desk")[2]["look"]["stamp"] == looks[-1]["stamp"]

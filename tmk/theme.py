@@ -1,7 +1,7 @@
 """The active Omarchy theme, for the cockpit's frontends: colours (and the terminal's font) as one small, safe, readable set.
 
 Omarchy keeps its theme in ~/.local/state/omarchy/current/ (`theme.name`, `theme/colors.toml`); this module only reads there. A
-user-edited file is untrusted: only `#rgb`/`#rrggbb` colours, a font family of letters, digits and " ._+-", and a size of 5 to 40 survive,
+user-edited file is untrusted: only `#rgb`/`#rrggbb` colours, and a font family of letters, digits and " ._+-" survive,
 so nothing in the stylesheet desk_css() writes can come from anywhere else. A palette is not trusted to be readable either: every text role of
 `Theme.ink` is checked (WCAG contrast >= 4.5 against the background and the surface) and mixed toward the foreground until it passes, and
 the chart colours are picked for contrast and distance from each other (OKLab), as Omarchy themes repeat
@@ -26,7 +26,6 @@ TEXT_CONTRAST = 4.5       # WCAG AA for body text
 SERIES_CONTRAST = 3.0     # chart colours against the surface
 SERIES_DISTANCE = 12.0    # OKLab distance x100 between two chart colours
 LINE_CONTRAST = 1.3       # a border is decoration: visible is enough
-SIZE_RANGE = (5.0, 40.0)  # points
 MAX_BYTES = 64 * 1024
 # the fallbacks of tmk/web/style.css, so a page that gets no theme looks the same as one that got a stylesheet without a family
 MONO = 'ui-monospace, "SF Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace'
@@ -40,8 +39,6 @@ PALETTE_KEYS = frozenset({"accent", "muted", "background", "lighter_background",
                           *SERIES_ORDER[1:], *("bright_" + k for k in SERIES_ORDER[1:])})
 FAMILY = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}")
 HEX = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
-NUM = r"(\d{1,3}(?:\.\d{1,2})?)"
-TERMINALS = ("ghostty", "alacritty", "foot", "kitty")
 
 
 # ---- colour maths ---------------------------------------------------------------------------------------------------------
@@ -156,7 +153,6 @@ class Theme:
     dark: bool
     colors: dict[str, str]          # every valid `#rrggbb` of colors.toml, as written there
     font: str | None = None
-    size: float | None = None       # points
 
     @cached_property
     def ink(self):
@@ -217,57 +213,10 @@ def _family():
     return None
 
 
-def _first(text, pattern):
-    """The last match of pattern (group 1) over the lines of a config that are not comments, as a number."""
-    hits = [m.group(1) for ln in text.splitlines() if not ln.lstrip().startswith(("#", ";")) and (m := re.fullmatch(pattern, ln.strip()))]
-    return float(hits[-1]) if hits else None
-
-
-def _toml_size(text):
-    font = tomllib.loads(text).get("font")
-    v = font.get("size") if isinstance(font, dict) else None
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
-
-
-def _terminal_sizes(home):
-    cfg = home / ".config"
-    return {"ghostty": (cfg / "ghostty" / "config", lambda t: _first(t, r"font-size\s*=\s*\"?" + NUM + r"\"?\s*(?:#.*)?")),
-            "alacritty": (cfg / "alacritty" / "alacritty.toml", _toml_size),
-            "foot": (cfg / "foot" / "foot.ini", lambda t: _first(t, r"font\s*=.*?:size=" + NUM + r"(?:[:\s].*)?")),
-            "kitty": (cfg / "kitty" / "kitty.conf", lambda t: _first(t, r"font_size\s+" + NUM))}
-
-
-def _default_terminal(home):
-    try:
-        lines = [ln.strip().lower() for ln in _read(home / ".config" / "xdg-terminals.list").splitlines()]
-    except OSError:
-        return None
-    first = next((ln for ln in lines if ln and not ln.startswith("#")), "")
-    return next((t for t in TERMINALS if t in first), None)
-
-
-def _size(home):
-    """The font size in points of the user's default terminal, else of the first terminal config that has one."""
-    sizes, default = _terminal_sizes(home), _default_terminal(home)
-    for name in ([default] if default else []) + list(TERMINALS):
-        path, parse = sizes[name]
-        try:
-            v = parse(_read(path))
-        except (OSError, ValueError):
-            continue
-        if v is not None and SIZE_RANGE[0] <= v <= SIZE_RANGE[1]:
-            return v
-    return None
-
-
-def _fonts(home):
-    return _family(), _size(home)
-
-
 def _font_files(home):
-    """Everything _fonts() reads: a change in one is the only reason to run it again."""
-    return [home / ".config" / "xdg-terminals.list", home / ".config" / "fontconfig" / "fonts.conf",
-            *(path for path, _ in _terminal_sizes(home).values())]
+    """Everything _family() depends on: a change in one (Omarchy rewrites the terminals' configs when the font is set) is the only reason to run it again."""
+    cfg = home / ".config"
+    return [cfg / "fontconfig" / "fonts.conf", cfg / "ghostty" / "config", cfg / "alacritty" / "alacritty.toml", cfg / "foot" / "foot.ini", cfg / "kitty" / "kitty.conf"]
 
 
 def load(fonts=False):
@@ -276,7 +225,7 @@ def load(fonts=False):
         home = Path.home()
         theme = _colors(home)
         if theme is not None and fonts:
-            theme = dataclasses.replace(theme, **dict(zip(("font", "size"), _fonts(home), strict=True)))
+            theme = dataclasses.replace(theme, font=_family())
         return theme
     except Exception:   # noqa: BLE001 - a theme is a nicety: whatever went wrong, the caller keeps its own look
         return None
@@ -298,13 +247,13 @@ class Watcher:
     """The theme as it changes: poll() every couple of seconds is a few stat() calls, and reads only what changed."""
 
     def __init__(self, fonts=False):
-        self.fonts, self.theme, self._base, self._colors_stamp, self._fonts_stamp, self._fam = fonts, None, None, None, None, (None, None)
+        self.fonts, self.theme, self._base, self._colors_stamp, self._fonts_stamp, self._fam = fonts, None, None, None, None, None
         self.poll()
 
     @property
     def fonts_found(self):
-        """(family, size) of the terminal, as of the last poll: (None, None) when fonts were not asked for."""
-        return self._fam if self.fonts else (None, None)
+        """The font family of the terminal, as of the last poll: None when fonts were not asked for."""
+        return self._fam if self.fonts else None
 
     def poll(self):
         """True when the theme changed since the last call (the first call included, when there is a theme)."""
@@ -319,12 +268,12 @@ class Watcher:
             if self.fonts:
                 fonts_stamp = _stamp(_font_files(home))
                 if fonts_stamp != self._fonts_stamp:
-                    self._fonts_stamp, self._fam = fonts_stamp, _fonts(home)   # the only place that runs a subprocess
+                    self._fonts_stamp, self._fam = fonts_stamp, _family()   # the only place that runs a subprocess
         except Exception:   # noqa: BLE001 - polling must never raise into a frontend's timer
             return False
         new = self._base
         if new is not None and self.fonts:
-            new = dataclasses.replace(new, font=self._fam[0], size=self._fam[1])
+            new = dataclasses.replace(new, font=self._fam)
         changed, self.theme = new != self.theme, new
         return changed
 

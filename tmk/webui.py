@@ -266,15 +266,11 @@ class WebUI:
         return self.theme()[0]
 
     def look_info(self, force=False):
-        """What the page needs of the look besides the stylesheet: the stamp, the tokens of the windows and what the settings menu offers."""
+        """What the page needs of the look besides the stylesheet: the stamp (it follows the tokens of the windows too) and whether the palette is dark."""
         stamp = self.theme(force)[1]
-        desk = self.desk
-        if desk is None:
+        if self.desk is None:
             return {"stamp": stamp}
-        doc = desk.style.doc
-        names = sorted({*doc.get("themes", {}), *styles.bundled_themes()})
-        return {"stamp": stamp, "tokens": dict(self._look.tokens), "theme": doc.get("theme", "auto"), "themes": ["auto", *names],
-                "size": doc.get("font", {}).get("size"), "dark": None if self._look.theme is None else self._look.theme.dark}
+        return {"stamp": stamp, "dark": None if self._look.theme is None else self._look.theme.dark}
 
     def add_frame(self, html):
         fid = secrets.token_urlsafe(16)
