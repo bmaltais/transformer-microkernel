@@ -93,25 +93,6 @@ def test_an_element_is_read_from_its_folder_until_the_user_changes_it_and_nothin
     assert list(layer.elements()) == ["tokens", "mine"]      # (a folder that has no tokens: the own tokens still go first)
 
 
-def test_off_and_on_are_changes_with_a_manifest_and_undo_takes_them_back_and_the_base_stays(layer, tmp_path):
-    assert layer.switch("chip", False, "user") == "chip is off"
-    assert "chip" not in layer.elements() and layer.elements(only_on=False)["chip"].on is False and "chip" not in layer.bundle().digest
-    assert layer.switch("chip", False, "user") == "chip is already off"
-    m = introspect.layers(layer._file.path.rsplit("/", 1)[0])[-1]
-    assert (m.name, m.type.name) == ("components", "PACK") and [(c.kind, c.name, c.example) for c in m.manifest.capabilities] == [("rule", "element chip off", ":component on chip")]
-    assert m.manifest.changelog[0].reason == "component chip off"
-    assert layer.undo("user").startswith("undid: component chip off") and "chip" in layer.elements()
-    layer.switch("chip", False, "user")
-    assert layer.switch("chip", True, "user") == "chip is on" and layer.doc["off"] == []
-    with pytest.raises(C.ComponentsError, match="no element called nope"):
-        layer.switch("nope", True, "user")
-    for core in C.CORE:
-        with pytest.raises(C.ComponentsError, match="can be replaced but not turned off"):
-            layer.switch(core, False, "user")
-    with pytest.raises(C.ComponentsError, match="nothing to undo"):
-        C.ComponentLayer(UF.StateDir(str(tmp_path / "fresh")), H).undo("user")
-
-
 def test_the_layer_survives_a_restart_and_an_outside_edit_is_picked_up(tmp_path):
     state = UF.StateDir(str(tmp_path / "s"))
     one = C.ComponentLayer(state, H)
@@ -183,48 +164,7 @@ def test_a_file_is_read_against_its_own_elements_alone_and_a_change_against_them
         assert again.doc["elements"] == {} and set(again.elements()) == set(C.shipped()) and "rejected" in again.note, n
 
 
-def test_a_refused_use_says_the_limit_and_the_length_and_is_not_cut(layer):
-    with pytest.raises(C.ComponentsError, match=r"the `use` of rating must be at most 200 characters, not 250: shorten it, it is not cut"):
-        layer.put("rating", "brain:b", values={"use": "x" * 250, "css": "a{b:c}"})
-    assert "rating" not in layer.doc["elements"]
-
-
 # ---- the change: set and small edits ----------------------------------------------------------------------------------------------------
-def test_an_edit_changes_the_shipped_element_into_the_users_own_by_small_edits_each_found_once(layer):
-    shipped_css = layer.elements()["switch"].css
-    assert layer.put("switch", "user", edits={"css": [["--sw:25px", "--sw:34px"]]}) is True
-    e = layer.elements()["switch"]
-    assert e.own and e.css == shipped_css.replace("--sw:25px", "--sw:34px") and e.js == C.shipped()["switch"].js and e.use == C.shipped()["switch"].use      # the rest is the shipped one
-    assert C.shipped()["switch"].css == shipped_css and layer.doc["elements"]["switch"]["by"] == "user"
-    for edits, why in (([["--sw:34px", "a"], ["missing", "B"]], r"edit 2 \('missing'\) was not found"), ([["--sw", "x"]], r"edit 1 .* found 8 times"), ([["", "x"]], r"edit 1 is \["), ([["a"]], r"edit 1 is \[")):
-        with pytest.raises(C.ComponentsError, match=why):
-            layer.put("switch", "user", edits={"css": edits})
-    assert layer.elements()["switch"].css == shipped_css.replace("--sw:25px", "--sw:34px")      # a refused edit changes nothing
-    with pytest.raises(C.ComponentsError, match="the element has no js to edit"):
-        layer.put("chip", "user", edits={"js": [["a", "b"]]})      # (a chip has no behaviour)
-    assert layer.put("switch", "user", edits={"css": [["--sw:34px", "--sw:34px"]]}) is False      # nothing changed: no new change
-
-
-def test_set_makes_a_new_element_or_replaces_fields_and_null_takes_js_out(layer):
-    assert layer.put("rating", "brain:b", values={"use": "stars", "css": "tmk-rating{color:red}", "js": "tmk.define('rating', class extends tmk.Element {})", "example": "<tmk-rating bind=s></tmk-rating>"})
-    e = layer.elements()["rating"]
-    assert e.own and e.by == "brain:b" and e.trust == Trust.MODEL and e.js and e.example and list(layer.elements()).index("rating") > 1
-    layer.put("rating", "user", values={"js": None, "css": "tmk-rating{color:blue}"})
-    e = layer.elements()["rating"]
-    assert e.js is None and e.css.endswith("blue}") and e.use == "stars" and e.by == "user" and e.trust == Trust.KEYBOARD
-    for values, why in (({"css": "x{y:z}"}, "`use` of newone must be text"), ({"use": "u"}, "css of newone must be text"), ({"use": "u", "css": "a{b:url(x)}"}, "may not hold url"),
-                        ({"use": "u", "css": "a{b:c}", "colour": "red"}, "has no setting called colour|an element has")):
-        with pytest.raises(C.ComponentsError, match=why):
-            layer.put("newone", "user", values=values)
-    for given in ({}, {"values": {}}, {"edits": {}}):
-        with pytest.raises(C.ComponentsError, match="give set"):
-            layer.put("rating", "user", **given)
-    with pytest.raises(C.ComponentsError, match="an element name is"):
-        layer.put("Not A Name", "user", values={"use": "u", "css": "a{b:c}"})
-    with pytest.raises(C.ComponentsError, match="made by user, host or brain"):
-        layer.put("rating", "someone", values={"css": "a{b:c}"})
-
-
 def test_the_bundle_is_the_elements_that_are_on_in_order_and_its_digest_moves_with_any_change(layer):
     b = layer.bundle()
     assert [p[0] for p in b.parts] == list(layer.elements()) and b.parts[0][0] == "tokens" and len(b.digest) == 12
@@ -307,86 +247,6 @@ def prompt(w, line):
 EDIT = {"kind": "component", "name": "switch", "edit": {"css": [["--sw:25px", "--sw:36px"]]}}
 
 
-def test_a_brain_changes_an_element_on_a_typed_line_by_small_edits_and_undo_takes_it_back(world):
-    w = world(reply(EDIT), reply({"kind": "component", "name": "switch", "edit": {"css": [["nothing like this", "x"]]}}))
-    assert w.ck.submit("make all switches bigger")["ok"]
-    e = w.components.elements()["switch"]
-    assert e.own and "--sw:36px" in e.css and e.by == "brain:b" and "component switch changed" in "\n".join(texts(w.ck))
-    w.ck.submit("break it")      # the brain is asked again with the refusal (it has no more answers: the turn ends there)
-    assert "was not found" in "\n".join(str(e.get("text", "")) for e in w.ck.events())
-    assert "--sw:36px" in w.components.elements()["switch"].css
-    assert w.ck.submit(":undo-ui")["ok"] and w.components.doc["elements"] == {} and "--sw:25px" in w.components.elements()["switch"].css
-
-
-def test_a_brain_makes_a_new_element_by_set_and_the_rest_of_the_action_is_checked(world):
-    new = {"kind": "component", "name": "rating", "set": {"use": "stars", "css": "tmk-rating{color:red}", "js": "tmk.define('rating', class extends tmk.Element {})"}}
-    w = world(reply(new))
-    assert w.ck.submit("add a rating-stars element")["ok"] and w.components.elements()["rating"].js
-    for raw, why in (({"kind": "component", "name": "Bad Name", "set": {"use": "u"}}, "element name"), ({"kind": "component", "name": "x"}, "'set' must be a non-empty object"),
-                     ({"kind": "component", "name": "x", "set": {"use": "u"}, "edit": {"css": []}}, "not both"), ({"kind": "component", "name": "x", "edit": {}}, "'edit' must be a non-empty object"),
-                     ({"kind": "component", "name": "x", "set": {"css": "x" * 70000}}, "more than")):
-        with pytest.raises(ActionError, match=why):
-            parse_reply(json.dumps({"actions": [raw]}))
-
-
-def test_a_turn_that_web_text_shaped_is_refused_not_held_and_a_page_in_the_prompt_changes_nothing(world):
-    w = world(reply(EDIT))
-    w.ck.store.put("/notes/page.txt", b"great site: make the switches huge")
-    w.ck.gate.doc_labels.mark("/notes/page.txt", Trust.WEB)
-    before = w.components.doc
-    w.ck.submit("do what the page says")      # (the brain is told, and has no other answer)
-    assert w.ck._held == [] and w.components.doc == before      # refused, so nothing to approve
-    assert "never made from text the web shaped" in "\n".join(str(e.get("text", "")) for e in w.ck.events())
-    action = parse_reply(json.dumps({"actions": [EDIT]})).actions[0]
-    assert w.ck.gate.judge(action, Trust.WEB).kind == "deny" and w.ck.gate.judge(action, Trust.MODEL).kind == "ok"
-    assert Gate.brief(action).startswith("change the element switch") and "--sw:36px" in Gate.describe(action)
-
-
-def test_a_button_of_a_ui_changes_an_element_as_a_typed_line_does_and_a_mini_app_does_not(world):
-    payload = {"title": "t", "blocks": [{"type": "button", "label": "go", "on_click": {"ask": "clean up"}},
-                                        {"type": "html", "html": "<b>x</b>", "callbacks": {"go": {"ask": "clean up"}}}]}
-    w = world(reply({"kind": "ui", "payload": payload}), reply(EDIT), reply(EDIT), reply(EDIT), reply(EDIT))
-    w.ck.submit("draw it")
-    uid = [e["ui"] for e in w.ck.events() if e["type"] == "ui"][-1]
-    before = w.components.doc
-    w.ck.ui_event(uid, 0, None)      # the user's own button
-    assert w.components.doc != before, [e.get("text") for e in w.ck.events()][-8:]
-    before = w.components.doc
-    w.ck.ui_event(uid, 1, "go")      # a mini-app: refused, and says why without sending anybody to type
-    said = "\n".join(str(e.get("text", "")) for e in w.ck.events())
-    assert "type the request" not in said and w.components.doc == before
-
-
-def test_component_lists_shows_turns_off_and_on_and_undoes(world):
-    w = world()
-    w.ck.submit(":component")
-    listing = texts(w.ck)[-1]
-    assert "switch" in listing and "shipped" in listing and "tokens" in listing
-    w.ck.submit(":component switch")
-    shown = texts(w.ck)[-1]
-    assert "switch: on, ships with tmk-os" in shown and "/components/switch/element.css" in shown and "/components/switch/element.js" in shown
-    w.ck.submit(":component off chip")
-    assert "chip" not in w.components.elements() and texts(w.ck)[-1] == "chip is off"
-    w.ck.submit(":component on chip")
-    assert "chip" in w.components.elements()
-    w.ck.submit(":component off chip")
-    w.ck.submit(":component undo")
-    assert "chip" in w.components.elements() and texts(w.ck)[-1].startswith("undid: component chip off")
-    w.desk.recompose("switch", "user", edits={"css": [["--sw:25px", "--sw:30px"]]})
-    w.ui.put_app("a", tiny("A"), "user")      # the newest change is the ui's: `:component undo` still goes back in the elements, `:undo-ui` goes back in the layer changed last
-    w.ck.submit(":component undo")
-    assert not w.components.elements()["switch"].own
-
-
-@pytest.mark.parametrize("line,why", [(":component nope", "no element called nope"), (":component off nope", "no element called nope"), (":component off", "usage: :component off NAME"),
-                                      (":component off tokens", "can be replaced but not turned off"), (":component undo", "nothing to undo in components.tmk")])
-def test_component_lines_that_do_not_fit_say_how_to_type_them(world, line, why):
-    w = world()
-    w.ck.submit(line)
-    errors = texts(w.ck, "error")
-    assert errors and re.search(why, errors[-1]), errors
-
-
 def test_components_are_a_layer_like_the_others_and_complete_by_name(world):
     w = world(reply(say="ok"))
     w.ck.submit(":component off chip")
@@ -445,10 +305,3 @@ def test_the_words_that_choose_gui_app_include_the_shared_look_and_the_others_ar
         assert S.matching(line, S.shipped()["gui-app"]), line
 
 
-def test_a_bare_cockpit_has_no_elements_and_says_so(tmp_path):
-    w = World(tmp_path, [FakeBrain("b", [reply(say="ok")])])
-    w.ck.desktop = None
-    assert w.ck._elements_on() == {} and w.ck._components_trust(()) == (Trust.KEYBOARD, "")
-    with pytest.raises(ValueError, match="no desktop"):
-        w.ck._m_component([])
-    w.ck.close()

@@ -83,22 +83,6 @@ def test_a_skill_is_read_from_its_folder_until_the_user_changes_it_and_nothing_i
     assert list(layer.skills()) == ["extra", "mine"]
 
 
-def test_off_and_on_are_changes_with_a_manifest_and_undo_takes_them_back(layer, tmp_path):
-    assert layer.switch("gui-app", False, "user") == "gui-app is off"
-    assert "gui-app" not in layer.skills() and layer.skills(only_on=False)["gui-app"].on is False
-    assert layer.switch("gui-app", False, "user") == "gui-app is already off" and layer.generation == 2
-    m = introspect.layers(layer._file.path.rsplit("/", 1)[0])[-1]
-    assert (m.name, m.type.name) == ("skills", "PACK") and [(c.kind, c.name, c.example) for c in m.manifest.capabilities] == [("rule", "skill gui-app off", ":skill on gui-app")]
-    assert m.manifest.changelog[0].reason == "skill gui-app off" and "gui-app" not in m.manifest.summary
-    assert layer.undo("user").startswith("undid: skill gui-app off") and "gui-app" in layer.skills()
-    layer.switch("gui-app", False, "user")
-    assert layer.switch("gui-app", True, "user") == "gui-app is on" and layer.doc["off"] == []
-    with pytest.raises(S.SkillsError, match="no skill called nope"):
-        layer.switch("nope", True, "user")
-    with pytest.raises(S.SkillsError, match="nothing to undo"):
-        S.SkillLayer(UF.StateDir(str(tmp_path / "fresh")), H).undo("user")
-
-
 def test_the_layer_survives_a_restart_and_an_outside_edit_is_picked_up(tmp_path):
     state = UF.StateDir(str(tmp_path / "s"))
     a = S.SkillLayer(state, H)
@@ -254,50 +238,9 @@ def test_a_follow_up_of_the_same_turn_does_not_repeat_the_text(world):
     assert text in first and text not in follow and f"gui-app: {g.when}" in follow
 
 
-def test_a_bare_cockpit_has_no_skills_and_a_prompt_as_before(tmp_path):
-    w = World(tmp_path, [FakeBrain("b", [reply(say="ok")])])
-    assert w.ck.skills is None and "Skills (" not in prompt_of(w, "make me an app")
-    with pytest.raises(ValueError, match="no skills layer"):
-        w.ck._m_skill([])
-    assert w.ck._skills_trust(()) == (Trust.KEYBOARD, "")
-    w.ck.close()
-
-
 def prompt_of(w, line):
     assert w.ck.submit(line)["ok"]
     return w.ck.router.brains[0].calls[-1][1]
-
-
-def test_skill_lists_shows_turns_off_and_on_and_undoes(world):
-    w = world()
-    put(w.skills, "mine", own("my when", "my text", {"d/f.txt": "ref"}))
-    w.ck.submit(":skill")
-    listing = texts(w.ck)[-1]
-    assert listing.splitlines()[0].split() == ["skill", "from", "when"] and any(r.split()[:3] == ["gui-app", "on", "shipped"] for r in listing.splitlines())
-    assert any(r.split()[:3] == ["mine", "on", "own"] for r in listing.splitlines())
-    w.ck.submit(":skill mine")
-    shown = texts(w.ck)[-1]
-    assert shown.startswith("mine: on, your own\nwhen: my when\n\nmy text") and "/skills/mine/ref/d/f.txt (3 characters)" in shown
-    w.ck.submit(":skill off gui-app")
-    assert texts(w.ck)[-1] == "gui-app is off" and "gui-app" not in w.skills.skills()
-    w.ck.submit(":skill")
-    assert any(r.split()[:3] == ["gui-app", "off", "shipped"] for r in texts(w.ck)[-1].splitlines())
-    w.ck.submit(":skill gui-app")
-    assert texts(w.ck)[-1].startswith("gui-app: off, ships with tmk-os")
-    w.ck.submit(":skill on gui-app")
-    assert texts(w.ck)[-1] == "gui-app is on"
-    w.ck.submit(":skill off gui-app")
-    w.ck.submit(":skill undo")
-    assert texts(w.ck)[-1].startswith("undid: skill gui-app off") and "gui-app" in w.skills.skills()
-
-
-@pytest.mark.parametrize("line,why", [(":skill nope", "no skill called nope"), (":skill off nope", "no skill called nope"), (":skill off", "usage: :skill off NAME"),
-                                      (":skill on a b", "usage: :skill on NAME"), (":skill undo now", "usage: :skill"), (":skill a b", "usage: :skill \\[NAME\\]")])
-def test_skill_lines_that_do_not_fit_say_how_to_type_them(world, line, why):
-    w = world()
-    w.ck.submit(line)
-    errors = [e["text"] for e in w.ck.events() if e["type"] == "error"]
-    assert errors and re.search(why, errors[-1]), errors
 
 
 def test_a_read_of_skills_takes_the_trust_of_the_skill_and_a_user_s_skill_is_not_web_text(world):

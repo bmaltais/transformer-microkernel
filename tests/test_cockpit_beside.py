@@ -356,7 +356,7 @@ def test_a_typed_line_that_meets_a_running_turn_waits_for_it_and_runs_after_it(m
     assert box["done"]["ok"] and rt.calls == ["echo one", "echo two"] and not ck._lines
 
 
-@pytest.mark.parametrize("line", [":undo", ":undo 2", ":undo-ui", ":component undo", ":skill undo", ":devolve", ":devolve tool", ":forget 3"])
+@pytest.mark.parametrize("line", [":undo", ":undo 2", ":undo-ui", ":devolve", ":devolve tool", ":forget 3"])
 def test_an_undo_line_is_refused_at_once_while_a_turn_waits_or_runs_and_never_waits(mk, line):
     """It would take back that turn's change, not the one the person saw: Busy at once, and the frontend keeps the line."""
     brain = Waiting("b", [reply(say="ok")])

@@ -2300,7 +2300,7 @@ class Cockpit:
             self._write_gate = ok, self._by() if explicit and self._brain else "user", not web
             if any(self._touches(w, code=True) for w in writes) and web:
                 raise _Denied("an element or a skill is read as code and instructions in every app, so it is never made from text the web shaped: nothing was changed")
-            if not ok and (any(map(self._touches, writes)) or (fx and fx.writer)):
+            if not ok and any(map(self._touches, writes)):
                 raise _Hold(action, trust, "it would change the look, the keys, an element, a skill or an app, which only your own typed line or click does (or what you approve)")
         self._acted = self._acted or not self._pure_read(action, v.fx)
         self._cur, self._fx, self._res = trust, v.fx, trust

@@ -1717,8 +1717,7 @@ class Desktop:
         return changed
 
     def undo(self, by):
-        """Take back the newest change of ui.tmk, style.tmk or components.tmk that is not taken back (history.tmk knows which: #85). The sentence that says what. What it puts back is no
-        change of this session's: a window that cannot draw it is not sent back to the definition the user just left."""
+        """Take back the newest change of ui.tmk, style.tmk or components.tmk not taken back (history.tmk knows which: #85). What it puts back is no change of this session's."""
         layers = {l.name: l for l in (self.ui, self.style, self.components)}
         with self._sync_lock:      # the undo and the note of what it undid are one step: a sync between them would call it a change
             steps, _ = self.ui.journal().plan(layers=set(layers))

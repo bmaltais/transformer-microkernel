@@ -437,7 +437,6 @@ class Place:
 
 class _Leaf(Node):
     """A file of a `Place`: it reads as the line sees it, and a write goes into the box, never to the file."""
-
     def __init__(self, vfs, place, rel):
         super().__init__(vfs)
         self.place, self.rel = place, rel

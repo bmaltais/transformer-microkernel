@@ -104,11 +104,8 @@ def _apps(desk) -> Folder:
 
 def folders(desk, skills) -> dict[str, Folder]:
     """{root: its Folder} for the Desktop `desk` and the SkillLayer `skills`."""
-    def elements():
-        return desk.components.elements()
-
     def parse_skill(name, files):      # (a skill that a brain read has the list of the elements where its marker was: the marker comes back before the checks)
-        return skilllib.parse(name, {**files, "skill.md": complib.unfill(files.get("skill.md", ""), elements())})
+        return skilllib.parse(name, {**files, "skill.md": complib.unfill(files.get("skill.md", ""), desk.components.elements())})
     return {"/etc/style": _style(desk), "/etc/keys": _keys(desk), "/sys/ui": _apps(desk),
             "/components": _named(lambda: desk.components.elements(only_on=False), desk.components, "elements", "component", complib.parse),
-            "/skills": _named(lambda: skills.skills(only_on=False), skills, "skills", "skill", parse_skill, lambda s: complib.fill_skill(s, elements()))}
+            "/skills": _named(lambda: skills.skills(only_on=False), skills, "skills", "skill", parse_skill, lambda s: complib.fill_skill(s, desk.components.elements()))}
