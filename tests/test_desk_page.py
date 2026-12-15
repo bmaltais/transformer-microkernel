@@ -20,6 +20,7 @@ import web_fixtures as F
 from cdp_page import CHROMIUM, IN_PROCESS, Browser
 from fill_cases import app as fill_app
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
+from test_desktop_cockpit import files_world, texts
 from web_fixtures import desk_page, desk_url, opened, still, ticks
 
 from tmk import cockpit as C
@@ -327,6 +328,7 @@ def test_a_window_that_tmk_opens_does_not_take_the_keys_from_a_person_who_types(
 
 def test_an_app_that_the_user_opens_by_a_typed_line_comes_to_the_front_and_one_that_tmk_opens_does_not(live, page):
     w, ui = live
+    files_world(w)
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     desk_page(page, ui)
@@ -488,6 +490,7 @@ def test_light_dark_and_the_accent_reach_a_face_that_pins_its_own_hue(live, face
     `:root{--hue:258}` no longer hides. The typed lines are the lines an app's `run` step makes (tests/test_look_buttons.py)."""
     page = face_page
     w, ui = live
+    files_world(w)
     w.ui.put_app("pinned", PINNED, "user")
     desk_page(page, ui)
     opened(page, w, ui, "pinned")
@@ -669,6 +672,7 @@ def test_a_form_with_its_own_submit_listener_works_in_the_frame_by_enter_and_by_
 
 def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):
     w, ui = live
+    files_world(w)
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     desk_page(page, ui)
@@ -688,6 +692,7 @@ PLACE = "(() => { const a = document.activeElement, win = a && a.closest('.wm-wi
 def test_the_focus_is_in_a_window_on_the_page_after_every_way_a_window_loses_its_place(live, page):
     """A window minimized (button, dock tile), one the server closes, and a window the focus left: the keys are never on the body, a hidden window or a gone one."""
     w, ui = live
+    files_world(w)
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     desk_page(page, ui)
@@ -997,7 +1002,8 @@ SHEET = "document.querySelector('link[href^=\"/desk/theme.css\"]')?.getAttribute
 
 
 def test_style_theme_changes_the_pages_colours_and_a_look_message_loads_the_sheet_again(live, page):
-    _, ui = live
+    w, ui = live
+    files_world(w)
     desk_page(page, ui)
     first = page.eval(COLOR)
     send_line(page, "echo paper > /etc/style/theme")      # a light theme that ships: the page changes its colours, its scheme and its sheet's stamp
@@ -1096,6 +1102,7 @@ def spy_on_desk_focus(page):
 
 def test_a_dock_tile_click_says_the_window_was_used_and_the_manager_moving_the_focus_on_its_own_does_not(live, page):
     w, ui = live
+    files_world(w)
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     opened(page, w, ui, "keys")
@@ -1127,6 +1134,23 @@ def test_a_function_key_that_ui_maps_to_an_app_opens_it_and_one_that_maps_to_a_p
     page.key("F7")
     page.wait(f"{NAMES}.includes('Keys')", 10, "the app that F7 opens")
     page.wait(f"{FOCUSED} === 'Keys'", 10, "its focus")
+
+
+def test_a_key_the_files_of_etc_keys_name_is_honoured_by_the_page_whatever_its_name(live, page):
+    """The page took F2, F4, F7 to F9 only; now any key `/etc/keys` names (f6, ctrl+k): written by a line, read from the config message."""
+    w, ui = live
+    files_world(w)
+    w.ui.put_app("keys", KEYS, "user")
+    w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
+    desk_page(page, ui)
+    send_line(page, "echo app:keys > /etc/keys/f6")
+    send_line(page, "echo app:tiny > /etc/keys/ctrl+k")
+    page.pump(0.5)
+    assert w.ui.keys().get("ctrl+k") == "app:tiny" and w.ui.keys()["f6"] == "app:keys", texts(w.ck, "error")
+    page.key("k", mods=("ctrl",))      # (in the prompt's field: a chord with Ctrl is a key of the page, not text)
+    page.wait(f"{NAMES}.includes('Tiny')", 10, "the app that Ctrl+K opens")
+    page.key("F6")
+    page.wait(f"{NAMES}.includes('Keys')", 10, "the app that F6 opens, which the page never took before")
 
 
 def rgba(page, css):

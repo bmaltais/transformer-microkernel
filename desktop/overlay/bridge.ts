@@ -224,16 +224,17 @@ document.addEventListener("keydown", (e) => {
 	openConsole();
 });
 
-/** What a key of ui.tmk's `keys` does here: an app or a pin opens or is raised, `apps` opens the Apps view (the launcher; again closes it). The Terminal's panels (stats, brains, trace, canvas) are not here. */
+/** What a key of ui.tmk's `keys` (the files of /etc/keys) does here: an app or a pin opens or is raised, `apps` opens the Apps view (the launcher; again closes it). The Terminal's panels (stats, brains, trace, canvas) are not here. */
 let fkeys: Record<string, string> = {};
 function runKey(target: string) {
 	if (target === "apps") toggleLauncher();
 	else if (/^(app|pin):/.test(target)) void openApp(target.startsWith("app:") ? target.slice(4) : target);
 }
 document.addEventListener("keydown", (e) => {
-	if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !/^F(2|4|7|8|9)$/.test(e.key)) return;      // (F1, F3, F5, F6 and F10 to F12 are the browser's)
-	const t = fkeys[e.key.toLowerCase()] ?? "";
-	if (!/^(apps$|app:|pin:)/.test(t)) return;
+	if (e.defaultPrevented || e.isComposing || e.altKey || e.metaKey || e.shiftKey) return;
+	const fn = /^F\d+$/.test(e.key) && !e.ctrlKey, name = fn ? e.key.toLowerCase() : keyName(e);      // any key a file of /etc/keys names: f7, ctrl+k, a letter (typed in a field it is text; a function key or a Ctrl chord is not)
+	const t = (name && fkeys[name]) || "";
+	if (!/^(apps$|app:|pin:)/.test(t) || (!(fn || e.ctrlKey) && typing(document.activeElement as HTMLElement | null))) return;
 	e.preventDefault();
 	if (!e.repeat) runKey(t);      // (a held key acts once)
 });
