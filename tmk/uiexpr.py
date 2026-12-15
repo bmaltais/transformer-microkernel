@@ -743,8 +743,12 @@ def _keys(e, x):
     return sorted(x)[:MAX_LIST]
 
 
+def _json(e, *args):
+    raise ExprError("json needs TMK_APP_ENGINE=kernel")
+
+
 FUNCS = {
-    "abs": (_unary("abs", abs), 1, 1), "floor": (_unary("floor", math.floor), 1, 1), "ceil": (_unary("ceil", math.ceil), 1, 1),
+    "json": (_json, 1, 2), "abs": (_unary("abs", abs), 1, 1), "floor": (_unary("floor", math.floor), 1, 1), "ceil": (_unary("ceil", math.ceil), 1, 1),
     "round": (_round, 1, 2), "clamp": (_clamp, 3, 3), "int": (_int_of, 1, 1), "num": (_num_of, 1, 1), "min": (_min, 1, 8), "max": (_max, 1, 8), "sum": (_sum, 1, 1),
     "len": (_len, 1, 1), "str": (_str, 1, 1), "fmt": (_fmt, 1, 2), "bytes": (_bytes, 1, 1), "pct": (_pct, 1, 2), "dur": (_dur, 1, 1),
     "clock": (_clock, 1, 2), "upper": (_case("upper", str.upper), 1, 1), "lower": (_case("lower", str.lower), 1, 1),

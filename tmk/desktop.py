@@ -82,7 +82,7 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from . import apps as A
-from . import face, uifiles
+from . import applane, face, uifiles
 from .appspec import WAIT_MAX, Cant
 from .brainservice import Request
 from .cockpit import DRAW_WAIT, Busy
@@ -104,6 +104,7 @@ SLOW = 0.2                  # seconds a tick may take before the app is slowed d
 NOTES_KEPT = 20
 RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were dropped is started again at most RETRIES times, the first after RETRY seconds, then twice as late
 FAILS_MAX = 5               # failures whose `failed` handler asked again (by itself): the next one only shows the error, so that no retry loop spins; only a reply or the user's own event starts the count again
+FETCHES_MAX = 4             # fetches of one window that are out at once
 READS_MAX = 32              # quiet reads that one event, tick or answer may lead to, with those their answers ask for
 STOPPED = "stopped by the user"
 PRESS_WAIT = 2.0            # seconds the page has to carry out one press of a brain's `use` (the face's calls and sets with it must be there by then)
@@ -138,6 +139,11 @@ def restored(new, old):
 def _mark(trust) -> str:
     """What the clients show of a window's trust: "web" when web content has shaped it, else nothing."""
     return "web" if trust < Trust.MODEL else ""
+
+
+def _warm():
+    with contextlib.suppress(Exception):      # (a lane that cannot start says so at the first event)
+        applane.ready()
 
 
 class _Win:
@@ -449,9 +455,11 @@ class Desktop:
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
-        self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
+        self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "reread": lambda j: self._reread(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
                                self._note) if runtime is not None else None      # (what each kind of job does, on the writer's thread)
         cockpit.brain_service.on_change = self._busy_changed
+        if A.kernel_engine():      # the lane opens now, not at the first click
+            threading.Thread(target=_warm, name="tmk-app-lane-warm", daemon=True).start()
         if thread:
             self._thread = threading.Thread(target=self._loop, name="tmk-desktop", daemon=True)
             self._thread.start()
@@ -626,7 +634,7 @@ class Desktop:
             if name not in entries:
                 raise ValueError(f"there is no app called {name} (:apps lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
         entry = entries[name]
-        inst = A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
+        inst = A.make_instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
         saved = self._saved(name)
         win.loading = saved is None
@@ -707,6 +715,8 @@ class Desktop:
             if not self.flush(FLUSH_WAIT):      # a run or a build still has the runtime: what is not written is told, and lost with the session
                 self._note(f"the state of the apps was not all written in {FLUSH_WAIT} s: a run or a build has the files")
             self._writer.stop()
+        if A.kernel_engine():
+            applane.stop()
         with self._lock:
             self._subs.clear()
         self.sources.close()
@@ -1012,7 +1022,7 @@ class Desktop:
                 saved = {k: (t, low) for k, t in files.items()}
             elif (saved := self._saved(name)) is None:
                 raise ValueError(f"the saved state of {name} cannot be read now (a run or a build has the files): try again in a moment")
-            w = _Win("app", name, A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL))
+            w = _Win("app", name, A.make_instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL))
             w.test = True
             w.using = use = _Using(self, w, trust, pause)
             effects = self._resumed(w.inst, saved, test=True)
@@ -1114,7 +1124,7 @@ class Desktop:
                 named.append(fx if fx.then is None else replace(fx, then=None))      # (a line's steps are taken here, once: whoever reads `named` does not take them again)
                 if fx.then is not None:
                     queue[:0] = w.inst.resume(fx.then, fx.epoch)
-            elif fx.kind == "request":      # at once: it waits for no turn of the same click, and a close after it ends it with the window
+            elif fx.kind in ("request", "fetch"):      # at once: it waits for no turn of the same click, and a close after it ends it with the window
                 self._request(w, fx)
             elif fx.kind == "open":
                 try:
@@ -1249,7 +1259,7 @@ class Desktop:
         """A request of the window to the brain service. A newer one with the same `into` replaces the one still out (a late "Paris" must not cover "Rome"; a
         request with `reply` alone replaces nothing) and an unattended one equal to one still out is not made again. What is out for an epoch that is gone
         is dropped here too. The answer comes back to `_delivered` on a worker thread."""
-        inst, rec = w.inst, _Out(fx)
+        inst, rec, full = w.inst, _Out(fx), False
         with self._rlock:
             if self._named(w.name) is not w or not inst.live(fx.epoch):      # closed, replaced or forgotten since the effect was made: it must not replace a newer request
                 return
@@ -1263,7 +1273,7 @@ class Desktop:
             tickets = [o.ticket for o in dropped if o.ticket is not None]
         for t in tickets:
             t.cancel()
-        ticket = self.cockpit.brain_service.submit(Request(w.name, fx.text, fx.attach, inst.hosts(), fx.trust, fx.attended, functools.partial(inst.live, fx.epoch)),
+        ticket = self.cockpit.brain_service.submit(Request(w.name, fx.text, fx.attach, inst.hosts(), fx.trust, fx.attended, functools.partial(inst.live, fx.epoch), fx.kind == "fetch"),
                                                    functools.partial(self._delivered, w, rec))
         with self._rlock:      # replaced, stopped or closed while it was being submitted: its ticket was not there to cancel
             rec.ticket, gone = ticket, rec.state != "out"
@@ -1465,6 +1475,23 @@ class Desktop:
             w.kept, w.loading = {k: t for k, (t, _) in saved.items()}, False
         self._wake.set()      # (its clock and timers were left out while it loaded)
         self._after(w, effects, True)
+
+    def reread(self, names):
+        """A line typed in the cockpit wrote, removed or moved state files of these apps: their open windows take them (no handler runs), and the writer's record of the files is theirs."""
+        for w in self._windows():
+            if w.kind == "app" and w.name in names and not w.test and self._writer is not None:
+                self._writer.put(_Job("reread", w))
+
+    def _reread(self, w):
+        saved = self._read_state(w.name)
+        with self._sync_lock:
+            if self._named(w.name) is not w or w.loading:
+                return
+            files = {k: t for k, (t, _) in saved.items() if k in w.inst.defn.get("state", {})}
+            low = min((saved[k][1] for k in files), default=Trust.KEYBOARD)
+            w.inst.restore(files, low if low < Trust.LOCAL else None)
+            w.kept = {k: t for k, (t, _) in saved.items()}
+        self._wake.set()
 
     def _remove(self, drawn):
         """`:forget`: every state file whose text holds a forgotten word (`drawn`, the cockpit's own test of a value: the text and, for JSON, what it holds) is removed (the variable starts anew), whichever

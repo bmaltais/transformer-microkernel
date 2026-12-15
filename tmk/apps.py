@@ -73,6 +73,7 @@ import contextlib
 import copy
 import json
 import math
+import os
 import re
 import threading
 import time
@@ -128,7 +129,7 @@ class AppError(ValueError):
 class Effect:
     """What the host must do for an app: run (a visible turn), read (a quiet line whose text goes to `into`), ask (a visible brain turn), request (a
     question of its own to a brain: the reply goes to `into` and to the handler of `reply`, a failure to the handler of `failed`; `attach` are files
-    of tmk's file system), open, close. `reply` and `failed` are None or (handler, (values...)), the values computed when the request was made.
+    of tmk's file system), fetch (the kernel engine: a page, its url in `text`; answered as a request is, with no brain), open, close. `reply` and `failed` are None or (handler, (values...)), the values computed when the request was made.
     `epoch`, `trust` and `attended` (a click, row, form or key made it) are the instance's when it made the effect, not part of the comparison: the host
     judges the effect by them, and drops it when the epoch is gone. `failed` of a visible `run` is the handler that hears why the line did not run."""
     kind: str
@@ -140,7 +141,7 @@ class Effect:
     reply: tuple | None = None
     failed: tuple | None = None
     attended: bool = field(default=False, compare=False)
-    then: Rest | None = field(default=None, compare=False, repr=False)      # a visible `run`: the steps of its handler behind it, which wait until the line has run (`Instance.resume`)
+    then: Rest | Resume | None = field(default=None, compare=False, repr=False)      # a visible `run`: the steps of its handler behind it, which wait until the line has run (`Instance.resume`)
 
 
 @dataclass
@@ -152,6 +153,17 @@ class Rest:
     steps: list
     args: dict
     left: int
+    attended: bool
+    out: list | None = field(default=None, compare=False, repr=False)
+
+
+@dataclass
+class Resume:
+    """`Rest` of the kernel engine: where the steps behind a visible `run` go on (the handler, the place `PATH~STEPS` the kernel named, the values the handler had). `resume`
+    posts it to the lane once; whoever asks again gets the same effects (`out`)."""
+    name: str
+    path: str
+    args: list
     attended: bool
     out: list | None = field(default=None, compare=False, repr=False)
 
@@ -312,6 +324,15 @@ class _Check:
             if slot not in names:
                 _fail(where, f"{{{slot}}} is not a state variable or argument")
 
+    def url(self, v, names, where):
+        """The url of a fetch: an expression, or the whole text of it (no {slot}: build it with an expression)."""
+        if is_expr(v):
+            return self.expr(v, names, where)
+        if not (isinstance(v, str) and v.strip() and len(v) <= REQUEST_MAX and "\n" not in v):
+            _fail(where, f"must be one line of 1 to {REQUEST_MAX} characters, or an expression")
+        if ui_schema.slots(v):
+            _fail(where, "has a {slot}, which a url does not fill: build it with an expression (='https://host/' + name)")
+
     def attach(self, paths, names, where):
         if not isinstance(paths, list) or len(paths) > ATTACH_MAX:
             _fail(where, f"must be a list of at most {ATTACH_MAX} paths")
@@ -331,11 +352,13 @@ class _Check:
                 _fail(where, f"at most {STEPS_MAX} steps in a handler")
             if not isinstance(s, dict) or not s:
                 _fail(w, "a step is an object")
-            kind = next((k for k in ("set", "if", "run", "ask", "open", "close") if k in s), None)
+            kind = next((k for k in ("set", "if", "run", "ask", "fetch", "open", "close") if k in s), None)
             if kind is None:
-                _fail(w, "a step is set, if, run, ask, open or close")
-            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into", "failed"}, "ask": {"ask", "into", "reply", "failed", "attach"}}.get(kind, {kind}), w)
-            request = kind == "ask" and ("into" in s or "reply" in s)      # else a visible turn of the user's
+                _fail(w, "a step is set, if, run, ask, fetch, open or close")
+            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into", "failed"}, "ask": {"ask", "into", "reply", "failed", "attach"}, "fetch": {"fetch", "into", "reply", "failed"}}.get(kind, {kind}), w)
+            request = kind in ("ask", "fetch") and ("into" in s or "reply" in s)      # else a visible turn of the user's
+            if kind == "fetch" and not request:
+                _fail(w, "fetch needs into or reply: where the page goes")
             if kind == "ask" and not request and ("failed" in s or "attach" in s):
                 _fail(w, "failed and attach go with a request: add into or reply")
             if kind == "run" and "failed" in s and "into" in s:
@@ -358,16 +381,17 @@ class _Check:
                 for part in ("then", "else"):
                     if part in s or part == "then":
                         self.steps(s.get(part), names, f"{w}.{part}", mode, depth + 1, count)
-            elif kind in ("run", "ask"):
-                if self.host and (kind == "ask" or "into" not in s):     # a visible line is in the next prompt: host data must never be
-                    _fail(w, f"an app that binds host data or has a line cannot {'ask a brain' if kind == 'ask' else 'run a visible line (only a quiet read, with into)'}")
-                self.message(s[kind], names, f"{w}.{kind}") if request else self.template(s[kind], names, f"{w}.{kind}")
+            elif kind in ("run", "ask", "fetch"):
+                if self.host and (kind != "run" or "into" not in s):     # a visible line is in the next prompt: host data must never be; nor may it leave in a request or a url
+                    _fail(w, f"an app that binds host data or has a line cannot {'ask a brain' if kind == 'ask' else 'fetch' if kind == 'fetch' else 'run a visible line (only a quiet read, with into)'}")
+                (self.url if kind == "fetch" else self.message if request else self.template)(s[kind], names, f"{w}.{kind}")
                 if "into" in s:
                     if not isinstance(s["into"], str) or s["into"] not in self.state:
                         _fail(w, f"into: {s['into']!r} is not a state variable")
                     self.into.add(s["into"])
                 if request:
-                    self.attach(s.get("attach", []), names, f"{w}.attach")
+                    if kind == "ask":
+                        self.attach(s.get("attach", []), names, f"{w}.attach")
                     for k in ("reply", "failed"):
                         if k in s:
                             self.callback(s[k], names, f"{w}.{k}", 1)
@@ -884,9 +908,11 @@ class Instance:
         """The reply to a request: the epoch is checked, the trust lowered and the text (cleaned and cut as for `result`) stored in one step, then the handler of
         `effect.reply` runs with the text and the values it carries; with none, `ready` runs as for `result`, when the request had an `into`."""
         with self._lock:
-            if not self.live(effect.epoch) or effect.kind != "request" or not isinstance(text, str):
+            if not self.live(effect.epoch) or effect.kind not in ("request", "fetch") or not isinstance(text, str):
                 return []
             self.lower(trust)
+            if effect.kind == "fetch" and len(text) > TEXT_MAX:      # (a cut page is no JSON: it is a failure, not half an answer)
+                return self.refused(effect, f"the page is {len(text)} characters: an app holds at most {TEXT_MAX}", trust)
             text = _cleaned(text)
             if effect.into and effect.into not in self._into():
                 return []
@@ -904,7 +930,7 @@ class Instance:
         values, else the window shows the error as for `refuse`. A definition that changed meanwhile must still have it, with that many arguments and as a handler that calls like this one may reach: a button's
         handler of the same name could run a visible line that nobody asked for."""
         with self._lock:
-            if not self.live(effect.epoch) or effect.kind not in ("request", "run"):
+            if not self.live(effect.epoch) or effect.kind not in ("request", "fetch", "run"):
                 return []
             self.lower(trust)
             handler = self.defn.get("on", {}).get(effect.failed[0]) if effect.failed else None
@@ -1320,7 +1346,7 @@ class Instance:
                 try:
                     stop = one(s, n)
                 except ExprError as e:      # which step of which handler, for the brain that wrote it
-                    kind = next((k for k in ("set", "if", "run", "ask", "open", "close") if k in s), "?")
+                    kind = next((k for k in ("set", "if", "run", "ask", "fetch", "open", "close") if k in s), "?")
                     raise _located(e, f"handler {name} step {n} ({kind})") from None
                 if stop is not None:
                     stop.steps.extend(steps[i:])
@@ -1347,7 +1373,9 @@ class Instance:
                     raise _located(e, f"handler {name} step {n} (if)", s["if"]) from None
                 return go(s["then"] if then else s.get("else", []), f"{n}.")
             else:
-                kind = next(k for k in ("run", "ask", "open", "close") if k in s)
+                kind = next(k for k in ("run", "ask", "fetch", "open", "close") if k in s)
+                if kind == "fetch":
+                    raise ExprError("fetch needs TMK_APP_ENGINE=kernel")
                 if len(effects) >= room:
                     raise ExprError(f"an event has at most {EFFECTS_MAX} effects")
                 if kind == "run" and "into" not in s:      # a visible line: what is behind it waits until it has run
@@ -1530,6 +1558,118 @@ class Instance:
 
 ACTIONS_MAX = 64          # distinct things a trial fires at most: what a definition asks of the layer's lock is bounded by us, not by its size
 TRIAL_SECONDS = 2.0       # a trial that takes longer refuses the app: seconds of this thread's own work, so a loaded machine refuses nobody
+
+
+class KernelInstance(Instance):
+    """An app whose events run in the kernel (the `app` builtin, in the lane engine: tmk/applane.py) instead of in `_exec`. The host's calls, the state, the epochs, the trust and the
+    `Effect`s are the same, so the Desktop does not know which engine it has (`make_instance`): an event is posted as a snapshot of the state and the definition, and what it
+    printed and requested is turned back into the state and the effects here. The expressions of the view and the title still run in Python (`_build`)."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._lazy = False      # the call in hand is a periodic tick: a lane that is busy may skip it
+
+    def tick(self, data, epoch=None) -> list:
+        with self._lock:
+            self._lazy = True
+            try:
+                return super().tick(data, epoch)
+            finally:
+                self._lazy = False
+
+    def opened(self, epoch=None) -> list:
+        with self._lock:
+            if not self.live(epoch):
+                return []
+            if not self.defn.get("triggers"):
+                self._clear()
+                return []
+            return self._event("fire " + " ".join(str(n) for n, t in enumerate(self.defn["triggers"]) if t.get("at") == "open"), "tick", False, fire=True)
+
+    def timer(self, index, epoch=None) -> list:
+        with self._lock:
+            triggers = self.defn.get("triggers", [])
+            if not self.live(epoch) or not (isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(triggers) and "every" in triggers[index]):
+                return []
+            return self._event(f"fire {index}", "tick", False, fire=True)
+
+    def resume(self, rest, epoch=None) -> list:
+        with self._lock:
+            if rest.out is not None:
+                return list(rest.out)
+            if not self.live(epoch) or self._closed:
+                return []
+            rest.out = self._event(f"resume {rest.name} {rest.path} {json.dumps(rest.args)}", "event", rest.attended)
+            return list(rest.out)
+
+    def _call(self, name, args, origin, until=None, fuel=None):
+        if name not in self.defn.get("on", {}) and not self.defn.get("triggers"):
+            self._dirty = True
+            return []
+        return self._event(f"call {name} {json.dumps(args)}", origin, origin == "event", tick=self._lazy and name == "tick", own=name in self.defn.get("on", {}))
+
+    def _event(self, event, origin, attended, fire=False, tick=False, own=False) -> list:
+        """One event in the lane, as `_call`, `_fire` and `_whens` do it: the variables it set are stored, a failure (its own, or a trigger's) shown, the `when` bits kept, and what it
+        asked of the host made into effects. A failed event changes nothing; a failed trigger took back its own work in the kernel. `fire`: the triggers it names run, no handler
+        (an `at: open` or an `every`); `own`: the handler it names exists, and its success takes away the error of the origin."""
+        from . import applane
+        triggers = self.defn.get("triggers", [])
+        now = self._clock()
+        bits = "".join("1" if "when" in t and self._was.get(n) == t["when"] else "0" for n, t in enumerate(triggers))
+        try:
+            out = applane.lane().run(applane.snapshot(self.name, event, self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff, bits if "1" in bits else ""), tick=tick, key=id(self))
+        except applane.LaneError as e:
+            return self._fail(origin, e)
+        if out is None:
+            return []
+        if out.error:
+            return self._fail(origin, out.error)
+        try:
+            effects = [self._effect(r, attended) for r in out.reqs]
+            if out.sets:
+                self._store({**self.state, **out.sets})
+        except (ExprError, ui_schema.UIError) as e:
+            return self._fail(origin, e)
+        rising = False
+        for n, t in enumerate(triggers if out.when is not None else ()):
+            if "when" in t:
+                on = n < len(out.when) and out.when[n] == "1"
+                rising = rising or on and self._was.get(n) != t["when"]
+                self._was[n] = t["when"] if on else None
+        if own and (origin == "event" or self._error_from == origin):
+            self.error = None
+        if fire or rising:
+            self._clear()
+        for why in out.soft:
+            self._fail("trigger", why)
+        self._dirty = True
+        return effects
+
+    def _effect(self, r, attended):
+        """The effect of one request line the kernel wrote."""
+        a, e, t = r.args, self.epoch, self.trust
+        attended = attended and not a.get("trigger")
+        call = {k: (a[k][0], tuple(a[k][1])) if k in a else None for k in ("reply", "failed")}
+        text = ui_schema.resolve_callback({r.verb: a["tpl"]}, a["slots"])[1] if "tpl" in a else a.get("cmd") or a.get("text") or a.get("url") or a.get("app") or ""
+        if r.verb == "run" and "into" in a:
+            return Effect("read", text, a["into"], e, t)
+        if r.verb == "run":
+            return Effect("run", text, "", e, t, failed=call["failed"], then=Resume(a["then"][0], a["then"][1], a["then"][2], attended))
+        if r.verb == "ask" and "tpl" in a:
+            return Effect("ask", text, "", e, t)
+        if r.verb in ("ask", "fetch"):
+            return Effect("request" if r.verb == "ask" else "fetch", text, a.get("into", ""), e, t, tuple(a.get("attach", ())), call["reply"], call["failed"], attended)
+        return Effect(r.verb, text if r.verb == "open" else "", "", e, t)
+
+
+def kernel_engine() -> bool:
+    """TMK_APP_ENGINE=kernel: apps run in the kernel (the Python engine is the reference, and the default until the kernel engine is the only one)."""
+    return os.environ.get("TMK_APP_ENGINE") == "kernel"
+
+
+def make_instance(*a, **kw) -> Instance:
+    """The engine an app runs on."""
+    return (KernelInstance if kernel_engine() else Instance)(*a, **kw)
 
 
 class _TooLong(Exception):

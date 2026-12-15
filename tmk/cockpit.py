@@ -2404,6 +2404,7 @@ class Cockpit:
             for note in self.gate.end(began, self.runtime.absent, self.runtime.folders):
                 self._status(note)
             wrote = {p: b for p, b in self._outbox.items() if not p.endswith("/")}      # (a folder a line made is no file)
+            states = {m[1] for p in self._outbox if (m := re.match(r"/apps/([^/]+)/state(?:/|$)", p))}      # (open windows of these apps take what the line did to their state files)
             self._outbox.clear()
         self._res = min(self._cur, read, self._res)      # its output is as trusted as the files it read, and the windows it read
         if self._res < Trust.MODEL and why:
@@ -2418,6 +2419,8 @@ class Cockpit:
         if bad:
             raise _Fail(f"`{cmd}` printed a UI1 line that was rejected: {bad}")
         reqs = wrote.pop(uifiles.REQ, None)
+        if states and self.desktop is not None:
+            self.desktop.reread(states)
         if wrote:
             self._apply_files(wrote)
         held = self._serve_requests(reqs.decode("utf-8", "replace")) if reqs else ""
