@@ -104,7 +104,7 @@ def test_a_refused_use_does_nothing_at_all(world):  # noqa: F811
     assert w.ck.submit("do something else")["ok"]                                    # there is no such app: nothing is opened or done
     assert "no installed app of that name" in brain.calls[1][1] and w.desk.names() == {"life"} and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
     w.ck.app_event("ask", "do it", Trust.LOCAL, "life")                              # a request of an app is no line of the user's
-    assert "only on a line the user typed" in brain.calls[3][1] and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
+    assert "nothing was changed" in brain.calls[3][1] and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
     held = life_world(world, FakeBrain("b", [reply(use("[Arm]"))]))
     web_page(held)
     assert held.ck.submit("test the life window")["ok"] and held.ck._held and inst(held).state["armed"] is False      # web text shaped it: held, not done

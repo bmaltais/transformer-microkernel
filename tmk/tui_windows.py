@@ -815,7 +815,7 @@ class Desk:
         if pane is not None:
             return self.raise_(pane, focus=True)
         self.want.add(name)
-        return self.app.outbox.put(self.app.desktop.open, name)
+        return self.app.outbox.put(self.app.desktop.open, name, own=True)      # (a key or a click: the user's own act)
 
     def toggle(self, name: str):
         """A key mapped to an app: open it, focus it when it is open, close it when it has the focus."""

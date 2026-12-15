@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import hashlib
 import hmac
 import json
@@ -348,8 +349,9 @@ class WebUI:
         return fid
 
     def start_turn(self, fn, *args):
-        """Runs a turn in a thread. Waits `grace` seconds so a refusal (Busy, UIError) can still be answered as 409/400 (the cockpit says why: a line that
-        needs a brain waits for the turn that waits for one, and the page keeps its text); a turn still running after that is simply 202 and its outcome arrives as events."""
+        """Runs a turn in a thread. Waits `grace` seconds so a refusal (Busy, UIError) can still be answered as 409/400 (the cockpit says why: a click that may not run
+        beside the waiting turn, or an undo line while a turn runs; the page keeps its text); a typed line that meets a turn waits on this thread (`Cockpit.submit`) and is simply 202, and so is a turn still
+        running after that: its outcome arrives as events."""
         box = {}
 
         def run():
@@ -681,7 +683,8 @@ class _Handler(BaseHTTPRequestHandler):
             if not (n is None or isinstance(n, int) and not isinstance(n, bool)):
                 raise HTTPError(400, "q and window must be numbers.")
         # a typed line says which question its page shows; a page that says none is a page that shows none (0), so it decides nothing that was asked since
-        self.ui.start_turn(self.ui.cockpit.submit, line, _attachments(body.get("attachments")), ask or 0, *(() if window is None else (window,)))
+        cockpit = self.ui.cockpit
+        self.ui.start_turn(functools.partial(cockpit.submit, since=cockpit.stops), line, _attachments(body.get("attachments")), ask or 0, *(() if window is None else (window,)))      # (a Stop that comes before the thread appends the line drops it)
         self._json({"started": True}, 202)
 
     api_submit.method = "POST"
@@ -761,7 +764,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def api_desk_open(self, body):
         desk = self._desk()
-        self._json({"win": self._guard(desk.open, self._word(body, "name", _APP, "an app name, pin:NAME or ui:ID"))})
+        self._json({"win": self._guard(functools.partial(desk.open, own=True), self._word(body, "name", _APP, "an app name, pin:NAME or ui:ID"))})      # (the launcher: the user's click)
 
     api_desk_open.method = "POST"
 

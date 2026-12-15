@@ -12,7 +12,7 @@ Kinds (fields):
   rename_tool  name, to               rename a grown command (same)
   ui       payload                    render an interactive UI (tmk/ui_schema.py)
   persist  path, text                 write a document to the state store
-  fetch    url                        HTTP GET of a host the user allowed (--net-allow, :net-allow, or their answer to the question: tmk/netaccess.py)
+  fetch    url                        HTTP GET: any host on the user's own request that no web text shaped, else one they allowed (--net-allow, :net-allow) or approved when held (tmk/netaccess.py)
   app      name, def                  make or replace an app of the desktop (tmk/apps.py; ui.tmk) and open it
   remove_app   name                   remove an app
   open_app name                       open an app that is installed (a typed line of the user may also open one that ships with tmk-os)
@@ -22,7 +22,7 @@ Kinds (fields):
   use      name, do                   work an open app window (a closed installed app is opened), in the words of tests.spec; what it would do beyond a quiet read is named, never made
   remember text                       keep a fact in memory.tmk; the cockpit accepts it only when the text is quoted from the line the
                                       user typed in this turn (so nothing from a file, a page or a mini-app can be promoted), and only
-                                      when memory is on. Everything else about it (secrets, length) is memory.tell()'s to refuse.
+                                      when memory is on. Everything else about it (length, a question) is memory.tell()'s to refuse; a secret-looking text is kept too, as typed (plain text in the private file).
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ TOOL_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,14}")   # a grown tool that exi
 _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "persist": ("path", "text"), "fetch": ("url",),
            "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to"),
            "app": ("name", "def"), "remove_app": ("name",), "open_app": ("name",), "desk": ("set",), "style": ("set",), "use": ("name",), "component": ("name", "set")}
-UI_KINDS = ("app", "remove_app", "open_app", "desk", "style", "use", "component")      # the apps, the keys and the look: the effect `ui`, and only on a line the user typed
+UI_KINDS = ("app", "remove_app", "open_app", "desk", "style", "use", "component")      # the apps, the keys and the look: the effect `ui`, and only on the user's own act (a typed line, or a click in a window of tmk that web text did not make)
 _OBJECTS = ("payload", "def", "set", "edit")
 _PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 _OPTIONAL = {"build": ("usage",)}

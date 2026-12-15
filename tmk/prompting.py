@@ -24,7 +24,7 @@ def data(label, text, n=1500):
 
 def why_not(name, failure="", transport=None):
     """One brain's reason as the user reads it: its own failure (a compile error, a refused action), and when it then could not be asked
-    again (`transport`: the scrubbed text of a BrainError), that too. Both are already scrubbed; each is clipped on its own."""
+    again (`transport`: the text of a BrainError), that too; each is clipped on its own."""
     if transport is None:
         return f"{name}: {clip(failure, WHY_FAIL)}"
     if failure:
@@ -82,15 +82,14 @@ def textual(resp):
         return None
 
 
-def page_feedback(url, text, scrub):
-    """What a brain reads of a page it fetched: `fetch URL -> ` and the text, scrubbed before it is clipped (a clip can cut a secret so that no
-    pattern sees it), compacted when it is JSON."""
-    return f"fetch {url} -> " + clip(compact_json(scrub(text.strip()), FETCH_FEEDBACK), FETCH_FEEDBACK)
+def page_feedback(url, text):
+    """What a brain reads of a page it fetched: `fetch URL -> ` and the text, compacted when it is JSON."""
+    return f"fetch {url} -> " + clip(compact_json(text.strip(), FETCH_FEEDBACK), FETCH_FEEDBACK)
 
 
-def attachment_part(a, scrub):
-    """One attachment of a line or a request as the prompt shows it: a text file as a data block (name and text scrubbed, the text clipped after), a
+def attachment_part(a):
+    """One attachment of a line or a request as the prompt shows it: a text file as a data block (the text clipped), a
     picture as its name and type (the picture itself goes beside the prompt)."""
     if is_text(a):
-        return data(f"attachment {scrub(a.name)}", scrub(a.data.decode("utf-8", "replace")), ATTACHMENT_CHARS)
-    return f"Attached: {scrub(a.name)} ({a.mime})"
+        return data(f"attachment {a.name}", a.data.decode("utf-8", "replace"), ATTACHMENT_CHARS)
+    return f"Attached: {a.name} ({a.mime})"

@@ -47,6 +47,11 @@ PEM = "-----BEGIN RSA PRIVATE KEY-----\n" + PEM_BODY + "\n-----END RSA PRIVATE K
 PW = "hunter2" + "xyz"
 
 
+def restore(v, text):
+    """The test's way back: what the vault hid, put in again (the vault has none: nothing of a brain's reads a placeholder)."""
+    return S._PH.sub(lambda m: {ph: val for val, (ph, _) in v._by_val.items()}.get(m.group(), m.group()), text)
+
+
 def _fake(n, alphabet, seed):
     """n characters of `alphabet`, the same every run, with a digit, a capital and a lower-case letter when the alphabet has them."""
     out = [alphabet[b % len(alphabet)] for b in sha256(f"{seed}".encode()).digest() * (n // 32 + 1)][:n]
@@ -113,7 +118,7 @@ def test_each_shape_is_found_and_only_the_value_goes(kind, secret):
     out = v.scrub(f"before {secret} after")
     assert secret not in out and out.startswith("before [secret-") and out.endswith(" after") and out.count("[secret-") == 1
     assert out.split(":")[-1].rstrip("] after").endswith(kind) or f":{kind}]" in out
-    assert v.restore(out) == f"before {secret} after"
+    assert restore(v, out) == f"before {secret} after"
 
 
 @pytest.mark.parametrize("text, value", [
@@ -134,7 +139,7 @@ def test_label_stays_and_value_goes(text, value):
     assert value not in out and "[secret-" in out
     before = text.split(value)[0]
     assert out.startswith(before)                       # the label and everything before the value is untouched
-    assert v.restore(out) == text
+    assert restore(v, out) == text
 
 
 def test_pem_cut_off_and_every_flavour():
@@ -269,7 +274,7 @@ def test_environment_values_are_secrets_whatever_they_look_like():
     for name, value in env.items():
         out = v.scrub(f"here is {value}, ok")
         assert value not in out and out.startswith("here is [secret-") and out.endswith(", ok") and out.count(":env]") == 1, name
-        assert v.restore(out) == f"here is {value}, ok"
+        assert restore(v, out) == f"here is {value}, ok"
     assert v.leaks("x plainwordsvalue y") == ["env"]
 
 
@@ -303,7 +308,7 @@ def test_same_value_same_placeholder_and_scrub_is_idempotent():
     assert once.count("[secret-") == 7 and len(set(S._PH.findall(once))) == 6
     for secret in (GHP, AWS, PW, CARD, "x7Qz", "bob@example.com"):
         assert secret not in once
-    assert v.restore(once) == text
+    assert restore(v, once) == text
     assert Vault(env={}).scrub(text) != once                                  # another session, another tag
     assert v.scrub(text) == once                                              # the same session, the same text
 
@@ -314,49 +319,20 @@ def test_placeholder_format():
     assert Vault(env={}).scrub("password=" + PW).endswith(":1:assignment]")
 
 
-def test_forged_placeholders_are_not_restored():
-    v = Vault(env={})
-    real = v.scrub(GHP)
-    tag = real.split("-")[1].split(":")[0]
-    other = "0000" if tag != "0000" else "ffff"
-    forged = [f"[secret-{other}:1:github]", f"[secret-{tag}:2:github]", f"[secret-{tag}:1:email]", f"[secret-{tag}:0:github]",
-              f"[secret-{tag}:1:github", f"secret-{tag}:1:github]", f"[SECRET-{tag}:1:github]", f"[secret-{tag}:01:github]", f"[secret-{tag}:1: github]"]
-    for f in forged:
-        assert v.restore(f"x {f} y") == f"x {f} y", f
-    assert Vault(env={}).restore(real) == real                                 # another session never restores it
-    assert v.restore(real) == GHP
-    assert v.restore(f"[{real}]") == f"[{GHP}]" and v.restore(real + real) == GHP + GHP
-
-
 def test_a_forged_placeholder_in_the_input_is_left_alone_and_never_expanded():
     v = Vault(env={})
     forged = "[secret-abcd:1:github]"
     assert v.scrub(f"page says {forged}") == f"page says {forged}"
-    assert v.restore(v.scrub(f"page says {forged}")) == f"page says {forged}"
+    assert restore(v, v.scrub(f"page says {forged}")) == f"page says {forged}"
     out = v.scrub(f"password={forged} and password={PW}")
     assert PW not in out and forged in out                                     # the forgery is no value, the real one is hidden
-    assert v.restore(v.scrub(PW + ":" + GHP)).count("secret-") == 0            # restore expands once, never twice
+    assert restore(v, v.scrub(PW + ":" + GHP)).count("secret-") == 0            # restore expands once, never twice
 
 
 def test_a_secret_that_contains_a_placeholder_is_not_expanded_twice():
     v = Vault(env={"X_TOKEN": "outer-[secret-abcd:1:github]-end"})
     out = v.scrub("a outer-[secret-abcd:1:github]-end b")
-    assert v.restore(out) == "a outer-[secret-abcd:1:github]-end b"
-
-
-def test_restore_all_walks_json_and_leaves_the_rest():
-    v = Vault(env={})
-    ph = v.scrub(GHP)
-    doc = {"say": f"key {ph}", "actions": [{"kind": "run", "cmd": f"echo {ph}", "n": 3, "ok": True, "none": None}, [ph, (ph,)]], ph: "key stays"}
-    back = v.restore_all(doc)
-    assert back == {"say": f"key {GHP}", "actions": [{"kind": "run", "cmd": f"echo {GHP}", "n": 3, "ok": True, "none": None}, [GHP, [GHP]]], ph: "key stays"}
-    assert doc["say"] == f"key {ph}"                                           # the input is not changed
-    deep = cur = []
-    for _ in range(70):
-        cur.append([])
-        cur = cur[0]
-    with pytest.raises(ValueError):
-        v.restore_all(deep)
+    assert restore(v, out) == "a outer-[secret-abcd:1:github]-end b"
 
 
 def test_leaks_names_the_kinds_and_counts_a_placeholder():
@@ -408,7 +384,7 @@ def test_a_value_hidden_once_is_hidden_again_wherever_it_stands(fmt):
     v.scrub(f"ENCRYPTION_KEY={KEY}")
     text = fmt.replace("{}", KEY)
     out = v.scrub(text)
-    assert KEY not in out and "[secret-" in out and v.restore(out) == text
+    assert KEY not in out and "[secret-" in out and restore(v, out) == text
     assert KEY in Vault(env={}).scrub(text)                                    # another session never saw it, and no detector sees a bare key
 
 
@@ -427,7 +403,7 @@ def test_json_and_url_forms_of_a_hidden_value_are_hidden_too():
         out = v.scrub(text)
         assert "ss" not in out.replace("[secret-", "").split("]")[0] or "[secret-" in out
         assert "pa" + '"' not in out and "w/ord" not in out and "w%2Ford" not in out and "w\\/ord" not in out and "[secret-" in out, text
-        assert v.restore(out) == text, text
+        assert restore(v, out) == text, text
     w = Vault(env={})
     w.scrub(f"ENCRYPTION_KEY={KEY}")
     for text in (json.dumps({"k": KEY}).replace("/", "\\/"), "https://h/?k=" + urllib.parse.quote(KEY, safe="")):
@@ -448,7 +424,7 @@ def test_the_url_forms_keep_the_slash_and_may_use_lower_case_escapes():
             v.scrub(f"ENCRYPTION_KEY={KEY}")
         for text in (f"https://h/p/{spelt}", f"https://h/p/{lower}", f"GET /{spelt}?x=1"):
             out = v.scrub(text)
-            assert spelt[5:20] not in out and lower[5:20] not in out and "[secret-" in out and v.restore(out) == text, (known, text)
+            assert spelt[5:20] not in out and lower[5:20] not in out and "[secret-" in out and restore(v, out) == text, (known, text)
 
 
 def test_a_short_value_is_hidden_only_as_a_whole_word():
@@ -471,7 +447,7 @@ def test_known_values_never_get_inside_a_placeholder():
     v.scrub("password: secret-ab12")                          # a value that is also the start of every placeholder of this vault
     text = "password: secret-ab12 and secret-ab12x and secret"
     out = v.scrub(text)
-    assert v.scrub(out) == out and v.restore(out) == text
+    assert v.scrub(out) == out and restore(v, out) == text
     assert len(re.findall(r"\[secret-[0-9a-f]{4}:\d+:[a-z0-9-]+\]", out)) == out.count("[secret-") == 2 and out.endswith(" and secret")
 
 
@@ -479,7 +455,7 @@ def test_a_plain_lower_case_word_is_hidden_where_it_stands_under_its_label_but_i
     """`password="actions"` on a page must not turn the word into a secret everywhere (the tool list, the system prompt, every later text)."""
     v = Vault(env={})
     out = v.scrub('password="actions" and then actions again')
-    assert "actions\"" not in out and out.endswith("and then actions again") and v.restore(out) == 'password="actions" and then actions again'
+    assert "actions\"" not in out and out.endswith("and then actions again") and restore(v, out) == 'password="actions" and then actions again'
     assert v.scrub("the actions tool") == "the actions tool" and v.leaks("the actions tool") == []
     assert v.scrub('password="Actions1x"') != 'password="Actions1x"' and "Actions1x" not in v.scrub("the Actions1x tool")      # anything else is remembered
     env = Vault(env={"MY_PASSWORD": "correcthorse"})
@@ -491,7 +467,7 @@ def test_the_longest_known_value_wins_over_one_inside_it():
     v.scrub("password: abcdefgh1")
     v.scrub("password: abcdefgh1xyz99")
     out = v.scrub("use abcdefgh1xyz99 now")
-    assert out.count("[secret-") == 1 and v.restore(out) == "use abcdefgh1xyz99 now"
+    assert out.count("[secret-") == 1 and restore(v, out) == "use abcdefgh1xyz99 now"
 
 
 _LONG = _fake(900, B64.replace("/", "").replace("+", ""), "cut")
@@ -507,7 +483,7 @@ def test_a_secret_that_was_first_seen_cut_off_is_still_hidden_whole(head, tail, 
     text = f"it said {head}{_LONG}{tail} and went on"
     out = v.scrub(text)
     assert not [i for i in range(len(_LONG) - 10) if _LONG[i:i + 10] in out] and out.endswith(" and went on")
-    assert v.restore(out) == text and v.scrub(out) == out and v.scrub(text) == out
+    assert restore(v, out) == text and v.scrub(out) == out and v.scrub(text) == out
 
 
 @pytest.mark.parametrize("cut", range(1, 40, 6))
@@ -517,7 +493,7 @@ def test_a_cut_piece_that_starts_before_the_key_hides_the_key_whole(cut):
     v.scrub("credentials=deploy:" + key[:cut])
     text = f"credentials=deploy:{key} and again {key}."
     out = v.scrub(text)
-    assert not [i for i in range(4, len(key) - 8) if key[i:i + 8] in out] and v.restore(out) == text and v.scrub(out) == out
+    assert not [i for i in range(4, len(key) - 8) if key[i:i + 8] in out] and restore(v, out) == text and v.scrub(out) == out
 
 
 def test_what_overlaps_a_known_value_goes_with_it():
@@ -557,7 +533,7 @@ def test_many_known_values_scrub_fast():
     t0 = time.perf_counter()
     v.scrub(emails)
     fill = time.perf_counter() - t0
-    assert n <= len(v._by_ph) <= S.MAX_SECRETS and fill < 30
+    assert n <= len(v._by_val) <= S.MAX_SECRETS and fill < 30
     doc = ("The quick brown fox jumps over 13 lazy dogs; token = getchar(); commit 9fceb02d0ae598e95dc970b74767f19372d61af8 at 2026-12-13 10:20.\n") * 230
     assert 29_000 < len(doc) < 32_000
     assert _time(v, doc) < 1.0 and v.scrub(doc) == doc
@@ -585,7 +561,7 @@ def test_a_full_vault_refuses_and_keeps_what_it_has(monkeypatch):
     a, b = v.scrub(GHP), v.scrub(AWS)
     with pytest.raises(S.VaultFull):
         v.scrub(STRIPE)
-    assert v.scrub(f"{GHP} {AWS}") == f"{a} {b}" and v.restore(a) == GHP       # what is held still works
+    assert v.scrub(f"{GHP} {AWS}") == f"{a} {b}" and restore(v, a) == GHP       # what is held still works
 
 
 def test_scrub_rejects_what_is_not_text():
@@ -600,7 +576,7 @@ def test_threads_share_one_placeholder_per_value():
     with ThreadPoolExecutor(40) as pool:      # list() raises what a thread raised
         out = list(pool.map(lambda i: v.scrub(f"{GHP} and bob{i % 5}@example.com"), range(40)))
     assert len({o.split(" and ")[0] for o in out}) == 1
-    assert len(v._by_ph) == 6
+    assert len(v._by_val) == 6
 
 
 def test_random_mixtures_round_trip():
@@ -613,7 +589,7 @@ def test_random_mixtures_round_trip():
         text = "".join(rnd.choice(frags) + rnd.choice([" ", "\n", ", "]) for _ in range(rnd.randint(1, 12)))
         out = v.scrub(text)
         assert v.scrub(out) == out, text
-        assert v.restore(out) == text, text
+        assert restore(v, out) == text, text
         for secret in (GHP, AWS, JWT, CARD, "x7Qz", "bob@example.com", "514-555-1234", "123-45-6789", PW):
             assert secret not in out, (secret, text)
 
@@ -1125,7 +1101,7 @@ def test_everyday_lines(line, which):
     pre, post = line.split("{S}")
     assert secret not in out and out.count("[secret-") == 1, out
     assert out.startswith(pre) and out.endswith(post), out                  # only the value went: the label and the rest of the line stay
-    assert v.restore(out) == text
+    assert restore(v, out) == text
 
 
 def test_the_table_is_big_and_has_both_sides():
@@ -1142,3 +1118,17 @@ def test_a_query_credential_is_its_own_kind_and_a_paging_parameter_is_no_secret(
         assert S.without_paging(url) == f"https://h/f?{name}=&q=1" and v.leaks(S.without_paging(url)) == [], name
     assert S.without_paging(f"https://h/f?token={sig}") == f"https://h/f?token={sig}"                        # a credential is not paging
     assert S.without_paging(f"https://h/f?a=1;x_page_token={sig}#frag") == "https://h/f?a=1;x_page_token=#frag"
+
+
+def test_hard_leaks_find_only_what_no_plain_text_looks_like():
+    """A brain's URL or app is refused for these only: a vendor prefix, a PEM block, an environment value, a placeholder; not a label, a URL password, a mail or a card."""
+    env = {"MY_TOKEN": "Zq7Rk2" + "Lm9Xv4Tb8Wc3"}
+    v = Vault(env=env)
+    assert v.hard_leaks(f"a {GHP} b") == ["github"] and v.hard_leaks(f"a {AWS}") == ["aws"] and v.hard_leaks(PEM) == ["pem"]
+    assert v.hard_leaks(env["MY_TOKEN"]) == ["env"] and v.hard_leaks(f"https://h/f?k={env['MY_TOKEN']}") == ["env"]
+    assert v.hard_leaks(v.scrub(f"password: {PW}")) == ["placeholder"]
+    for plain in (f"password={PW}", f"my password is {PW}", f"user:{PW}@host", "bob@example.com 514-555-1234", CARD, "123-45-6789", "https://h/f?token=a1B2c3D4e5F6"):
+        assert v.hard_leaks(plain) == [], plain
+    assert v.leaks(f"password={PW}") == ["assignment"]                      # (the full check still finds the label)
+    assert {d.kind for d in S.HARD} == {"pem", "openai", "github", "aws", "slack", "google", "stripe", "huggingface", "npm", "gitlab", "jwt", "sendgrid",
+                                        "tailscale", "pypi", "docker", "digitalocean", "twilio", "webhook"}

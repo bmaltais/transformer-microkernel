@@ -101,24 +101,15 @@ def test_3_a_typed_rm_cmd_and_mv_cmd_are_allowed_when_the_policy_forbids_buildin
 
 
 # ---- 4. sources in the prompt ------------------------------------------------------------------------------------------------------
-def test_4_a_source_in_the_prompt_is_scrubbed_and_the_brain_gets_its_secret_back_in_the_replacement(make):
+def test_4_a_source_in_the_prompt_is_shown_as_it_is_and_the_replacement_is_stored_as_written(make):
     rt = three()
     rt.entries[0]["source"] = f'int htop() {{ puts("{KEY}"); return 0; }}'
     brain = FakeBrain("b", [])
     ck, rt = make(brain, rt=rt)
-    ph = ck.gate.scrub(f"key {KEY}").split()[-1]
-    brain.replies = [reply(build("htop", f'int htop() {{ puts("{ph}"); return 1; }}', "htop"))]
+    brain.replies = [reply(build("htop", f'int htop() {{ puts("{KEY}"); return 1; }}', "htop"))]
     assert ck.submit("change htop")["ok"]
-    assert KEY not in brain.calls[0][1] and ph in brain.calls[0][1]          # what the brain was shown
+    assert KEY in brain.calls[0][1] and "[secret-" not in brain.calls[0][1]          # what the brain was shown
     assert KEY in rt.entries[0]["source"] and "return 1" in rt.entries[0]["source"]    # what the replacement stores
-
-
-def test_4_a_source_is_measured_after_it_is_scrubbed_so_a_secret_does_not_make_it_too_long_to_show(make):
-    rt = three()
-    rt.entries[0]["source"] = "/* " + "x" * 31934 + f" {KEY} */ int htop() {{ return 0; }}"       # over SOURCE_CHARS with the key, under it without
-    brain = FakeBrain("b", [reply(say="ok")])
-    ck, rt = make(brain, rt=rt)
-    assert ck.submit("what does htop do")["ok"] and "source of htop" in brain.calls[0][1] and "too long" not in brain.calls[0][1]
 
 
 def test_4_a_tool_that_web_text_shaped_makes_the_prompt_web_and_a_replacement_is_held(make):
@@ -181,4 +172,4 @@ def test_10_sleep_asks_what_an_awake_turn_asks_also_for_a_line_that_names_a_grow
     assert ck.submit(line)["ok"]
     awake = brain.calls[0][1]
     asleep, low = ck.reflex_prompt(line, ck._listing())
-    assert asleep == awake and "source of htop" in awake and KEY not in awake and low == Trust.KEYBOARD
+    assert asleep == awake and "source of htop" in awake and KEY in awake and low == Trust.KEYBOARD

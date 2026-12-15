@@ -342,14 +342,19 @@ def test_a_turn_that_web_text_shaped_is_refused_not_held_and_a_page_in_the_promp
     assert Gate.brief(action).startswith("change the element switch") and "--sw:36px" in Gate.describe(action)
 
 
-def test_a_button_of_a_ui_cannot_change_an_element_only_a_typed_line(world):
-    payload = {"title": "t", "blocks": [{"type": "button", "label": "go", "on_click": {"ask": "clean up"}}]}
-    w = world(reply({"kind": "ui", "payload": payload}), reply(EDIT))
+def test_a_button_of_a_ui_changes_an_element_as_a_typed_line_does_and_a_mini_app_does_not(world):
+    payload = {"title": "t", "blocks": [{"type": "button", "label": "go", "on_click": {"ask": "clean up"}},
+                                        {"type": "html", "html": "<b>x</b>", "callbacks": {"go": {"ask": "clean up"}}}]}
+    w = world(reply({"kind": "ui", "payload": payload}), reply(EDIT), reply(EDIT), reply(EDIT), reply(EDIT))
     w.ck.submit("draw it")
     uid = [e["ui"] for e in w.ck.events() if e["type"] == "ui"][-1]
     before = w.components.doc
-    w.ck.ui_event(uid, 0, None)
-    assert "only on a line the user typed" in "\n".join(str(e.get("text", "")) for e in w.ck.events()) and w.components.doc == before
+    w.ck.ui_event(uid, 0, None)      # the user's own button
+    assert w.components.doc != before, [e.get("text") for e in w.ck.events()][-8:]
+    before = w.components.doc
+    w.ck.ui_event(uid, 1, "go")      # a mini-app: refused, and says why without sending anybody to type
+    said = "\n".join(str(e.get("text", "")) for e in w.ck.events())
+    assert "type the request" not in said and w.components.doc == before
 
 
 def test_component_lists_shows_turns_off_and_on_and_undoes(world):

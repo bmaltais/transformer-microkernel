@@ -16,6 +16,7 @@ from tmk import cockpit as C
 from tmk import prompting
 from tmk.brains import Attachment, BrainError, Router
 from tmk.net import NetError
+from tmk.security import Trust
 from tmk.store import DirStore
 from tmk.ui_schema import UIError
 
@@ -471,16 +472,24 @@ def test_a_line_over_the_kernel_limit_is_a_plain_error_and_repairable(make):
     assert ck.submit("print it")["ok"] and "a line is at most 20 bytes" in brain.calls[1][1] and rt.calls == ["echo short"]
 
 
-def test_busy_for_a_second_turn_and_for_a_ui_event(make):
+def test_a_second_typed_line_waits_for_the_turn_and_an_effect_of_an_app_is_busy(make):
     ck, rt = make(FakeBrain("b", []))
     rt.block = True
     t = threading.Thread(target=lambda: ck.submit("echo a"))
     t.start()
     assert rt.started.wait(5)
+    second = threading.Thread(target=lambda: ck.submit("echo b"))      # a typed line waits its turn on its own thread (Stop drops it)
+    second.start()
+    deadline = time.monotonic() + 5
+    while len(ck._lines) != 1 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    assert second.is_alive() and len(ck._lines) == 1
     with pytest.raises(C.Busy):
-        ck.submit("echo b")
+        ck.app_event("run", "echo c", Trust.KEYBOARD, "demo")      # no click or line of the user's: it is refused, not queued
     ck.cancel()
     t.join(5)
+    second.join(5)
+    assert not second.is_alive() and "echo b" not in rt.calls
     ck.submit("pwd")                       # free again
     assert ck.telemetry()["busy"] is False
 
@@ -592,19 +601,20 @@ def test_an_ask_from_an_html_block_reaches_the_brain_as_data(make):
     assert "[data:mini-app message]" in brain.calls[1][1] and "user: [ui]" not in brain.calls[1][1]
 
 
-def test_ui_refuses_undeclared_callbacks_unknown_uis_and_shell_metacharacters(make):
+def test_ui_refuses_undeclared_callbacks_and_unknown_uis_and_quotes_shell_characters_into_one_word(make):
     ck, rt = make(FakeBrain("b", []))
     ui = draw(ck, rt)
     n = len(rt.calls)
     for args in ((ui, 99), (ui, 7), ("u999", 0)):
         with pytest.raises(UIError):
             ck.ui_event(*args)
-    for bad in ("x; rm a", "x | cat", "x > f", "a&b"):
-        with pytest.raises(UIError):
-            ck.ui_event(ui, 2, None, {"n": bad})
     with pytest.raises(UIError):
         ck.ui_event(ui, 2, None, {})            # a missing value
     assert len(rt.calls) == n
+    for bad, ran in (("x; rm a", 'echo "x; rm a"'), ("x | cat", 'echo "x | cat"'), ("x > f", 'echo "x > f"'), ("a&b", 'echo "a&b"'), ("pay #5 bill", 'echo "pay #5 bill"')):
+        assert ck.ui_event(ui, 2, None, {"n": bad})["ok"]      # one command, with the value as one word: never a second command or a redirect
+        assert rt.calls[-1] == ran and len(rt.calls) == n + 1
+        n += 1
 
 
 def test_pin_survives_a_new_cockpit_on_the_same_store(make, tmp_path):
@@ -771,13 +781,14 @@ class Resp:
     type: str = "text/plain"
     body: bytes = b"hello world"
     truncated: bool = False
+    local: bool = False
 
 
 class FakeNet:
     def __init__(self, resp=None, error=None):
         self.resp, self.error, self.calls = resp or Resp(), error, []
 
-    def fetch(self, url, allowlist_only=False, permit=None):
+    def fetch(self, url, allowlist_only=False, permit=None, private=False, lan_extra=()):
         self.calls.append((url, allowlist_only))
         if permit is not None and (why := permit(urlsplit(url).hostname or "")):
             raise NetError(why)

@@ -8,8 +8,8 @@ snapshot() is a JSON-able copy any thread may take. A broken event or a telemetr
 
 Text of a turn is the turn's trust (the cockpit puts `low` on its input and output events). `neutral=True` is for what an app can read (tmk.stats):
 the label of a turn, and the command names of a run, whose `low` is below LOCAL (web text shaped it, or chose it) are the word WEB, so a page's
-words cannot pass through a figure panel into a prompt; the numbers stay. What is shown of the user's own lines has its secrets behind their
-placeholders, as a brain gets them: an app could send a key out in pieces that no check knows."""
+words cannot pass through a figure panel into a prompt; the numbers stay. What is shown of the user's own lines has its secrets behind
+placeholders: an app is no brain the user chose, and it could send a key out in pieces that no check knows."""
 
 from __future__ import annotations
 

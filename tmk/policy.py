@@ -511,6 +511,7 @@ class Effects:
     used: tuple[str, ...] = ()      # the grown tools it runs: what one prints is as trusted as what it was built from
     writer: bool = False        # it runs a grown tool that may change files (tas.writes_files): where is not known, the VFS holds it to the scopes
     names: tuple[str, ...] = ()     # folders and paths whose names it may print (ls, stat, and pwd: where the shell stands): web text can have chosen them
+    unknown: tuple[str, ...] = ()   # the words it runs as a command that no builtin and no grown tool answers to (each is also why `code` is set)
 
 
 class _Eval:
@@ -521,7 +522,7 @@ class _Eval:
         self.cwd = frozenset(norm(c) for c in cwd)    # the places the shell may stand; empty = not known
         self.tools, self.dirs = frozenset(tools), None if dirs is None else frozenset(norm(d) for d in dirs)
         self.writers, self.writer = frozenset(writers), False
-        self.reads, self.listed, self.writes, self.added, self.removed, self.used, self.names = set(), set(), set(), set(), set(), set(), set()
+        self.reads, self.listed, self.writes, self.added, self.removed, self.used, self.names, self.unknown = set(), set(), set(), set(), set(), set(), set(), set()
         self.code, self.splice, self.opaque = False, False, ""
 
     def stop(self, why):
@@ -593,6 +594,7 @@ class _Eval:
             self.writer |= cmd in self.writers       # and one that opens for writing, removes or moves is a `>` to anywhere
         else:
             self.code = True                         # not found: the evolver may grow it
+            self.unknown.add(cmd)
 
     def keep(self, places):
         """The shell may also still be in `places` (a step that may not have run); an unknown place stays unknown."""
@@ -634,7 +636,7 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects
         for seg in shell_segments(typed):
             ev.segment(seg)
     return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
-                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)))
+                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)), tuple(sorted(ev.unknown)))
 
 
 BUILDS = ("tc", "tas", "persist", "post")      # commands that compile, splice or test code: never beside a turn that waits for a brain

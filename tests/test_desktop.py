@@ -647,7 +647,7 @@ class Turns:
     def __init__(self):
         self.started, self.each = [], None
 
-    def __call__(self, kind, text, trust, app, current=None):
+    def __call__(self, kind, text, trust, app, current=None, own=False):
         if current is not None and not current():
             return None
         self.started.append((kind, text, int(trust)))
@@ -1042,12 +1042,12 @@ def test_c2_a_forget_that_comes_while_a_card_is_being_opened_reaches_the_card(wo
     w = world()
     w.ck.pin_ui = None
     seen = {"gone": False}
-    w.ck.ui_card = lambda ref: ("u1", {"title": "plum" if not seen["gone"] else "clean", "blocks": [{"type": "text", "text": "x"}]}, Trust.LOCAL)
+    w.ck.ui_card = lambda ref, own=False: ("u1", {"title": "plum" if not seen["gone"] else "clean", "blocks": [{"type": "text", "text": "x"}]}, Trust.LOCAL)
     w.ck.ui_payload = lambda uid: None if seen["gone"] else {"title": "plum", "blocks": [{"type": "text", "text": "x"}]}
     real, other = w.desk._card, []
 
-    def card(ref):
-        got = real(ref)
+    def card(ref, own=False):
+        got = real(ref, own)
         seen["gone"] = True
         t = threading.Thread(target=lambda: forget(w, "plum"))
         t.start()

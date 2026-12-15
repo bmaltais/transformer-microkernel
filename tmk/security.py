@@ -1,8 +1,10 @@
 """The defensive gate of tmk-os (Issue #15): what a piece of text is allowed to do, and what must never leave the machine.
 
-THREAT MODEL. Brains (cloud models), web pages, files, mini-apps and packs are the adversary: they may be wrong, manipulated or written
-by an attacker. They reach the OS only through the action list and the files they leave behind. Two things are defended here:
-  1. Secrets and personal data must not travel to a cloud model, to a URL or into a pack someone else will import (Vault, scan).
+THREAT MODEL. Web pages, files, mini-apps and packs are the adversary: they may be wrong, manipulated or written by an attacker, and a brain
+may be steered by them. They reach the OS only through the action list and the files they leave behind. A brain the user chose sees the user's own
+text as it is, as Claude Code's model does: nothing is hidden from it. Two things are defended here:
+  1. Secrets and personal data stay out of what is kept or handed on: the traces and the brain log, trace.tmk and reflex.tmk, a pack export, what an
+     app reads (tmk.stats), and a URL or a desk of a brain that web text steered (Vault, scan).
   2. A suggestion that was shaped by untrusted text must not get more power than that text has (Trust, NEEDS, Labels).
 A process that can already write the repo or the state dir as the user is outside the model, as it is for the Base ROM: "read-only"
 means that no action, meta line, UI callback or pack can change it, and that a changed file on disk has no effect on what is enforced
@@ -18,8 +20,7 @@ KNOWN LIMITS, stated so nobody counts on more than there is:
     encoding that variable holds. What is covered: a value hidden once is hidden again by exact substring (from 8 characters; shorter
     ones as whole words) in its JSON-escaped and URL-escaped spellings too. A value with spaces after a label is cut at the first space,
     except on a line of a .env file (`NAME=...` at the start of the line, to its end) and in a .netrc line.
-  - The placeholder carries 16 random bits of session tag. A page that guesses it could get an issued placeholder restored in the
-    user's own say line or file, never in a URL (restore is not applied to fetch, and leaks() refuses a placeholder in one).
+  - A placeholder stands where a secret was (a trace, a log): nothing puts the secret back, so a text that was hidden is gone from that copy.
   - A bare value after a label is cut at a space, a quote, a bracket, `&` or `;` (an unquoted Django key with `&` in it is cut at it, unless it
     is on a .env line); a text built so that hiding one secret unmasks the next, more than twice over, keeps the third (MAX_PASSES).
     A value that starts with `-` is taken for an option; one that starts with `/ ~ .` is a path unless it has a `+` or `=` or a long piece with
@@ -27,10 +28,9 @@ KNOWN LIMITS, stated so nobody counts on more than there is:
     call (`name(`), a placeholder (`changeme`, `your-api-key`, `<token>`, `***`, `example`) or a URL is not hidden. `mysql -pSECRET`, `passwd SECRET`
     (a value typed at a prompt line), `.pgpass` lines and a value with spaces in JSON are not found. `curl -uNAME:SECRET` is found, glued or not.
   - Detection is heuristic both ways: a number that looks like a card (Luhn, issuer prefix) is hidden, and a word after "password:"
-    that looks like a plain word is not. A hidden false positive comes back through restore(), so it costs the brain some context,
-    not the user's program; but once a value is known it is hidden everywhere it appears as a substring, and a Vault holds at most
-    MAX_SECRETS (5,000) distinct values, past which scrub refuses. Export refuses instead of hiding, because a hidden source file would
-    be a broken tool.
+    that looks like a plain word is not. A hidden false positive costs a stored copy some words; once a value is known it is hidden
+    everywhere it appears as a substring, and a Vault holds at most MAX_SECRETS (5,000) distinct values, past which scrub refuses. Export
+    refuses instead of hiding, because a hidden source file would be a broken tool.
 
 Everything here is pure: no engine, no brain, no network. Regexes use bounded repeats and anchors so that hostile text of 200 KB is
 scanned in time linear in its size (tests/test_security.py times them: the worst shape takes 0.7 s, an ordinary 30 KB prompt 23 ms, or 61 ms
@@ -406,6 +406,8 @@ def _pieces(text: str, stages) -> list:
 
 
 PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})     # kinds that are no credentials: a line or a reflex may hold them
+GUESSED = frozenset({"assignment", "auth", "url-credentials", "query"})     # kinds a label or a shape suggests (`password: x`, `user:pw@host`): a plain fact may look like them
+HARD = tuple(d for d in DETECTORS if d.kind not in PERSONAL | GUESSED)     # a PEM block, a vendor's key prefix, a JWT: no ordinary text looks like these
 
 
 def _weight(kind) -> int:
@@ -428,10 +430,9 @@ def _groups(spans) -> list:
 
 # ------------------------------------------------------------------------------------------------------------------ vault
 class Vault:
-    """Hides secrets behind placeholders `[secret-<tag>:<n>:<kind>]` on the way to a brain, and puts them back on the way home.
+    """Hides secrets behind placeholders `[secret-<tag>:<n>:<kind>]` in what is kept or handed on (a trace, a log, tmk.stats), never in a text for a brain.
 
-    One Vault per session: the tag is random, the same value always gets the same placeholder, and only a placeholder this Vault
-    issued is restored (a forged one stays as written). `env` is read once: the exact values of variables named *KEY, *TOKEN,
+    One Vault per session: the tag is random, and the same value always gets the same placeholder. `env` is read once: the exact values of variables named *KEY, *TOKEN,
     *SECRET, *PASSWORD, *PASSWD, *CREDENTIALS (8+ characters) are secrets whatever they look like. A value hidden once is hidden again
     wherever it stands, with or without its label: by exact substring from 8 characters (inside quotes, glued to punctuation or to
     other characters), as a whole word below that, and also spelled as the inside of a JSON string or URL-escaped."""
@@ -441,14 +442,13 @@ class Vault:
         self._tag = secrets.token_hex(2)
         self._lock = threading.RLock()
         self._by_val: dict[str, tuple[str, str]] = {}
-        self._by_ph: dict[str, str] = {}
         self._known: dict[str, tuple[str, bool]] = {}       # text -> (kind, is it only a spelling of a value): what a scan looks for
         vals = {v for k, v in env.items() if isinstance(v, str) and len(v) >= ENV_MIN and _ENV_NAME.search(str(k).upper())}
         vals = sorted(vals | {f for v in vals for f in _forms(v)}, key=len, reverse=True)
         self._env = (Detector("env", re.compile("|".join(map(re.escape, vals)))),) if vals else ()
 
     def __repr__(self):
-        return f"Vault({len(self._by_ph)} values)"
+        return f"Vault({len(self._by_val)} values)"
 
     def _seen(self, piece, present):
         """[(start, end, kind, derived)] of the environment's values and those of `present` in `piece`. A known value below 8 characters only as a
@@ -504,10 +504,10 @@ class Vault:
         hit = self._by_val.get(value)
         if hit:
             return hit[0]
-        if len(self._by_ph) >= MAX_SECRETS:
+        if len(self._by_val) >= MAX_SECRETS:
             raise VaultFull(f"more than {MAX_SECRETS} distinct secrets in one session")
-        ph = f"[secret-{self._tag}:{len(self._by_ph) + 1}:{kind}]"
-        self._by_ph[ph], self._by_val[value] = value, (ph, kind)
+        ph = f"[secret-{self._tag}:{len(self._by_val) + 1}:{kind}]"
+        self._by_val[value] = (ph, kind)
         if _PLAIN_WORD.fullmatch(value):      # hidden where it stands, but a plain word a page quotes after "password" must not become hidden everywhere
             return ph
         self._known.setdefault(value, (kind, derived))
@@ -526,26 +526,14 @@ class Vault:
                 text = "".join(p if type(p) is str else p.orig if p.literal else self._placeholder(p.kind, p.orig, p.derived) for p in pieces)
             return text
 
-    def restore(self, text: str) -> str:
-        """Puts back the secrets of the placeholders this Vault issued; any other placeholder-looking text is left as it is."""
-        with self._lock:
-            return _PH.sub(lambda m: self._by_ph.get(m.group(), m.group()), text)
-
-    def restore_all(self, value, _depth=0):
-        """restore() on every string of a JSON value (a brain's parsed answer), keys untouched. ValueError for absurd nesting."""
-        if _depth > 64:
-            raise ValueError("nested too deep")
-        if isinstance(value, str):
-            return self.restore(value)
-        if isinstance(value, dict):
-            return {k: self.restore_all(v, _depth + 1) for k, v in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [self.restore_all(v, _depth + 1) for v in value]
-        return value
-
     def leaks(self, text: str) -> list[str]:
-        """The kinds of secret in `text`, sorted, [] when clean. A placeholder counts too (kind "placeholder"): it must not be in a URL."""
+        """The kinds of secret in `text`, sorted, [] when clean. A placeholder counts too (kind "placeholder"): a line that holds one is not kept in trace.tmk or reflex.tmk either."""
         return sorted({p.kind for p in self._scan(text) if type(p) is not str})
+
+    def hard_leaks(self, text: str) -> list[str]:
+        """The kinds of hard credential in `text`, sorted, [] when clean: an environment value, a PEM block, a vendor's key prefix (`HARD`), a placeholder.
+        Not what a label or a shape only suggests (`password: x`), and no personal kind: a brain's URL or app is refused for these only."""
+        return sorted({p.kind for p in _pieces(text, (*self._env, *HARD)) if type(p) is not str})
 
     def findings(self, text: str) -> list[tuple[int, str]]:
         """(line, kind) of every secret in `text`, in order. Never the value: this is what an export refuses with."""
@@ -733,7 +721,8 @@ class Labels:
 # ------------------------------------------------------------------------------------------------------------------ security.tmk
 SECURITY_NAME = "security.tmk"
 # newest first; a change to the rules adds a line here, and the rules' body (which holds a digest of the detectors) changes with it
-HISTORY = (("2026-12-13T20:00:00Z", "names a tool chose from web text are marked (name_provenance): ls, ll and pwd that print one are web, a prompt leaves it out"),
+HISTORY = (("2026-12-15T12:00:00Z", "brains see raw text, like Claude Code: nothing is hidden or put back; traces, logs, packs and app data hide secrets; a hard credential in a web-shaped brain's URL or app is refused"),
+           ("2026-12-13T20:00:00Z", "names a tool chose from web text are marked (name_provenance): ls, ll and pwd that print one are web, a prompt leaves it out"),
            ("2026-12-13T18:00:00Z", "a new effect: ui (the apps, the function keys and the look) needs model trust, so a brain that web text shaped is held"),
            ("2026-12-13T12:00:00Z", "a query credential is its own kind (a typed curl may send its own), URL-escaped forms in both cases, curl -uNAME:SECRET"),
            ("2026-12-13T00:00:00Z", "first rules: trust levels, effects, secret detectors, provenance labels, pack isolation"),)
@@ -742,7 +731,7 @@ SUMMARY = ("The rules that keep secrets on this machine and untrusted text from 
 GROUPS = (
     ("trust", "Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of all it had read."),
     ("effects", "Each effect needs a least trust: read, show, fetch web; files, code, notes, reflex, ui model; memory, policy, pack keyboard."),
-    ("secrets", "Keys, tokens, passwords, cards, ids, emails and secret environment values never reach a brain as they are."),
+    ("secrets", "A brain sees your text as it is, like Claude Code. Brain traces, trace files, exports and what apps read keep no secret; a vendor key, PEM or env secret in a web-shaped URL or app is refused."),
     ("provenance", "Files carry a label (/sys/provenance.json); a file written from the web is web, and its readers are web too. So is a name a tool chose from web text."),
     ("export", "A pack is exported only when no secret is found in it; a hidden source would be a broken tool, so it is refused."),
     ("packs", "An imported pack is read-only data with web trust and no grants. Nothing runs or splices its tools."),

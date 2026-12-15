@@ -116,7 +116,7 @@ def test_a_stream_that_ends_without_a_result_is_no_answer(tmp_path):
 def test_a_conversation_streams_each_question_and_keeps_its_process(fake):
     fake.script("first answer", "second answer")
     brain, sink = fake.brain(), Sink()
-    talk = Conversation(brain, lambda t: t, SYSTEM)
+    talk = Conversation(brain, SYSTEM)
     assert talk.streams and brain.streams
     assert talk.ask(SYSTEM, "one", on_event=sink) == "first answer" and sink.of("text") == "first answer"
     sink.got.clear()
@@ -128,7 +128,7 @@ def test_a_conversation_streams_each_question_and_keeps_its_process(fake):
 def test_in_step_still_tells_a_stray_result_from_stream_lines_that_wait(fake):
     fake.script("answer")
     brain = fake.brain()
-    talk = Conversation(brain, lambda t: t, SYSTEM)
+    talk = Conversation(brain, SYSTEM)
     talk.ask(SYSTEM, "one", on_event=Sink())
     live = talk.process
     stream_line = json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "x"}}}).encode()
@@ -144,7 +144,7 @@ def test_in_step_still_tells_a_stray_result_from_stream_lines_that_wait(fake):
 def test_a_cancel_in_a_conversation_drops_the_process_and_the_next_question_starts_afresh(fake):
     fake.script("first", "second")
     brain, sink = fake.brain(), Sink()
-    talk = Conversation(brain, lambda t: t, SYSTEM)
+    talk = Conversation(brain, SYSTEM)
     cancel = delayed_cancel(0.8)
     with pytest.raises(Cancelled):
         talk.ask(SYSTEM, "MIDSTREAM", on_event=sink, cancel=cancel)
@@ -155,7 +155,7 @@ def test_a_cancel_in_a_conversation_drops_the_process_and_the_next_question_star
 
 
 def test_a_timeout_in_a_conversation_is_a_transport_error_and_drops_the_process(fake):
-    talk = Conversation(fake.brain(timeout=1), lambda t: t, SYSTEM)
+    talk = Conversation(fake.brain(timeout=1), SYSTEM)
     with pytest.raises(BrainError) as e:
         talk.ask(SYSTEM, "MIDSTREAM", on_event=Sink())
     assert str(e.value).startswith(brains.TRANSPORT) and talk.process is None
@@ -502,7 +502,7 @@ def test_one_of_reasoning_and_reasoning_content_is_shown(server):
 
 def test_a_conversation_with_an_http_brain_streams_and_records_the_answer(server):
     server.reply = lambda body: (200, sse("one"))
-    talk, sink = Conversation(brain(server), lambda t: t, SYSTEM), Sink()
+    talk, sink = Conversation(brain(server), SYSTEM), Sink()
     assert talk.ask(SYSTEM, "q1", on_event=sink) == "one" and sink.of("text") == "one" and len(talk.exchanges) == 1
 
 
@@ -512,5 +512,5 @@ def test_a_brain_written_before_sinks_keeps_its_signature(fake):
             return "old " + prompt
     old = Old("old")
     assert not old.streams and old.ask(SYSTEM, "q") == "old q"
-    talk = Conversation(old, lambda t: t, SYSTEM)
+    talk = Conversation(old, SYSTEM)
     assert not talk.streams and talk.ask(SYSTEM, "q") == "old q"

@@ -30,8 +30,8 @@ from tmk.security import Trust
 SYSTEM = "You are the brain.\nCommands now: ls, cat.\nUI: x"
 
 
-def talk(brain, scrub=lambda t: t, system=SYSTEM):
-    return Conversation(brain, scrub, system)
+def talk(brain, system=SYSTEM):
+    return Conversation(brain, system)
 
 
 def ask(conv, prompt, system=SYSTEM, *a, **kw):
@@ -282,44 +282,28 @@ def test_a_question_that_failed_does_not_count_its_note_as_sent(server):
     assert "Commands now: ls, cat, roll." in server.seen[-1]["body"]["messages"][-1]["content"]
 
 
-def test_the_system_text_is_never_scrubbed(server):
-    c = talk(OpenAIBrain("local", server.url, "m"), scrub=lambda t: t.replace("Commands", "[secret-1]"))
-    ask(c, "one")
-    ask(c, "two", SYSTEM.replace("cat", "dog"))
-    assert "Commands now: ls, dog." in server.seen[1]["body"]["messages"][-1]["content"]
-
-
-# ---- secrets -------------------------------------------------------------------------------------------------------------------------
-def test_a_secret_the_vault_learned_since_goes_out_only_as_its_placeholder_in_every_resend(server):
-    secrets = []
-    c = talk(OpenAIBrain("local", server.url, "m"), scrub=lambda t: _hide(t, secrets))
+# ---- what the brain sees ------------------------------------------------------------------------------------------------------------------
+def test_the_record_goes_out_again_as_it_was_a_key_the_user_typed_included(server):
+    """A brain sees the user's text as it is, as Claude Code's model does: no resend of the record hides or changes anything."""
+    c = talk(OpenAIBrain("local", server.url, "m"))
     server.reply = (200, {"choices": [{"message": {"content": "your key is hunter2hunter2"}}]})
-    ask(c, "my key is hunter2hunter2")      # not a secret yet: it is in the record as it was sent
-    secrets.append("hunter2hunter2")
+    ask(c, "my key is hunter2hunter2")
     server.reply = None
     ask(c, "second")
     ask(c, "third")
     for seen in server.seen[1:]:
-        assert "hunter2hunter2" not in json.dumps(seen["body"]) and "[secret-1]" in json.dumps(seen["body"])
+        assert json.dumps(seen["body"]).count("hunter2hunter2") >= 2
     c.compact(SYSTEM)
     ask(c, "fourth")
-    assert "hunter2hunter2" not in json.dumps(server.seen[-1]["body"]) and "[secret-1]" in json.dumps(server.seen[-1]["body"])
+    assert "hunter2hunter2" in json.dumps(server.seen[-1]["body"])
 
 
-def _hide(text, secrets):
-    for s in secrets:
-        text = text.replace(s, "[secret-1]")
-    return text
-
-
-def test_a_secret_never_reaches_a_new_claude_process_either(fake):
-    secrets = []
-    c = talk(fake.brain(), scrub=lambda t: _hide(t, secrets))
+def test_a_new_claude_process_gets_the_record_as_it_was(fake):
+    c = talk(fake.brain())
     ask(c, "my key is hunter2hunter2")
-    secrets.append("hunter2hunter2")
     c.drop()
     ask(c, "second")
-    assert "hunter2hunter2" not in fake.lines()[-1]["text"] and "[secret-1]" in fake.lines()[-1]["text"]
+    assert "hunter2hunter2" in fake.lines()[-1]["text"]
     c.close()
 
 

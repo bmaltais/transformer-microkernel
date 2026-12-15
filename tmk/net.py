@@ -4,7 +4,8 @@ redirects, no hidden retries, so every rule below is enforced on the address we 
 Rules: http and https only, no credentials in URLs, 256 KB of body, 15 s of wall time for the whole fetch (a slow drip is cut),
 3 redirects. An address that is not globally routable (loopback, private, link-local, CGNAT, multicast, IPv4-mapped, NAT64 ...)
 is refused unless the host name is on the `lan` list (which is the allowlist unless given apart: a host the user allows from inside
-tmk-os reaches public addresses only, unless they said `--lan`). The name is resolved once, the answer is checked, and the connection goes
+tmk-os reaches public addresses only, unless they said `--lan`), or the caller names it for this call (`lan_extra`: the hosts of the user's own turn,
+`NetAccess.once_lan`) or says the URL is one the user typed (`private`, the first hop only). The name is resolved once, the answer is checked, and the connection goes
 to that very address with the original Host header and TLS name, so a DNS rebind cannot swap in a private address between the
 check and the connect. Every redirect hop is checked again."""
 
@@ -16,7 +17,7 @@ import shlex
 import socket
 import ssl
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import quote, urljoin, urlsplit
 
 MAX_BYTES = 256 * 1024
@@ -26,6 +27,8 @@ USER_AGENT = "tmk-os"
 _HEADER_CAP = 64 * 1024
 _LINE_CAP = 1024      # a chunk-size line (hex digits and extensions) never needs more
 # ipaddress.is_global says yes to these (or differs between Python versions); they only ever reach private hosts
+_LOCAL = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/32",
+                                           "::1/128", "::/128", "fc00::/7", "fe80::/10")]
 _REFUSED = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16")]
 
 
@@ -39,6 +42,7 @@ class Response:
     type: str  # media type without parameters, lower case ("" when the server sent none)
     body: bytes
     truncated: bool  # the body was cut at the size cap
+    local: bool = False  # every hop connected to a local address (`local_addr`: this machine or its network), none to the public web
 
 
 def _resolve(host):
@@ -66,6 +70,23 @@ def public(ip):
     return a.is_global and not a.is_multicast and not any(a in n for n in _REFUSED if n.version == a.version)
 
 
+def local_addr(ip):
+    """True when `ip` (a string) is this machine or its own network: loopback, RFC 1918, ULA, link-local, CGNAT. An IPv4-mapped (`::ffff:a.b.c.d`) or NAT64
+    address is no such address, whatever it maps to: a dual-stack host sends it to a public machine."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(a in n for n in _LOCAL if n.version == a.version)
+
+
+def unmovable(host):
+    """True when no outside DNS answer can move `host` to a private address: an address itself, `localhost` and a `.local` name (mDNS). Any other name is
+    answered by a resolver that whoever owns its domain controls."""
+    host = host.lower().rstrip(".").strip("[]")
+    return not public(host) if _is_ip(host) else host == "localhost" or host.endswith(".local")
+
+
 def on_allowlist(host, allow):
     """`example.com` matches exactly; `.example.com` matches example.com and every subdomain."""
     host = host.lower().rstrip(".")
@@ -89,10 +110,16 @@ class Net:
         self.max_bytes, self.timeout, self.max_redirects = max_bytes, timeout, max_redirects
         self._resolve, self._connect, self._clock = resolve, connect, clock
 
-    def fetch(self, url, allowlist_only=False, permit=None):
+    def fetch(self, url, allowlist_only=False, permit=None, private=False, lan_extra=()):
         """GET `url`, following redirects. A non-2xx answer is returned, not raised; refusals and failures raise NetError. `permit(host)`: a test
         of the caller's own for this one call, asked at every hop on top of the rules above (and read live, so a change made while the fetch runs
-        counts): the reason when the host may not be fetched, else "". The brain service uses it for what its client may reach."""
+        counts): the reason when the host may not be fetched, else "". The brain service uses it for what its client may reach. `private`: the host
+        of `url` itself may be a private address (the user typed the URL: `curl http://localhost:8080`); a redirect hop is checked as ever. `lan_extra`:
+        host names that may reach a private address in this call only, on top of `lan` (the hosts of the user's own turn: `NetAccess.once_lan`; the
+        shared `lan` is the user's standing choice and is read by every other caller too). A name gets that on the first hop only, like `private`: a
+        redirect, or a page, may name a host whose DNS an outsider answers. An address, `localhost` and a `.local` name (`unmovable`) keep it on the later hops
+        only while every hop so far connected to a local address (`local_addr`): after a public hop the page chose the target, so it gets the plain allowlist and no
+        LAN of the turn (the user's own `lan` list still holds)."""
         deadline = self._clock() + self.timeout
 
         def left():
@@ -101,30 +128,33 @@ class Net:
                 raise NetError(f"timed out after {self.timeout:g} s")
             return t
 
-        for _ in range(self.max_redirects + 1):
-            resp, nxt = self._get(url, allowlist_only, left, permit)
+        local = True
+        for hop in range(self.max_redirects + 1):
+            resp, nxt, private_hop = self._get(url, allowlist_only, left, permit, private and hop == 0,
+                                               lan_extra if hop == 0 else tuple(h for h in lan_extra if local and unmovable(h)))
+            local = local and private_hop
             if nxt is None:
-                return resp
+                return replace(resp, local=local)
             url = nxt
         raise NetError(f"more than {self.max_redirects} redirects")
 
-    def _get(self, url, allowlist_only, left, permit=None):
-        """One hop: (Response, None), or (None, next url) on a redirect."""
+    def _get(self, url, allowlist_only, left, permit=None, private=False, lan_extra=()):
+        """One hop: (Response, None, private), or (None, next url, private) on a redirect. `private`: the address it connected to is not a public one."""
         host, port, tls, target = self._parse(url)
         if self.hosts is not None and not on_allowlist(host, self.hosts):
             raise NetError(f"{host} is not a host the policy allows")
         if allowlist_only and not on_allowlist(host, self.allow):
-            raise NetError(f"{host} is not on the allowlist: only the user can allow it, with :net-allow {host}")
+            raise NetError(f"{host} is not on the allowlist of this request")
         if permit is not None and (why := permit(host)):
             raise NetError(why)
-        sock = self._open(host, port, on_allowlist(host, self.lan), left)
+        sock, ip = self._open(host, port, private or on_allowlist(host, self.lan) or on_allowlist(host, lan_extra), left)
         try:
             if tls:
                 sock.settimeout(left())
                 sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
             sock.settimeout(left())
             sock.sendall(self._request(host, port, tls, target))
-            return self._read(sock, url, left)
+            return (*self._read(sock, url, left), local_addr(ip))
         except NetError:
             raise
         except TimeoutError:
@@ -159,7 +189,7 @@ class Net:
         return host, port or (443 if tls else 80), tls, path + ("?" + quote(u.query, safe="=&%+:/?@!$'()*,;~-._[]") if u.query else "")
 
     def _open(self, host, port, lan, left):
-        """Resolve once, check, and connect to one of the checked addresses."""
+        """Resolve once, check, and connect to one of the checked addresses: (the socket, the address)."""
         try:
             addrs = [host] if _is_ip(host) else self._resolve(host)
         except OSError as e:
@@ -173,7 +203,7 @@ class Net:
         err = None
         for ip in addrs:
             try:
-                return self._connect(ip, port, left())
+                return self._connect(ip, port, left()), ip
             except TimeoutError:
                 raise NetError(f"timed out after {self.timeout:g} s") from None
             except OSError as e:

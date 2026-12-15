@@ -20,7 +20,7 @@ from tmk import policy as P
 from tmk.brains import BrainError
 from tmk.brainservice import BrainService, Read, Request
 from tmk.gate import Gate
-from tmk.net import NetError, on_allowlist
+from tmk.net import Net, NetError, on_allowlist
 from tmk.security import Trust
 from tmk.store import DirStore
 
@@ -62,7 +62,7 @@ class Web:
     def __init__(self, **pages):
         self.pages, self.allow, self.lan, self.hosts, self.hops, self.on_hop = pages, (), (), None, [], None
 
-    def fetch(self, url, allowlist_only=False, permit=None):
+    def fetch(self, url, allowlist_only=False, permit=None, private=False, lan_extra=()):
         for _ in range(4):
             host = NA.url_host(url)
             if permit is not None and (why := permit(host)):
@@ -114,8 +114,8 @@ class Gated(FakeBrain):
 def make(tmp_path):
     made = []
 
-    def build(*brains, web=None, access=None, read=None, policy=P.DEV):
-        gate = Gate.for_store(DirStore(tmp_path / f"docs{len(made)}"), policy, env={})
+    def build(*brains, web=None, access=None, read=None, policy=P.DEV, env=None):
+        gate = Gate.for_store(DirStore(tmp_path / f"docs{len(made)}"), policy, env=env or {})
         clock = Clock()
 
         def ranked(task, vision=False):
@@ -428,6 +428,21 @@ def test_a_host_allowed_once_for_a_turn_is_no_host_of_a_request_beside_it(make):
     access.end_once()
 
 
+def test_an_apps_request_never_borrows_the_lan_an_own_turn_gave_its_host(make):
+    connects = []
+
+    def connect(ip, port, timeout):
+        connects.append(ip)
+        raise OSError("refused")      # a request that got past the address check ends here
+    web = Net(resolve=lambda h: ["127.0.0.1"], connect=connect)
+    access = access_to(web, "nas.example")      # the user listed it: public addresses only
+    access.lan_once(["nas.example"])      # the turn that runs beside the request is the user's own: its fetch may reach this machine's network
+    brain = FakeBrain("b", [reply(fetch("http://nas.example/x")), reply(say="no")])
+    got = ask(make(brain, web=web, access=access), hosts=("nas.example",), attended=True)[0].get()
+    assert connects == [] and "not a public address" in brain.calls[1][1] and got.text == "no"      # the request's hop is refused, the turn's own is not
+    access.end_once()
+
+
 def test_what_the_app_made_by_itself_may_fetch_only_from_the_hosts_it_names_and_the_reply_says_so(make):
     web = Web(**{PAGE: Resp(body=b"22")})
     access = access_to(web, "wx.example")
@@ -478,20 +493,44 @@ def test_every_action_but_fetch_is_refused_and_not_even_the_fetch_of_the_same_an
 
 
 class Echo(FakeBrain):
-    """Gives back the first placeholder of its prompt: in a fetch url first, then in its say."""
+    """Gives back the key of its prompt: in a fetch url first, then in its say."""
 
     def ask(self, system, prompt, attachments=(), cancel=None):
         self.calls.append((system, prompt, ()))
-        ph = PH.search(prompt)[0]
-        return reply(fetch(f"http://wx.example/?k={ph}")) if len(self.calls) == 1 else reply(say=f"the key is {ph}")
+        return reply(fetch(f"http://wx.example/?k={GHP}")) if len(self.calls) == 1 else reply(say=f"the key is {GHP}")
 
 
-def test_a_secret_stays_a_placeholder_for_the_brain_in_the_answer_and_in_a_url(make):
-    web = Web()
+def test_a_request_goes_to_the_brain_as_it_is_and_the_answer_comes_back_as_written(make):
+    web = Web(**{f"http://wx.example/?k={GHP}": Resp(body=b"22 degrees")})
     brain = Echo("b", [])
     got = ask(make(brain, web=web, access=access_to(web, "wx.example")), text=f"Paris {GHP}", attended=True)[0].get()
-    assert PH.search(got.text) and GHP not in got.text and all(GHP not in p for _, p, _ in brain.calls) and "Paris" in brain.calls[0][1]
-    assert web.hops == [] and "the URL holds a secret" in brain.calls[1][1]
+    assert got.text == f"the key is {GHP}" and GHP in brain.calls[0][1] and "Paris" in brain.calls[0][1] and not PH.search(brain.calls[0][1])
+    assert web.hops == ["wx.example"] and "the URL holds a secret" not in brain.calls[1][1]      # a request the user's hand made: the url with the key went
+
+
+@pytest.mark.parametrize("how", ["a page read in round one", "a web-labelled attachment"])
+def test_a_fetch_after_web_text_came_in_is_judged_as_web_shaped_so_a_vendor_key_stays_home(make, how):
+    leak = f"http://wx.example/?k={GHP}"
+    web = Web(**{PAGE: Resp(body=b"22 degrees"), leak: Resp(body=b"22 degrees")})
+    if how.startswith("a page"):
+        brain, read = FakeBrain("b", [reply(FETCH), reply(fetch(leak)), reply(say="no")]), None
+    else:
+        brain, read = FakeBrain("b", [reply(fetch(leak)), reply(say="no")]), files(**{"/home/a.txt": Read(b"a page", Trust.WEB)})
+    got = ask(make(brain, web=web, access=access_to(web, "wx.example"), read=read), attended=True, trust=Trust.KEYBOARD,
+              attach=("/home/a.txt",) if read else ())[0].get()
+    assert got.text == "no" and GHP not in "".join(web.hops)
+    assert "the URL holds a secret" in brain.calls[-1][1] and "web text shaped this turn" in brain.calls[-1][1]
+    assert web.hops == (["wx.example"] if how.startswith("a page") else [])
+
+
+def test_a_brains_error_that_echoes_a_secret_is_masked_for_the_app_and_in_the_log(make):
+    key = "sk-env-" + "q9" * 12
+    brain = FakeBrain("b", [BrainError(f"401 for key {key}")])
+    svc = make(brain, env={"MY_API_KEY": key})
+    got = ask(svc)[0].get()
+    assert got.text is None and "401 for key" in got.problem and key not in got.problem and PH.search(got.problem)
+    assert wait_for(lambda: svc.log() and svc.log()[0].state == "finished")
+    assert key not in svc.log()[0].outcome and PH.search(svc.log()[0].outcome)
 
 
 # ---- files ------------------------------------------------------------------------------------------------------------------------------
@@ -503,13 +542,13 @@ def files(**found):
     return read
 
 
-def test_a_text_file_goes_into_the_prompt_scrubbed_and_a_web_label_lowers_the_reply_before_the_brain_is_asked(make):
+def test_a_text_file_goes_into_the_prompt_as_it_is_and_a_web_label_lowers_the_reply_before_the_brain_is_asked(make):
     brain = FakeBrain("b", [reply(say="ok")])
     read = files(**{"/home/a.txt": Read(f"the key is {GHP}\nand a page".encode(), Trust.WEB)})
     got = ask(make(brain, read=read), attach=("/home/a.txt", "/home/a.txt"), trust=Trust.KEYBOARD)[0].get()
     prompt = brain.calls[0][1]
     assert got.text == "ok" and got.trust == Trust.WEB and read.asked == [(("/home/a.txt",), Trust.KEYBOARD)]
-    assert "[data:attachment a.txt]" in prompt and "and a page" in prompt and GHP not in prompt and PH.search(prompt)
+    assert "[data:attachment a.txt]" in prompt and "and a page" in prompt and GHP in prompt and not PH.search(prompt)
     assert prompt.index("attachment a.txt") < prompt.index("Your final")
 
 

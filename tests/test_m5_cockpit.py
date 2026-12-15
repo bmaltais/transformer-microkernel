@@ -26,6 +26,7 @@ from tmk import trace as T
 from tmk import userfs as U
 from tmk.brains import Attachment, BrainError
 from tmk.metrics import Metrics
+from tmk.security import Trust
 from tmk.store import DirStore
 
 H = bytes(range(32))
@@ -523,7 +524,7 @@ def test_a_turn_waits_a_moment_for_a_commit_but_two_turns_are_busy(mk):
     assert rt.started.wait(5)
     t0 = time.monotonic()
     with pytest.raises(C.Busy):
-        ck.submit("ls")
+        ck.app_event("run", "ls", Trust.KEYBOARD, "demo")      # (a typed line waits for the turn instead: tests/test_cockpit_beside.py)
     assert time.monotonic() - t0 < 1                      # at once: a turn is no commit to wait for
     assert ck._commit(lambda: 1 / 0) is False             # a commit gives up when a turn is on
     ck.cancel()
@@ -550,7 +551,7 @@ def test_a_commit_that_ends_between_the_failed_acquire_and_the_check_is_no_busy(
     assert ck.submit("ls")["ok"]
 
 
-def test_four_lines_against_a_running_turn_are_all_busy_at_once(mk):
+def test_four_effects_of_apps_against_a_running_turn_are_all_busy_at_once(mk):
     ck, rt = mk(FakeBrain("b", []))
     rt.block = True
     turn = threading.Thread(target=ck.submit, args=("ls",))
@@ -560,7 +561,7 @@ def test_four_lines_against_a_running_turn_are_all_busy_at_once(mk):
 
     def other():
         try:
-            ck.submit("ls")
+            ck.app_event("run", "ls", Trust.KEYBOARD, "demo")      # a typed line would wait its turn; no click or line of the user's does
         except C.Busy:
             errs.append(1)
     ts = [threading.Thread(target=other) for _ in range(4)]

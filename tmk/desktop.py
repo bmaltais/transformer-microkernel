@@ -54,10 +54,10 @@ goes up again only when the state is fresh (the window reset by `:forget`, a hot
 app makes carries the epoch and the trust of that moment and is judged by them; what the desktop asks of the world for an app (readings, a quiet line) is
 handed back with the epoch it was asked for. The epoch grows at every replace, reset, `:forget` and close, and anything of an older one is dropped: nothing an
 app made or was told before is applied to what it is now. Host data (`host.*`) is in no prompt of its own accord: an app that binds it, or has a `line`, cannot ask or run a
-visible line (a brain sees it only by reading that window on a line the user typed); a reload that drops such a binding starts the state anew, so the data cannot move into an app that can.
+visible line (a brain sees it only by reading that window on the user's own act); a reload that drops such a binding starts the state anew, so the data cannot move into an app that can.
 
-Who changes the layers: the user (a typed `:line`, and the chrome of the frontend: launcher, dock, settings) and a brain on a turn of a typed line
-(tmk/cockpit.py checks that). A click in an app, a callback or a mini-app never installs, changes or removes an app, a key or the look: an app's
+Who changes the layers: the user (a typed `:line`, and the chrome of the frontend: launcher, dock, settings) and a brain on a turn of the user's own act (a typed line, or a click, key or form
+of a window of tmk that web text did not shape; tmk/cockpit.py checks that). A mini-app, a page's button, an app's clock or an app that web text shaped never installs, changes or removes an app, a key or the look: an app's
 `open` only opens an app that is installed (`install=False`).
 
 What reaches a frame: every string of every frame and message is cleaned by `safe()` (tmk/gate.defang): an escape sequence, a CR, a C1 or a direction
@@ -487,14 +487,16 @@ class Desktop:
                 "trust": _mark(trust), "frame": frame}
 
     # ---- windows ----------------------------------------------------------------------------------------------------------------
-    def open(self, name, install=True, focus=False):
+    def open(self, name, install=True, focus=False, own=False):
         """The id of the window of `name` (an app; `pin:NAME`; `ui:u12` for a drawn UI), opened now or already open. An app that ships with
         tmk-os and is not installed is installed first, by "host", with its suggested key when that key is free and the user has not mapped
         it; only the user's own lines and the chrome do that (`install=False` for an app, a brain on a line the user did not type, a callback).
         The entry is read, the window made and put in the table in one step under the sync lock: a change of ui.tmk that syncs meanwhile comes
         before it (the window is made from it) or after (it is carried into the window), and two opens of one app make one window. `focus`: the user's own
-        typed line asks for it, so the `open` message says the window comes to the front and takes the keys (as one opened from the launcher does); a brain, a
-        trigger or a callback never says it; `Cockpit._open_app` says it for a window that is open already, and the page says its desktop again after it raised one (`Desktop.front`)."""
+        act (a typed line, or a click in a window) asks for it, so the `open` message says the window comes to the front and takes the keys (as one opened from the launcher does); a brain, a
+        trigger or a callback never says it; `Cockpit._open_app` says it for a window that is open already, and the page says its desktop again after it raised one (`Desktop.front`).
+        `own`: the user's own act opened it (a typed line, a click of the launcher, a key or a click in a window), so a click in a pinned UI that it opens is the user's own act too (`Cockpit.ui_card`);
+        a pin that a brain, a trigger, the start or a callback opened is not."""
         if not isinstance(name, str):
             raise ValueError("open needs the name of an app")  # noqa: TRY004 - a ValueError is the sentence for the user
         effects = ()
@@ -503,7 +505,7 @@ class Desktop:
             new = win is None
             if new:
                 self._room(name)
-                win, effects = self._card(name) if name.startswith(("pin:", "ui:")) else self._app(name, install)
+                win, effects = self._card(name, own) if name.startswith(("pin:", "ui:")) else self._app(name, install)
                 with self._lock:
                     if self._closed:
                         raise ValueError("the desktop is closed")
@@ -580,8 +582,8 @@ class Desktop:
         defn = A.bundled()[name]
         self.ui.put_app(name, defn, "host", key=defn.get("key"))
 
-    def _card(self, ref):
-        uid, payload, trust = self.cockpit.ui_card(ref)
+    def _card(self, ref, own=False):
+        uid, payload, trust = self.cockpit.ui_card(ref, own)
         return _Win("card", ref, uid=uid, payload=payload, trust=trust), ()
 
     def _card_frame(self, w):
@@ -715,7 +717,7 @@ class Desktop:
             w.fails, w.touched = 0, time.monotonic_ns()
         else:
             held["effects"] += effects
-        self._after(w, effects, hand=held is None, named=None if held is None else held["named"])
+        self._after(w, effects, hand=held is None, named=None if held is None else held["named"], own=held is None)
         if held is not None:
             held["use"].late()
 
@@ -921,7 +923,7 @@ class Desktop:
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
         w.touched = time.monotonic_ns()
-        self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True)
+        self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True, own=True)
 
     def resize(self, win, cols, rows, temp=False):
         """The room of a window's body in characters (columns, text rows), from the frontend that draws it: the one place both frontends report to. Only the newest
@@ -954,12 +956,12 @@ class Desktop:
                 w.sizing, w.want = False, None
             raise
 
-    def _apply(self, w, effects, first=False, budget=None, named=None):
+    def _apply(self, w, effects, first=False, budget=None, named=None, own=False):
         """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made
         before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone. `first`: these are the reads of a `start`, which
         an app with no clock has no other chance to make: one that was dropped is made up for (`_later`). `budget`: what is left for the quiet reads
         of this call, shared with the calls their answers lead to: [reads (READS_MAX), the end of the CPU time]. `named` (a list: a brain's `use`, `_Using`): what is not a
-        quiet read is put in it and not made."""
+        quiet read is put in it and not made. `own`: the effects are the user's own click, key or form in this window (`event`, `call`), not a clock's or an answer's: their turns are the user's own act (`Cockpit.app_event`)."""
         visible, budget = [], budget or [READS_MAX, deadline()]      # eight reads are not eight events
         for fx in effects:
             if not w.inst.live(fx.epoch):
@@ -974,15 +976,15 @@ class Desktop:
                 self._request(w, fx)
             elif fx.kind == "open":
                 try:
-                    self.open(fx.text, install=False)
+                    self.open(fx.text, install=False, own=own)      # (an app's own click opens a pin that is the user's too)
                 except ValueError as e:
                     self._note(f"{w.name}: {e}")
             elif fx.kind == "close":      # what the app asked before is still its own: the last turn's guard closes the window once it passes
-                return self._visible(w, visible, close=True) if visible else self._close(w)
+                return self._visible(w, visible, close=True, own=own) if visible else self._close(w)
             else:
                 visible.append(fx)
         if visible:
-            self._visible(w, visible)
+            self._visible(w, visible, own=own)
 
     def _read(self, w, fx, first, budget, named=None):
         """A quiet line at the trust of the effect. The answer goes back with the epoch it was asked for, and with its trust, in one step: what the
@@ -1015,7 +1017,7 @@ class Desktop:
             w.redo, w.due = fx, self._mono() + RETRY * 2 ** max(0, RETRIES - 1 - w.tries)
         self._wake.set()
 
-    def _visible(self, w, effects, close=False):
+    def _visible(self, w, effects, close=False, own=False):
         """The turns of an app's effects, in order, at the trust each had when it was made. Each starts only while its app is as it was: a turn that
         replaced the app (a brain's answer) ends the ones after it. With `close`, the window closes where the last turn's guard passes (under the
         turn lock), not before: a close grows the epoch, which is what the guards ask."""
@@ -1023,7 +1025,7 @@ class Desktop:
         if close:
             last = guards[-1]
             guards[-1] = lambda: last() and (self._close(w) or True)
-        self._turns(w, [functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g) for fx, g in zip(effects, guards, strict=True)])
+        self._turns(w, [functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g, own) for fx, g in zip(effects, guards, strict=True)])
 
     # ---- requests: the brain as a service (tmk/brainservice.py) ------------------------------------------------------------------------
     def _request(self, w, fx):
@@ -1153,12 +1155,15 @@ class Desktop:
                     return self._note(f"{w.name}: {type(e).__name__}: {e}")
         threading.Thread(target=go, name=f"tmk-desktop-{w.id}", daemon=True).start()
 
-    def _after(self, w, effects, first=False, hand=False, named=None):
+    def _after(self, w, effects, first=False, hand=False, named=None, own=False):
         """What an app asked for after a call of its own (an event, a tick, a reload that started it anew, a reset), then its new frame. One window's
         failure is a note, never the end of the others' ticks. While a brain's `use` works the window, what comes of its clock and its answers is named (`using`);
-        the user's own `hand` is made. `named`: the list a brain's press named for these effects (`_Using.hold`), which holds whether or not the `use` is still there."""
+        the user's own `hand` is made. `named`: the list a brain's press named for these effects (`_Using.hold`), which holds whether or not the `use` is still there.
+        `own`: these effects are the user's own click, key or form (never a chain, a clock or an answer): what they ask of a brain is the user's own act (`Cockpit.app_event`).
+        `hand` and `own` differ on purpose: `hand` says the effects are made whatever a brain's `use` is testing (the user's own chain too: a reply, a stop, a `line`), and decides nothing about
+        authority; `own` is authority, given only to the click, key or form itself, so a reply, a clock tick or a chain that follows one can never arm an own turn."""
         try:
-            self._apply(w, effects, first, named=named if named is not None else None if hand or w.using is None else w.using.named)
+            self._apply(w, effects, first, named=named if named is not None else None if hand or w.using is None else w.using.named, own=own)
         except Exception as e:   # noqa: BLE001 - one window must not stop the clock of the others
             self._note(f"{w.name}: {type(e).__name__}: {e}")
         self._frame(w)

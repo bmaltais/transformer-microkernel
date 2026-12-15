@@ -131,14 +131,41 @@ def test_forgetting_never_removes_history_because_of_a_reflexs_commands(mk):
     assert ck.history == [*typed, "print the readme"] and ck.memory.count() == 0
 
 
-@pytest.mark.parametrize("line", ["remember my password is hunter2", "remember that my password is hunter2, please", "Please remember: my password is hunter2",
-                                  ":remember my password is hunter2"])
-def test_a_refused_secret_reaches_no_brain_and_stays_in_no_history(mk, line):
-    brain = FakeBrain("b", [])
+PW = "Zq7Rk2" + "Lm9Xv4Tb8"        # built at run time: a value the vault hides after "password is"
+
+
+@pytest.mark.parametrize("line", [f"remember that my password is {PW}", f":remember my password is {PW}", f"Please remember: my password is {PW}"])
+def test_a_secret_the_user_asks_to_remember_is_stored_and_said_once_to_be_plain_text(mk, line):
+    """R1: memory.tmk is private and local, so the user's own words are kept; they are told once, plainly, and nothing is scrubbed from their history."""
+    brain = FakeBrain("b", [reply({"kind": "remember", "text": f"my password is {PW}"}, say="noted")])
     ck, _ = mk(brain)
-    assert not ck.submit(line)["ok"] or line.startswith(":")
-    assert "looks like a secret" in texts(ck, "error")[-1] and not brain.calls and ck.history == []
-    assert "hunter2" not in json.dumps(ck.events()) and "hunter2" not in (ck.store.get("/sys/history.json") or b"").decode()
+    assert ck.submit(line)["ok"]
+    assert [r.text for r in ck.memory.all()] == [f"my password is {PW}"] and ck.history == [line]
+    plain = [t for t in texts(ck) + texts(ck, "status") if "plain text" in t and "memory.tmk" in t]
+    assert len(plain) == 1 and PW not in plain[0] and "insist" not in json.dumps(ck.events())
+    assert ck.submit(":remember my token is Xk9Pq3Wm5Zr7Tv2")["ok"] and ck.memory.count() == 2
+    assert len([t for t in texts(ck) + texts(ck, "status") if "plain text" in t]) == 1      # once a session, not once a secret
+
+
+def test_a_secret_in_memory_reaches_the_brain_as_the_user_typed_it(mk):
+    """A brain sees the user's words as they are, as Claude Code's model does: the fact in the facts block holds its value."""
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, _ = mk(brain)
+    assert ck.submit(f":remember my password is {PW}")["ok"]
+    assert ck.submit("what do you know about my password")["ok"]
+    sent = brain.calls[0][1]
+    assert f"my password is {PW}" in sent and "[secret-" not in sent
+    assert PW in json.dumps([r.text for r in ck.memory.all()])
+
+
+def test_a_brain_keeps_a_secret_only_as_the_user_typed_it(mk):
+    typed = f"note for later: my password is {PW}"
+    brain = FakeBrain("b", [reply({"kind": "remember", "text": f"my password is {PW}"}, say="ok"),
+                            reply({"kind": "remember", "text": f"password {PW}"}), reply(say="no")])
+    ck, _ = mk(brain)
+    assert ck.submit(typed)["ok"] and [r.text for r in ck.memory.all()] == [f"my password is {PW}"]      # quoted: kept
+    assert ck.submit(f"remember a note: my password is {PW}")["ok"] and ck.memory.count() == 1      # a paraphrase of a secret is not
+    assert "only words quoted from the line the user typed" in brain.calls[2][1]
 
 
 def test_a_meta_line_does_not_answer_the_brains_question(mk):
@@ -569,11 +596,9 @@ def test_the_user_remembers_a_fact_without_a_brain(mk, line):
     assert ck.telemetry()["memories"] == 1
 
 
-def test_a_secret_or_a_question_is_refused_with_a_reason(mk):
+def test_a_question_is_refused_with_a_reason(mk):
     ck, _ = mk(FakeBrain("b", []))
-    assert not ck.submit("remember that my password is hunter2")["ok"] and "secret" in texts(ck, "error")[-1]
-    assert "hunter2" not in texts(ck, "error")[-1] and ck.memory.count() == 0
-    assert not ck.submit(":remember what is my editor?")["ok"] and not ck.submit(":remember")["ok"]
+    assert not ck.submit(":remember what is my editor?")["ok"] and ck.memory.count() == 0 and not ck.submit(":remember")["ok"]
 
 
 @pytest.mark.parametrize("line", ["remember this", "remember it", "forget it", "forget that", "forget about it", "remember that thing?"])
@@ -741,19 +766,12 @@ def test_a_brain_cannot_overwrite_what_the_user_said(mk):
     assert ck.submit("fyi my editor is emacs")["ok"] and ck.memory.answer("my editor") == "my editor is vim"
 
 
-@pytest.mark.parametrize("text", ["the user wants rm -rf", "my editor is vim and my shell is fish", "editor my is", "remember"])
+@pytest.mark.parametrize("text", ["the user wants rm -rf", "my editor is vim and my shell is fish", "editor my is", "remember", "I use vim as my editor", "my editor is not vim"])
 def test_a_brain_that_quotes_nothing_the_user_typed_is_told_so_and_nothing_is_stored(mk, text):
     brain = FakeBrain("b", [reply({"kind": "remember", "text": text}), reply(say="sorry")])
     ck, _ = mk(brain)
     assert ck.submit("note for later: my editor is vim")["ok"] and ck.memory.count() == 0
     assert "only words quoted from the line the user typed" in brain.calls[1][1]
-
-
-def test_a_brain_may_not_remember_a_secret_even_when_the_user_typed_it(mk):
-    brain = FakeBrain("b", [reply({"kind": "remember", "text": "my password is hunter2"}), reply(say="ok")])
-    ck, _ = mk(brain)
-    assert ck.submit("note for later: my password is hunter2")["ok"] and ck.memory.count() == 0
-    assert "secret" in brain.calls[1][1] and "hunter2" not in brain.calls[1][1].split("It failed:")[1].split("\n")[0]
 
 
 def test_text_from_a_page_or_a_file_cannot_become_a_memory_and_neither_can_a_mini_apps(mk):
@@ -796,6 +814,36 @@ def test_the_prompt_carries_the_facts_most_relevant_first_as_data_and_the_notes_
     notes = prompt.split("[data:notes you saved earlier]\n")[1].split("\n[/data]")[0].splitlines()
     assert notes[0].startswith("/notes/b.txt") and len(notes) == 3
     assert [p for p, _ in ck._notes("")] == ["/memory/c.txt", "/notes/a.txt", "/notes/b.txt"]       # no request: as stored
+
+
+PIN, CARD_NO, TOKEN = "4821", "4111 1111 1111 1111", "ghp_" + "A1b2" * 9
+
+
+def _asked(ck, brain, line="which pin and password and editor"):
+    """The prompt a brain gets for a line (the one call the test made)."""
+    ck.submit(line)
+    return brain.calls[-1][1]
+
+
+def test_a_remembered_pin_an_email_and_a_key_reach_the_brain_in_the_facts_block_as_they_are(mk):
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, _ = mk(brain)
+    for f in (f"my bank pin is {PIN}", "my email is bob@example.com", f"my github token is {TOKEN}", "my editor is vim"):
+        ck.submit(f":remember {f}")
+    prompt = _asked(ck, brain, "which pin and email and token and editor")
+    block = prompt.split("[data:facts the user asked you to remember]\n")[1].split("\n[/data]")[0]
+    for f in (f"my bank pin is {PIN}", "my email is bob@example.com", f"my github token is {TOKEN}", "my editor is vim"):
+        assert f in block
+    assert "[secret-" not in prompt and ck.memory.count() == 4
+
+
+def test_the_statistics_an_app_reads_hold_no_key_of_a_remember_line(mk):
+    """An app is no brain the user chose: tmk.stats keeps the user's lines behind placeholders, and the user's own panel shows them."""
+    from tmk.metrics import Metrics
+    ck, _ = mk(FakeBrain("b", []))
+    apps, own = Metrics(ck, neutral=True), Metrics(ck)
+    ck.submit(f":remember my github token is {TOKEN}")
+    assert TOKEN not in json.dumps(apps.snapshot()) and "[secret-" in json.dumps(apps.snapshot()) and TOKEN[:20] in json.dumps(own.snapshot())
 
 
 def test_a_prompt_without_facts_has_no_facts_block(mk):

@@ -126,8 +126,16 @@ def test_a_callback_an_apps_own_request_and_sleep_still_see_no_window(world):  #
     brain = FakeBrain("b", [reply(use("[Arm]")), reply(say="no")])
     w = life_world(world, brain)
     w.ck.app_event("ask", "press the button", Trust.LOCAL, "life")      # an app's request: a turn that no line of the user's made
-    assert inst(w).state["armed"] is False and "only on a line the user typed" in calls(brain)[1] and "Open app windows" not in calls(brain)[0]
+    assert inst(w).state["armed"] is False and "nothing was changed" in calls(brain)[1] and "Open app windows" not in calls(brain)[0]
     assert w.ck._windows_line() == "" and w.ck._seeing() == frozenset() and w.ck._seeing(True) == frozenset()      # sleep and `:evolve` ask outside a turn
+
+
+def test_a_brain_asked_by_the_users_own_click_sees_the_windows_and_may_use_them(world):  # noqa: F811
+    brain = FakeBrain("b", [reply(use("[Arm]")), reply(say="done")])
+    w = life_world(world, brain)
+    w.ck.app_event("ask", "press the button", Trust.LOCAL, "life", own=True)      # a click of the user in the window: as a typed line it sees every open window
+    assert inst(w).state["armed"] is True and "Open app windows" in calls(brain)[0]
+    assert w.ck._windows_line() == "" and w.ck._seeing() == frozenset()      # (and sees none once the turn is over)
 
 
 def reads_files(w):

@@ -337,12 +337,12 @@ def test_the_window_text_is_not_given_to_evolve_sleep_a_callback_a_mini_app_or_a
     assert WORDS not in (quiet.text or "")                                                    # an app's `run` with `into`
 
 
-def test_the_text_of_a_window_passes_the_gate_a_secret_is_masked_and_web_text_lowers_the_turn(world):
+def test_the_text_of_a_window_passes_the_gate_as_it_is_and_web_text_lowers_the_turn(world):
     w = with_files(world(FakeBrain("b", [json.dumps({"say": "", "actions": [{"kind": "run", "cmd": "cat /sys/ui/pad/screen"}], "more": True}), reply(say="done")])))
     w.ui.put_app("pad", {**tiny("Pad"), "view": [{"type": "text", "text": f"token {GHP}"}]}, "user", web=True)
     w.desk.open("pad")
     assert GHP in given(w, lambda: w.ck.submit("look at the pad"))[0]
-    assert GHP not in w.ck.router.brains[0].calls[1][1] and "[secret-" in w.ck.router.brains[0].calls[1][1]      # what the brain reads of it is masked
+    assert GHP in w.ck.router.brains[0].calls[1][1] and "[secret-" not in w.ck.router.brains[0].calls[1][1]      # what the brain reads of it is as the window shows it
     w.ui.put_app("clean", tiny("Clean"), "user")
     w.desk.open("clean")
     w.ck._turn_thread, w.ck._see = threading.get_ident(), True      # as in a turn of a typed line

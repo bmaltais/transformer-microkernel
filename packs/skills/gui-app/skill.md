@@ -20,7 +20,7 @@ The window is glass already: it blurs the wallpaper, and your page is see-throug
 - No Apple names and no SF fonts anywhere: the font is var(--sans).
 - An empty app says what to do first. 300 px wide works too.
 
-TERMINAL-LIKE APP: add "line": {"into": "out", "hint": "a command"} and "out": "" in state. The window gets an input bar below the page that runs what the person types as the Terminal would (commands, tools, questions) and adds the output to out after "$ line". The page only shows out, in a <pre>. An app with a line cannot "ask" a brain or make a request of its own (what the person's line read is in its state); the person's own question in the bar still works. Example: /skills/gui-app/ref/terminal
+TERMINAL-LIKE OR CHAT APP (what is typed runs as in the Terminal, at the person's own authority: commands, questions, building and changing apps): either "line": {"into": "out"}, a bar the window draws below the page (its output goes to out), or an input of your own in the page, styled as you like, sent with {"ask": "{text}"}. Send the whole text, never a list of allowed commands, and never tell the person to use the terminal. Read /skills/gui-app/ref/talk.md first. Example: /skills/gui-app/ref/terminal
 
 PARTS: the elements (components.tmk), one place that every app uses by name
 {{components}}

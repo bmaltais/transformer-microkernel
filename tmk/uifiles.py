@@ -4,7 +4,7 @@
   screen     the text of the window, from the newest frame (runs shortened: `. x40`); `screen.N` is block N alone. Of a face: the text the page shows.
   definition the app as stored (compact JSON).
 /sys/ui/desktop is the desktop as a whole, as the page that spoke last said it (`desktop`): a line for each window from the top (its name, title, place, whether it is minimized, focused or covered, and by
-which windows), then the page's size, the Dock and the page's errors. It is there on a line the user typed, for no app can have its name.
+which windows), then the page's size, the Dock and the page's errors. It is there on the user's own act (a typed line, or a click in a window of tmk), for no app can have its name.
 A window is there only for the apps `Cockpit._seeing` allows; the cockpit and desktop come in through callbacks.
 /sys/cmd/NAME is the Tiny C source of a grown command (`sources`).
 /skills/NAME/skill.md and /skills/NAME/ref/... are the skills that are on (`skills`)."""

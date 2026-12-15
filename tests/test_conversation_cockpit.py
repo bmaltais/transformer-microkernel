@@ -425,7 +425,7 @@ def test_a_command_the_brain_grew_is_announced_once_in_the_next_question(make, f
 
 
 # ---- secrets, forget, close ---------------------------------------------------------------------------------------------------------------------
-def test_a_secret_goes_out_only_as_its_placeholder_in_every_question_and_every_resend(make, fake):
+def test_a_secret_goes_out_as_typed_in_every_question_and_every_resend(make, fake):
     ck, _ = make(fake.brain())
     ck.submit(f"my key is {KEY}")
     ck.submit("what was it")
@@ -434,7 +434,7 @@ def test_a_secret_goes_out_only_as_its_placeholder_in_every_question_and_every_r
     until(lambda: live.p.poll() is not None, "the process did not die")
     ck.submit("once more")
     assert len(fake.starts()) == 2
-    assert KEY not in json.dumps(fake.events()) and "[secret-" in fake.lines()[-1]["text"]
+    assert KEY in fake.lines()[-1]["text"] and "[secret-" not in fake.lines()[-1]["text"]
     ck.close()
 
 

@@ -132,7 +132,7 @@ sequenceDiagram
     participant OS as The weights
 
     You->>Host: make a command called dice
-    Host->>Brain: the task, with secrets hidden
+    Host->>Brain: the task
     Brain-->>Host: a small C program
     Host->>OS: tc: compile this C
     OS-->>Host: assembly
@@ -235,7 +235,7 @@ flowchart LR
 The system can rewrite parts of itself, so a few rules stay in the host, out of its reach:
 
 1. Text from the web gives no orders: what it leads to waits for your answer in a security window (or `:approve`).
-2. What looks like a secret is hidden before a brain sees it.
+2. A brain sees your text as it is, like Claude Code's model; what looks like a secret is kept out of the traces, logs, pack exports and what apps read.
 3. Calls it makes by itself to a remote brain have a daily budget, and that is 0 until you set it. What an app asks has an hourly limit of its own.
 4. Nothing outside its own folder changes without you.
 5. The original system always starts: when the newest state does not, tmk starts the last good one, then the original system. Most changes keep the version before, so they can be put back.
@@ -412,7 +412,7 @@ built dice (dice)
   editor` answers it with no brain call, and the facts go to the brain in its prompt. `:memory` and `:recall WORDS` list them;
   `forget my editor` or `:forget ID` erases a fact (by its id, its subject or its whole text; words only list candidates) from its
   files, the rollback copies and the history, and the learned lines that share a word with it. What looks like a secret (a password,
-  a key, a token) is refused; that is a filter, not a guarantee. A forget cannot reach text a brain already received, a pinned UI, a
+  a key, a token) is kept too, as plain text in the private file, and you are told once; a brain sees it as it is, like anything you type. What looks like a secret is a filter, not a guarantee. A forget cannot reach text a brain already received, a pinned UI, a
   kernel file or note that holds the fact, or SSD blocks. The files (`reflex.tmk`, `memory.tmk`, mode 0600) are not encrypted.
 - **Sleep:** `:sleep` (or `--sleep MINUTES`, once you have been away that long) looks at what you typed lately: a reflex one agreeing answer
   short gets its third answer asked for, and a fact you stated in passing ("my editor is vim") is kept, only when a brain quotes it word for word
@@ -444,7 +444,7 @@ built dice (dice)
   below that it takes its place. The browser desktop has no panels (a window of an app, or `:stats` typed in the Terminal, does the job).
 - **HTML mini-apps** (`--tui`): press **Open** on a mini-app block to show it in a sandboxed browser frame; its callbacks return to the same cockpit.
   The temporary mini-app server stops when the TUI exits, and a headless terminal explains when no window can be opened.
-- **Brain trace** (`--tui`): type `:trace` to watch a brain work, also while it is working: the request it got (scrubbed), its thinking, the answer as it streams, then its
+- **Brain trace** (`--tui`): type `:trace` to watch a brain work, also while it is working: the request it got (secrets behind placeholders), its thinking, the answer as it streams, then its
   say and actions, and the builds and checks of the turn. It shows the last 20 brain calls (a turn, a mini-app's question, `:sleep`, `:evolve`), read-only, in memory only
   (`:forget` and `:clear` empty it). It has no key until you give it one: `:key F7 trace`. The browser and the console only say where it is.
 - **Stats** are live: tokens per turn, tok/s, the share of turns the local weights did without a brain, latency per command, memory and
@@ -456,22 +456,22 @@ built dice (dice)
   `--interactive`. One cockpit at a time.
 - **What is in here?** `:layers` lists the layers of your state with one line each; `explain memory` (or any layer) says what it offers, how to
   use it and what changed last. No brain is asked. From the command line: `run.py --layers`, `run.py --explain memory`.
-- **Secrets stay here.** Keys, passwords, card numbers, e-mail addresses and the like are replaced by a placeholder before a brain sees them, and
-  put back on this machine. It is a filter, not a guarantee.
+- **Secrets stay out of files.** A brain you configured sees what you type or attach as it is, as Claude Code does. Keys, passwords, card numbers, e-mail addresses and the like are
+  replaced by a placeholder in the brain trace and in what an app reads (`tmk.stats`), and a line that holds one is not recorded in the trace and reflex files; a pack export refuses it. It is a filter, not a guarantee.
 - **What runs without a question, and what asks.** A line you type runs: a command, an app opened by its name (`aitop`, `open life`, `the calc app`),
   or a request to a brain. Web text from an earlier turn is dropped and the request asked again, when only reads were done so far (else it asks). What asks is what web text read *in the same request*
-  (or a tool, app or note that web text made) wants to change, build or save, and a host a brain wants to fetch that you have not allowed. It opens
+  (or a tool, app or note that web text made) wants to change, build, save or fetch from a host you have not allowed. It opens
   a security window (orange title bar "Security: tmk-os asks", in the terminal and in the browser, drawn by the screen itself, never by an app or a
-  brain) with one line of what it would do, one line of why, a Details part with the whole text, and two buttons, "Run it" and "Don't" (for a host: "Once", "Always", "No").
+  brain) with one line of what it would do, one line of why, a Details part with the whole text, and two buttons, "Run it" and "Don't".
   The focus starts on the refusal, nothing answers in the first half second, Esc refuses. Without a window (a plain terminal, ssh) type `:approve`
   to run exactly what is shown, or the word of the question; any other line drops it, and `:no` drops it without asking a brain. Only what is *in* a file counts: its name, and `ls` or `ll`, do not. `:trust PATH` clears the label of a file
   you saved from the web (`rm` ends it too). A brain's `remember` of such an answer is refused: type `:remember TEXT` yourself.
 - **Profiles:** `run.py --policy strict` limits where brains write, what they fetch and how often they are called; `offline` keeps everything on
   this machine; `dev` is the default. `:policy` shows the one in use. It applies from the next start.
-- **Network is off.** `--net` enables `curl URL` (public hosts, 256 KB, 15 s). A brain may only fetch hosts you allow: with `--net-allow HOST` at the start, or while you work: when a brain's
-  fetch needs a host you have not allowed, you are asked (`once`, `always` or `no`), and `:net`, `:net-allow HOST [--save] [--lan]` and `:net-deny HOST` show and change the list (`--save` keeps
-  it in `net.tmk`). Only a line you type can widen it, and the policy limits even that. An app that asks a brain can fetch only from the hosts it names itself *and* you have allowed
-  (`:app DIR` asks you about the ones it names); a host allowed for one question (`once`) is not one of them.
+- **Network.** Off until you turn it on: `--net`, `:net on`, `:net-allow HOST` or a typed `curl URL` (any host, `localhost` and your network too, 256 KB, 15 s; a `curl` that the policy refuses changes nothing). A brain fetches from the hosts you allow (`--net-allow HOST` at the start, or `:net-allow HOST [--save] [--lan]` while you work, `:net-deny HOST` takes one out, `--save` keeps
+  it in `net.tmk`), and from any host on a request you made yourself (a line you typed, a click in one of your own windows) when no web text shaped it, `localhost` and your network included: nobody asks, and the host goes with the turn.
+  After web text, or in a paste (several lines) or with an attachment that does not name the host, a new host is not refused: the whole answer waits in the orange window and `:approve` runs it, for that run only (your network after web text still needs `:net-allow HOST --lan`). `:net off` closes it for the session, even to a typed `curl`. The policy limits all of it. An app that asks a brain can fetch only from the hosts it names itself *and* you have allowed
+  (`:app DIR` asks you about the ones it names).
 
 Limits today: with a state dir your files live on the host, with no limit on their number, size (2 GiB) or the length of a name (255 bytes); the policy may
 set `fs_bytes` and `fs_files`. Without a state dir (the batch runner) the ramfs holds 32 entries of 128 KiB with names of 15 bytes. A file typed in, by `write_file` or a brain's `persist`, is at most
@@ -480,7 +480,7 @@ set `fs_bytes` and `fs_files`. Without a state dir (the batch runner) the ramfs 
 `for`, `argc`/`argv`, files (`open`, `read`, `getc`, and to change them `fopen`, `write`, `unlink`, `mkdir`, `rename`, `opendir`, `readdir`: `cp` and `mv` are grown with them) and standard input (`getchar`), and no bit operators, `struct`, `switch`, `printf` or
 `malloc`. The kernel it grows into is protected: a compiled tool can only store into its own 128 KiB of RAM, so a wild pointer changes
 nothing else. The subset is in the comment at the top of `kernel/builtins/tc.c`. What
-you type or attach goes to the brain you configured, with what looks like a secret hidden; pictures are sent as they are.
+you type or attach goes to the brain you configured as it is, like Claude Code does; pictures too.
 
 ### App windows (`--tui`, `--ui`)
 

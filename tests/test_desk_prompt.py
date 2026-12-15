@@ -37,7 +37,7 @@ def sent(live, monkeypatch):
     """The lines the page submits. The cockpit is not asked, so a test sees only the page."""
     w, _ = live
     calls = []
-    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), ask=None: calls.append(line) or {"type": "done"})
+    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), ask=None, *a, **kw: calls.append(line) or {"type": "done"})
     return calls
 
 
@@ -290,7 +290,7 @@ def test_a_paste_that_was_taken_out_is_not_sent_and_the_rest_is(live, page, sent
 def test_what_is_typed_while_a_send_is_on_its_way_stays_in_the_prompt(live, page, monkeypatch):
     w, ui = live
     calls, go = [], threading.Event()
-    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), ask=None: calls.append(line) or go.wait(5) and {"type": "done"})
+    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), ask=None, *a, **kw: calls.append(line) or go.wait(5) and {"type": "done"})
     load(page, ui)
     for n, (then, left) in enumerate((("first and more", " and more"), ("other", "other"), ("first", "")), 1):      # typed on, typed anew, nothing
         go.clear()
@@ -494,9 +494,9 @@ def test_a_dropped_or_pasted_answer_and_net_line_work_as_typed_ones_in_the_real_
             time.sleep(0.01)
         assert any(e["type"] == "done" for e in w.ck.events()[n:]), "the turn did not end"
 
-    w.ck._net_q = NA.Question("fetch", ("evil.example",))
-    brought_then_sent("once")
-    assert w.ck._net_q is None and any("allowed for this question only" in e.get("text", "") for e in w.ck.events())
+    w.ck._net_q = NA.Question(("evil.example",), app="calc")
+    brought_then_sent("session")
+    assert w.ck._net_q is None and any("evil.example: allowed for this session" in e.get("text", "") for e in w.ck.events())
     brought_then_sent(":net-allow evil.example")
     assert access.names() == ("evil.example",)
 
@@ -505,7 +505,7 @@ def test_a_dropped_or_pasted_answer_and_net_line_work_as_typed_ones_in_the_real_
 def test_a_pasted_picture_is_a_chip_that_goes_with_the_line_and_the_limits_are_the_old_pages(live, page, monkeypatch):
     w, ui = live
     calls = []
-    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), ask=None: calls.append((line, list(attachments))) or {"type": "done"})
+    monkeypatch.setattr(w.ck, "submit", lambda line, attachments=(), ask=None, *a, **kw: calls.append((line, list(attachments))) or {"type": "done"})
     load(page, ui)
     png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 20).decode()
     page.eval(f"""(() => {{ const b = Uint8Array.from(atob({png!r}), (c) => c.charCodeAt(0)), dt = new DataTransfer(); dt.items.add(new File([b], '', {{type: 'image/png'}}));
