@@ -139,7 +139,7 @@ class Effect:
     reply: tuple | None = None
     failed: tuple | None = None
     attended: bool = field(default=False, compare=False)
-    then: "Rest | None" = field(default=None, compare=False, repr=False)      # a visible `run`: the steps of its handler behind it, which wait until the line has run (`Instance.resume`)
+    then: Rest | None = field(default=None, compare=False, repr=False)      # a visible `run`: the steps of its handler behind it, which wait until the line has run (`Instance.resume`)
 
 
 @dataclass

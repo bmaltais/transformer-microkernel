@@ -52,7 +52,7 @@ def open_app(w, defn, name="a"):
 
 
 # ---- a brain's `use`: the steps behind a line are taken once ---------------------------------------------------------------------------------------------------------------
-def test_a_use_takes_the_steps_behind_a_visible_line_once_when_a_button_is_clicked(world):
+def test_a_use_takes_the_steps_behind_a_visible_line_once_when_a_button_is_clicked(world):  # noqa: F811
     w = world()
     _, inst = open_app(w, app(*RM_THEN))
     with w.desk.using("a", Trust.MODEL, time.sleep) as win:
@@ -60,7 +60,7 @@ def test_a_use_takes_the_steps_behind_a_visible_line_once_when_a_button_is_click
     assert got == (2, 2, []) and inst.state["n"] == 3      # one click, one `+ 1`
 
 
-def test_a_use_takes_the_steps_behind_a_line_once_when_a_face_press_calls_the_handler(world):
+def test_a_use_takes_the_steps_behind_a_line_once_when_a_face_press_calls_the_handler(world):  # noqa: F811
     w = world()
     wid, inst = open_app(w, {"title": "F", "state": {"n": 0}, "face": "<p>x", "on": {"del": {"args": ["f"], "do": [{"run": "rm {f}"}, {"set": {"n": "=n + 1"}}]}}})
     with w.desk.using("a", Trust.MODEL, time.sleep) as win:
@@ -72,7 +72,7 @@ def test_a_use_takes_the_steps_behind_a_line_once_when_a_face_press_calls_the_ha
 
 
 # ---- `failed` hears why ------------------------------------------------------------------------------------------------------------------------------------------------
-def test_a_failed_line_gives_the_reason_of_its_own_turn_not_a_status_the_turn_said_before_it(world):
+def test_a_failed_line_gives_the_reason_of_its_own_turn_not_a_status_the_turn_said_before_it(world):  # noqa: F811
     w = world()
     wid, inst = open_app(w, app(*RM_THEN))
     line_of(w, ok=False, said=[("status", "dropped 1 held action: they were not approved"), ("error", "rm: no such file: x")])
@@ -80,7 +80,7 @@ def test_a_failed_line_gives_the_reason_of_its_own_turn_not_a_status_the_turn_sa
     assert _until(lambda: inst.state["note"] == "rm: no such file: x") and inst.state["n"] == 0
 
 
-def test_a_held_line_says_it_needs_approval_and_not_what_the_turn_said_before_it(world):
+def test_a_held_line_says_it_needs_approval_and_not_what_the_turn_said_before_it(world):  # noqa: F811
     w = world()
     wid, inst = open_app(w, app(*RM_THEN))
     line_of(w, held=True, said=[("status", "dropped 1 held action: they were not approved")])
@@ -88,7 +88,7 @@ def test_a_held_line_says_it_needs_approval_and_not_what_the_turn_said_before_it
     assert _until(lambda: inst.state["note"] == "held: it needs :approve") and inst.state["n"] == 0
 
 
-def test_a_visible_ask_before_the_line_that_finds_the_cockpit_busy_tells_the_line_failed_handler(world):
+def test_a_visible_ask_before_the_line_that_finds_the_cockpit_busy_tells_the_line_failed_handler(world):  # noqa: F811
     w = world()
     wid, inst = open_app(w, app({"set": {"note": "deleting"}}, {"ask": "hello"}, *RM_THEN))
     asked = line_of(w)
@@ -104,7 +104,7 @@ def test_a_visible_ask_before_the_line_that_finds_the_cockpit_busy_tells_the_lin
     assert asked == [] and inst.state["n"] == 0
 
 
-def test_a_line_that_raises_tells_its_failed_handler_what_it_raised(world):
+def test_a_line_that_raises_tells_its_failed_handler_what_it_raised(world):  # noqa: F811
     w = world()
     wid, inst = open_app(w, app(*RM_THEN))
 
@@ -117,7 +117,7 @@ def test_a_line_that_raises_tells_its_failed_handler_what_it_raised(world):
 
 # ---- the errors a window shows ---------------------------------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("behind", [False, True])
-def test_a_line_that_ran_leaves_the_error_that_came_while_it_ran(world, behind):
+def test_a_line_that_ran_leaves_the_error_that_came_while_it_ran(world, behind):  # noqa: F811
     w = world()
     wid, inst = open_app(w, app({"run": "rm x"}, *([{"set": {"n": "=n + 1"}}] if behind else [])))
     line_of(w, each=lambda n: inst.refuse("request failed: no brain"))      # a request's failure or a read's refusal, while the line runs
@@ -128,7 +128,7 @@ def test_a_line_that_ran_leaves_the_error_that_came_while_it_ran(world, behind):
 
 
 # ---- a held line that is approved ------------------------------------------------------------------------------------------------------------------------------------
-def test_the_steps_behind_a_held_line_run_when_the_line_is_approved_and_ran_once(world):
+def test_the_steps_behind_a_held_line_run_when_the_line_is_approved_and_ran_once(world):  # noqa: F811
     w = world()
     wid, inst = open_app(w, app(*RM_THEN))
     line_of(w, held=True)
@@ -148,7 +148,7 @@ def test_the_steps_behind_a_held_line_run_when_the_line_is_approved_and_ran_once
 
 # ---- an app that changes while a line runs -----------------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("how", ["reload", "forget nothing"])
-def test_an_app_that_lives_on_through_a_change_hears_in_its_failed_handler_that_the_line_was_ended(world, how):
+def test_an_app_that_lives_on_through_a_change_hears_in_its_failed_handler_that_the_line_was_ended(world, how):  # noqa: F811
     w = world()
     defn = app(*RM_THEN)
     wid, inst = open_app(w, defn)
@@ -159,7 +159,7 @@ def test_an_app_that_lives_on_through_a_change_hears_in_its_failed_handler_that_
     assert inst.state["n"] == 0
 
 
-def test_an_app_whose_state_started_anew_hears_nothing_of_the_line_that_was_running(world):
+def test_an_app_whose_state_started_anew_hears_nothing_of_the_line_that_was_running(world):  # noqa: F811
     w = world()
     wid, inst = open_app(w, app(*RM_THEN))
     line_of(w, each=lambda n: forget(w, "note"))      # a `:forget` that finds its text in the state: it starts again from its definition
@@ -169,10 +169,10 @@ def test_an_app_whose_state_started_anew_hears_nothing_of_the_line_that_was_runn
 
 
 # ---- the reads of one click ---------------------------------------------------------------------------------------------------------------------------------------
-def test_the_quiet_reads_behind_the_lines_of_one_click_share_one_budget(world):
+def test_the_quiet_reads_behind_the_lines_of_one_click_share_one_budget(world):  # noqa: F811
     w = world()
     steps = [s for i in range(12) for s in ({"run": f"rm f{i}"}, {"run": "ls", "into": "x"}, {"run": "ls", "into": "y"}, {"run": "ls", "into": "z"})]      # 36 reads in 48 steps
-    wid, inst = open_app(w, app(*steps, state={"x": "", "y": "", "z": ""}))
+    wid, _inst = open_app(w, app(*steps, state={"x": "", "y": "", "z": ""}))
     line_of(w)
     click(w, wid)
     assert _until(lambda: len(w.rt.apart_calls) >= D.READS_MAX)
@@ -181,9 +181,9 @@ def test_the_quiet_reads_behind_the_lines_of_one_click_share_one_budget(world):
 
 
 # ---- whose act the lines are ---------------------------------------------------------------------------------------------------------------------------------------
-def test_the_first_line_of_a_click_is_the_users_own_and_the_lines_behind_it_are_not(world):
+def test_the_first_line_of_a_click_is_the_users_own_and_the_lines_behind_it_are_not(world):  # noqa: F811
     w = world()
-    wid, inst = open_app(w, app({"run": "rm a"}, {"set": {"note": "=str(n)"}}, {"ask": "why"}, {"run": "rm b"}))
+    wid, _inst = open_app(w, app({"run": "rm a"}, {"set": {"note": "=str(n)"}}, {"ask": "why"}, {"run": "rm b"}))
     asked = line_of(w)
     click(w, wid)
     assert _until(lambda: [a[:2] for a in asked] == [("run", "rm a"), ("ask", "why"), ("run", "rm b")])
