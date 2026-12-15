@@ -1054,6 +1054,7 @@ def live(tmp_path_factory):
 @pytest.mark.xdist_group("evo_real")
 def test_a_rejected_round_leaves_every_file_of_the_live_state_as_it_was(live):
     live.rt.run("pwd")
+    live.rt._sync()     # the session's first save: it adds /etc/model and puts the files in creation order, so the hand-made file the fixture wrote is not the baseline
     before = _hashes(live.state.path)
     res = live.evolution(Brain("off", fenced(LINES_OFF_BY_ONE)), Brain("broken", fenced(LINES_NO_COMPILE))).run(E.parse_request("lines"), threading.Event())
     assert not res.promoted and verdicts(res) == {"off": "output", "broken": "build"}, res.text
