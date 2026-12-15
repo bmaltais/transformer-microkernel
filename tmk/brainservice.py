@@ -174,6 +174,7 @@ class _Job:
         self.deadline = None
         self.stop = _Stop(lambda: self.deadline is not None and self.clock() > self.deadline)
         self.asking = False                 # waits for the user to answer a question about a host: it holds no running slot meanwhile (`_asked`)
+        self.back = False                   # answered, and waits for a slot again: it keeps the next free one from the queue (`_resume`)
         self.refusals = {}                  # host -> the sentence that told the brain (and now the client) why it was refused, in the order they happened
 
     def trust(self):
@@ -326,7 +327,7 @@ class BrainService:
 
     def _slots(self, client=None):
         """The running slots taken, under the lock: a request that waits for the user's answer holds none (two apps with a question nobody answered stall nobody else)."""
-        return sum(1 for j in self._running if not j.asking and (client is None or j.client == client))
+        return sum(1 for j in self._running if (not j.asking or j.back) and (client is None or j.client == client))
 
     def _pump(self):
         """Start the jobs that may start."""
@@ -603,6 +604,10 @@ class BrainService:
                     self._resume(job)
                     job.check()
                     return "" if access.standing_listed(host) else no
+        except BaseException:
+            with self._lock:                # a request that ends here needs no slot: it does not wait for one (`finally` then has nothing to do)
+                job.asking = job.back = False
+            raise
         finally:
             self._resume(job)
 
@@ -619,7 +624,8 @@ class BrainService:
             with self._lock:
                 if not job.asking:
                     return
-                if self._closed or job.stop.is_set() or (self._slots() < RUNNING_MAX and self._slots(job.client) < RUNNING_PER_CLIENT):
-                    job.asking = False
+                job.back = True             # counted as running from now (minus itself below), so `_pump` gives a freed slot to no queued job first
+                if self._closed or job.stop.is_set() or (self._slots() - 1 < RUNNING_MAX and self._slots(job.client) - 1 < RUNNING_PER_CLIENT):
+                    job.asking = job.back = False
                     return
             time.sleep(ASK_EVERY)
