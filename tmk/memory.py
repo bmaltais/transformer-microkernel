@@ -52,7 +52,7 @@ CAPABILITIES = (
 )
 SECRET = "this looks like a secret (a password, key or token): a brain keeps one only as the user typed it, so it was not stored"
 PLAIN = ("this looks like a secret: it is kept as plain text in memory.tmk on this machine (the file is private to you, not encrypted). A brain is shown "
-         "the fact with what follows its label hidden (\"my bank pin is [hidden]\"), and the vault hides what it recognises as a secret in any text")
+         "the fact with its value behind a placeholder (a value under 4 characters cannot be hidden), and the vault hides what it recognises as a secret in any text")
 _COPULA = re.compile(r"\s+(?:is|are)\s+|\s+=\s+", re.IGNORECASE)
 _CONDITIONS = frozenset(["when", "if", "because", "after", "before", "while", "unless"])
 _NOT_SUBJECTS = frozenset(["this", "that", "it", "there", "here", "these", "those", "they", "he", "she", "we", "you", "what", "who", "which", "how", "why"])

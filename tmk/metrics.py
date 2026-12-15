@@ -9,7 +9,8 @@ snapshot() is a JSON-able copy any thread may take. A broken event or a telemetr
 Text of a turn is the turn's trust (the cockpit puts `low` on its input and output events). `neutral=True` is for what an app can read (tmk.stats):
 the label of a turn, and the command names of a run, whose `low` is below LOCAL (web text shaped it, or chose it) are the word WEB, so a page's
 words cannot pass through a figure panel into a prompt; the numbers stay. What is shown of the user's own lines has its secrets behind their
-placeholders, as a brain gets them: an app could send a key out in pieces that no check knows."""
+placeholders, as a brain gets them: an app could send a key out in pieces that no check knows. The label of a turn is made when the turn ends, not when it
+begins: a line that tells the vault a secret (`:remember my bank pin is 4821`) is hidden in its own label."""
 
 from __future__ import annotations
 
@@ -130,8 +131,7 @@ class Metrics:
 
     def _ev_input(self, ev, tel):
         ctx = tel.get("context_tokens")
-        self._open[bool(ev.get("beside"))] = {"label": self._text(ev, str(ev.get("text") or ""))[:LABEL_MAX], "ctx": ctx if isinstance(ctx, int) else None,
-                                              "tokens": 0, "outputs": [], "brain": False}
+        self._open[bool(ev.get("beside"))] = {"line": ev, "ctx": ctx if isinstance(ctx, int) else None, "tokens": 0, "outputs": [], "brain": False}
 
     def _ev_output(self, ev, tel):
         t = self._open[bool(ev.get("beside"))]
@@ -170,7 +170,7 @@ class Metrics:
             self._brain_n, self._brain_s = self._brain_n + 1, self._brain_s + seconds
         if t["tokens"] > 0 and isinstance(tel.get("tok_s"), (int, float)):
             self._speed.append({"t": now, "tok_s": tel["tok_s"]})
-        self._series.append({"t": now, "turn": ev.get("turn") if isinstance(ev.get("turn"), int) else 0, "label": t["label"],
+        self._series.append({"t": now, "turn": ev.get("turn") if isinstance(ev.get("turn"), int) else 0, "label": self._text(t["line"], str(t["line"].get("text") or ""))[:LABEL_MAX],
                              "tokens": tokens, "seconds": seconds, "kind": kind, "ok": bool(ev.get("ok")),
                              "cancelled": bool(ev.get("cancelled"))})
 

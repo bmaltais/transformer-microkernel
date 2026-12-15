@@ -77,10 +77,10 @@ from . import skills as skilllib
 from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
 from .assoc import (
     distinctive,
-    hide_secret,
     looks_like_secret,
     mentions,
     order_by_relevance,
+    secret_values,
     words,
 )
 from .brainlog import REQUEST, shown
@@ -493,6 +493,8 @@ class Cockpit:
         self.skills = None                     # skills.tmk (tmk/skills.py): made by open_cockpit, None in a bare cockpit
         self.brain_service = BrainService(self.gate, self._brains, self._system, lambda: (self.net, self.access), self._read_attached)     # what apps ask the brain through
         self.reflexes, self.memory, self.trace, self.evolution = reflexes, memory, trace, evolution
+        for fact in memory.all() if memory is not None else ():
+            self._keep_secret(fact.text)       # a fact kept in an earlier session: at most CAPACITY of them, far below the vault's cap
         self._rec = None                       # this turn's trace record while it is built: line, cwd (from before), commands, brain; None = none
         self._turn_thread = None                        # the thread that holds the turn lock as a turn
         self._idle, self._trace_timer = None, None      # the sleep loop (start_sleep); the pending write of the trace
@@ -586,7 +588,7 @@ class Cockpit:
             self._said_q = "?" in fields.get("text", "")
         role = "app" if fields.get("app") else {"input": "user", "say": "assistant", "output": "kernel"}.get(type_)
         if role and record and fields.get("text"):
-            entry = (role, self._for_brain(fields["text"]), Trust.WEB if fields.get("app") else Trust.LOCAL if trust is None else trust)
+            entry = (role, self.gate.scrub(fields["text"]), Trust.WEB if fields.get("app") else Trust.LOCAL if trust is None else trust)
             self._recent.append(entry)
             if beside:
                 self._unshown.append(entry)      # the waiting turn's brain was never shown it: `_attempt` must not mark it as seen
@@ -1447,12 +1449,14 @@ class Cockpit:
             return False
 
     def _secret(self, text):
-        """What memory.tmk may not hold (it is not encrypted): what looks like a secret there, or a credential the vault knows."""
+        """What looks like a secret, or is a credential the vault knows: a fact like that is kept only as the user typed it (memory.tmk is not encrypted),
+        and its value is taught to the vault (`_keep_secret`)."""
         return looks_like_secret(text) or self.gate.credential(text)
 
     def _user_remember(self, text):
         if self.memory is None:
             raise ValueError("memory is off in this session")
+        self._keep_secret(text)
         told = self.memory.tell(text, pinned=True, secret_ok=True)     # ValueError: a question, too long; LayerFull: every slot is pinned. A secret is theirs to keep
         self._save(self.memory, "memory")
         if told.status in ("new", "replaced"):
@@ -1878,7 +1882,7 @@ class Cockpit:
         if turns:
             label = {"kernel": "kernel output", "app": "mini-app message"}
             fresh = [e for e in turns if id(e) not in seen]
-            shown = [f"{r}: " + (_data(label[r], t, 400) if r in label else _clip(t, 400)) for r, t, _ in fresh]    # stored scrubbed
+            shown = [f"{r}: " + (_data(label[r], g.scrub(t), 400) if r in label else _clip(g.scrub(t), 400)) for r, t, _ in fresh]    # scrubbed again: the vault learns a secret after the line that said it was recorded
             if shown:
                 parts.append("Recent turns, oldest first:\n" + "\n".join(shown))
             low = min(low, *(tr for _, _, tr in turns))
@@ -1910,7 +1914,7 @@ class Cockpit:
         if shown:
             parts.append(_data("notes you saved earlier", "\n".join(shown), 2000))
         if facts:
-            parts.append(_data("facts the user asked you to remember", g.scrub("\n".join(self._for_brain(t) for _, t in facts)), FACTS_CHARS))
+            parts.append(_data("facts the user asked you to remember", g.scrub("\n".join(t for _, t in facts)), FACTS_CHARS))
         for sk in (() if follow else self._skills_for(text)):      # the whole text of a skill the request needs: no extra round (a conversation holds it after the first)
             parts.append(f"Skill {sk.name} (this request needs it, so it is here; no need to read it):\n{g.scrub(sk.text)}")
             low = min(low, sk.trust)
@@ -2568,6 +2572,7 @@ class Cockpit:
             raise _Fail("remember: the line the user typed holds a negation (not, never, n't) that this text leaves out; quote the negation as well, or do not remember")
         secret = self._secret(text)
         try:
+            self._keep_secret(text)
             told = self.memory.tell(text, pinned=False, secret_ok=secret)
         except ValueError as e:     # too long, a question; LayerFull and LayerError are ValueErrors
             raise _Fail(f"remember: {e}") from None
@@ -2579,11 +2584,12 @@ class Cockpit:
                 self._plain_note(self._status)
         return f"remember -> {told.status}"
 
-    def _for_brain(self, text):
-        """A text as a brain is shown it (a fact, a recent turn): the vault's scrub, and for one that looks like a secret that the vault left as it was (it knows
-        no short number and no plain word), what follows its label hidden too ("my bank pin is [hidden]")."""
-        out = self.gate.scrub(text)
-        return hide_secret(text) if out == text and looks_like_secret(text) else out
+    def _keep_secret(self, text):
+        """The vault learns the secret a fact says ("my bank pin is 4821": 4821), so everything that goes through it hides the value from then on: the
+        facts, the recent turns, the `:memory` table, a `:recall`, the metrics an app reads, a brain's URL. VaultFull (the fact is then not kept: fail
+        closed). A value under `security.KNOWN_MIN` characters cannot be hidden and stays plain text."""
+        for value in secret_values(text):
+            self.gate.vault.know(value)
 
     def _plain_note(self, say):
         """Tell the user, once a session, that a secret they remembered is kept as plain text (`memory.PLAIN`)."""

@@ -400,7 +400,7 @@ def test_mentions_is_a_contiguous_run_of_tokens_not_a_substring(haystack, text, 
     "my password for the home wifi is x", "my passwords are x", "my bank PIN is x", "the secret key is x", "my wifi password was x",
     "my pin code is 1234", "the passcode is 0000", "my private key is abc", "the secrets were abc", "my api keys are abc", "Token: abc",
     "my secret = abc", "the PIN: 1234", "my passphrases were abc", "the password of the router in the hall is abc",
-    "token for the api key rotation is monthly",
+    "token for the api key rotation is monthly", "4821 is my bank pin", "hunter2 is my password", "the code 4821 is my pin.", "correct horse is our wifi password",
 ])
 def test_more_secret_shapes_are_caught(text):
     assert A.looks_like_secret(text)
@@ -409,7 +409,7 @@ def test_more_secret_shapes_are_caught(text):
 @pytest.mark.parametrize("text", [
     "my token budget is 35M", "my password manager is bitwarden", "my pinned ui is dice", "my password policy is strict", "the token limit is 8k",
     "the secret store is vault", "my pin count is 3", "the api key usage is low", "the token length is 40", "my secret prompt is long",
-    "a pin on the map", "I like tokens",
+    "a pin on the map", "I like tokens", "what is my pin", "that is my password manager", "this is the secret store", "my cat is the pin of the family",
 ])
 def test_and_these_still_pass(text):
     assert not A.looks_like_secret(text)
@@ -544,3 +544,18 @@ def test_no_module_but_the_layer_codec_and_its_writers_encodes_a_layer():
             if {"encode_layer", "write_layer"} & set(names):
                 found.append(f"{path.name}:{node.lineno}")
     assert not found, f"these write a layer around manifest.commit: {found}"
+
+
+@pytest.mark.parametrize("text, values", [
+    ("my bank pin is 4821", ["4821"]),
+    ("my bank pin is 4821 and my cat is grey", ["4821 and my cat is grey", "4821"]),
+    ("my wifi password is correct horse battery.", ["correct horse battery.", "correct horse battery", "correct"]),
+    ("my password is hunter2!", ["hunter2!", "hunter2"]),
+    ("password: 'x y z'", ["'x y z'", "x y z", "'x", "x"]),
+    ("my pin is 4821 and my password is hunter2", ["4821 and my password is hunter2", "4821", "hunter2"]),
+    ("4821 is my bank pin", ["4821"]),
+    ('"hunter2" is my password.', ['"hunter2"', "hunter2"]),
+    ("my editor is vim", []), ("my token budget is 35M", []), ("what is my pin", []),
+])
+def test_the_values_a_secret_fact_says(text, values):
+    assert A.secret_values(text) == values

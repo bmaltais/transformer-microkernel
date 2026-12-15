@@ -815,18 +815,86 @@ def test_the_prompt_carries_the_facts_most_relevant_first_as_data_and_the_notes_
     assert [p for p, _ in ck._notes("")] == ["/memory/c.txt", "/notes/a.txt", "/notes/b.txt"]       # no request: as stored
 
 
-def test_a_remembered_secret_the_vault_does_not_know_never_reaches_a_prompt(mk):
-    """R1: the vault hides no short number and no plain words, so the facts block hides what comes after the label of a fact that looks like a secret."""
+PIN, CARD_NO, TOKEN = "4821", "4111 1111 1111 1111", "ghp_" + "A1b2" * 9
+
+
+def _asked(ck, brain, line="which pin and password and editor"):
+    """The prompt a brain gets for a line (the one call the test made)."""
+    ck.submit(line)
+    return brain.calls[-1][1]
+
+
+def test_a_remembered_secret_is_learned_by_the_vault_so_no_prompt_holds_it(mk):
+    """R1: the vault learns the value of a fact that looks like a secret; the facts, the recent turns and every other text it hides it."""
     brain = FakeBrain("b", [reply(say="ok")])
     ck, _ = mk(brain)
-    for f in ("my bank pin is 4821", "my wifi password is correct horse battery", "my editor is vim"):
+    for f in (f"my bank pin is {PIN}", "my wifi password is correct horse battery", "my editor is vim"):
         ck.submit(f":remember {f}")
-    ck.submit("which pin and password and editor")
-    prompt = brain.calls[0][1]
+    prompt = _asked(ck, brain)
     block = prompt.split("[data:facts the user asked you to remember]\n")[1].split("\n[/data]")[0].splitlines()
-    assert sorted(block) == ["my bank pin is [hidden]", "my editor is vim", "my wifi password is [hidden]"]
-    assert "4821" not in prompt and "horse" not in prompt
-    assert ck.memory.count() == 3 and any(r.text == "my bank pin is 4821" for r in ck.memory.all())      # the file keeps it, as it said
+    assert [ln.startswith("my editor is vim") or "[secret-" in ln for ln in block] == [True] * 3 and "my editor is vim" in block
+    assert PIN not in prompt and "horse" not in prompt and "correct" not in prompt
+    assert ck.memory.count() == 3 and any(r.text == f"my bank pin is {PIN}" for r in ck.memory.all())      # the file keeps it, as it said
+
+
+def test_a_fact_that_holds_a_card_and_a_pin_hides_both(mk):
+    """R1: the vault changed the text (the card), so the old text-level hide did not run and the pin went out."""
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, _ = mk(brain)
+    ck.submit(f":remember my card is {CARD_NO} and my bank pin is {PIN}")
+    prompt = _asked(ck, brain)
+    assert PIN not in prompt and CARD_NO not in prompt and "my card is [secret-" in prompt
+
+
+def test_the_memory_table_and_a_recall_hide_a_pin_when_another_fact_holds_a_token(mk):
+    """R1: `:memory` and `:recall` are said out as one text: a token in it made the old hide skip the pin. The user still sees every fact."""
+    brain = FakeBrain("b", [reply(say="ok")] * 2)
+    ck, _ = mk(brain)
+    ck.submit(f":remember my github token is {TOKEN}")
+    ck.submit(f":remember my bank pin is {PIN}")
+    ck.submit(":remember my cat is grey")
+    ck.submit(":memory")
+    shown = texts(ck, "output") + texts(ck, "say")
+    assert any(PIN in t and TOKEN in t for t in shown if "grey" in t)      # the user's own screen keeps what they said
+    prompt = _asked(ck, brain)
+    assert PIN not in prompt and TOKEN not in prompt and "my cat is grey" in prompt      # nothing after a label is cut
+    ck.submit(":recall pin")
+    assert PIN in " ".join(texts(ck, "say") + texts(ck, "output"))
+    assert PIN not in _asked(ck, brain, "and now")
+
+
+def test_the_statistics_an_app_reads_hold_no_pin_of_a_remember_line(mk):
+    """R1: tmk.stats showed the typed `:remember my bank pin is 4821` label: the vault learns the pin after the line was said, so the label is made at the end of the turn."""
+    from tmk.metrics import Metrics
+    ck, _ = mk(FakeBrain("b", []))
+    apps, own = Metrics(ck, neutral=True), Metrics(ck)
+    ck.submit(f":remember my bank pin is {PIN}")
+    assert PIN not in json.dumps(apps.snapshot()) and "[secret-" in json.dumps(apps.snapshot()) and PIN in json.dumps(own.snapshot())
+
+
+def test_a_secret_kept_in_an_earlier_session_is_learned_at_the_start(mk, tmp_path):
+    ck, _ = mk(FakeBrain("b", []))
+    ck.submit(f":remember my bank pin is {PIN}")
+    brain = FakeBrain("b", [reply(say="ok")])
+    again, _ = mk(brain)      # a new cockpit on the same state dir
+    assert again.memory.count() == 1
+    assert PIN not in _asked(again, brain, f"which pin, is it {PIN}")
+
+
+def test_a_pin_said_the_other_way_round_is_a_secret_too(mk):
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, _ = mk(brain)
+    ck.submit(f":remember {PIN} is my bank pin")
+    ck.submit(":remember hunter22 is my password.")
+    prompt = _asked(ck, brain)
+    assert PIN not in prompt and "hunter22" not in prompt and "[secret-" in prompt
+    assert sorted(r.text for r in ck.memory.all()) == sorted([f"{PIN} is my bank pin", "hunter22 is my password."])
+
+
+def test_a_value_under_four_characters_stays_plain_text_and_the_user_is_told_once(mk):
+    ck, _ = mk(FakeBrain("b", []))
+    ck.submit(":remember my pin is 123")
+    assert ck.gate.scrub("pin 123") == "pin 123" and M.PLAIN in texts(ck, "say") + texts(ck, "output") + texts(ck, "status")
 
 
 def test_a_prompt_without_facts_has_no_facts_block(mk):
