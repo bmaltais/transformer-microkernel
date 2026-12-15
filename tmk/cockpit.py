@@ -1662,9 +1662,10 @@ class Cockpit:
                 talk.follow = follow
             refused = False
             system, files, cancel, turn = self._system(), () if follow else binary, self._cancel, self._turn      # all read before the turn waits: a line beside changes the fields
+            say_secrets = min(self._turn_low, self._ran_low, self._trust) >= Trust.MODEL      # web text in this turn: its say keeps the placeholders (see `Gate.ask`)
             try:
                 with self._waiting():
-                    ans = self.gate.ask(brain, system, prompt, parse_reply, files, cancel, whole=False, conversation=talk, turn=turn)
+                    ans = self.gate.ask(brain, system, prompt, parse_reply, files, cancel, whole=False, conversation=talk, turn=turn, say_secrets=say_secrets)
             except (P.Denied, BrainError) as e:
                 refused = isinstance(e, P.Denied)      # a refusal is no brain of this turn's record
                 if not refused:
