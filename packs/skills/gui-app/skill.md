@@ -1,6 +1,6 @@
 ---
 name: gui-app
-when: make or restyle a graphical app (habit tracker, calculator, timer), or change the shared look of every app: its switches, buttons, sliders, elements
+when: make or restyle a graphical app, for example a habit tracker, calculator or timer, and make it pretty (not a terminal app); change the look shared by all apps: switches, buttons, sliders
 ---
 An app to look at and click has "face" in place of "view" (leave "view" out, not empty): one string of plain HTML, CSS and JS, no framework, no network. State, data, handlers, keys and triggers stay as they are and hold all that must last. An app for "in the terminal" (top, a console, a log) has "view". Both only when asked for both.
 
