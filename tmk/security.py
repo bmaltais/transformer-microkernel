@@ -442,14 +442,13 @@ class Vault:
         self._tag = secrets.token_hex(2)
         self._lock = threading.RLock()
         self._by_val: dict[str, tuple[str, str]] = {}
-        self._by_ph: dict[str, str] = {}
         self._known: dict[str, tuple[str, bool]] = {}       # text -> (kind, is it only a spelling of a value): what a scan looks for
         vals = {v for k, v in env.items() if isinstance(v, str) and len(v) >= ENV_MIN and _ENV_NAME.search(str(k).upper())}
         vals = sorted(vals | {f for v in vals for f in _forms(v)}, key=len, reverse=True)
         self._env = (Detector("env", re.compile("|".join(map(re.escape, vals)))),) if vals else ()
 
     def __repr__(self):
-        return f"Vault({len(self._by_ph)} values)"
+        return f"Vault({len(self._by_val)} values)"
 
     def _seen(self, piece, present):
         """[(start, end, kind, derived)] of the environment's values and those of `present` in `piece`. A known value below 8 characters only as a
@@ -505,10 +504,10 @@ class Vault:
         hit = self._by_val.get(value)
         if hit:
             return hit[0]
-        if len(self._by_ph) >= MAX_SECRETS:
+        if len(self._by_val) >= MAX_SECRETS:
             raise VaultFull(f"more than {MAX_SECRETS} distinct secrets in one session")
-        ph = f"[secret-{self._tag}:{len(self._by_ph) + 1}:{kind}]"
-        self._by_ph[ph], self._by_val[value] = value, (ph, kind)
+        ph = f"[secret-{self._tag}:{len(self._by_val) + 1}:{kind}]"
+        self._by_val[value] = (ph, kind)
         if _PLAIN_WORD.fullmatch(value):      # hidden where it stands, but a plain word a page quotes after "password" must not become hidden everywhere
             return ph
         self._known.setdefault(value, (kind, derived))
@@ -528,7 +527,7 @@ class Vault:
             return text
 
     def leaks(self, text: str) -> list[str]:
-        """The kinds of secret in `text`, sorted, [] when clean. A placeholder counts too (kind "placeholder"): it must not be in a URL."""
+        """The kinds of secret in `text`, sorted, [] when clean. A placeholder counts too (kind "placeholder"): a line that holds one is not kept in trace.tmk or reflex.tmk either."""
         return sorted({p.kind for p in self._scan(text) if type(p) is not str})
 
     def hard_leaks(self, text: str) -> list[str]:

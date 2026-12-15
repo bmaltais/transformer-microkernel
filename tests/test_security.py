@@ -49,7 +49,7 @@ PW = "hunter2" + "xyz"
 
 def restore(v, text):
     """The test's way back: what the vault hid, put in again (the vault has none: nothing of a brain's reads a placeholder)."""
-    return S._PH.sub(lambda m: v._by_ph.get(m.group(), m.group()), text)
+    return S._PH.sub(lambda m: {ph: val for val, (ph, _) in v._by_val.items()}.get(m.group(), m.group()), text)
 
 
 def _fake(n, alphabet, seed):
@@ -533,7 +533,7 @@ def test_many_known_values_scrub_fast():
     t0 = time.perf_counter()
     v.scrub(emails)
     fill = time.perf_counter() - t0
-    assert n <= len(v._by_ph) <= S.MAX_SECRETS and fill < 30
+    assert n <= len(v._by_val) <= S.MAX_SECRETS and fill < 30
     doc = ("The quick brown fox jumps over 13 lazy dogs; token = getchar(); commit 9fceb02d0ae598e95dc970b74767f19372d61af8 at 2026-12-13 10:20.\n") * 230
     assert 29_000 < len(doc) < 32_000
     assert _time(v, doc) < 1.0 and v.scrub(doc) == doc
@@ -576,7 +576,7 @@ def test_threads_share_one_placeholder_per_value():
     with ThreadPoolExecutor(40) as pool:      # list() raises what a thread raised
         out = list(pool.map(lambda i: v.scrub(f"{GHP} and bob{i % 5}@example.com"), range(40)))
     assert len({o.split(" and ")[0] for o in out}) == 1
-    assert len(v._by_ph) == 6
+    assert len(v._by_val) == 6
 
 
 def test_random_mixtures_round_trip():

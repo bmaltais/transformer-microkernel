@@ -4,8 +4,9 @@ cockpit, so each rule is tested on its own (tests/test_gate.py). The cockpit onl
 Three crossings, one place each:
   to a brain    brain_problem / charge:  the policy first (remote brain allowed? spend). The text goes as it is: a brain sees what the user
                 typed, as Claude Code's model does, and what it answers is used as written.
-  to storage    scrub:  the text of a trace, a brain log, a trace or reflex line, what an app reads (tmk.stats) has every secret behind a
-                placeholder (before it is clipped: a clip can cut a secret so that no pattern sees it). A pack export refuses instead.
+  to storage    scrub:  the text of a brain log, of a router scorecard, of a request log and of what an app reads (tmk.stats) has every secret behind a
+                placeholder (before it is clipped: a clip can cut a secret so that no pattern sees it). A trace or reflex line that holds a
+                credential is refused (`credential`: those files are not encrypted), and so is a pack export.
   to the web    url_problem / host_problem / net_hosts:  no hard credential in a URL a brain built from web text, the policy's hosts (Net checks them on every hop).
 
 Provenance: an action has the trust min(MODEL, the trust of its prompt); judge() says ok, hold (it needs more trust than it has: shown,
@@ -157,7 +158,7 @@ class Gate:
 
     # ---- to storage ---------------------------------------------------------------------------------------------------
     def scrub(self, text) -> str:
-        """The text with every secret behind a placeholder, for a copy that is kept or handed on (a trace, a log, what an app reads), never for a brain.
+        """The text with every secret behind a placeholder, for a copy that is kept or handed on (a log, a scorecard, what an app reads), never for a brain; a trace or reflex line is refused, not scrubbed (`credential`).
         Fails closed: past the vault's size the text is withheld."""
         try:
             return self.vault.scrub(str(text))

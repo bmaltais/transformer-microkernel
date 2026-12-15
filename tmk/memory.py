@@ -9,7 +9,7 @@ after a ROM change the file is simply stamped again.
 "I prefer tabs over spaces" and "I prefer spaces over tabs" stay two facts. A subject that starts with when, if, because, after, before,
 while or unless is a condition, not a subject: the whole text is the address. Addresses and "the same fact" compare exact tokens
 (assoc.tokens: `c` and `c++`, `5` and `-5` differ). A question is never a fact; a secret is refused unless the user's own `:remember` or
-"remember that" asks (`tell(secret_ok=True)`: it is theirs to keep, in plain text in this private file; a brain keeps one only as the user typed it, the sleep pass never), and what is stored is plain UTF-8 text with no control characters. After each write the layer is encoded and
+"remember that" asks (`tell(secret_ok=True)`: it is theirs to keep, in plain text in this private file; the turn's brain may keep one only as the user typed it in that turn; the sleep pass never), and what is stored is plain UTF-8 text with no control characters. After each write the layer is encoded and
 decoded again and the fact must answer its own query from those bytes alone (the "Learning by Distilling Context" check).
 forget() erases a fact only on an exact hit: its id (by_id, the user's `:forget ID`), its subject address ("my editor") or its whole
 text. It erases from the file, the rollback slots and the quarantined copies, by address too, so an older value of the same subject goes
@@ -50,7 +50,7 @@ CAPABILITIES = (
     Capability("command", ":memory", ":memory", "lists every fact with its id"),
     Capability("command", "what is my X", "what is my editor?", "answers from the fact whose subject is exactly that; no such fact: a brain is asked"),
 )
-SECRET = "this looks like a secret (a password, key or token): a brain keeps one only as the user typed it, so it was not stored"
+SECRET = "this looks like a secret (a password, key or token): only a fact the user asked to remember keeps one (the sleep pass never does), so it was not stored"
 PLAIN = ("this looks like a secret: it is kept as plain text in memory.tmk on this machine (the file is private to you, not encrypted). A brain sees it as it is, "
          "like any text you type, as Claude Code's model does; traces, logs and pack exports keep what looks like a secret behind a placeholder")
 _COPULA = re.compile(r"\s+(?:is|are)\s+|\s+=\s+", re.IGNORECASE)

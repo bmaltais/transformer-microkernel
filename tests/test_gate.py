@@ -25,8 +25,9 @@ from tmk import policy as P
 from tmk import reflex as R
 from tmk import userfs as U
 from tmk.actions import Action
-from tmk.brains import BrainError
+from tmk.brains import BrainError, Router
 from tmk.gate import Gate, defang, evolve_refusal, local_brain
+from tmk.metrics import Metrics
 from tmk.net import Net, NetError
 from tmk.security import Trust, Vault
 from tmk.store import DirStore
@@ -165,12 +166,15 @@ def test_a_file_name_a_note_a_fetched_page_and_an_attachment_reach_the_brain_as_
     assert KEY in str(brain.calls[0][2])
 
 
-def test_a_secret_in_a_failure_text_does_not_reach_the_next_prompt(make):
+def test_a_secret_in_a_failure_text_reaches_neither_the_scorecard_nor_a_status_nor_the_next_prompt(make, tmp_path):
     a = FakeBrain("a", [BrainError(f"a: exited 1: bad key {KEY}")])
     b = FakeBrain("b", [reply(say="fine")])
     ck, _ = make(a, b)
+    ck.router = Router([a, b], DirStore(tmp_path / "router"), scrub=ck.gate.scrub)      # the real scorecard: the fake one keeps what it is given
+    ck.router.rank = lambda task, vision=False: [a, b]
     assert ck.submit("do it")["ok"]
-    assert KEY not in sent(b)
+    assert KEY not in json.dumps(ck.router.scores()) and "bad key [secret-" in json.dumps(ck.router.scores()) and KEY not in sent(b)
+    assert KEY not in json.dumps([e for e in ck.events() if e["type"] in ("status", "error")])
 
 
 def test_a_brains_fetch_url_with_a_vendor_key_is_refused_after_web_text_and_allowed_on_the_users_own_turn(make):
@@ -1506,4 +1510,6 @@ def test_the_trace_the_brain_log_and_what_an_app_reads_still_hold_no_secret(make
     assert ck.submit(f"here is my key {KEY} and my mail bob@example.com")["ok"]
     for call in ck.gate.brainlog.snapshot():
         assert KEY not in json.dumps(call.__dict__) and "bob@example.com" not in json.dumps(call.__dict__) and "[secret-" in json.dumps(call.__dict__)
+    stats = json.dumps(Metrics(ck, neutral=True).snapshot())      # what an app that reads tmk.stats gets
+    assert KEY not in stats and "bob@example.com" not in stats and "here is my key [secret-" in stats
     assert ck.gate.credential(KEY) and "[secret-" in ck.gate.scrub(f"key {KEY}") and "bob@example.com" not in ck.gate.scrub("bob@example.com")

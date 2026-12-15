@@ -113,6 +113,23 @@ def test_a_secret_a_stream_splits_between_two_pieces_is_hidden_in_the_trace(gate
     assert SECRET not in dump([call]) and SECRET[:5] not in dump([call]) and "[secret-" in call.text and "[secret-" in call.thinking
 
 
+def test_a_vendor_key_a_stream_splits_into_small_pieces_is_hidden_in_a_snapshot_while_it_runs_and_in_the_end(gate):
+    key = "gh" + "p_" + "aZ3bY4cX5dW6" * 3
+    seen = []
+
+    class Slow:
+        name, cost, streams = "slow", 0.0, True
+
+        def ask(self, system, prompt, attachments=(), cancel=None, on_event=None):
+            for i in range(0, len(key) + 12, 3):
+                on_event("text", f"it is {key} ok"[i:i + 3])
+                seen.append(gate.brainlog.snapshot()[0].text)
+            return json.dumps({"say": "ok", "actions": []})
+    gate.ask(Slow(), "system", "p", parse_reply)
+    seen.append(gate.brainlog.snapshot()[0].text)
+    assert not [t for t in seen for i in range(len(key) - 5) if key[i:i + 6] in t] and "[secret-" in seen[-1]
+
+
 def test_an_error_goes_in_after_scrub_and_a_call_that_fails_or_is_cancelled_says_so(gate):
     holder = gate.scrub(SECRET)
 

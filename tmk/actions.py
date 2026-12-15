@@ -22,7 +22,7 @@ Kinds (fields):
   use      name, do                   work an open app window (a closed installed app is opened), in the words of tests.spec; what it would do beyond a quiet read is named, never made
   remember text                       keep a fact in memory.tmk; the cockpit accepts it only when the text is quoted from the line the
                                       user typed in this turn (so nothing from a file, a page or a mini-app can be promoted), and only
-                                      when memory is on. Everything else about it (length, a question) is memory.tell()'s to refuse, and a secret-looking text is kept only as typed.
+                                      when memory is on. Everything else about it (length, a question) is memory.tell()'s to refuse; a secret-looking text is kept too, as typed (plain text in the private file).
 """
 
 from __future__ import annotations
