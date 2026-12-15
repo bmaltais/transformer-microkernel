@@ -105,7 +105,7 @@ def test_a_size_that_the_window_cannot_have_fails_with_what_there_is_and_the_res
     w = room_world(world, {"cap": (60, 25)})
     t0 = time.monotonic()
     (right, of, wrong), _ = play(w, "{size 100x30} | ~ cols", "[Arm] | ~ running", "{size 50x20} | fits")
-    assert (right, of) == (2, 3) and wrong == ["line 1: {size 100x30}: cannot be 100x30 here: the window gets 60x25"] and time.monotonic() - t0 < 1.5
+    assert (right, of) == (2, 3) and wrong == ["line 1: {size 100x30}: cannot be 100x30 here: the window gets 60x25, at most 60 columns and 25 rows"] and time.monotonic() - t0 < 1.5
     assert inst(w).size == (47, 12) and w.screens[0].got[-1] is None
 
 
@@ -203,8 +203,8 @@ def test_after_one_refused_size_a_bigger_one_fails_at_once_a_smaller_one_still_g
     t0 = time.monotonic()
     (right, of, wrong), _ = play(w, *["{size 100x30}"] * 20, "{size 50x20} | fits", "{size 60x40}", "{size 5x2}", "{size 40x20} | fits")
     assert time.monotonic() - t0 < 1.5 and len(wrong) == 22 and (right, of) == (2, 2)
-    assert set(wrong[:20]) == {*wrong[:20]} and wrong[0] == "line 1: {size 100x30}: cannot be 100x30 here: the window gets 60x25"
-    assert wrong[20] == "line 22: {size 60x40}: cannot be 60x40 here: the window gets 60x25" and "cannot be 5x2 here: the window gets 20x6" in wrong[21]
+    assert set(wrong[:20]) == {*wrong[:20]} and wrong[0] == "line 1: {size 100x30}: cannot be 100x30 here: the window gets 60x25, at most 60 columns and 25 rows"
+    assert wrong[20] == "line 22: {size 60x40}: cannot be 60x40 here: the window gets 60x25, at most 25 rows" and "cannot be 5x2 here: the window gets 20x6" in wrong[21]
 
 
 def test_a_page_that_says_nothing_is_not_known_and_an_old_report_is_not_what_it_got(world):  # noqa: F811
@@ -265,3 +265,14 @@ def test_two_frontends_of_which_one_is_too_small_for_the_size_make_nothing_the_a
         w.desk.resize(w.wid, 33, 9)
     time.sleep(0.3)
     assert made == [] and inst(w).size == (33, 9)
+
+
+def test_after_a_refused_size_the_next_press_and_fits_read_the_page_as_it_is_drawn_not_a_stale_report_of_the_room_asked(world):  # noqa: F811
+    """3e2: after a refused {size} `Desktop.seen` kept waiting for a report of the size asked (`_Using.hit`), so the next face press said "no page reports how the face is drawn"."""
+    w = room_world(world, {"cap": (60, 25)})
+    with w.desk.using("life", Trust.MODEL, w.ck._pause) as win:
+        (right, of, wrong) = appspec.play_lines(win, ["{size 100x30} | ~ cols"], win.wait)
+        assert (right, of) == (0, 1) and "the window gets 60x25, at most 60 columns and 25 rows" in wrong[0]
+        report = w.desk.seen("life", 0, win.frame()["rev"])[0]
+        assert report and (report["cols"], report["rows"]) == (60, 25)      # what a press asks for: the page's report of the frame shown
+        assert appspec.play_lines(win, ["[Arm] | ~ running", "fits"], win.wait)[:2] == (2, 2)

@@ -163,7 +163,7 @@ def test_a_room_the_screen_cannot_give_fails_the_line_and_a_move_by_the_user_end
             w.desk.drawers(others)
             use = Using(w, "{size 300x80} | fits", "{size 30x8} | ~ 30x8")
             await until(pilot, use.mid.is_set, "the use")
-            assert use.got[:2] == (1, 2) and re.fullmatch(r"line 1: \{size 300x80\}: cannot be 300x80 here: the window gets \d+x\d+", use.got[2][0])
+            assert use.got[:2] == (1, 2) and re.fullmatch(r"line 1: \{size 300x80\}: cannot be 300x80 here: the window gets \d+x\d+(, at most [\d a-z]+)?", use.got[2][0])
             x, y, bw, bh = app.desk.shown(p.wid)
             app.desk.place(p, (x + 1, y + 1, bw + 4, bh + 2))      # the user drags a corner: this is their size now
             await settle(pilot, 0.3)

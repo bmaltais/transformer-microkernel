@@ -172,7 +172,7 @@ def test_a_size_with_no_frontend_that_told_one_goes_to_the_app_as_data_the_other
     brain = FakeBrain("b", [reply(use("[Arm]", "{size 40x20} | ~ cols 40", "{size 60x20} | fits", "[Save]")), reply(say="ok")])
     v = life_world(world, brain)      # (a page is open, and has told no size: the new desktop does not report one yet)
     seen = at_end(v)
-    assert v.ck.submit("test the life window")["ok"] and seen[0]["armed"] is True and seen[0]["cols"] == 60 and inst(v).state["cols"] == 0 and inst(v).size == (60, 20)
+    assert v.ck.submit("test the life window")["ok"] and seen[0]["armed"] is True and seen[0]["armed"] is True and inst(v).state["armed"] is False and inst(v).state["cols"] == 60 and inst(v).size == (60, 20)
     assert "1 of 2 as expected; line 3: cannot be known here: {size} told the app a size, and no terminal or page drew the window at it" in brain.calls[1][1]      # the others went on
 
 

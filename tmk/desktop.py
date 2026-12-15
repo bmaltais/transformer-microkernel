@@ -244,13 +244,17 @@ class _Using:
         if not self._until(self._reported, self._pause):
             at = (self.got["cols"], self.got["rows"]) if self.got else (0, 0)
             self.sized = self._inst.size      # what the app really got: the end takes that back
+            self.hit = self.got      # and the page is as that report says: what the next press or `fits` reads (`Desktop.seen`), not a report of the room asked that never came
             self.cant = at if at[0] <= cols and at[1] <= rows else None
             raise Cant(self._why(cols, rows, at))
         return self.named[n:]
 
     @staticmethod
     def _why(cols, rows, at):
-        return f"cannot be {cols}x{rows} here: the window gets {at[0]}x{at[1]}" if at[0] else "cannot be known here: no terminal or page reports how the window is drawn"
+        if not at[0]:
+            return "cannot be known here: no terminal or page reports how the window is drawn"
+        most = [f"{n} {w}" for n, want, w in ((at[0], cols, "columns"), (at[1], rows, "rows")) if n < want]      # (the side that fell short is the most: the brain need not guess again)
+        return f"cannot be {cols}x{rows} here: the window gets {at[0]}x{at[1]}" + f", at most {' and '.join(most)}" * bool(most)
 
     def _room(self, temp, asked):
         """Tell the frontends to give the window `temp` (columns, rows) as a room beside the user's own, or to take it back (None). Each reports it as it draws, and the newest
@@ -299,14 +303,20 @@ class _Using:
         with self._plock:
             self._over = True
         self._refuse()
+        self.undo()
 
-    def undo(self):
+    def restore(self):
         """The state comes back as the person left it (not for a window that started anew meanwhile): a `use` is a test, its presses are on a scratch copy."""
         self._inst.rollback(self._snap)
 
-    def discard(self):
-        """`undo`, and the window and its files are told."""
-        self.undo()
+    def undo(self):
+        """`restore`, and the app hears the size the window has now when it is not the one its restored state was made for (the person resized it meanwhile, or no frontend could take a size back)."""
+        self.restore()
+        if self._inst.size and self.alive():
+            self._made(self._inst.resized(*self._inst.size))
+
+    def settle(self):
+        """The window and its files are told what the restored state is (the writer saves only what differs from the files)."""
         self._desk._after(self._w, [], hand=True)
 
     def _refuse(self):
@@ -321,7 +331,8 @@ class _Using:
         """After a tagged call has run (`Desktop.call`, `Desktop.store`): when the use ended while it ran, what it named is refused now, as `end` did for the rest."""
         if self._over:
             self._refuse()
-            self.discard()
+            self.restore()
+            self.settle()
 
     # ---- a face pressed: `[Label]` and `(field=value)` on the page of a face (tmk/web/face/bridge.js `pressNow`) ---------------------------------------------------------
     def screen(self):
@@ -766,7 +777,7 @@ class Desktop:
             if gone is not None:
                 if gone.inst is not None:
                     if gone.using is not None:      # (a brain's use is working it: its presses are not the state to keep)
-                        gone.using.undo()
+                        gone.using.restore()
                     self._save(gone, True)
                     gone.inst.close()
                     self._drop_requests(gone)      # what it asked a brain is not wanted any more: a brain that is running is stopped
@@ -1041,7 +1052,7 @@ class Desktop:
                 use.end()
             finally:
                 w.using = None
-                use.discard()
+                use.settle()
 
     def _send_back(self, name):
         """The layer takes an app back to its previous definition, once for each change of it made in this session (the definition it goes back to is
