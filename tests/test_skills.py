@@ -1,5 +1,6 @@
 """skills.tmk (tmk/skills.py): the layer, the skills that ship, the match of a request, the files of /skills (the writes are in tests/test_os_files.py), the prompt and the layer lines.
 A scratch state dir per test; the real cockpit only for the files."""
+import json
 import os
 import pathlib
 import sys
@@ -60,6 +61,12 @@ def test_every_skill_that_ships_checks_and_gui_app_is_the_first():
     assert len(g.text) <= S.TEXT_MAX and "/skills/gui-app/ref/reminders" in g.text
     assert sorted(g.ref) == ["components.md", "reminders/app.json", "reminders/face.html", "talk.md", "terminal/app.json", "terminal/face.html", "testing.md"]
     assert g.files()["skill.md"].startswith("---\nname: gui-app\nwhen: ") and g.files()["ref/reminders/app.json"] == g.ref["reminders/app.json"]
+
+
+def test_the_terminal_example_does_not_take_the_name_or_icon_the_desk_keeps_for_tmks_own_terminal():
+    """3e2: a terminal app made from the example was shown as "term (app)": the desk shows no app as "Terminal" (desktop/overlay/bridge.ts `titleOf`, `glyph`)."""
+    d = json.loads(S.shipped()["gui-app"].ref["terminal/app.json"])
+    assert d["title"] != "Terminal" and d.get("icon") != "console"
 
 
 def test_a_folder_is_read_with_its_files_and_a_damaged_one_is_not_offered(tmp_path):
