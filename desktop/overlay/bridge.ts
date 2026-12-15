@@ -243,7 +243,7 @@ function onDesk(msg: any) {
 		case "open": { const take = want === msg.win.win || msg.focus === true; if (want === msg.win.win) want = ""; openRec(msg.win, take); break; }
 		case "frame": { const v = views.get(msg.win); if (v) { v.web = msg.trust === "web"; wm.update(wid(msg.win), { title: shownTitle(v) }); paint(v, msg.frame); } break; }
 		case "room": { const v = views.get(msg.win); if (v) setRoom(v, msg.size); break; }
-		case "press": { const v = views.get(msg.win); if (v && performance.now() - msg.at < Number(msg.wait) * 1000) facePress(v, msg); break; }      // a brain's `use` presses a control of a face (blocks.js `facePress`)
+		case "press": { const v = views.get(msg.win); if (v && performance.now() - msg.at < (Number(msg.wait) || 2) * 1000) facePress(v, msg); break; }      // a brain's `use` presses a control of a face (blocks.js `facePress`)
 		case "close": closeRec(msg.win); break;
 		case "busy": busyIn(msg, false); break;
 		case "note": say("note", String(msg.text)); break;

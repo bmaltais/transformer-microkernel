@@ -180,6 +180,7 @@ class _Using:
         self.blind = False      # a size was told to the app as data only: no frontend drew the window at it, so how it looks is not known
         self.cant = None      # the most a refused size could be ((0, 0): no report came)
         self._plock, self._press = threading.Lock(), None      # the press that is open (`press`), under its lock: the page's calls come on threads of the web server
+        self._over, self._refused = False, set()      # the use has ended (`end`); the named requests that were refused already (by `id`: they stay in `named`)
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
         return getattr(self._inst, name)
@@ -278,7 +279,22 @@ class _Using:
                     time.sleep(SETTLE * many)
             if (back := self.newest or self._old) and (self.newest or self.sized and (self._inst.size == self.sized or many)):      # (the newest size of the app may be that of a smaller page)
                 self._made(self._inst.resized(*back))
-        self._made([e for fx in list(self.named) if fx.kind == "request" and fx.failed for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")])
+        with self._plock:
+            self._over = True
+        self._refuse()
+
+    def _refuse(self):
+        """The requests named so far that have a `failed` handler and were not refused yet: refused once each (what the handler asks for is named too, never made). Also for a request
+        that a tagged call names after the use ended (`late`): the call had been let in while its press was open, and no one else would answer it."""
+        with self._plock:
+            todo = [fx for fx in list(self.named) if fx.kind == "request" and fx.failed and id(fx) not in self._refused]
+            self._refused.update(id(fx) for fx in todo)
+        self._desk._after(self._w, [e for fx in todo for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")], named=self.named)
+
+    def late(self):
+        """After a tagged call has run (`Desktop.call`, `Desktop.store`): when the use ended while it ran, what it named is refused now, as `end` did for the rest."""
+        if self._over:
+            self._refuse()
 
     # ---- a face pressed: `[Label]` and `(field=value)` on the page of a face (tmk/web/face/bridge.js `pressNow`) ---------------------------------------------------------
     def screen(self):
@@ -311,7 +327,7 @@ class _Using:
         n, c = found
         token = secrets.token_urlsafe(16)
         with self._plock:
-            self._press = p = {"token": token, "page": page, "epoch": frame["face"]["epoch"], "left": PRESS_CALLS, "answer": None, "effects": [], "named": self.named,
+            self._press = p = {"token": token, "page": page, "epoch": frame["face"]["epoch"], "left": PRESS_CALLS, "answer": None, "effects": [], "named": self.named, "use": self,
                                "until": time.monotonic() + PRESS_WAIT, "seen": None}
         try:
             self._desk._send({"type": "press", "win": self._w.id, "page": p["page"], "wait": PRESS_WAIT, "token": token, "id": n, "k": c["k"], "l": c["l"], **({"value": value} if what == "field" else {})})
@@ -347,10 +363,11 @@ class _Using:
                 p["answer"] = ok, why
 
     def measured(self, report):
-        """A page's report of how it drew the face (`Desktop.drew`): the press that was answered waits for the one that is of the same page and says it follows that press."""
+        """A page's report of how it drew the face (`Desktop.drew`): the press waits for the one that is of the same page and says it follows that press. It may come before the page's answer
+        (`desk_seen` goes on its own, `desk_pressed` waits its turn behind a tagged call): `after` is the token only once the page has seen the `press` message, so an early one is the right one."""
         with self._plock:
             p = self._press
-            if p is not None and p["answer"] is not None and p["seen"] is None and self._same(report.get("page"), p["page"]) and self._same(report.get("after"), p["token"]):
+            if p is not None and p["seen"] is None and self._same(report.get("page"), p["page"]) and self._same(report.get("after"), p["token"]):
                 p["seen"] = report
 
     @staticmethod
@@ -697,6 +714,8 @@ class Desktop:
         else:
             held["effects"] += effects
         self._after(w, effects, hand=held is None, named=None if held is None else held["named"])
+        if held is not None:
+            held["use"].late()
 
     def store(self, win, values, epoch, press=None, page=None):
         """A face's store of declared state (`Instance.set`): no handler runs. The rev of the frame that has it (the page waits for that frame before it tells the
@@ -707,6 +726,8 @@ class Desktop:
         shown = w.inst.shown()[0]["face"]["state"]
         w.inst.set({k: restored(v, shown.get(k)) for k, v in values.items()} if isinstance(values, dict) else values, epoch)
         self._after(w, [], hand=held is None, named=None if held is None else held["named"])
+        if held is not None:
+            held["use"].late()
         return w.inst.shown()[0]["rev"]
 
     def pressed(self, win, token, page, ok, why):
