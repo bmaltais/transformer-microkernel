@@ -132,7 +132,7 @@ sequenceDiagram
     participant OS as The weights
 
     You->>Host: make a command called dice
-    Host->>Brain: the task, with secrets hidden
+    Host->>Brain: the task
     Brain-->>Host: a small C program
     Host->>OS: tc: compile this C
     OS-->>Host: assembly
@@ -235,7 +235,7 @@ flowchart LR
 The system can rewrite parts of itself, so a few rules stay in the host, out of its reach:
 
 1. Text from the web gives no orders: what it leads to waits for your answer in a security window (or `:approve`).
-2. What looks like a secret is hidden before a brain sees it.
+2. A brain sees your text as it is, like Claude Code's model; what looks like a secret is kept out of the traces, logs, pack exports and what apps read.
 3. Calls it makes by itself to a remote brain have a daily budget, and that is 0 until you set it. What an app asks has an hourly limit of its own.
 4. Nothing outside its own folder changes without you.
 5. The original system always starts: when the newest state does not, tmk starts the last good one, then the original system. Most changes keep the version before, so they can be put back.
@@ -412,7 +412,7 @@ built dice (dice)
   editor` answers it with no brain call, and the facts go to the brain in its prompt. `:memory` and `:recall WORDS` list them;
   `forget my editor` or `:forget ID` erases a fact (by its id, its subject or its whole text; words only list candidates) from its
   files, the rollback copies and the history, and the learned lines that share a word with it. What looks like a secret (a password,
-  a key, a token) is kept too, as plain text in the private file, and you are told once; the vault learns its value ("4821" in "my bank pin is 4821"), so every text a brain, an app or a URL check sees has it behind a placeholder; a value under 4 characters cannot be hidden and stays plain text, and what looks like a secret is a filter, not a guarantee (it reads "my bank pin is 4821" and "4821 is my bank pin", not every way of saying it). A forget cannot reach text a brain already received, a pinned UI, a
+  a key, a token) is kept too, as plain text in the private file, and you are told once; a brain sees it as it is, like anything you type. What looks like a secret is a filter, not a guarantee. A forget cannot reach text a brain already received, a pinned UI, a
   kernel file or note that holds the fact, or SSD blocks. The files (`reflex.tmk`, `memory.tmk`, mode 0600) are not encrypted.
 - **Sleep:** `:sleep` (or `--sleep MINUTES`, once you have been away that long) looks at what you typed lately: a reflex one agreeing answer
   short gets its third answer asked for, and a fact you stated in passing ("my editor is vim") is kept, only when a brain quotes it word for word
@@ -444,7 +444,7 @@ built dice (dice)
   below that it takes its place. The browser desktop has no panels (a window of an app, or `:stats` typed in the Terminal, does the job).
 - **HTML mini-apps** (`--tui`): press **Open** on a mini-app block to show it in a sandboxed browser frame; its callbacks return to the same cockpit.
   The temporary mini-app server stops when the TUI exits, and a headless terminal explains when no window can be opened.
-- **Brain trace** (`--tui`): type `:trace` to watch a brain work, also while it is working: the request it got (scrubbed), its thinking, the answer as it streams, then its
+- **Brain trace** (`--tui`): type `:trace` to watch a brain work, also while it is working: the request it got (secrets behind placeholders), its thinking, the answer as it streams, then its
   say and actions, and the builds and checks of the turn. It shows the last 20 brain calls (a turn, a mini-app's question, `:sleep`, `:evolve`), read-only, in memory only
   (`:forget` and `:clear` empty it). It has no key until you give it one: `:key F7 trace`. The browser and the console only say where it is.
 - **Stats** are live: tokens per turn, tok/s, the share of turns the local weights did without a brain, latency per command, memory and
@@ -456,8 +456,8 @@ built dice (dice)
   `--interactive`. One cockpit at a time.
 - **What is in here?** `:layers` lists the layers of your state with one line each; `explain memory` (or any layer) says what it offers, how to
   use it and what changed last. No brain is asked. From the command line: `run.py --layers`, `run.py --explain memory`.
-- **Secrets stay here.** Keys, passwords, card numbers and the like (not your own e-mail address and phone number) are replaced by a placeholder before a brain sees them, and
-  put back on this machine. It is a filter, not a guarantee.
+- **Secrets stay out of files.** A brain you configured sees what you type or attach as it is, as Claude Code does. Keys, passwords, card numbers, e-mail addresses and the like are
+  replaced by a placeholder in the brain trace and in what an app reads (`tmk.stats`), and a line that holds one is not recorded in the trace and reflex files; a pack export refuses it. It is a filter, not a guarantee.
 - **What runs without a question, and what asks.** A line you type runs: a command, an app opened by its name (`aitop`, `open life`, `the calc app`),
   or a request to a brain. Web text from an earlier turn is dropped and the request asked again, when only reads were done so far (else it asks). What asks is what web text read *in the same request*
   (or a tool, app or note that web text made) wants to change, build or save, and a host a brain wants to fetch that you have not allowed. It opens
@@ -480,7 +480,7 @@ set `fs_bytes` and `fs_files`. Without a state dir (the batch runner) the ramfs 
 `for`, `argc`/`argv`, files (`open`, `read`, `getc`, and to change them `fopen`, `write`, `unlink`, `mkdir`, `rename`, `opendir`, `readdir`: `cp` and `mv` are grown with them) and standard input (`getchar`), and no bit operators, `struct`, `switch`, `printf` or
 `malloc`. The kernel it grows into is protected: a compiled tool can only store into its own 128 KiB of RAM, so a wild pointer changes
 nothing else. The subset is in the comment at the top of `kernel/builtins/tc.c`. What
-you type or attach goes to the brain you configured, with what looks like a secret hidden; pictures are sent as they are.
+you type or attach goes to the brain you configured as it is, like Claude Code does; pictures too.
 
 ### App windows (`--tui`, `--ui`)
 
