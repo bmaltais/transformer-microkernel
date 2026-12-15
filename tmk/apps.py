@@ -155,7 +155,22 @@ SOURCES = {
                               "ok": True, "cancelled": False} for k in range(5)],
                   "tokens": 15000, "speed": [{"t": _SAMPLE_NOW - 60 * (5 - k), "tok_s": 9000 + 100 * k} for k in range(5)], "latency": [],
                   "brain_seconds": 2.1},
+    # what the brains used (tmk/tokenuse.py, counted in `Gate.ask`), since tmk started; `recent` is the last 300 calls, oldest first
+    "tmk.brains": {"calls": 5, "input": 21_000, "output": 2_400, "cost": 0.12,
+                   "brains": [{"brain": "sample", "calls": 5, "input": 21_000, "output": 2_400, "cost": 0.12}],
+                   "recent": [{"t": _SAMPLE_NOW - 60 * (5 - k), "brain": "sample", "input": 4000 + 100 * k, "output": 400 + 20 * k, "cost": 0.024} for k in range(5)]},
 }
+
+
+def _located(e, where, expr=None):
+    """`e` with where it happened ("view.2 (chart) "points"", "handler tick step 1 (set "n")") and the expression when it is short, for the brain that wrote the
+    app: it can fix only what it can find. A budget that ran out (Late) and an error already located are returned as they are."""
+    if isinstance(e, Late) or getattr(e, "located", False):
+        return e
+    shown = expr.strip().lstrip("=").strip() if isinstance(expr, str) else ""
+    out = ExprError(f"{where}: {e}" + (f"; the expression is {shown}" if shown and len(shown) <= 80 else ""))
+    out.located = True
+    return out
 
 
 def _jtype(v):
@@ -689,6 +704,7 @@ class Instance:
         self.data = {n: None for n in bindings(self.defn)}
         self.error, self._error_from, self._late = None, "", False
         self._rev, self._frames, self._cur, self._dirty = 0, OrderedDict(), None, True
+        self._path = []         # where `_build` is in the view, for the error of an expression (`_at`)
         self._good = 0          # the rev of the last frame drawn without a fault: looked up in `_frames`, which a reset, a reload and a scrub empty or test
         self._entry, self._low, self.epoch, self._closed, self.since = trust, Trust.KEYBOARD, 0, False, 1      # since: the rev of this definition's first frame
         self.started = -1       # the epoch `start` last ran in: a first read of an older epoch that was dropped is not made up for by it
@@ -998,7 +1014,7 @@ class Instance:
         try:
             if len(args) != len(h.get("args", [])):
                 raise ExprError(f"{name} takes {len(h.get('args', []))} values")
-            state, effects = self._exec(h, args, fuel, origin == "event", room)
+            state, effects = self._exec(name, h, args, fuel, origin == "event", room)
             self._store(state)
         except (ExprError, ui_schema.UIError) as e:
             self._fail(origin, e)
@@ -1014,7 +1030,7 @@ class Instance:
         try:
             args = [evaluate(v, env, fuel) if is_expr(v) else v for v in trigger.get("with", [])]
         except ExprError as e:
-            return self._fail("trigger", e)
+            return self._fail("trigger", _located(e, f"the `with` of the trigger for {trigger['on']}"))
         return self._handler(trigger["on"], args, "trigger", fuel, EFFECTS_MAX - used, clear=False) or []
 
     def _whens(self, fuel, used):
@@ -1038,7 +1054,7 @@ class Instance:
             out += self._fire(t, fuel, used + len(out))
         return out
 
-    def _exec(self, h, args, fuel, attended=False, room=EFFECTS_MAX):
+    def _exec(self, name, h, args, fuel, attended=False, room=EFFECTS_MAX):
         env = {**self.state, **self.data, "now": self._clock(), **dict(zip(h.get("args", []), args, strict=False))}
         state, effects, left = dict(self.state), [], [STEPS_MAX]
 
@@ -1065,29 +1081,46 @@ class Instance:
             call = {k: (s[k]["on"], tuple(evaluate(v, env, fuel) if is_expr(v) else v for v in s[k].get("with", []))) if k in s else None for k in ("reply", "failed")}
             return Effect("request", text, s.get("into", ""), self.epoch, self.trust, tuple(paths), call["reply"], call["failed"], attended)
 
-        def go(steps):
-            for s in steps:
-                left[0] -= 1
-                if left[0] < 0:
-                    raise ExprError(f"an event runs at most {STEPS_MAX} steps")
-                if "set" in s:
-                    vals = {k: evaluate(v, env, fuel) if is_expr(v) else v for k, v in s["set"].items()}      # (a literal is the definition's own: nothing changes a value in place)
-                    state.update(vals)
-                    env.update(vals)
-                elif "if" in s:
-                    go(s["then"] if evaluate(s["if"], env, fuel) else s.get("else", []))
+        def go(steps, at=""):
+            for n, s in enumerate(steps, 1):
+                n = f"{at}{n}"      # a step in an `if` is 2.1, 2.2 ...
+                try:
+                    one(s, n)
+                except ExprError as e:      # which step of which handler, for the brain that wrote it
+                    kind = next((k for k in ("set", "if", "run", "ask", "open", "close") if k in s), "?")
+                    raise _located(e, f"handler {name} step {n} ({kind})") from None
+
+        def one(s, n):
+            left[0] -= 1
+            if left[0] < 0:
+                raise ExprError(f"an event runs at most {STEPS_MAX} steps")
+            if "set" in s:
+                vals = {}
+                for k, v in s["set"].items():      # (a literal is the definition's own: nothing changes a value in place)
+                    try:
+                        vals[k] = evaluate(v, env, fuel) if is_expr(v) else v
+                    except ExprError as e:
+                        raise _located(e, f"handler {name} step {n} (set {k!r})", v) from None
+                state.update(vals)
+                env.update(vals)
+            elif "if" in s:
+                try:
+                    then = evaluate(s["if"], env, fuel)
+                except ExprError as e:
+                    raise _located(e, f"handler {name} step {n} (if)", s["if"]) from None
+                go(s["then"] if then else s.get("else", []), f"{n}.")
+            else:
+                kind = next(k for k in ("run", "ask", "open", "close") if k in s)
+                if len(effects) >= room:
+                    raise ExprError(f"an event has at most {EFFECTS_MAX} effects")
+                if kind == "run":
+                    effects.append(Effect("read" if "into" in s else "run", slots(s["run"], "run"), s.get("into", ""), self.epoch, self.trust))
+                elif kind == "ask" and ("into" in s or "reply" in s):
+                    effects.append(request(s))
+                elif kind == "ask":
+                    effects.append(Effect("ask", slots(s["ask"], "ask"), "", self.epoch, self.trust))
                 else:
-                    kind = next(k for k in ("run", "ask", "open", "close") if k in s)
-                    if len(effects) >= room:
-                        raise ExprError(f"an event has at most {EFFECTS_MAX} effects")
-                    if kind == "run":
-                        effects.append(Effect("read" if "into" in s else "run", slots(s["run"], "run"), s.get("into", ""), self.epoch, self.trust))
-                    elif kind == "ask" and ("into" in s or "reply" in s):
-                        effects.append(request(s))
-                    elif kind == "ask":
-                        effects.append(Effect("ask", slots(s["ask"], "ask"), "", self.epoch, self.trust))
-                    else:
-                        effects.append(Effect(kind, s["open"] if kind == "open" else "", "", self.epoch, self.trust))
+                    effects.append(Effect(kind, s["open"] if kind == "open" else "", "", self.epoch, self.trust))
         go(h["do"])
         return state, effects
 
@@ -1148,45 +1181,74 @@ class Instance:
     # -- the frame
     def _each(self, v, env, fuel, limit=EACH_MAX):
         """The list an `each` makes: its template once for each of the first `limit` items of the list it names."""
-        src = evaluate(v["each"], env, fuel)
-        return [self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel) for n, it in enumerate((src if isinstance(src, list) else [])[:limit])]
+        src = self._eval(v["each"], env, fuel, "each")
+        out = []
+        for n, it in enumerate((src if isinstance(src, list) else [])[:limit]):
+            self._path += ["item", n]
+            out.append(self._render(v["item"], ChainMap({"it": it, "i": n}, env), fuel))
+            del self._path[-2:]
+        return out
+
+    def _at(self, *more):
+        """Where the frame is being built, for an error: the block as `view.2 (chart)` and the keys below it (`"points"`, `"items.0.label"`)."""
+        head, keys = (self._path[0], self._path[1:]) if self._path else ("the title", [])
+        return f"{head} \"{'.'.join(map(str, [*keys, *more]))}\"" if keys or more else head
+
+    def _eval(self, expr, env, fuel, *more):
+        """`evaluate` of a part of the view: an error says which block and key (`_at`)."""
+        try:
+            return evaluate(expr, env, fuel)
+        except ExprError as e:
+            raise _located(e, self._at(*more), expr) from None
 
     def _render(self, v, env, fuel):
         fuel.spend()
         if isinstance(v, str):
-            return evaluate(v, env, fuel) if is_expr(v) else v
+            return self._eval(v, env, fuel) if is_expr(v) else v
         if isinstance(v, list):
-            return [self._render(x, env, fuel) for x in v]
+            out = []
+            for n, x in enumerate(v):
+                self._path.append(n)
+                out.append(self._render(x, env, fuel))
+                self._path.pop()
+            return out
         if not isinstance(v, dict):
             return v
         if "each" in v:
             return self._each(v, env, fuel)
         out = {}
         for k, x in v.items():
+            self._path.append(k)
             if k in ("on_row", "on_select", "on_open", "submit") or k in TREE_CALLS and v.get("type") == "tree":      # (computed when it is used, not with the frame)
                 out[k] = {"on": x["on"]}
             elif k == "on_click":
+                self._path.append("with")
                 out[k] = {"on": x["on"], "with": [self._render(w, env, fuel) for w in x.get("with", [])]}
+                self._path.pop()
             elif k == "items" and v.get("type") == "tree" and isinstance(x, dict) and "each" in x:      # (a tree holds more items than any other list: ui_schema.MAX_ROWS, paid for in fuel)
                 fuel.spend()
                 out[k] = self._each(x, env, fuel, ui_schema.MAX_ROWS)
             else:
                 out[k] = self._render(x, env, fuel)
+            self._path.pop()
         return _tidy(out, fuel)
 
     def _build(self):
         env, fuel, d = {**self.state, **self.data, "now": self._clock()}, self._fuel(), self.defn
+        self._path = []
         try:
             blocks, closed = [], False
             for n, tpl in enumerate(d["view"]):
+                self._path = [f"view.{n} ({tpl['type']})"]
                 if tpl["type"] == "pane":      # a marker whose `show` is false hides itself and the blocks after it, up to the next marker: they are not even evaluated
-                    closed = off = "show" in tpl and not evaluate(tpl["show"], env, fuel)
+                    closed = off = "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
                 else:
-                    off = closed or "show" in tpl and not evaluate(tpl["show"], env, fuel)
+                    off = closed or "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
                 if off:
                     continue
                 b = self._render({k: x for k, x in tpl.items() if k != "show"}, env, fuel)
                 blocks.append({**b, "id": n})
+            self._path = []
             title = self._render(d["title"], env, fuel)
             if not blocks:
                 blocks = [{"type": "text", "text": "(nothing to show)", "id": 0}]
@@ -1388,6 +1450,40 @@ def _load(f):
 
 # ---- what a brain is told, to write an app that works (tmk/cockpit.py puts it in the system prompt; a test builds EXAMPLE) ---------------
 
+# One line for each source, made from SOURCES (the one list of names and shapes) and told to a brain, so it never has to read a source to learn its fields.
+# A note says what the sample cannot: what a field means, and which source holds the figure it may be looking for.
+_SOURCE_NOTES = {
+    "host.procs": "a row is pid,name,cpu,rss",
+    "tmk.telemetry": "the kernel and the cockpit now",
+    "tmk.stats": "tokens and speed are the KERNEL's, not a brain's: bind tmk.brains for those",
+    "tmk.brains": "tokens and cost the BRAINS used since tmk started: input and output per call and in total, `recent` up to 300 calls, cost null when a brain does not say",
+}
+
+
+def _shape(v) -> str:
+    """The shape of a sample value: `{a,b:text,c:bool,d[num],e[{x,y}]}` (a bare field is a number; a list shows its first item, a row of cells as `[num,text]`)."""
+    if isinstance(v, dict):
+        return "{" + ",".join(k + _after(x) for k, x in v.items()) + "}"
+    if isinstance(v, list):
+        row = v[0] if v else ""
+        return "[" + ("[" + ",".join(_shape(x) for x in row) + "]" if isinstance(row, list) else _shape(row) if v else "") + "]"
+    return {"text": "text", "bool": "bool"}.get(_jtype(v), "num")
+
+
+def _after(v) -> str:
+    """What follows a field's name in `_shape`."""
+    shape = _shape(v)
+    return shape if isinstance(v, (dict, list)) else "" if shape == "num" else ":" + shape
+
+
+def source_guide() -> str:
+    """The sources an app may bind, one line each from SOURCES: name, fields and their types, and what the sample cannot say (`_SOURCE_NOTES`)."""
+    return "\n".join(f"{name} {_shape(sample)}" + (f" ({_SOURCE_NOTES[name]})" if name in _SOURCE_NOTES else "") for name, sample in SOURCES.items())
+
+
+SOURCE_GUIDE = source_guide()
+
+
 EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys": {"+": ["inc", 1]},
            "on": {"inc": {"args": ["by"], "do": [{"set": {"n": "=n + by"}}]},
                   "tick": {"do": [{"run": "wc notes", "into": "note"}]}},
@@ -1408,7 +1504,7 @@ Blocks are those of UI above (a "pane" is a column), never html, with expression
 {"on": handler, "with": [values]}; a table's see row, i and id, a form's submit its field names. A field with no "value" empties when the app takes the form.
 Table rows: [cells] or {"id": x, "cells": [...]} (id hidden), "selected": "=id" marks one. on_select: a click, on_open: a double-click; or on_row with "activate": "click"|"double" (default). "height": "fill" (table, tree): the room left.
 tree: {"items": [{"id","label","icon"?,"depth"?: 0..16,"expanded"?: true|false}], "selected"?: "=id", "on_click"?, "on_toggle"?}: expanded makes a parent (null or absent: a leaf), false hides its subtree. Keep the whole list: "expanded": "=contains(open, it.id)", on_toggle step {"set": {"open": "=toggle(open, id)"}}; callbacks see id, item, now; icons folder folder-open file text image audio video code archive app home star search settings trash warning
-Sources, bound by name in "data": host.cpu {total,cores,load,freq,name} host.mem {total,used,available,percent,swap_total,swap_used,swap_percent} host.disk {total,used,percent,read,write}
-host.net {up,down,sent,received} host.procs [[pid,name,cpu,rss]] host.gpu {name,percent,mem_used,mem_total,temp,power} host.info {name,system,uptime} tmk.telemetry tmk.stats.
+Sources, bound by name in "data" (a bare field is a number, any may be None; t is epoch seconds; sizes in bytes; `x[]` a list, the names of a list of rows are used as `row.name`):
+""" + SOURCE_GUIDE + """
 A host.* app can neither ask nor run a visible line. Example (valid):
 """ + json.dumps(EXAMPLE, separators=(",", ":"))

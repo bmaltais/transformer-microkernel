@@ -85,7 +85,7 @@ class Screen:
 def test_a_good_definition_is_returned_unchanged_and_its_bindings_listed():
     d = counter(data={"cpu": "host.cpu", "mem": "host.mem"}, tick=1000, about="x", icon="calc", key="f9", window={"w": 300, "h": 400})
     assert validate_app(d) is d and bindings(d) == {"cpu": "host.cpu", "mem": "host.mem"} and bindings(app()) == {} and bindings("junk") == {}
-    assert set(SOURCES) == {"host.cpu", "host.mem", "host.disk", "host.net", "host.procs", "host.gpu", "host.info", "tmk.telemetry", "tmk.stats"}
+    assert set(SOURCES) == {"host.cpu", "host.mem", "host.disk", "host.net", "host.procs", "host.gpu", "host.info", "tmk.telemetry", "tmk.stats", "tmk.brains"}
     for v in SOURCES.values():
         json.dumps(v, allow_nan=False)
 
@@ -235,7 +235,7 @@ def test_a_handler_that_fails_changes_nothing_and_shows_in_the_frame():
     s = Screen("x", d)
     s.click("go")
     f = s.frame
-    assert s.inst.state == {"a": 1, "b": 1} and f["error"] == "division by zero" and f["blocks"][0]["text"] == "11"
+    assert s.inst.state == {"a": 1, "b": 1} and f["error"] == "handler go step 2 (set 'b'): division by zero; the expression is 1 / 0" and f["blocks"][0]["text"] == "11"
     s.click("fine")
     assert s.inst.state["a"] == 2 and s.frame["error"] is None       # the next good event clears it
 
@@ -354,7 +354,7 @@ def test_a_frame_that_cannot_be_drawn_says_so_and_does_not_raise():
             view=[{"type": "text", "text": "=1 / v"}, {"type": "buttons", "items": [{"label": "z", "on_click": {"on": "set"}}]}])
     s = Screen("x", d)
     f = s.frame
-    assert f["error"] == "cannot draw this app: division by zero"
+    assert f["error"] == 'cannot draw this app: view.0 (text) "text": division by zero; the expression is 1 / v'
     assert f["blocks"][0]["type"] == "text" and f["blocks"][0]["tone"] == "err" and f["title"] == "T"
     d2 = app(view=[{"type": "chart", "kind": "bar", "labels": ["a"], "series": [{"name": "s", "values": [None]}]}])
     f = Instance("x", d2).frame()
@@ -501,13 +501,13 @@ def test_a_clock_handler_error_does_not_hide_a_click_error_and_clears_itself():
     assert s.frame["error"] is None and s.inst.state["n"] == 2
     s.click("flip")
     s.tick({})
-    assert s.frame["error"] == "division by zero" and s.inst.state["n"] == 2          # a failing tick changes nothing
+    assert s.frame["error"].startswith("handler tick step 1 (set 'n'): division by zero") and s.inst.state["n"] == 2          # a failing tick changes nothing
     s.click("flip")
     s.tick({})
     assert s.frame["error"] is None and s.inst.state["n"] == 3
     s.click("boom")
     s.tick({})
-    assert s.frame["error"] == "division by zero"                                         # a tick that works does not hide an error of a click
+    assert "division by zero" in s.frame["error"]                                         # a tick that works does not hide an error of a click
 
 
 def test_an_expression_that_is_too_expensive_in_a_frame_is_an_error_not_a_stall():
@@ -534,7 +534,7 @@ def test_trial_finds_what_only_shows_with_a_missing_value_or_a_click():
     assert trial(counter()) == []
     assert trial(app(view=[])) and "view" in trial(app(view=[]))[0]
     none_only = app(data={"c": "host.cpu"}, view=[{"type": "text", "text": "=c.cores[0] + 1 if c else 1 / 0"}])
-    assert trial(none_only) == ["with no data: drawn: cannot draw this app: division by zero"]
+    assert trial(none_only) == ['with no data: drawn: cannot draw this app: view.0 (text) "text": division by zero; the expression is c.cores[0] + 1 if c else 1 / 0']
     sample_only = app(data={"c": "host.cpu"}, view=[{"type": "text", "text": "=1 / 0 if c else 'x'"}])
     assert any(p.startswith("with sample data") and "division by zero" in p for p in trial(sample_only))
     click_only = app(state={"n": 0}, on={"go": {"do": [{"set": {"n": "=1 / 0"}}]}}, keys={"g": ["go"]},
@@ -544,9 +544,10 @@ def test_trial_finds_what_only_shows_with_a_missing_value_or_a_click():
     broken_frame = app(view=[{"type": "meters", "items": [{"label": "x", "value": 2}]}])
     assert any("meter value" in p for p in trial(broken_frame))
     tick_bad = app(state={"n": 0}, tick=1000, on={"tick": {"do": [{"set": {"n": "=n + 'x'"}}]}})
-    assert any(p.startswith("with sample data: drawn: cannot use +") for p in trial(tick_bad))
+    assert any(p.startswith("with sample data: drawn: handler tick step 1 (set 'n'): cannot use +") for p in trial(tick_bad))
     tick_late = app(state={"n": 0}, tick=1000, on={"tick": {"do": [{"set": {"n": "=n + 1"}}]}}, view=[{"type": "text", "text": "=1 / (2 - n)"}])
-    assert trial(tick_late) == ["with sample data: ticked: cannot draw this app: division by zero", "with no data: ticked: cannot draw this app: division by zero"]
+    late = 'cannot draw this app: view.0 (text) "text": division by zero; the expression is 1 / (2 - n)'
+    assert trial(tick_late) == [f"with sample data: ticked: {late}", f"with no data: ticked: {late}"]
     ready_bad = app(state={"o": ""}, tick=1000, on={"tick": {"do": [{"run": "ls", "into": "o"}]}, "ready": {"do": [{"set": {"o": "=1 / 0"}}]}})
     assert any("result of o" in p for p in trial(ready_bad))
     assert len(trial(app(state={"n": 0}, on={"go": {"do": [{"set": {"n": "=1 / 0"}}]}}, keys={str(c): ["go"] for c in range(10)}))) <= 8
