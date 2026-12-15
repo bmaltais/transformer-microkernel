@@ -1109,10 +1109,11 @@ class Instance:
     def keep(self) -> tuple[dict, Trust]:
         """({variable: the text of its file} (`state_text`), the trust): the state as the host saves it, with the label it is saved under, read in one step (a `:forget`
         between two reads could give web-shaped text a label that no longer says so). Nothing for an app that binds host.* or has a `line`: it starts anew at every
-        open, so nothing of it is kept."""
+        open, so nothing of it is kept. A `line`'s variable is kept like any other (with the label of what the line read): the terminal's scrollback is the person's, and the
+        app stays one that may not ask a brain."""
         with self._lock:
             start = self.defn.get("state", {})
-            return ({} if _host(self.defn) else {k: state_text(v, self.state.get(k, v)) for k, v in start.items()}), self.trust
+            return ({} if _host(self.defn) - {"line"} else {k: state_text(v, self.state.get(k, v)) for k, v in start.items()}), self.trust
 
     def restore(self, files, trust=None) -> bool:
         """Take the state back from the texts of its files ({variable: text}), before `start`: each variable that reads as its declared type (`state_value`) is
@@ -1131,7 +1132,7 @@ class Instance:
                 _fits(state)
             except ExprError:
                 return False
-            if _host(self.defn) or not got:
+            if _host(self.defn) - {"line"} or not got:
                 return False
             self.state, self._dirty = state, True
             self.lower(trust)

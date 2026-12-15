@@ -220,7 +220,7 @@ def test_a_click_that_changes_several_variables_is_one_batch_and_one_fsync(box, 
     assert not syncs
 
 
-def test_an_app_that_binds_host_data_or_has_a_line_starts_fresh_and_saves_nothing(box):
+def test_an_app_that_binds_host_data_starts_fresh_and_saves_nothing(box):
     host = {"title": "Host", "state": {"n": 0}, "data": {"cpu": "host.cpu"}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}},
             "view": [{"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}]}
     b = box({"host": host})
@@ -628,3 +628,16 @@ def test_a_brains_use_works_a_scratch_copy_of_the_state_and_the_files_and_the_wi
     assert b.desk._named("multi").inst.frame()["blocks"][0]["text"] == "1"   # the window shows what the person had
     b.press(wid, "Go")                                                       # and the person's own hand goes on from there, and is kept
     assert b.cat("/apps/multi/state/n") == "2\n"
+
+
+def test_a_terminal_app_keeps_what_its_line_wrote_over_a_restart_and_its_files_are_listed_in_apps(box):
+    """3e2: the Terminal app's output was empty after a restart and `term` was not in /apps: an app with a `line` was treated as host data and kept no state."""
+    term = {"title": "Terminal", "state": {"out": ""}, "line": {"into": "out"}, "face": "<pre id=o></pre>"}
+    b = box({"term": term})
+    _, inst = b.open("term")
+    assert inst.line_out("one\n", inst.epoch, Trust.KEYBOARD) and inst.line_out("two web\n", inst.epoch, Trust.WEB)
+    b.save("term")
+    assert b.cat("/apps/term/state/out") == "one\ntwo web\n\n" and "term/" in b.rt.run("ls /apps")["text"]
+    b = restart(b, {"term": term})
+    again = b.open("term")[1]
+    assert again.state["out"] == "one\ntwo web\n" and again.trust == Trust.WEB      # the label of what it read comes back with it
