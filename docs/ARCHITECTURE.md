@@ -665,9 +665,8 @@ brain through the `remember` action only when its text is quoted from the line t
 articles ignored): text from a file, a page, an attachment or a mini-app can never be promoted. Everything else in English ("remember
 my cat is grey", "remember to buy milk", a compound statement) goes to a brain, which has the `remember` action. If the typed line holds
 not, never or a word ending in n't, the brain's quote must hold it too ("quote the negation as well"). A brain's fact is stored unpinned
-and never replaces one the user said; its status line names the text it replaced. A brain's fact is a quote of the typed line when the turn has an attachment, read a file,
-fetched a page or holds web text, and else may be a paraphrase (more than half of its distinctive words are the line's). A question and a text over 400 characters are refused; so is a secret
-from a brain unless it is quoted as typed, and from the sleep pass. The user's own `:remember` and "remember that" keep a secret (it is their file: 0600, local): it is said once a session
+and never replaces one the user said; its status line names the text it replaced. A question and a text over 400 characters are refused; so is a secret
+from the sleep pass (a brain's secret-looking fact passes the quote rule, so it is kept only as typed). The user's own `:remember` and "remember that" keep a secret (it is their file: 0600, local): it is said once a session
 that it is stored as plain text. A brain is shown such a fact with what follows its label hidden (`assoc.hide_secret`: "my bank pin is [hidden]"), unless the vault already put a placeholder for it. What looks like a secret: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or plural) followed within about
 six words by is/are/was/were or `:`/`=`, unless the next word makes it another thing (manager, budget, policy, length, limit, count,
 usage, prompt, store), and well-known key prefixes. That is what looks like a secret, not a guarantee. "X is Y" (is, are, or `=` with a

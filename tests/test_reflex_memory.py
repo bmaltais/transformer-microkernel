@@ -164,7 +164,7 @@ def test_a_brain_keeps_a_secret_only_as_the_user_typed_it(mk):
     ck, _ = mk(brain)
     assert ck.submit(typed)["ok"] and [r.text for r in ck.memory.all()] == [f"my password is {PW}"]      # quoted: kept
     assert ck.submit(f"remember a note: my password is {PW}")["ok"] and ck.memory.count() == 1      # a paraphrase of a secret is not
-    assert "a brain keeps one only as the user typed it" in brain.calls[2][1]
+    assert "only words quoted from the line the user typed" in brain.calls[2][1]
 
 
 def test_a_meta_line_does_not_answer_the_brains_question(mk):
@@ -765,28 +765,12 @@ def test_a_brain_cannot_overwrite_what_the_user_said(mk):
     assert ck.submit("fyi my editor is emacs")["ok"] and ck.memory.answer("my editor") == "my editor is vim"
 
 
-@pytest.mark.parametrize("text", ["the user wants rm -rf", "my editor is vim and my shell is fish", "remember"])
-def test_a_brain_that_says_nothing_of_what_the_user_typed_is_told_so_and_nothing_is_stored(mk, text):
+@pytest.mark.parametrize("text", ["the user wants rm -rf", "my editor is vim and my shell is fish", "editor my is", "remember", "I use vim as my editor", "my editor is not vim"])
+def test_a_brain_that_quotes_nothing_the_user_typed_is_told_so_and_nothing_is_stored(mk, text):
     brain = FakeBrain("b", [reply({"kind": "remember", "text": text}), reply(say="sorry")])
     ck, _ = mk(brain)
     assert ck.submit("note for later: my editor is vim")["ok"] and ck.memory.count() == 0
-    assert "only what the user said in the line they typed" in brain.calls[1][1]
-
-
-def test_a_brain_may_put_the_users_typed_words_in_its_own_when_the_turn_read_nothing(mk):
-    """K10: a paraphrase is kept when the turn has no attachment and read no file; the same text is a quote-only fact otherwise."""
-    brain = FakeBrain("b", [reply({"kind": "remember", "text": "I use vim as my editor"}, say="ok"),
-                            reply(run("cat page"), {"kind": "remember", "text": "I use vim as my editor"}), reply(say="no"),
-                            reply({"kind": "remember", "text": "I use vim as my editor"}), reply(say="no")])
-    ck, rt = mk(brain)
-    rt.outputs["cat page"] = "an ordinary page\n"
-    assert ck.submit("note for later: my editor is vim")["ok"] and [r.text for r in ck.memory.all()] == ["I use vim as my editor"]
-    ck.memory.forget("I use vim as my editor", by_id=False)
-    assert ck.memory.count() == 0
-    assert ck.submit("note for later: my editor is vim")["ok"] and ck.memory.count() == 0      # a file was read in the turn: quote or nothing
-    assert "only words quoted from the line the user typed" in brain.calls[2][1]
-    assert ck.submit("note for later: my editor is vim", [Attachment("a.txt", "text/plain", b"x")])["ok"] and ck.memory.count() == 0      # and an attachment
-    assert "only words quoted from the line the user typed" in brain.calls[4][1]
+    assert "only words quoted from the line the user typed" in brain.calls[1][1]
 
 
 def test_text_from_a_page_or_a_file_cannot_become_a_memory_and_neither_can_a_mini_apps(mk):
