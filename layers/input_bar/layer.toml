@@ -1,0 +1,5 @@
+# The input bar: the Tiny C tool that decides what the terminal's prompt offers while the user types (tmk/bar.py runs it in an engine of its own).
+name = "input_bar"
+source = "input_bar.c"
+usage = "input_bar FILE"
+summary = "ghost text after the cursor, one hint, and the order of Tab's candidates; it only chooses, the host checks every answer"

@@ -60,7 +60,7 @@ from dataclasses import replace
 from typing import NamedTuple
 
 from . import apps as appdefs
-from . import appspec, composer, dialect, introspect, packs, ui_schema, uifiles
+from . import appspec, bar, composer, dialect, introspect, packs, ui_schema, uifiles
 from . import netaccess as NA
 from . import policy as P
 from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
@@ -115,7 +115,7 @@ _META = (":approve", ":no", ":trust PATH", ":layers", ":explain NAME", ":policy"
          ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]", ":history",
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST",
-         ":requests [stop [APP]]")
+         ":requests [stop [APP]]", ":bar [on|off]")
 _MEMORY_KINDS = ("remember", "recall", "forget")
 _NET_LINES = re.compile(r"\s*:\s*net-(?:allow|deny)")      # the lines that name a host (`_meta_line` takes a blank after the colon too): no prompt quotes them (the host is the user's business, a LAN host perhaps)
 _TURNS_CAUSE = "web text (a page, a pack, a web file, a mini-app) is in the recent turns"      # the two reasons that `:clear` ends: when they are the only ones, say so
@@ -144,6 +144,7 @@ _TURN_FIELDS = ("_acted", "_answering", "_asked", "_asked_text", "_atts", "_besi
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed",
                 "_last_ask", "_last_rx", "_logged")      # the last three: what the next line's correction looks at; a line beside must not change them
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
+_LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
 
 
 def _plain(text):
@@ -203,6 +204,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :net-allow HOST [--save] [--lan]   let a brain fetch from HOST (--save keeps it after a restart; --lan lets it reach this machine's own network)
 :net-deny HOST   take a host out again (a brain's fetch of a host that is not allowed asks you: once, always or no)
 :requests     what apps asked a brain lately and how it went    :requests stop [APP]   stop the ones still out (of one app, or all)
+:bar [on|off]  the input bar of the prompt (grey text after the cursor, a hint, Tab's order); off or on, kept
 Ctrl+C         cancel the running turn"""
 
 TINY_C_EXAMPLE = """int lines(int argc, char **argv) {
@@ -499,6 +501,7 @@ class Cockpit:
         self._logged = False                   # the trace holds a record of that turn (a line with a credential, or an attachment, leaves none)
         self._asked, self._said_q = False, False   # the previous turn's last brain say held a "?" (this line answers it); this turn's so far
         self._history = self._load_history()
+        self.bar_on = self.store.get("/sys/bar") != b"off"      # `:bar off` is kept
         self._meta = {"approve": self._m_approve, "no": self._m_no, "trust": self._m_trust, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
                       "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "trace": self._m_trace, "help": self._m_help, "clear": self._m_clear,
@@ -507,7 +510,8 @@ class Cockpit:
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
         self._meta.update({"apps": self._m_apps, "app": self._m_app, "rm-app": self._m_rm_app, "close": self._m_close, "key": self._m_key,
                            "layout": self._m_layout, "style": self._m_style, "undo-ui": self._m_undo_ui})
-        self._meta.update({"net": self._m_net, "net-allow": self._m_net_allow, "net-deny": self._m_net_deny, "requests": self._m_requests})
+        self._meta.update({"net": self._m_net, "net-allow": self._m_net_allow, "net-deny": self._m_net_deny, "requests": self._m_requests,
+                           "bar": self._m_bar})
         self._raw = {"evolve": self._m_evolve, "compile": self._m_compile, "pack": self._m_pack}   # these take the rest of the line as typed
         self._ui_verbs = {"open": self._open_entry, ":open": self._m_open_arg, ":explain": lambda name: self._m_explain([name]),
                           ":app": lambda name: self._desk().open(name, install=False)}   # the only local verbs a payload may call
@@ -1166,6 +1170,31 @@ class Cockpit:
     def _m_net_deny(self, args):
         a = self._need_access()
         self._emit("output", record=False, text="\n".join(a.deny(NA.parse_deny(args, a.names()))), cmd=":net-deny", tokens=0, seconds=0)
+
+    def _m_bar(self, args):
+        if args not in ([], ["on"], ["off"]):
+            raise ValueError("usage: :bar   or   :bar on   or   :bar off")
+        if args:
+            self.bar_on = args == ["on"]
+            self.store.put("/sys/bar", b"on" if self.bar_on else b"off")
+        self._say_out(f"the input bar is {'on' if self.bar_on else 'off'}", ":bar")
+
+    def waiting(self):
+        """True while anything waits for the user's word (held actions, a question about a host, a window that asks, a brain's question not yet answered, an answer being given): the bar offers nothing."""
+        return bool(self._held or self._net_q or self._qid or self._answering is not None or self._said_q)
+
+    def bar_view(self, text):
+        """What the input bar may read for the typed `text` (tmk/bar.py): none of a tool that web text shaped, or of a `:` word's names; None while something waits or it is off."""
+        if not self.bar_on or self.waiting():
+            return None
+        entries, word = self.runtime.tool_entries(), text.split(" ")[0]
+        web = {e.get("name") for e in entries if e.get("web")}
+        cands = [] if text.startswith(":") and " " in text else [c for c in self.complete(text) if c not in web]
+        base = introspect.BUILTIN_USAGE.get(word)
+        usage = next((e["usage"] for e in entries if e.get("name") == word and e.get("usage") and not e.get("web")), "") or next(
+            (m for m in _META if m.split()[0] == word), "") or (f"{base[0]}: {base[1]}" if base else "")
+        safe = bar.READS | (self.runtime.tools() - self.runtime.writers() - web)      # a line offered runs these and nothing else
+        return bar.View(self.history, cands, frozenset(self.runtime.commands()), _LOOKS, self._secret, usage, safe)
 
     def _m_requests(self, args):
         """`:requests`: what the apps asked of a brain (the log of the brain service), and `:requests stop [APP]`: cancel what is still out. What an app or a

@@ -13,6 +13,7 @@ import tempfile
 import threading
 from typing import ClassVar
 
+from rich.cells import cell_len
 from textual import events
 from textual.binding import Binding
 from textual.message import Message
@@ -113,7 +114,7 @@ class Prompt(TextArea):
         Binding("ctrl+p", "history(-1)", show=False), Binding("ctrl+n", "history(1)", show=False),
         Binding("ctrl+r", "search", show=False), Binding("tab", "complete", show=False), Binding("ctrl+d", "eof", show=False),
         Binding("pageup", "app.page(-1)", show=False), Binding("pagedown", "app.page(1)", show=False),
-        Binding("ctrl+v", "clip", show=False),
+        Binding("ctrl+v", "clip", show=False), Binding("enter", "submit", show=False),
         Binding("home,ctrl+a", "line_start", show=False), Binding("end,ctrl+e", "line_end", show=False),
         Binding("shift+home", "line_start(True)", show=False), Binding("shift+end", "line_end(True)", show=False),
         Binding("ctrl+u,super+backspace", "kill_left", show=False), Binding("ctrl+k", "kill_right", show=False),
@@ -122,11 +123,11 @@ class Prompt(TextArea):
     ]
 
     class Submitted(Message):
-        """Enter was pressed."""
+        """Enter was pressed: `value` and `spans` are the line at that moment, whatever keys of the same burst do after it."""
 
         def __init__(self, prompt: Prompt):
             super().__init__()
-            self.prompt = prompt
+            self.prompt, self.value, self.spans = prompt, prompt.value, list(prompt.spans)
 
     class Clipped(Message):
         """What Ctrl+V found, from its thread; `gen` says which prompt state asked."""
@@ -147,6 +148,8 @@ class Prompt(TextArea):
         self.rest = None                         # (step, text, cursor) as the history left them: the same key goes on from there
         self.gen = 0                             # counts the times the text was replaced: a Ctrl+V answer for an older one is dropped
         self.rows = 1
+        self.offered = None                      # the input bar's newest offer (tmk/bar.py), for Tab's order
+        self.entering = []                       # the lines of Enters whose binding has not run yet
         self.scratch = None                      # a folder for pictures when the cockpit has no state dir
 
     def on_mount(self):
@@ -176,6 +179,7 @@ class Prompt(TextArea):
 
     def load_text(self, text: str):
         self.spans = []
+        self.suggestion = ""
         super().load_text(text)
 
     def set(self, text: str, spans=(), cursor: int | None = None):
@@ -186,6 +190,8 @@ class Prompt(TextArea):
         self.cursor_position = len(text) if cursor is None else cursor
 
     def edit(self, edit):
+        if not edit.text:      # Textual keeps the ghost when text is deleted
+            self.suggestion = ""
         a, b = (self.document.get_index_from_location(x) for x in sorted((edit.from_location, edit.to_location)))
         result = super().edit(edit)
         self.spans = shift_spans(self.spans, a, b, len(edit.text))
@@ -202,6 +208,64 @@ class Prompt(TextArea):
         self.fit()
         if self.query_draft is not None:
             self.find(len(self.app.cockpit.history))
+        self.ask_bar()
+
+    def on_text_area_selection_changed(self, event):
+        self.guard()
+
+    # -- the input bar: grey text after the cursor, only for one typed line with the cursor at its end (typing along it keeps it)
+
+    def ready(self) -> bool:
+        """The ghost may be shown, and taken, only now: one typed line, the cursor at its end, nothing selected, no search, and nothing waits for the user's word."""
+        return bool(self.text) and self.query_draft is None and self.pos is None and "\n" not in self.text and not self.spans and self.selection.is_empty \
+            and self.cursor_position == len(self.text) and not self.app.cockpit.waiting()
+
+    def guard(self):
+        """A ghost (and the hint) that may not be shown now goes: called when the cursor moved, and when the cockpit says something."""
+        if not self.ready():
+            self.suggestion = ""
+            if self.app.hint:
+                self.app.hint = ""
+                self.app.refresh_status()
+
+    def ask_bar(self):
+        self.offered = None
+        self.app.bar_ask(self.text if self.ready() else None)
+
+    def offer(self, o):
+        """The bar's answer for the text `o.text`, if the prompt still holds it. A ghost that does not fit whole on the row is dropped: its tail would hide."""
+        if o.text != self.text or not self.ready():
+            return
+        self.offered = o
+        self.suggestion = o.ghost[len(o.text):] if cell_len(o.ghost) < self.content_size.width else ""
+        self.app.hint = o.hint
+        self.app.refresh_status()
+
+    def take(self, word: bool = False) -> bool:
+        """Put the ghost (or its first word) into the text, if it may be shown at this moment; False when it is not taken. Keys queued together (Left, Right) find
+        the text as the last one left it, and the ghost is dropped when it no longer holds."""
+        self.guard()
+        if not self.suggestion:
+            return False
+        text = (re.match(r"\s*\S+", self.suggestion) or self.suggestion)[0] if word else self.suggestion
+        self.insert(text)
+        for m in self.entering:      # an Enter that came after this key in the same burst sends what was taken; one that came before sends the line as it was
+            m.value += text
+        return True
+
+    def action_cursor_right(self, select: bool = False):
+        if select:      # a selection never takes it (Textual would)
+            self.suggestion = ""
+        elif self.take():
+            return
+        super().action_cursor_right(select)
+
+    def action_cursor_word_right(self, select: bool = False):
+        if select:
+            self.suggestion = ""
+        elif self.take(True):
+            return
+        super().action_cursor_word_right(select)
 
     # -- height
 
@@ -215,15 +279,17 @@ class Prompt(TextArea):
             self.app.refit()
 
     def on_resize(self, event):
+        self.suggestion = ""
         self.call_after_refresh(self.fit)
+        self.call_after_refresh(self.ask_bar)
 
     # -- keys
 
     async def _on_key(self, event: events.Key):
         if event.key == "enter":
-            event.stop()
             event.prevent_default()
-            self.post_message(self.Submitted(self))
+            if self.screen.is_current:      # (else the window of a question gets the key)
+                self.entering.append(self.Submitted(self))      # the line as it is now; the binding below sends it, in order with the keys that bind (Right before Enter has taken the ghost by then)
         elif event.key in NEWLINE_KEYS:
             event.stop()
             event.prevent_default()
@@ -233,10 +299,16 @@ class Prompt(TextArea):
     def action_noop(self):
         pass
 
+    def action_submit(self):
+        if self.entering:
+            self.post_message(self.entering.pop(0))
+
     def action_line_start(self, select: bool = False):
         self.move_cursor((self.cursor_location[0], 0), select=select)
 
     def action_line_end(self, select: bool = False):
+        if not select and self.take():
+            return
         row = self.cursor_location[0]
         self.move_cursor((row, len(self.document[row])), select=select)
 
@@ -414,6 +486,8 @@ class Prompt(TextArea):
             cands = sorted(set(self.app.cockpit.complete(left)))
         except Exception:   # noqa: BLE001 - completion is a convenience: no candidates is the answer
             cands = []
+        if (o := self.offered) and o.text == left and o.tab:      # the input bar's order; what it left out follows
+            cands = [*(c for c in o.tab if c in cands), *(c for c in cands if c not in o.tab)]
         if not cands:
             return self.app.bell()
         if len(cands) == 1:
