@@ -30,7 +30,7 @@ class FakeCockpit:
 
     def __init__(self, history=(), block=False, obey_cancel=True):
         self.history, self.block, self.obey_cancel = list(history), block, obey_cancel
-        self.subs, self.sent, self.ui_calls, self.answers = [], [], [], []
+        self.subs, self.sent, self.ui_calls, self.answers, self.asked = [], [], [], [], []      # answers: (line, window) of a window's answer; asked: (line, ask) of every submit
         self.cancelled, self.release = threading.Event(), threading.Event()
         self.words = ["cat", "ls", "/home/", "/hub", "/home/a", "/home/b"]
         self.n = 1                                       # events() holds id 1
@@ -71,9 +71,10 @@ class FakeCockpit:
     def beside_problem_ui(self, ui, block, event=None, values=None):
         return self.why
 
-    def submit(self, line, attachments=(), ask=None):
-        if ask is not None:
-            self.answers.append((line, ask))
+    def submit(self, line, attachments=(), ask=None, window=None):
+        self.asked.append((line, ask))
+        if window is not None:
+            self.answers.append((line, window))
         if self.refuse:
             self.in_submit.set()
             if self.stall is not None:
@@ -168,6 +169,7 @@ def test_submit_shows_input_and_output_and_clears_the_line():
             await pilot.press("backspace", "enter")
             await until(pilot, lambda: "ran ls" in shown(app) and app.turn is None, "the output")
             assert fc.sent == [("ls", [])] and prompt(app).value == "" and "> ls" in shown(app)
+            assert fc.asked == [("ls", 0)]      # a typed line says that no question window is on the screen
             assert "idle" in str(app.query_one("#status").content)
             await until(pilot, lambda: "claude" in str(app.query_one("#telemetry").content), "telemetry")
             tele = str(app.query_one("#telemetry").content)
@@ -1266,7 +1268,7 @@ def test_a_question_opens_a_window_that_answers_nothing_in_the_first_half_second
             app.screen.armed = True
             await pilot.click(Button)
             await until(pilot, lambda: fc.answers, "the answer")
-            assert fc.answers == [(":approve", 3)] and not isinstance(app.screen, Ask)
+            assert fc.answers == [(":approve", 3)] and fc.asked == [(":approve", None)] and not isinstance(app.screen, Ask)      # a window's answer is the window's, not a typed line's
     run(go())
 
 
