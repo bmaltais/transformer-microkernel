@@ -6,6 +6,7 @@ import re
 import struct
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -106,7 +107,7 @@ def test_no_function_of_the_kernel_has_a_signed_shift_the_lowering_gets_wrong():
 
     from tmk.kernel import KERNEL_WASM
 
-    raw = open(KERNEL_WASM, "rb").read()
+    raw = Path(KERNEL_WASM).read_bytes()
     mod = decode(raw)
     for fi, func in enumerate(mod.functions):
         ins = func.instructions

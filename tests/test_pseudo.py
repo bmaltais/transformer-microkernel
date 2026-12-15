@@ -7,6 +7,7 @@ import math
 import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -75,7 +76,7 @@ def compile_text(rt, program):
 
 @pytest.fixture(scope="module")
 def compiler(rt):
-    src = open(os.path.join(PACK, "pseudo.c")).read()
+    src = Path(os.path.join(PACK, "pseudo.c")).read_text()
     steps, real = [], Runtime._raw
 
     def raw(self, sh, line):

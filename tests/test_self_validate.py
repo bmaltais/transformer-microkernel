@@ -1,8 +1,10 @@
 """Phase 3.5: in-weights POST, C++ watchdog (abort + atomic KV rollback), zero-oracle gate, empty-session wfs nit."""
+import json
 import os
 import shutil
 import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -36,7 +38,7 @@ def _splice_raw(sh, live, lines, gen):
     from tmk.tas import frame_program
 
     prog = S.read_program(live.path("txt"))
-    ks = __import__("json").load(open(ksyms_path(live.path("txt"))))
+    ks = json.loads(Path(ksyms_path(live.path("txt"))).read_text())
     fr = {"name": "spin", "ins": [("br", (1 << 32) - 1, None)]}
     new = frame_program(prog, ks, fr)
     edits = S.splice_rows(prog, new)
@@ -167,9 +169,9 @@ def test_post_promotion_post_failure_reverts_atomically(monkeypatch):
             return real(self)
         return {"ok": False, "why": "forced", "tokens": 0, "seconds": 0.0}
     monkeypatch.setattr(EvolvingShell, "run_post", fail_on_new_engine)
-    sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+    sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
     before = {e: sha(live.path(e)) for e in ("bin", "txt", "wasm")}
-    btxt = open(os.path.join(live.builtins, "builtins.txt")).read()
+    btxt = Path(os.path.join(live.builtins, "builtins.txt")).read_text()
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, cooldown=0)
     sh.run("echo hello there > /tmp/f")
     st = sh.run("rev /tmp/f")                      # gate passes -> promote -> hot-swap -> live POST fails -> revert
@@ -177,7 +179,7 @@ def test_post_promotion_post_failure_reverts_atomically(monkeypatch):
     rec = [n["evolve"] for n in st["notes"] if "evolve" in n][-1]
     assert rec["reverted"] and not rec["pass"] and "post-promotion POST failed" in rec["reason"], rec
     assert {e: sha(live.path(e)) for e in ("bin", "txt", "wasm")} == before
-    assert open(os.path.join(live.builtins, "builtins.txt")).read() == btxt
+    assert Path(os.path.join(live.builtins, "builtins.txt")).read_text() == btxt
     assert not os.path.exists(os.path.join(live.builtins, "rev.c"))
     assert live.generation == 2 and sh.gen == 2
     assert strip_echo(sh.run("cat /tmp/f")["stdout"]) == "hello there\n"
@@ -277,7 +279,7 @@ def test_b2_m4_revert_is_generation_keyed_guarded_and_logged(monkeypatch):
     live.generation = 4                              # promotion without a slot: poll must not raise
     notes = sh.poll()
     assert notes[0]["post_revert"]["reverted"] is False and sh.gen == 3 and live.generation == 4
-    log = [__import__("json").loads(x) for x in open(os.path.join(tmp, "evo.jsonl"))]
+    log = [json.loads(x) for x in Path(os.path.join(tmp, "evo.jsonl")).read_text().splitlines()]
     assert [r["action"] for r in log if r["action"] == "revert"] == ["revert", "revert"]
     sh.close()
 
@@ -311,11 +313,10 @@ def test_the_engine_gate_still_refuses_a_tool_that_corrupts_kernel_memory_whethe
     renames an inode of the ramfs behind the kernel's back (it calls no file function), the second does that and also opens a file."""
     live, tmp = live_copy()
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
-    import json
 
     from tmk.kernel import ksyms_path
 
-    itab = json.load(open(ksyms_path()))["data"]["itab"][0]
+    itab = json.loads(Path(ksyms_path()).read_text())["data"]["itab"][0]
     poke = [f"i32.const {itab + 40 + 16}", "i32.const 120", "i32.store8 0"]            # the first byte of the name of inode 1 (40 bytes each, name at 16)
     rec = _tas_tool(sh, "poke", [*poke, "i32.const 0", "return"])
     assert rec["pass"] is False and "probe differs" in rec["reason"], rec
@@ -342,17 +343,19 @@ def test_b2_wedge_chained_revert_restores_to_the_engine_generation(monkeypatch):
     gen0 = _sha_files(live)
     bdir = live.builtins
     bt = os.path.join(bdir, "builtins.txt")
-    bt0 = open(bt, "rb").read()                      # generation-0 builtins.txt
+    bt0 = Path(bt).read_bytes()                      # generation-0 builtins.txt
     bad1_c, good2_c = os.path.join(bdir, "bad1.c"), os.path.join(bdir, "good2.c")
     assert not os.path.exists(bad1_c) and not os.path.exists(good2_c)
     with ev.lock:                                   # 0 -> 1 (bad) then 1 -> 2 (good), shell still on generation 0
         ev._backup("bad1", "grow"); live.generation = 1   # first grow: creates bad1.c, registers it
-        open(bad1_c, "w").write("/* bad1 */\n")
-        open(bt, "ab").write(b"bad1\n")
-        bt1 = open(bt, "rb").read()
+        Path(bad1_c).write_text("/* bad1 */\n")
+        with open(bt, "ab") as f:
+            f.write(b"bad1\n")
+        bt1 = Path(bt).read_bytes()
         ev._backup("good2", "grow"); live.generation = 2  # second grow: creates good2.c (only in slot 2), registers it
-        open(good2_c, "w").write("/* good2 */\n")
-        open(bt, "ab").write(b"good2\n")
+        Path(good2_c).write_text("/* good2 */\n")
+        with open(bt, "ab") as f:
+            f.write(b"good2\n")
     slot1, slot2 = ev._read_slot(1)["files"], ev._read_slot(2)["files"]
     assert good2_c not in slot1 and slot2[good2_c] is None   # good2.c is touched only by the second promotion
     assert bad1_c not in slot2 and slot1[bad1_c] is None
@@ -369,7 +372,7 @@ def test_b2_wedge_chained_revert_restores_to_the_engine_generation(monkeypatch):
     assert not os.path.exists(ev._slot(1)) and not os.path.exists(ev._slot(2))
     assert not os.path.exists(good2_c)                # file touched only by the second promotion is removed
     assert not os.path.exists(bad1_c)                 # file created by the first promotion is removed
-    assert open(bt, "rb").read() == bt0 != bt1         # builtins.txt back to generation 0 (oldest backup wins)
+    assert Path(bt).read_bytes() == bt0 != bt1         # builtins.txt back to generation 0 (oldest backup wins)
     monkeypatch.setattr(EvolvingShell, "hot_swap", real)
     assert sh.poll() == []                                                     # no more swaps: not wedged
     assert strip_echo(sh.run("pwd")["stdout"]) == "/\n"

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -100,13 +101,13 @@ def test_tas_frame_verifier_rejects_tampering(tas_session):
     with pytest.raises(ValueError, match="unknown extern"):
         verify_body({**fr, "ins": [(o, i, "slurp" if r else None) for o, i, r in fr["ins"]]}, {"funcs": {"tmk_putc": {"pc": 1}}})
     with pytest.raises(ValueError, match="falls through"):
-        verify_body({**fr, "ins": fr["ins"][:-1] + [("drop", 0, None)]}, json.load(open(ksyms_path())))
+        verify_body({**fr, "ins": fr["ins"][:-1] + [("drop", 0, None)]}, json.loads(Path(ksyms_path()).read_text()))
 
 
 @pytest.mark.slow
 def test_tas_tool_persists_across_cold_boot(tas_session):
     live = tas_session["live"]
-    journal = json.load(open(os.path.join(live.out_dir, "ext_tools.json")))
+    journal = json.loads(Path(os.path.join(live.out_dir, "ext_tools.json")).read_text())
     assert journal[-1]["kind"] == "tas" and journal[-1]["name"] == "xs"
     toks = batch(live.path("bin"), live.path("txt"), "xs\n")             # brand-new engine, no session, no replay
     _, ref, out = reference_trace(S.to_ref(S.read_program(live.path("txt"))), "xs\n")
@@ -136,7 +137,7 @@ def test_clang_grow_after_tas_and_persist_keeps_them(monkeypatch):
     sh.run("echo hello there > f")
     assert sh.run("persist f")["persist"][0]["pass"]
     st = sh.run("rev f")                                   # unknown -> clang grow -> gate -> promote -> hot-swap
-    grow = [json.loads(x) for x in open(os.path.join(tmp, "evo.jsonl")) if '"grow"' in x][-1]
+    grow = [json.loads(x) for x in Path(os.path.join(tmp, "evo.jsonl")).read_text().splitlines() if '"grow"' in x][-1]
     assert grow["pass"] and grow["resplice"] == 2, grow
     assert st.get("rerun") and strip_echo(st["stdout"]) == "ereht olleh\n"
     assert strip_echo(sh.run("yo")["stdout"]) == "Y\n"     # tas tool survived the clang rebuild
@@ -185,7 +186,7 @@ def test_the_mnemonic_chain_matches_the_host_tables():
     from tmk.splice import IMM_OPS
     from tmk.tas import OPBYTE
 
-    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kernel", "builtins", "tas.c")).read()
+    src = Path(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kernel", "builtins", "tas.c")).read_text()
     rows = re.findall(r"if \(h == (\d+)u\) \{ tas_cls = (\d); return 0x([0-9a-f]+); \} /\* (\S+) \*/", src)
     assert sorted(r[3] for r in rows) == sorted(OPBYTE) and len({r[0] for r in rows}) == len(rows)
     for h, cls, op, name in rows:
@@ -216,7 +217,7 @@ def test_verifier_takes_a_full_frame_in_well_under_a_second():
             else:
                 ins.append(("i32.const", 1, None))
     ins += [("i32.const", 0, None)] * (16384 - len(ins) - 1) + [("return", (~(16384 - 1 - starts[-1])) & 0xFFFFFFFF, None)]
-    ks = json.load(open(ksyms_path()))
+    ks = json.loads(Path(ksyms_path()).read_text())
     t0 = time.time()
     from tmk.tas import verify_body
 
@@ -285,7 +286,7 @@ def test_verifier_refuses_a_relocation_that_is_not_on_a_call():
     """Linking replaces the immediate of a relocated instruction, after it was checked: a `br` with one would jump into the kernel."""
     from tmk.tas import verify_body
 
-    ks = json.load(open(ksyms_path()))
+    ks = json.loads(Path(ksyms_path()).read_text())
     for op in ("br", "br_if", "return", "i32.store", "local.get"):
         for rel in ("tmk_putc", "no_such"):
             with pytest.raises(ValueError, match="relocation on"):
@@ -404,7 +405,7 @@ def test_an_internal_call_takes_the_parameters_its_callee_sets_first():
 
 
 def test_verify_append_refuses_a_packed_local_index_of_64_in_a_region_that_never_met_the_verifier():
-    base, ks = S.read_program(KERNEL_TXT), json.load(open(ksyms_path()))
+    base, ks = S.read_program(KERNEL_TXT), json.loads(Path(ksyms_path()).read_text())
 
     def region(index):
         return S._region(base, ks, b"zz", lambda t0: [S._ins("local.addi", index << 24 | 1), S._ins("i32.const", 0), S._ins("return", ~2 & 0xFFFFFFFF)])

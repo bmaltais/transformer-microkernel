@@ -5,6 +5,7 @@ import os
 import random
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 import pytest
 
@@ -206,7 +207,7 @@ def test_the_range_the_machine_checks_is_the_range_the_kernel_gives_tools():
 
     from tmk.kernel import ksyms_path
 
-    lo, size = json.load(open(ksyms_path()))["tool_ram"]
+    lo, size = json.loads(Path(ksyms_path()).read_text())["tool_ram"]
     assert interpreter.TOOL_RAM == (lo, lo + size) == (LO, HI)
 
 

@@ -3,6 +3,7 @@ import os
 import struct
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -48,7 +49,7 @@ def test_documents_are_in_user_fs_and_sys_stays_a_directory(tmp_path):
     fs, warn = U.load_userfs(st)
     assert warn is None and fs.files() == _fs().files() and fs.cwd == "/home/u"      # a put never disturbs the file entries
     assert set(fs.docs) == {"/ui/a.json", "/memory/notes/x"} and os.path.getsize(st.fs_path) > size
-    assert open(os.path.join(st.path, "cockpit", "sys", "history.json"), "rb").read() == b"[]"
+    assert Path(os.path.join(st.path, "cockpit", "sys", "history.json")).read_bytes() == b"[]"
     assert store.delete("/ui/a.json") is True and store.get("/ui/a.json") is None
     for bad in ("ui/a", "/ui/../x", "/.hidden", "/ui/"):
         with pytest.raises(ValueError):

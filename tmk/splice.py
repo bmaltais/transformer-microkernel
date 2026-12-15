@@ -25,6 +25,7 @@ import json
 import os
 import struct
 import time
+from pathlib import Path
 
 import numpy as np
 
@@ -91,7 +92,7 @@ class TMK1:
     """Dense TMK1 (transformer_vm save_weights) as numpy arrays."""
 
     def __init__(self, path):
-        b = open(path, "rb").read()
+        b = Path(path).read_bytes()
         self.V, self.D, self.L, self.H, self.F, self.stop = struct.unpack("<6i", b[:24])
         off = 24
         for _ in range(self.V):

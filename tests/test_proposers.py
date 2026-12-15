@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -151,7 +152,7 @@ def test_openai_failure_is_a_clean_rejection(tmp_path, monkeypatch, http_srv):
     ev = Evolver(live, OpenAIProposer(http_srv.url, "m", api_key_env="TMK_TEST_KEY", timeout=5), str(log))
     rec = ev.attempt("grow", "rev")
     assert rec["pass"] is False and rec["reason"].startswith("proposer error: openai: HTTP 500")
-    assert SECRET not in open(log).read() and list(tdir.iterdir()) == []
+    assert SECRET not in Path(log).read_text() and list(tdir.iterdir()) == []
     assert live.generation == 0
 
 
@@ -160,7 +161,7 @@ def _responder(qdir, kind, stop, seen):
     inbox, outbox = os.path.join(qdir, "inbox"), os.path.join(qdir, "outbox")
     while not stop.is_set():
         for p in glob.glob(os.path.join(inbox, "*.request.json")):
-            req = json.load(open(p))
+            req = json.loads(Path(p).read_text())
             if req["id"] in seen:
                 continue
             seen[req["id"]] = req
@@ -168,11 +169,11 @@ def _responder(qdir, kind, stop, seen):
                 ans = {"content": "sure\n" + FENCE + "c\n" + MOCK_LIBRARY[(req["tool_name"], req["action"])] + FENCE,
                        "cases": [{"script": "echo xy > /tmp/c\n" + req["tool_name"] + " /tmp/c", "expected_tail": "yx\n"}]}
                 tmp = os.path.join(outbox, "." + req["id"] + ".tmp")
-                json.dump(ans, open(tmp, "w"))
+                Path(tmp).write_text(json.dumps(ans))
                 os.replace(tmp, req["respond_to"]["json"])
             else:
                 tmp = os.path.join(outbox, "." + req["id"] + ".tmp")
-                open(tmp, "w").write(MOCK_LIBRARY[(req["tool_name"], req["action"])])
+                Path(tmp).write_text(MOCK_LIBRARY[(req["tool_name"], req["action"])])
                 os.replace(tmp, req["respond_to"]["c"])
         time.sleep(0.05)
 
@@ -231,8 +232,8 @@ def test_queue_proposer_json_c_webhook_and_timeout(tmp_path):
     def refuse():
         while not stop2.is_set():
             for p in glob.glob(os.path.join(qdir, "inbox", "*.request.json")):
-                r = json.load(open(p))
-                json.dump({"error": "cannot do that"}, open(r["respond_to"]["json"], "w"))
+                r = json.loads(Path(p).read_text())
+                Path(r["respond_to"]["json"]).write_text(json.dumps({"error": "cannot do that"}))
             time.sleep(0.05)
 
     threading.Thread(target=refuse, daemon=True).start()
@@ -260,7 +261,7 @@ def test_queue_proposer_end_to_end_grow(tmp_path, monkeypatch):
         assert st.get("rerun") and strip_echo(st["stdout"]) == "eueuq olleh\n", read_log(log)
         rec = read_log(log)[0]
         assert rec["pass"] and rec["proposer"] == "queue" and rec["generation"] == 1 and rec["gate_sessions"] == 3 + 5
-        assert "proposer=queue" in open(os.path.join(live.builtins, "rev.c")).read()
+        assert "proposer=queue" in Path(os.path.join(live.builtins, "rev.c")).read_text()
         es.close()
     finally:
         stop.set()

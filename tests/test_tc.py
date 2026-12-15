@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import sys
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -151,7 +152,7 @@ def test_tiny_c_runtime_avoids_unlowerable_sign_idioms():
     produced garbage (puti(42) printed 1, 7/2 gave 1). The integer runtime and tc must never contain either pattern."""
     from transformer_vm.compilation.decoder import decode
 
-    raw = open(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm"), "rb").read()
+    raw = Path(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm")).read_bytes()
     mod = decode(raw)
     names = wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
@@ -183,7 +184,7 @@ def test_kernel_has_no_shift_by_a_variable():
     round: about 1100 tokens for one character (it was a fifth of a shell session). An empty asm barrier between the compares stops the fold."""
     from transformer_vm.compilation.decoder import decode
 
-    raw = open(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm"), "rb").read()
+    raw = Path(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm")).read_bytes()
     mod, names = decode(raw), wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
     bad = [(names.get(fi + nimp, fi), j) for fi, func in enumerate(mod.functions) for j, x in enumerate(func.instructions)
@@ -236,7 +237,7 @@ def test_tc_safety_reserved_post_and_control_bytes(tc_session):
 @pytest.mark.slow
 def test_tc_tools_survive_cold_boot(tc_session):
     live = tc_session["live"]
-    journal = json.load(open(os.path.join(live.out_dir, "ext_tools.json")))
+    journal = json.loads(Path(os.path.join(live.out_dir, "ext_tools.json")).read_text())
     assert [t["name"] for t in journal if t["kind"] == "tas"] == ["ar", "fib", "hc", "cb"]
     with mock.patch.object(K, "reference_trace", boom), mock.patch.object(K, "wasmtime_stdout", boom):
         cold = LiveShell(live.path("bin"), live.path("txt"))   # fresh engine on the spliced weights, no replay
@@ -433,10 +434,10 @@ def tc_batch(sources, jobs=3):
 def gcc_run(src, argv=(), stdin=b"", files=None):
     d = tempfile.mkdtemp(prefix="tc_gcc_")
     try:
-        open(d + "/n.c", "w").write(SHIM + src)
+        Path(d + "/n.c").write_text(SHIM + src)
         subprocess.run(["gcc", "-w", "-O0", "-o", d + "/n", d + "/n.c"], check=True)
         for k, v in (files or {}).items():
-            open(d + "/" + k, "wb").write(v)
+            Path(d + "/" + k).write_bytes(v)
         p = subprocess.run([d + "/n", *argv], input=stdin, capture_output=True, cwd=d, timeout=20, check=False)
         return p.stdout, p.returncode
     finally:
@@ -662,7 +663,7 @@ GCC = pytest.mark.skipif(shutil.which("gcc") is None, reason="gcc not found")
 CASES = [  # (source, argv, stdin, files)
     (CORPUS_C1, ("x",), b"", None), (CORPUS_QUALS, ("x",), b"", None), (CORPUS_PEEP1, (), b"", None), (CORPUS_PEEP2, ("a", "b"), b"", None),
     (CORPUS_TOPWORDS, ("t.txt",), b"", {"t.txt": TEXT}), (CORPUS_TOPWORDS, (), TEXT, None), (CORPUS_TOPWORDS, ("nofile",), b"", None),
-    (open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools", "stores.c")).read(), (), b"", None)]   # every store and increment form
+    (Path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools", "stores.c")).read_text(), (), b"", None)]   # every store and increment form
 
 
 @pytest.fixture(scope="module")
@@ -724,7 +725,7 @@ def test_tc_uses_no_c_stack():
     """Nesting is bounded by TC_DEP (calls, 256 local keys each), not by the 4 KiB C stack: no tc function has a stack frame."""
     from transformer_vm.compilation.decoder import decode
 
-    raw = open(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm"), "rb").read()
+    raw = Path(os.path.join(os.path.dirname(KERNEL_BIN), "microkernel.wasm")).read_bytes()
     mod, names = decode(raw), None
     names = wasm_names(raw)
     nimp = sum(1 for imp in mod.imports if imp.kind == 0)
@@ -818,7 +819,7 @@ def test_old_sources_compile_to_the_same_bytes_and_a_function_of_a_new_name_wins
             with sh.vfs.unscoped():
                 return err, sh.vfs.read_file("/tmp/g.tas") if not err else b""
         for path, want in SAME_BYTES.items():
-            err, tas = compile_(open(os.path.join(root, path)).read())
+            err, tas = compile_(Path(os.path.join(root, path)).read_text())
             assert err == "" and hashlib.sha256(tas).hexdigest()[:16] == want, path
         err, tas = compile_(SHADOWING)
         assert err == "" and b"call tmk_write" not in tas and b"call tmk_rename" not in tas and b"call tmk_readdir" not in tas   # the source's own ones

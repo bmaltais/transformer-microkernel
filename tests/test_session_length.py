@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -63,7 +64,7 @@ def test_a_mount_larger_than_the_old_cap_round_trips(tmp_path):
 def _rss_mb(sh):
     """(current, peak) resident memory of the engine process in MB."""
     mem = {}
-    for ln in open(f"/proc/{sh.p.pid}/status"):
+    for ln in Path(f"/proc/{sh.p.pid}/status").read_text().splitlines():
         if ln.startswith(("VmRSS", "VmHWM")):
             mem[ln.split(":")[0]] = int(ln.split()[1]) / 1024
     return round(mem["VmRSS"]), round(mem["VmHWM"])

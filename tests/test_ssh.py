@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import warnings
+from pathlib import Path
 
 import pytest
 
@@ -226,7 +227,7 @@ def test_ssh_session_persists_across_reconnect_and_restart(tmp_path):
         rc = srv.stop()  # SIGTERM -> session saved, engine closed
     assert rc == 0, srv.log()
     assert engines_under(marker) == []
-    data = json.load(open(sess / "session.json"))
+    data = json.loads(Path(sess / "session.json").read_text())
     assert data["replay"] == ["mkdir /home/p", "cd /home/p", "echo kept over ssh > f"]
     assert data["ramfs"]["cwd"] == "/home/p" and "weights_sha256" in data
 

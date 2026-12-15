@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -171,5 +172,5 @@ def test_the_map_of_the_layout_agrees_with_ksyms():
     import wasmmap
 
     functions = wasmmap.kernel_functions()
-    assert functions[0].start == 0 and functions[-1].end == json.load(open(ksyms_path()))["ext_dispatch"] - len(DEAD_OPS)
+    assert functions[0].start == 0 and functions[-1].end == json.loads(Path(ksyms_path()).read_text())["ext_dispatch"] - len(DEAD_OPS)
     assert all(a.end == b.start for a, b in itertools.pairwise(functions))

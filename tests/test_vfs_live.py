@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -336,7 +337,7 @@ def test_an_index_that_cannot_be_read_is_never_overwritten(tmp_path):
     if os.geteuid() == 0:
         pytest.skip("root reads everything")
     st = seed(tmp_path / "s", {"/home/a": b"precious\n"})
-    before = open(st.fs_path, "rb").read()
+    before = Path(st.fs_path).read_bytes()
     os.chmod(st.fs_path, 0)
     try:
         with LiveShell(state_dir=st) as sh:
@@ -346,19 +347,19 @@ def test_an_index_that_cannot_be_read_is_never_overwritten(tmp_path):
                 sh.sync()
     finally:
         os.chmod(st.fs_path, 0o600)
-    assert open(st.fs_path, "rb").read() == before
+    assert Path(st.fs_path).read_bytes() == before
     with Runtime(st.path) as rt:
         assert rt.run("cat /home/a")["text"] == "precious\n"
 
 
 def test_an_entry_that_cannot_be_mounted_disables_write_back_and_is_said(tmp_path):
     st = seed(tmp_path / "s", {"/home/a": b"a\n", "/home/bad\x01name": b"x\n"})
-    before = open(st.fs_path, "rb").read()
+    before = Path(st.fs_path).read_bytes()
     with Runtime(st.path) as rt:
         assert any("could not be loaded" in n and "bad" in n for n in rt.notes), rt.notes
         assert rt.run("echo b > /home/b")["text"] == ""
         assert rt.run("cat /home/a")["text"] == "a\n"
-    assert open(st.fs_path, "rb").read() == before
+    assert Path(st.fs_path).read_bytes() == before
 
 
 # ------------------------------------------------------------------ the policy's scopes bind every turn

@@ -29,6 +29,7 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass
+from pathlib import Path
 
 from .hostos import group_kwargs, kill_group
 from .kernel import ROOT, compile_kernel, input_tokens, session_input
@@ -1994,7 +1995,7 @@ class EvolvingShell:
                     shutil.copy(binp, prev_files["bin"])
                     shutil.copy(txt, prev_files["txt"])
                 journal = os.path.join(self.live.out_dir, "ext_tools.json")
-                tools = json.load(open(journal)) if os.path.exists(journal) else []
+                tools = json.loads(Path(journal).read_text()) if os.path.exists(journal) else []
                 with self._splicing():
                     _install({os.path.join(stage, "microkernel.bin"): binp, os.path.join(stage, "microkernel.txt"): txt})
                     self.live.generation += 1

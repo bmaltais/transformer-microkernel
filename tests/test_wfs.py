@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -106,7 +107,7 @@ def test_rebuild_resplices_persisted_files(wfs):
     for e in ("txt", "bin", "ksyms.json"):
         shutil.copy(os.path.join(BUILD, "microkernel." + e), out)
     txt, binp = os.path.join(out, "microkernel.txt"), os.path.join(out, "microkernel.bin")
-    n = S.resplice_journal(txt, binp, os.path.join(BUILD, "allocation.yaml"), json.load(open(ksyms_path())),
+    n = S.resplice_journal(txt, binp, os.path.join(BUILD, "allocation.yaml"), json.loads(Path(ksyms_path()).read_text()),
                            os.path.join(live.out_dir, "ext_tools.json"))
     assert n == 5
     toks = batch(binp, txt, "cat /home/u/ver\n")

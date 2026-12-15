@@ -6,6 +6,7 @@ import random
 import subprocess
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 import pytest
 
@@ -19,7 +20,7 @@ from tmk.shell import LiveShell
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 ALLOC = os.path.join(BUILD, "allocation.yaml")
-INPUT_BASE = int.from_bytes(bytes.fromhex("".join(open(KERNEL_TXT).read().split("\n")[1].split()[1:5])), "little") if os.path.exists(KERNEL_TXT) else 0
+INPUT_BASE = int.from_bytes(bytes.fromhex("".join(Path(KERNEL_TXT).read_text().split("\n")[1].split()[1:5])), "little") if os.path.exists(KERNEL_TXT) else 0
 BINARY = ["add", "sub", "eq", "ne", "lt_s", "lt_u", "gt_s", "gt_u", "le_s", "le_u", "ge_s", "ge_u"]
 LOADS, STORES = ["load", "load8_s", "load8_u", "load16_s", "load16_u"], ["store", "store8", "store16"]
 

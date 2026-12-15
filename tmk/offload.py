@@ -296,7 +296,7 @@ def _model_hash(path: str) -> str:
 def _batch_tar(jobs: list[str], extra=()):
     """The call's stdin as a file (no pipe to feed from a thread): io/NNNNNN.tok, io/args, and for an upload
     the sources and model."""
-    f = tempfile.TemporaryFile()
+    f = tempfile.TemporaryFile()  # noqa: SIM115  (returned open: the caller sends it, then closes it)
     with tarfile.open(fileobj=f, mode="w:gz", compresslevel=1) as tf:
         def put(name, data):
             ti = tarfile.TarInfo(name)

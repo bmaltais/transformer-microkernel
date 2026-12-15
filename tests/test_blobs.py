@@ -7,6 +7,7 @@ import random
 import struct
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -122,10 +123,10 @@ def test_gc_keeps_what_is_live_and_removes_the_rest(tmp_path):
     old_tmp = os.path.join(os.path.dirname(s.file(hs[0])), "x" * 64 + ".tmp.1.2.3")
     new_tmp = os.path.join(os.path.dirname(s.file(hs[0])), "y" * 64 + ".tmp.1.2.4")
     for p in (old_tmp, new_tmp):
-        open(p, "wb").write(b"half")
+        Path(p).write_bytes(b"half")
     os.utime(old_tmp, (time.time() - 7200, time.time() - 7200))
     junk = os.path.join(str(tmp_path / "b"), "readme")
-    open(junk, "w").write("keep")
+    Path(junk).write_text("keep")
     assert s.gc(set(hs[:5])) == 15
     assert sorted(s.hashes()) == sorted(hs[:5]) and not os.path.exists(old_tmp) and os.path.exists(new_tmp) and os.path.exists(junk)
     assert all(s.get(h) for h in hs[:5]) and s.gc(set(hs[:5])) == 0
@@ -290,7 +291,7 @@ def test_a_crash_between_the_chunks_and_the_index_leaves_the_old_index_whole(sta
     old = U.UserFS()
     old.set_file("/a", text(2 * B.CHUNK + 1))
     U.save_userfs(state, old, H)
-    before = open(state.fs_path, "rb").read()
+    before = Path(state.fs_path).read_bytes()
     new = U.UserFS()
     new.set_file("/a", text(3 * B.CHUNK, 9))
     new.set_file("/b", text(B.CHUNK + 5, 8))
@@ -301,7 +302,7 @@ def test_a_crash_between_the_chunks_and_the_index_leaves_the_old_index_whole(sta
     with pytest.raises(KeyboardInterrupt):
         U.save_userfs(state, new, H)
     monkeypatch.undo()
-    assert open(state.fs_path, "rb").read() == before and len(list(state.blobs.hashes())) == 3 + 3 + 2
+    assert Path(state.fs_path).read_bytes() == before and len(list(state.blobs.hashes())) == 3 + 3 + 2
     back, warn = U.load_userfs(U.StateDir(state.path))
     assert warn is None and back == old
     removed = U.gc_blobs(state)                                              # the chunks nothing names are garbage
@@ -369,21 +370,21 @@ def test_gc_deletes_nothing_when_a_layer_it_must_read_is_not_understood(state):
     orphan = state.blobs.put(b"orphan")
     total = len(list(state.blobs.hashes()))
     slot = state.slot_files(U.FS_NAME)[0]
-    good_slot = open(slot, "rb").read()
-    open(slot, "wb").write(good_slot[:-3])                                   # a slot that does not decode
+    good_slot = Path(slot).read_bytes()
+    Path(slot).write_bytes(good_slot[:-3])                                   # a slot that does not decode
     assert U.gc_blobs(state) is None and len(list(state.blobs.hashes())) == total
-    open(slot, "wb").write(good_slot)
-    good = open(state.fs_path, "rb").read()
-    open(state.fs_path, "wb").write(b"junk" + good[4:])                      # the index itself is damaged
+    Path(slot).write_bytes(good_slot)
+    good = Path(state.fs_path).read_bytes()
+    Path(state.fs_path).write_bytes(b"junk" + good[4:])                      # the index itself is damaged
     assert U.gc_blobs(state) is None and len(list(state.blobs.hashes())) == total
-    open(state.fs_path, "wb").write(good[:80])
+    Path(state.fs_path).write_bytes(good[:80])
     assert U.gc_blobs(state) is None
-    open(state.fs_path, "wb").write(good)
+    Path(state.fs_path).write_bytes(good)
     os.unlink(slot)
     os.mkdir(slot)                                                           # a slot that cannot be read (OSError)
     assert U.gc_blobs(state) is None and len(list(state.blobs.hashes())) == total
     os.rmdir(slot)
-    open(slot, "wb").write(good_slot)
+    Path(slot).write_bytes(good_slot)
     assert U.gc_blobs(state) == 1 and orphan not in set(state.blobs.hashes())
 
 
@@ -391,13 +392,13 @@ def test_gc_ignores_a_quarantined_copy_that_does_not_decode_and_stops_for_one_it
     saved(state, a=text(2 * B.CHUNK, 1))
     orphan = state.blobs.put(b"orphan")
     bad = state.fs_path + ".corrupt-1.2.3"
-    open(bad, "wb").write(b"not a layer at all")
+    Path(bad).write_bytes(b"not a layer at all")
     broken = state.fs_path + ".corrupt-4.5.6"
-    open(broken, "wb").write(L.encode_layer(L.LayerType.USER_FS, b"UFS2 but not really", H))
+    Path(broken).write_bytes(L.encode_layer(L.LayerType.USER_FS, b"UFS2 but not really", H))
     other = state.fs_path + ".corrupt-7.8.9"
-    open(other, "wb").write(L.encode_layer(L.LayerType.USER_CODE, b"{}", H))
+    Path(other).write_bytes(L.encode_layer(L.LayerType.USER_CODE, b"{}", H))
     temp = state.fs_path + ".tmp.1.2.3"
-    open(temp, "wb").write(b"half")
+    Path(temp).write_bytes(b"half")
     assert U.gc_blobs(state) == 1 and orphan not in set(state.blobs.hashes())
     orphan = state.blobs.put(b"orphan")
     unreadable = state.fs_path + ".corrupt-0.0.0"
