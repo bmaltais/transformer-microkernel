@@ -982,7 +982,7 @@ def test_trace_opens_while_a_turn_runs_and_other_lines_are_still_refused():
             await typed(pilot, "slow")
             await pilot.press("enter")
             await until(pilot, lambda: app.turn is not None, "the turn")
-            a_call(fc)
+            a_call(fc, text="an answer ")      # (a running call's last unfinished word is not shown yet: it may be the start of a key)
             await typed(pilot, "another line")
             await pilot.press("enter")
             assert "busy: a turn is running" in shown(app) and prompt(app).value == "another line"       # refused, kept
