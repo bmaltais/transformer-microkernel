@@ -90,7 +90,8 @@ def teach(ck, n=2, line=LINE, cmds=("ls",)):
 
 # ---- 1. every brain call goes through the gate ---------------------------------------------------------------------------------------------
 def test_1_only_the_gate_holds_a_call_of_a_brain():
-    """A call of `.ask(` on anything but the gate is a call that skipped the policy, the day's count or the secret check. The proposers of
+    """A call of `.ask(` on anything but the gate is a call that skipped the policy, the day's count or the secret check. The input bar's `bar.ask` offers ghost text from a small engine of its own
+    (tmk/bar.py: no brain, no network). The proposers of
     evolve.py are another thing (they write code for `--evolve`, which has its own refusal in gate.evolve_refusal)."""
     found = []
     for name in sorted(os.listdir(os.path.join(ROOT, "tmk"))):
@@ -99,7 +100,7 @@ def test_1_only_the_gate_holds_a_call_of_a_brain():
         with open(os.path.join(ROOT, "tmk", name), encoding="utf-8") as f:
             for n, line in enumerate(f, 1):
                 code = line.split("#")[0]
-                found += [(name, n, m[1]) for m in re.finditer(r"(\w+)\.ask\(", code) if m[1] != "gate" and not code.lstrip().startswith(("def ", '"""'))]
+                found += [(name, n, m[1]) for m in re.finditer(r"(\w+)\.ask\(", code) if m[1] not in ("gate", "bar") and not code.lstrip().startswith(("def ", '"""'))]
     assert found == [("gate.py", found[0][1], "target")], found      # `target` is the brain, or its conversation: the gate's one line
 
 
