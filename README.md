@@ -662,7 +662,7 @@ tmk/packs.py             Export, import, list and remove packs (python -m tmk.pa
 tmk/uiexpr.py, apps.py   The expression language and the app definitions: apps are data, never code (M6)
 tmk/appspec.py           An app written as a folder of commented spec files, compiled into that definition (python -m tmk.appspec)
 tmk/uilayer.py, style.py ui.tmk and style.tmk: the apps, keys and layout; the look (M6)
-tmk/uifiles.py           /sys/ui/NAME/layout, screen and definition: how an app's window was drawn and the app as stored, and /sys/cmd/NAME: the source of a grown command, as read-only files a brain reads (#80)
+tmk/uifiles.py           /sys/ui/NAME/layout, screen and definition: how an app's window was drawn and the app as stored, /sys/ui/desktop: which window covers which, what is minimized, focused, in the Dock or wrong in the page, and /sys/cmd/NAME: the source of a grown command, as read-only files a brain reads (#80)
 tmk/sources.py, desktop.py   What an app may read (host.*, tmk.*); the windows shared by both frontends (M6)
 tmk/tui_windows.py, tui_blocks.py   Terminal windows and the blocks as widgets (M6)
 tmk/assoc.py, reflex.py, memory.py   reflex.tmk and memory.tmk: the associative layer and the two layers on it (M4)

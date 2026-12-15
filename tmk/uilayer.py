@@ -26,6 +26,7 @@ from .jsonlayer import same_json
 from .livelayer import LiveError, LiveLayer, keys_in, merge, one_line, whole, word
 from .manifest import Capability
 from .security import Trust
+from .uifiles import DESKTOP
 
 NAME = "ui.tmk"
 APP_NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
@@ -240,6 +241,8 @@ class UILayer(LiveLayer):
         anything of it: it has no default and the config does not name it (one step, so the key is free when it is taken, and one undo gives both back)."""
         if not isinstance(name, str) or not APP_NAME.fullmatch(name):
             raise UILayerError("an app name is a lowercase letter and up to 15 letters, digits or _")
+        if name == DESKTOP:
+            raise UILayerError(f"{DESKTOP} is the name of the file /sys/ui/{DESKTOP}, not of an app")
 
         def edit(d):
             d["apps"][name] = {"def": copy.deepcopy(defn), "by": by, "web": bool(web)}
