@@ -19,7 +19,7 @@ the host, and a layer must not be able to loosen them. Before adding host code, 
 offer the smallest general primitive and leave the judgement to the layer.
 
 `tests/test_host_budget.py` fails when `tmk/**/*.py` grows past `host-budget.toml` (or sits more than its slack under it). A new
-service or a raise changes the doc and the toml in the same PR, and the PR states its host line delta and the OS route it considered.
+service changes the doc and the toml in the same PR, a raise adds a `[[raise]]` to the toml, and the PR states its host line delta and the OS route it considered.
 
 ## Build and test
 ```bash

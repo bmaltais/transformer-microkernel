@@ -36,13 +36,7 @@ import threading
 import time
 from dataclasses import dataclass, fields, replace
 
-from .kernel import (
-    BASE_HELP,
-    builtin_names,
-    kernel_defines,
-    segment_spans,
-    shell_segments,
-)
+from .kernel import BASE_HELP, builtin_names, kernel_defines, segment_spans, shell_segments
 from .layers import MAGIC, LayerError, LayerType, read_layer, unique_suffix
 from .manifest import (
     NAME_MAX,

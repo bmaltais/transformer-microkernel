@@ -50,8 +50,8 @@ never comes from a feature's own host code.
 
 ## Changing the list or the budget
 
-- A new service, or a raise of `lines`, changes this file and `host-budget.toml` in the same PR. A raise
-  is a `[[raise]]` entry: date, PR, lines added, service, and a why of at least 30 characters.
+- A new service changes this file and `host-budget.toml` in the same PR. A raise of `lines` adds a
+  `[[raise]]` entry to the toml: date, PR, lines added, service, and a why of at least 30 characters.
 - A PR that touches the host states its host line delta and the OS route it considered (a grown tool, a
   layer, a file, a kernel builtin) and why that route did not work.
 - When a PR shrinks the host by more than the slack, it lowers `lines` too. The test fails otherwise, so
