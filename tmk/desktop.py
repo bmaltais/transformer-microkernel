@@ -962,13 +962,15 @@ class Desktop:
         an app with no clock has no other chance to make: one that was dropped is made up for (`_later`). `budget`: what is left for the quiet reads
         of this call, shared with the calls their answers lead to: [reads (READS_MAX), the end of the CPU time]. `named` (a list: a brain's `use`, `_Using`): what is not a
         quiet read is put in it and not made. `own`: the effects are the user's own click, key or form in this window (`event`, `call`), not a clock's or an answer's: their turns are the user's own act (`Cockpit.app_event`)."""
-        visible, budget = [], budget or [READS_MAX, deadline()]      # eight reads are not eight events
+        visible, behind, budget = [], [], budget or [READS_MAX, deadline()]      # eight reads are not eight events
         for fx in effects:
             if not w.inst.live(fx.epoch):
                 if first and fx.kind == "read":
                     self._later(w, fx)
                 break
-            if fx.kind == "read":
+            if fx.kind == "read" and visible and named is None:      # a read that the handler wrote after a visible line sees what that line did (`rm`, then `ls`): it waits for the turns
+                behind.append(fx)
+            elif fx.kind == "read":
                 self._read(w, fx, first, budget, named)
             elif named is not None:
                 named.append(fx)
@@ -984,7 +986,12 @@ class Desktop:
             else:
                 visible.append(fx)
         if visible:
-            self._visible(w, visible, own=own)
+            self._visible(w, visible, own=own, then=[functools.partial(self._read_behind, w, fx, first, budget) for fx in behind])
+
+    def _read_behind(self, w, fx, first, budget):
+        """A quiet read that came after a visible line in its handler, made once the turns of that click have ended (`_visible`): the line it follows has run, was held or failed, and the read shows how things are."""
+        if w.inst.live(fx.epoch):
+            self._read(w, fx, first, [budget[0], deadline()])
 
     def _read(self, w, fx, first, budget, named=None):
         """A quiet line at the trust of the effect. The answer goes back with the epoch it was asked for, and with its trust, in one step: what the
@@ -1017,15 +1024,15 @@ class Desktop:
             w.redo, w.due = fx, self._mono() + RETRY * 2 ** max(0, RETRIES - 1 - w.tries)
         self._wake.set()
 
-    def _visible(self, w, effects, close=False, own=False):
+    def _visible(self, w, effects, close=False, own=False, then=()):
         """The turns of an app's effects, in order, at the trust each had when it was made. Each starts only while its app is as it was: a turn that
         replaced the app (a brain's answer) ends the ones after it. With `close`, the window closes where the last turn's guard passes (under the
-        turn lock), not before: a close grows the epoch, which is what the guards ask."""
+        turn lock), not before: a close grows the epoch, which is what the guards ask. `then`: steps after the last turn (the quiet reads that the handler wrote behind the lines)."""
         guards = [functools.partial(w.inst.live, fx.epoch) for fx in effects]
         if close:
             last = guards[-1]
             guards[-1] = lambda: last() and (self._close(w) or True)
-        self._turns(w, [functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g, own) for fx, g in zip(effects, guards, strict=True)])
+        self._turns(w, [*(functools.partial(self.cockpit.app_event, fx.kind, fx.text, fx.trust, w.name, g, own) for fx, g in zip(effects, guards, strict=True)), *then])
 
     # ---- requests: the brain as a service (tmk/brainservice.py) ------------------------------------------------------------------------
     def _request(self, w, fx):

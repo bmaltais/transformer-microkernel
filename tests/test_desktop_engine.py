@@ -148,3 +148,41 @@ def test_a_brain_reads_the_source_of_a_command_the_line_does_not_name_before_it_
         assert any(e["name"] == "old" and e["source"] == new for e in rt.tool_entries())      # changed from what it read, with the line naming no command
     finally:
         ck.close()
+
+
+FILES_DELETE = {"title": "Files", "state": {"clist": "", "note": ""}, "face": "<p>files",
+                "on": {"del": {"args": ["path", "where"], "do": [{"run": "rm {path}"}, {"set": {"note": "='Deleted ' + path"}}, {"run": "ls {where}", "into": "clist"}]}}}
+
+
+def _wait(cond, seconds=10):
+    import time
+    end = time.time() + seconds
+    while not cond() and time.time() < end:
+        time.sleep(0.02)
+    return cond()
+
+
+def test_a_delete_click_in_files_removes_the_file_at_once_with_no_brain_and_the_listing_read_after_it_is_fresh(tmp_path):
+    """The owner's Files app (2026-12-15): Delete is `run rm {path}` and then a quiet `ls` of the folder. The user's own click runs the line itself (no brain
+    turn, no question), and the `ls` that follows it in the same handler waits for it, so the folder the app shows no longer holds the file."""
+    brain = FakeBrain("b", [])
+    rt = Runtime(str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    try:
+        rt.run("mkdir /notes")
+        rt.write_file("/notes/a.txt", "one\n")
+        rt.write_file("/notes/b.txt", "two\n")
+        desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
+        ck.desktop = desk
+        desk.ui.put_app("files", FILES_DELETE, "brain:claude")      # made by a brain on a typed line, as the owner's was
+        wid = desk.open("files")
+        state = lambda: desk._wins[wid].inst.shown()[0]["face"]["state"]
+        desk.call(wid, "del", {"path": "/notes/a.txt", "where": "/notes"}, desk._wins[wid].inst.shown()[0]["face"]["epoch"])
+        assert _wait(lambda: state()["clist"] and not ck.telemetry()["busy"]), state()
+        assert not any(p.endswith("a.txt") for p in rt.paths("/notes/")) and any(p.endswith("b.txt") for p in rt.paths("/notes/"))      # the file is gone
+        assert state()["clist"].split() == ["b.txt"] and state()["note"] == "Deleted /notes/a.txt"      # and the folder the app read after it says so
+        kinds = [e["type"] for e in ck.events()]
+        assert brain.calls == [] and "ask" not in kinds and "error" not in kinds      # no brain turn, no question, no refusal
+        assert [e["text"] for e in ck.events() if e["type"] == "input"] == ["[ui] rm /notes/a.txt"]
+    finally:
+        ck.close()
