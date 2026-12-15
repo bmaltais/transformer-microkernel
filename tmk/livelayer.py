@@ -2,10 +2,11 @@
 the system runs, and that a bad change can never leave unusable.
 
 A change is one call, `change(edit, by, reason)`, under one lock: pick up an outside edit of the file first, edit a copy of the document,
-validate the whole copy (and, for a layer that needs it, what changed: `_check_change`), write it through JsonLayer (a rollback slot per
-change, written by manifest.commit(), read back from disk). Any failure leaves the previous file byte for byte and gives the caller one plain
-sentence (`Error`). `undo()` takes the newest valid slot back as a change of its own, so two undos go back two changes (the first change of a new file goes back to the empty document). A damaged file is
-quarantined and the newest valid slot, else the defaults, take its place, with a `note` that says so. `poll()` (a stat) reloads a file that
+validate the whole copy (and, for a layer that needs it, what changed: `_check_change`), record it ahead in history.tmk (tmk/history.py, #85), write
+it through JsonLayer (written by manifest.commit(), read back from disk), then settle the record. Any failure leaves the previous file byte for byte
+and gives the caller one plain sentence (`Error`); a kill leaves the old or the new document, and the next load of the history settles which.
+`undo()` takes back the newest change of this layer that is not taken back, through the same history as `:undo` (`take_back`), as a change of
+the layer's own, so two undos go back two changes. A damaged file is quarantined and the newest valid slot, else the defaults, take its place, with a `note` that says so. `poll()` (a stat) reloads a file that
 another process changed. `generation` counts the documents this process has served: a consumer that remembers it knows when to look again.
 
 A document is `{"subtype": ..., "version": 1, ...}`; the layer itself holds no weights, so a different base_abi_hash does not matter and the
@@ -14,14 +15,16 @@ state dir can be copied to another path."""
 from __future__ import annotations
 
 import copy
+import json
 import math
 import os
 import re
 import threading
 
-from .jsonlayer import MAX_DEPTH, JsonLayer, _depth, same_json
-from .layers import LayerError, LayerType, read_head
-from .manifest import TEXT_MAX, describe
+from . import history as H
+from .jsonlayer import MAX_DEPTH, JsonLayer, _depth, _dump, same_json
+from .layers import LayerError, LayerType
+from .manifest import TEXT_MAX
 
 VERSION = 1
 BY = re.compile(r"user|host|brain:[A-Za-z0-9_.-]{1,40}")
@@ -56,21 +59,6 @@ def merge(base, patch):
         else:
             out[k] = v
     return out
-
-
-def _undone(changelog):
-    """The reason of the change an undo takes back: the newest entry that no later undo has taken back already (each "undid: ..." entry cancels the
-    change before it). The changelog is cut short (CHANGELOG_MAX), so when every change in it has been cancelled, the last one seen is it; None
-    when there is no change in the changelog."""
-    skip, last = 0, None
-    for e in changelog:
-        if e.reason.startswith("undid: "):
-            skip += 1
-        elif skip:
-            skip, last = skip - 1, e.reason
-        else:
-            return e.reason
-    return last
 
 
 # ---- the checks the documents use: each raises ValueError with one sentence ---------------------------------------------------
@@ -146,12 +134,22 @@ class LiveLayer:
     def __init__(self, state, base_abi, name, subtype, body, check, summary, capabilities):
         self.name, self._subtype, self._check_doc = name, subtype, check
         self._empty = lambda: {"subtype": subtype, "version": VERSION, **copy.deepcopy(body)}
-        self._file = JsonLayer(state, name, LayerType.PACK, base_abi, self._valid, self._empty, summary, capabilities, per_change=True)
+        self._file = JsonLayer(state, name, LayerType.PACK, base_abi, self._valid, self._empty, summary, capabilities, checked=True)
         self._lock = threading.RLock()
         self.generation = 0
         self._load_note = self._problems = ""
         self._doc = self._stamp = None
         self._open()
+        H.attach(state, name, self)
+
+    def journal(self):
+        """The history of this state dir (tmk/history.py): every change of this layer is in it."""
+        return H.of(self._file.state, self._file.abi)
+
+    def _payload(self):
+        """The payload of the file now: None when there is none (or it cannot be read: the change then starts from no file)."""
+        p = H.read_payload(self._file.state, self.name)
+        return p or None
 
     def _valid(self, doc):
         if not isinstance(doc, dict) or doc.get("subtype") != self._subtype or doc.get("version") != VERSION:
@@ -181,9 +179,32 @@ class LiveLayer:
     def _open(self):
         """Read the file (a damaged one is set aside and the newest valid slot comes back). Callers hold the lock."""
         self._doc, self._load_note = self._file.load()
+        if "rejected" in self._load_note:
+            self._last_good()
+        if os.path.exists(os.path.join(self._file.state.path, H.NAME)):
+            h = H.of(self._file.state, self._file.abi)
+            with h.lock:
+                if h._doc["pending"]:
+                    h.settle_layer()      # a layer change left pending while its file could not be read is settled now
         self._stamp = self._stat()
         self.generation += 1
         self._reindex()
+
+    def _last_good(self):
+        """The file was damaged: the layer as history.tmk keeps it after its newest change comes back (#85), when that is valid and not what came back
+        from a rollback slot already. Callers hold the lock."""
+        h = H.of(self._file.state, self._file.abi)
+        text = h.last_good(self.name)
+        try:
+            doc = json.loads(text) if text is not None else None
+            if doc is None or same_json(doc, self._doc):
+                return
+            self._valid(doc)
+            self._file.save(doc, "host", "came back from history.tmk after the file was damaged")
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, LayerError, OSError):
+            return
+        self._doc = doc
+        self._load_note += f"; the last good version came back from {H.NAME}"
 
     def _reindex(self):
         """Rebuild what is derived from the document (and `_problems`): after every load and every change."""
@@ -217,12 +238,31 @@ class LiveLayer:
                 raise self.Error(str(e) if isinstance(e, ValueError) else f"the change is not valid ({type(e).__name__})") from None
             if same_json(new, old):
                 return False
-            try:
-                self._file.save(new, by, reason)
-            except (LayerError, OSError) as e:
-                raise self.Error(f"{self.name} was not changed: it could not be written ({getattr(e, 'strerror', None) or e})") from None
+            self._write(new, by, reason)
             self._after(new)
             return True
+
+    def _write(self, doc, by, reason):
+        """Record the change ahead in the history, write the file, settle the record. Error and nothing changed when one of them cannot be written."""
+        before, after = self._payload(), _dump(doc)
+        if H.layer_digest(before) == H.layer_digest(after) or before is None and same_json(doc, self._empty()):
+            return
+        h = self.journal()
+        n, why = h.begin_layer(self.name, by, reason, before, after)
+        if n is None:
+            raise self.Error(f"{self.name} was not changed: the record of the change could not be written to {H.NAME} ({why})")
+        self._commit(h, doc, by, reason)
+
+    def _commit(self, h, doc, by, reason):
+        try:
+            self._file.save(doc, by, reason)
+        except (LayerError, OSError) as e:
+            h.finish(False)
+            raise self.Error(f"{self.name} was not changed: it could not be written ({getattr(e, 'strerror', None) or e})") from None
+        except BaseException:
+            h.finish(False)
+            raise
+        h.finish(True)      # (an error writing it: the next load of the history settles the change against the file)
 
     def _by(self, by):
         if not isinstance(by, str) or not BY.fullmatch(by):
@@ -237,24 +277,34 @@ class LiveLayer:
         self._reindex()
 
     def undo(self, by):
-        """The layer goes back one change. The sentence that says what was undone. Error when there is nothing to go back to."""
+        """The layer goes back one change: the newest change of it in the history that is not taken back. The sentence that says what was undone.
+        Error when there is nothing to go back to."""
         self._by(by)
         with self._lock:
             self.poll()
-            head = self._head()
-            m = describe(head) if head is not None else None
-            said = one_line("undid: " + reason) if m and (reason := _undone(m.changelog)) else "undid the last change"
-            try:
-                doc = self._file.undo(by, said)
-            except (LayerError, OSError) as e:      # the stamp stays: a file that was put back differently is read again by the next poll, not taken for ours
-                raise self.Error(f"{self.name} was not changed: it could not be written ({getattr(e, 'strerror', None) or e})") from None
-            if doc is None:
+            steps, _ = self.journal().plan(layers={self.name})
+            if not steps:
                 raise self.Error(f"there is nothing to undo in {self.name}")
+            return self.take_back(steps[0], by)
+
+    def take_back(self, c, by):
+        """Take back change `c` of the history (a change of this layer, and every later one of it that is not taken back): the document of before it
+        comes back, as a change of its own. The sentence that says what. Error (and nothing changed) when it cannot be."""
+        self._by(by)
+        with self._lock:
+            self.poll()
+            h = self.journal()
+            ok, payload = h.kept(c)
+            if not ok:
+                raise self.Error(f"change {c['n']} of {self.name} cannot be taken back: the layer as it was is not kept any more")
+            try:
+                doc = self._empty() if payload is None else json.loads(payload.decode("utf-8"))
+                self._valid(doc)
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as e:
+                raise self.Error(f"change {c['n']} of {self.name} cannot be taken back: the layer as it was is not valid now ({e})") from None
+            said = one_line("undid: " + c["why"])
+            if err := h.begin_undo(c, None if self._payload() is None and same_json(doc, self._empty()) else _dump(doc)):
+                raise self.Error(f"{self.name} was not changed: the record of the undo could not be written to {H.NAME} ({err})")
+            self._commit(h, doc, by, said)
             self._after(doc)
             return said
-
-    def _head(self):
-        try:
-            return read_head(self._file.path)
-        except (LayerError, OSError):
-            return None

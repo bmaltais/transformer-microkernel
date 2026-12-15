@@ -299,7 +299,7 @@ class Desktop:
         self._seen = (ui.generation, style.generation, components.generation)
         self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
-        self._last, self._synced = "ui", 0.0
+        self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
         cockpit.brain_service.on_change = self._busy_changed
@@ -477,7 +477,6 @@ class Desktop:
         """An app that ships, installed by "host" with its suggested key in one change (the layer maps the key only when nobody has said anything of it)."""
         defn = A.bundled()[name]
         self.ui.put_app(name, defn, "host", key=defn.get("key"))
-        self._last = "ui"
 
     def _card(self, ref):
         uid, payload, trust = self.cockpit.ui_card(ref)
@@ -1161,13 +1160,12 @@ class Desktop:
         """Make or replace an app (the layer checks it and runs its trial) and open it. Returns True when the definition changed."""
         self._room(name, evict=False)      # before the change: an app that cannot open is not installed (`open` below makes the room)
         changed = self.ui.put_app(name, defn, by, web, key)
-        self._last = "ui"
         self.sync()
         self.open(name, install=False)
         return changed
 
     def remove_app(self, name, by):
-        """Remove an app and every key, pane and autostart entry that pointed at it: one change, so :undo-ui brings it all back."""
+        """Remove an app and every key, pane and autostart entry that pointed at it: one change, so :undo (or :undo-ui) brings it all back."""
         def edit(doc):
             if name not in doc["apps"]:
                 raise self.ui.Error(f"there is no app called {name}")
@@ -1188,56 +1186,52 @@ class Desktop:
                 if not layout:
                     del cfg["layout"]
         self.ui.change(edit, by, f"removed {name}")
-        self._last = "ui"
         self.sync()
 
     def configure(self, patch, by):
         changed = self.ui.configure(patch, by)
-        self._last = "ui"
         self.sync()
         return changed
 
     def restyle(self, patch, by):
         changed = self.style.configure(patch, by)
-        self._last = "style"
         self.sync()
         return changed
 
     def recompose(self, name, by, values=None, edits=None):
         """Make or change the element `name` of components.tmk (`ComponentLayer.put`): every face is loaded again with it."""
         changed = self.components.put(name, by, values, edits)
-        self._last = "components"
         self.sync()
         return changed
 
     def switch_element(self, name, on, by):
         """Turn an element of components.tmk on or off. The sentence that says what happened."""
         said = self.components.switch(name, on, by)
-        self._last = "components"
         self.sync()
         return said
 
     def undo(self, by, only=None):
-        """Go back one change of the layer that was changed last in this session (else ui.tmk, then style.tmk, then components.tmk), or of `only` (a layer's name).
-        The sentence that says what. What it puts back is no change of this session's: a window that cannot draw it is not sent back to the definition the user
-        just left."""
+        """Take back the newest change of ui.tmk, style.tmk or components.tmk that is not taken back (history.tmk knows which: #85), or of `only` (a layer's
+        name: "ui", "style", "components"). The sentence that says what. What it puts back is no change of this session's: a window that cannot draw it is
+        not sent back to the definition the user just left."""
         layers = {"ui": self.ui, "style": self.style, "components": self.components}
-        order = [only] if only else [self._last, *(n for n in layers if n != self._last)]
+        named = {layers[n].name: layers[n] for n in ([only] if only else layers)}
         with self._sync_lock:      # the undo and the note of what it undid are one step: a sync between them would call it a change
-            for n in order:
-                try:
-                    said = layers[n].undo(by)
-                except layers[n].Error:
-                    if only:      # (the layer says there is nothing to go back to)
-                        raise
-                    continue
-                self._track(self.ui.apps(), undone=True)
-                todo = self._sync()
-                break
-            else:
-                raise self.ui.Error("there is nothing to undo in ui.tmk, style.tmk or components.tmk")
+            steps, _ = self.ui.journal().plan(layers=set(named))
+            if not steps:
+                raise self.ui.Error(f"there is nothing to undo in {', '.join(named)}" if only else "there is nothing to undo in ui.tmk, style.tmk or components.tmk")
+            said = named[steps[0]["layer"]].take_back(steps[0], by)
+            self._track(self.ui.apps(), undone=True)
+            todo = self._sync()
         self._finish(todo)
         return said
+
+    def undone(self):
+        """A layer of the desktop was taken back by `:undo` (Runtime.undo): follow it like an undo of its own."""
+        with self._sync_lock:
+            self._track(self.ui.apps(), undone=True)
+            todo = self._sync()
+        self._finish(todo)
 
     def autostart(self):
         """Open what the config says opens at start (after the cockpit is ready); what cannot be opened is a note, not an error."""

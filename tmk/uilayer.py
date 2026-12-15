@@ -262,12 +262,17 @@ class UILayer(LiveLayer):
         return self.change(lambda d: d.__setitem__("config", merge(d["config"], patch)), by, f"config: {names}" if names else "config")
 
     def revert(self, name):
-        """The app goes back to the definition it had before its newest change (taken from a rollback slot: validated, not tried again). False when no
+        """The app goes back to the definition it had before its newest change (taken from history.tmk: validated, not tried again). False when no
         earlier definition is kept."""
         with self._lock:
             self.poll()
             now = self._doc["apps"].get(name)
-            for _, doc in self._file.slot_docs():
+            for text in self.journal().layer_texts(self.name):
+                try:
+                    doc = json.loads(text)
+                    self._valid(doc)
+                except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                    continue
                 old = doc["apps"].get(name)
                 if old and now and not same_json(old["def"], now["def"]):
                     return self.change(lambda d, old=old: d["apps"].__setitem__(name, copy.deepcopy(old)), "host", f"reverted {name}", proven=True)

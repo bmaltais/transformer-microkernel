@@ -124,10 +124,11 @@ def test_an_undo_of_a_group_that_removed_a_name_and_renamed_another_to_it_names_
             desk.ui.put_app(app, {"title": app, "on": {"go": {"do": [{"run": cmd}]}}, "view": [{"type": "button", "label": "Go", "on_click": {"on": "go"}}]}, "user")
         runs = lambda app: desk.ui.apps()[app].definition["on"]["go"]["do"][0]["run"]
         assert ck.submit("clean up the commands")["ok"] and (runs("ranold"), runs("rannew")) == ("old", "old")      # new1 was followed to old
+        assert ck.submit(":undo")["ok"] and (runs("ranold"), runs("rannew")) == ("old", "new1")      # the newest change first: the apps that followed (#85)
         assert ck.submit(":undo")["ok"] and {"old", "new1"} <= set(rt.tools())
         out = "\n".join(e.get("text", "") for e in ck.events() if e["type"] == "output")
-        assert (runs("ranold"), runs("rannew")) == ("old", "old")      # not moved: one of them ran old all along
-        assert "apps that run old: rannew, ranold. old is back as it was; one that ran new1 before the change runs old now: ask a brain to make it run new1 again" in out
+        assert (runs("ranold"), runs("rannew")) == ("old", "new1")      # the follow was taken back first (#85)
+        assert "ranold. old is back as it was" in out and "rannew, ranold" not in out.split("renamed new1 to old")[-1]
     finally:
         ck.close()
 

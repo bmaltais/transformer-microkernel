@@ -205,12 +205,12 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :compile NAME FILE   build a tool from pseudocode in the kernel file FILE (no brain; builds the compiler the first time)
 :rm-cmd NAME   delete a command that was grown here; its name is free at once
 :mv-cmd OLD NEW   rename a grown command (NEW may be a name that :rm-cmd just freed)
-:undo          take back the last change to a tool, whoever made it (a build, a typed tas, :evolve, :rm-cmd, :mv-cmd, a brain's edit); :undo N takes back change N and the ones after it
-:history       the changes made to the tools: who, what and why, and which are taken back
+:undo          take back the last change, whoever made it: to a tool (a build, a typed tas, :evolve, :rm-cmd, :mv-cmd, a brain's edit), an app, a look, an element or a skill; :undo N takes back change N and the ones after it
+:history       the changes made to the tools and the layers: who, what and why, and which are taken back
 :apps          the apps of the desktop    :app NAME   open one (an app that ships with tmk-os is installed first)    :close NAME|all   close windows
 :app DIR       make or update an app from its spec folder on this computer, after its checks and tests (the guide: examples/apps/README.md)
 :rm-app NAME   remove an app and its keys        :key F7 app:NAME|pin:NAME|none|default   what a function key (F2 to F9) opens
-:layout desktop|split   how the page lays out the windows    :style [KEY VALUE]   the look (alone: what is set)    :undo-ui   go back one change of ui.tmk, style.tmk or components.tmk
+:layout desktop|split   how the page lays out the windows    :style [KEY VALUE]   the look (alone: what is set)    :undo-ui   take back the last change of ui.tmk, style.tmk or components.tmk
 :skill         the skills a brain gets when a request needs them (alone: the list)    :skill NAME   show one    :skill on|off NAME   turn one on or off    :skill undo   go back one change
 :component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME   turn one on or off    :component undo   go back one change
 :pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
@@ -3169,12 +3169,15 @@ class Cockpit:
         self._say_out("\n".join([text, *self._tools_changed([("remove", n) for n in sorted(had - set(self.runtime.tools()))])]), ":devolve")
 
     def _m_undo(self, args):
-        """The newest change to a tool, or change N and every one after it, taken back in one swap, whoever made them; then the follow-ups of an edit."""
+        """The newest change, or change N and every one after it, taken back, whoever made them and whatever they changed: the grown tools (a run of them
+        in one swap) or a layer (ui.tmk, style.tmk, components.tmk, skills.tmk); then the follow-ups of an edit, and the desktop follows its layers."""
         if args and not self._one(args, ":undo [N]").isdigit():
             raise ValueError("usage: :undo [N]")
         r = self.runtime.undo(int(args[0]) if args else None)
+        if r.get("layers") and self.desktop is not None:
+            self.desktop.undone()
         if not r["ok"]:
-            return self._say_out(r["error"], ":undo")
+            return self._say_out("\n".join(filter(None, [r["text"], r["error"]])), ":undo")
         now, apps = self.runtime.commands(), self.desktop.follow if self.desktop else None
         mixed = [(b, a) for verb, b, a in (e for e in r["edits"] if e[0] == "rename") if b in now]      # a name that came back as well as went back: what runs it now may have meant either
         edits = [("build", e[1]) if e[0] == "rename" and e[1] in now else e for e in r["edits"]]      # (an app is not moved to the name it had: it may have run the one that came back)
@@ -3186,11 +3189,11 @@ class Cockpit:
         self._say_out("\n".join([r["text"], *self._tools_changed(edits), *lines]), ":undo")
 
     def _m_history(self, args):
-        cols = ["change", "when", "who", "what", "tools", "state"]
-        rows = [[c["n"], time.strftime("%Y-%m-%d %H:%M", time.localtime(c["time"])), c["who"], c["why"], " ".join(c["tools"]),
+        cols = ["change", "when", "who", "what", "changed", "state"]
+        rows = [[c["n"], time.strftime("%Y-%m-%d %H:%M", time.localtime(c["time"])), c["who"], c["why"], c["layer"] or " ".join(c["tools"]),
                  " ".join(filter(None, ["web" if c["web"] else "", "taken back" if c["undone"] else ""]))]
                 for c in reversed(self.runtime.history.changes())]
-        self._table("History", "history", ":history", cols, rows, "no change to a tool yet")
+        self._table("History", "history", ":history", cols, rows, "no change yet")
 
     def _m_rm_cmd(self, args):
         self._edit_tools([("remove", self._one(args, ":rm-cmd NAME"))], ":rm-cmd")

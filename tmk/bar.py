@@ -298,7 +298,7 @@ class Bar:
         late.start()
         try:
             copy_state(built, folder)
-            rt = self.rt = Runtime(folder)
+            rt = self.rt = Runtime(folder, fall_back=False)
         except Exception as e:
             shutil.rmtree(built, ignore_errors=True)      # a built folder that does not open is not kept: the next start builds again
             if late.finished.is_set():

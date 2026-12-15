@@ -146,29 +146,29 @@ def damage(st, kind, how):
 
 @both
 @pytest.mark.parametrize("how", ["truncated", "flipped", "empty", "other type", "wrong subtype"])
-def test_a_damaged_file_is_set_aside_and_the_newest_valid_slot_comes_back(st, kind, how):
+def test_a_damaged_file_is_set_aside_and_the_last_good_version_comes_back_from_the_history(st, kind, how):
     _, make, step = KINDS[kind]
     layer = make(st)
-    for i in (1, 2, 3):
+    for i in (1, 2, 3, 4):
         step(layer, i)
-    good = layer.doc
-    step(layer, 4)
+    good = layer.doc                                                                          # the newest change: history.tmk keeps it (#85)
     bad = damage(st, kind, how)
     again = make(st)
-    assert again.doc == good and "rejected" in again.note and "restored rollback slot" in again.note and again.note.count("moved to") == 1
+    assert again.doc == good and "rejected" in again.note and "came back from history.tmk" in again.note and again.note.count("moved to") == 1
     quarantined = [f for f in os.listdir(st.path) if ".corrupt-" in f]
     assert len(quarantined) == 1 and raw(os.path.join(st.path, quarantined[0])) == bad       # set aside, not lost
-    assert make(st).note == "" and make(st).doc == good                                       # the slot is the file again
+    assert make(st).note == "" and make(st).doc == good                                       # the file is whole again
     step(again, 5)                                                                            # and it can be changed
 
 
 @both
 @pytest.mark.parametrize("how", ["truncated", "flipped", "other type", "wrong subtype"])
-def test_a_damaged_file_with_no_slot_is_the_defaults_and_is_kept_aside(st, kind, how):
+def test_a_damaged_file_with_no_slot_and_no_history_is_the_defaults_and_is_kept_aside(st, kind, how):
     _, make, step = KINDS[kind]
     layer = make(st)
     step(layer, 1)
     bad = damage(st, kind, how)
+    os.unlink(os.path.join(st.path, "history.tmk"))                          # (with the history, the last good version comes back: the test above)
     again = make(st)
     assert again.doc == make(UF.StateDir(str(st.path) + "-x")).doc and "starting empty" in again.note
     assert [raw(os.path.join(st.path, f)) for f in os.listdir(st.path) if ".corrupt-" in f] == [bad]
@@ -185,7 +185,7 @@ def test_a_document_with_a_value_of_the_wrong_shape_is_damaged_too(st, kind, how
     step(layer, 2)
     damage(st, kind, how)
     again = make(st)
-    assert "rejected" in again.note and "restored rollback slot" in again.note
+    assert "rejected" in again.note and "came back from history.tmk" in again.note and again.doc == layer.doc
     assert len([f for f in os.listdir(st.path) if ".corrupt-" in f]) == 1
 
 
@@ -231,7 +231,7 @@ def test_a_failing_commit_a_failed_readback_and_a_failed_manifest_leave_every_fi
             step(layer, 7)
     assert files(st) == before and layer.doc == doc
     step(layer, 8)                                                            # and the layer is still usable
-    assert layer.doc != doc and len(st.slot_files(KINDS[kind][0])) == 3
+    assert layer.doc != doc and len(layer.journal().changes()) == 5                         # every change is in the history, the failed ones are not
 
 
 def test_a_failing_first_write_leaves_no_file(st, monkeypatch):
@@ -313,21 +313,25 @@ def test_undo_takes_back_every_change_of_a_new_file_the_first_one_too(st, kind):
 
 
 @both
-def test_an_empty_document_is_not_offered_as_undo_after_a_quarantine_or_when_old_slots_rotated_out(st, kind):
+def test_every_change_the_history_keeps_can_be_undone_back_to_the_empty_document_and_a_quarantine_back_to_the_defaults(st, kind):
     name, make, step = KINDS[kind]
     layer = make(st)
-    for i in (1, 2, 3, 4, 5):                                                  # three slots: the empty one is rotated out by the 4th change
+    empty = layer.doc
+    for i in (1, 2, 3, 4, 5):                                                  # no slot per change any more: history.tmk keeps each one (#85)
         step(layer, i)
-    for _ in range(3):
+    for _ in range(5):
         layer.undo("user")
+    assert layer.doc == empty
     with pytest.raises(LL.LiveError, match="nothing to undo"):
         layer.undo("user")
-    other = UF.StateDir(str(st.path) + "-q")                                   # a damaged file with no slot, set aside: the defaults, no "undo"
+    other = UF.StateDir(str(st.path) + "-q")                                   # a damaged file with no slot and no history, set aside: the defaults
     with open(os.path.join(other.path, name), "wb") as f:
         f.write(b"garbage")
     q = make(other)
     assert "rejected" in q.note
     step(q, 1)
+    q.undo("user")                                                             # back to the defaults the change started from
+    assert q.doc == make(UF.StateDir(str(st.path) + "-fresh")).doc
     with pytest.raises(LL.LiveError, match="nothing to undo"):
         q.undo("user")
 
@@ -357,19 +361,16 @@ def test_undo_twice_goes_back_two_changes_and_each_is_a_change_of_its_own(st, ki
     assert len(st.slot_files(KINDS[kind][0])) == 0
 
 
-def test_undo_skips_a_damaged_slot(st):
+def test_undo_needs_no_rollback_slot(st):
     ui = make_ui(st)
     for i in (1, 2, 3):
         step_ui(ui, i)
-    two = make_ui(st).doc
-    del two
-    slot1 = st.slot_files("ui.tmk")[0]
-    with open(slot1, "r+b") as f:
-        f.seek(-2, 2)
-        f.write(b"zz")
+    for p in st.slot_files("ui.tmk"):                                         # the slots are for damage only: going back is the history's
+        os.unlink(p)
     ui.undo("user")
-    assert set(ui.apps()) == {"a1"}                                           # slot 1 (a1, a2) was damaged: the next one (a1) is used
-    assert st.slot_files("ui.tmk") == []
+    assert set(ui.apps()) == {"a1", "a2"}
+    ui.undo("user")
+    assert set(ui.apps()) == {"a1"} and st.slot_files("ui.tmk") == []
 
 
 def test_revert_puts_one_app_back_to_its_previous_definition(st):
@@ -506,25 +507,18 @@ def test_the_real_apps_module_accepts_a_minimal_app_and_refuses_a_bad_one(st):
 
 # ---------------------------------------------------------------- review of #27: M7 and M8
 @both
-def test_m7_an_undo_whose_slots_cannot_be_renumbered_leaves_file_slots_and_memory_as_they_were(st, kind, monkeypatch):
+def test_m7_an_undo_whose_layer_cannot_be_written_leaves_the_file_the_history_and_memory_as_they_were(st, kind, monkeypatch):
     _, make, step = KINDS[kind]
     layer = make(st)
     for i in (1, 2, 3, 4):
         step(layer, i)
     before, doc = files(st), layer.doc
-    real, failed = os.replace, []
-
-    def replace(src, dst, *a, **k):
-        if os.path.dirname(dst) == st.slots and not failed:      # the renumbering fails once; putting things back can then work
-            failed.append(dst)
-            raise OSError(5, "Input/output error")
-        return real(src, dst, *a, **k)
-    with monkeypatch.context() as m:
-        m.setattr(os, "replace", replace)
+    with monkeypatch.context() as m:                                         # history.tmk has the undo ahead; then the layer cannot be written
+        m.setattr(layer._file, "save", lambda *a, **k: (_ for _ in ()).throw(OSError(5, "Input/output error")))
         with pytest.raises(LL.LiveError, match="could not be written"):
             layer.undo("user")
-    assert files(st) == before and layer.doc == doc and make(st).doc == doc      # the file was not left undone while memory says it is not
-    assert layer.poll() is False and layer.doc == doc
+    assert files(st) == before and layer.doc == doc and make(st).doc == doc      # history.tmk too, byte for byte: nothing was taken back
+    assert layer.poll() is False and layer.doc == doc and not layer.journal().changes()[-1]["undone"]
     assert layer.undo("user") and make(st).doc == layer.doc != doc                # and the undo works once the disk does
 
 
@@ -535,7 +529,7 @@ def test_m8_a_full_disk_during_a_change_costs_no_rollback_slot(st, kind, monkeyp
     for i in (1, 2, 3, 4):
         step(layer, i)
     before, doc = files(st), layer.doc
-    assert len(st.slot_files(KINDS[kind][0])) == 3
+    assert len(layer.journal().changes()) == 4
     with monkeypatch.context() as m:
         m.setattr(L.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError(28, "No space left on device")))      # the new bytes cannot be made safe
         with pytest.raises(LL.LiveError, match="could not be written"):

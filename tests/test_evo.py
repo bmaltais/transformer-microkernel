@@ -105,6 +105,7 @@ class FakeRT:
     # what Runtime.undo needs of the runtime: the real one runs here, over a swap without an engine
     _op = staticmethod(lambda name: contextlib.nullcontext())
     undo = Runtime.undo
+    _undo_tools = Runtime._undo_tools
 
     def _journal(self):
         return copy.deepcopy(self.entries)
