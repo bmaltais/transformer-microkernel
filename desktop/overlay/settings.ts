@@ -16,6 +16,9 @@ export const WEB_LABEL = "[web]";
 export const LOG_MAX = 1000;        // lines the Terminal keeps
 export const ASK_ARM_MS = 500;      // how long a question is on the Terminal before it counts as shown (the old page's window waits as long: `armTimer` in app.js; the terminal's `ARM`)
 export const SYNC_MS = 10000;       // the longest a snapshot may take (as the old page)
+export const ATTACH_MAX = 8;        // pictures and files that go with one line
+export const ATTACH_BYTES = 15 * 1024 * 1024;      // and the most they weigh together
+export const BAR_MS = 120;          // how long a typed text rests before the input bar is asked for a ghost
 
 export const WORDS = {
 	greeting: "tmk's desktop. ",
@@ -31,5 +34,13 @@ export const WORDS = {
 	pageError: "This page had a problem: ",
 	cancelled: "Cancelled.",
 	unclean: "The turn did not finish cleanly.",
+	attach: "Attach a picture or a file",
+	remove: (name: string) => `Remove ${name}`,
+	tooLong: (max: number, n: number) => `A text can be at most ${max.toLocaleString("en-US")} characters; this one has ${n.toLocaleString("en-US")}. Nothing was sent.`,
+	tooMany: (max: number) => `At most ${max} attachments.`,
+	tooBig: (name: string, max: number) => `${name} would take the attachments over ${max / 1024 / 1024} MB.`,
+	unreadable: (name: string) => `Could not read ${name}.`,
+	working: "working…",
+	workingPlaceholder: "working… (Stop or Ctrl+C cancels)",
 	badApp: "An app with a name that tmk does not make was left out of the list.",
 };

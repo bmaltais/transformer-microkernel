@@ -5,6 +5,7 @@ import { wm, wm$ } from "@unk/wm.ts";
 import { fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
 import icons from "@own/icons.ts";
 import { atRest, reportSize, room, type Drawn } from "@own/reports.ts";
+import { makePrompt, folded } from "@own/prompt.ts";
 import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean; web?: boolean }
@@ -278,12 +279,15 @@ export async function openApp(name: string) {
 }
 
 // ---- the console: tmk's prompt and transcript as one window ----
+const TITLE = document.title;
 const log = h("div", { class: "tmk-log", role: "log" });
-const input = h("input", { class: "tmk-line", type: "text", spellcheck: "false", autocomplete: "off", "aria-label": "Prompt" }) as HTMLInputElement;
+const prompt = makePrompt({ api, say: (cls, text) => say(cls, text), busy: () => busy, stop: () => { api("/api/cancel", {}).catch(warn); }, q: () => shownQ,
+	refuse: (line) => (line === ":approve" && !asking ? WORDS.nothingAsked : null) });      // (what it would run must be on the page first)
+const input = prompt.input;
 const stopBtn = h("button", { type: "button", class: "tmk-stop", text: "Stop", hidden: true, onclick: () => api("/api/cancel", {}).catch(warn) }) as HTMLButtonElement;
-const working = h("div", { class: "tmk-working", hidden: true });
+const working = h("div", { class: "tmk-working", role: "status", hidden: true }, h("span", { class: "tmk-working-text" }), h("span", { class: "tmk-working-time" }));
 let ready = false;      // the replay of what was said is over: before it a line does not scroll the log, after it one does when the reader is at the end
-export const say = (cls: string, text: string, ...more: Node[]) => {
+export const say = (cls: string, text: string, ...more: (string | Node)[]) => {
 	const stick = ready && log.scrollTop + log.clientHeight >= log.scrollHeight - 40;      // (reading the size makes the page lay out: not while the replay comes)
 	const row = h("div", { class: `tmk-l ${cls}` }, text, ...more);
 	log.append(row);
@@ -291,51 +295,28 @@ export const say = (cls: string, text: string, ...more: Node[]) => {
 	if (stick) log.scrollTop = log.scrollHeight;
 	return row;
 };
-let hist: string[] = [], hi = -1, draft = "", busy = false, asking: any = null, held: any = null;
+let busy = false, asking: any = null, held: any = null;
 let shownQ = 0, armTimer: ReturnType<typeof setTimeout> | undefined;      // the number of the question that counts as shown: the one before it, until the new one has been on screen ASK_ARM_MS (a person typing `:approve` when it comes is not answering it)
+// While a turn runs (a brain's several rounds, a fetch, a build) what it is doing now and a clock stay above the prompt, in the placeholder and in the title; they go with the `done` event.
+let busySince = 0, workText: string = WORDS.working, workTimer: ReturnType<typeof setInterval> | undefined;
+function paintWorking() {
+	const secs = Math.max(0, Math.floor((Date.now() - busySince) / 1000));
+	working.firstElementChild!.textContent = workText;
+	working.lastElementChild!.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+}
 function setBusy(on: boolean) {
+	if (on && !busy) { busySince = Date.now(); workText = WORDS.working; }
 	busy = on;
 	stopBtn.hidden = working.hidden = !on;
-	if (!on) working.textContent = "";
+	input.placeholder = on ? WORDS.workingPlaceholder : "";
+	document.title = (on ? "⏳ " : "") + TITLE;
+	clearInterval(workTimer);
+	workTimer = on ? setInterval(paintWorking, 1000) : undefined;
+	if (on) paintWorking();
 	wm.update(CONSOLE, { status: on ? "busy" : undefined });
 }
-async function send() {
-	const typed = input.value, line = typed.trim();
-	if (!line) return;
-	if (line === ":approve" && !asking) { say("err", WORDS.nothingAsked); return; }      // what it would run must be on the page first
-	const q = shownQ;      // the question this page shows goes with every line; the server alone reads which lines decide one, and refuses such a line for another question
-	try {
-		await api("/api/submit", { line, q });
-		if (hist[hist.length - 1] !== line) hist.push(line);
-		if (input.value.startsWith(typed)) input.value = input.value.slice(typed.length);      // only what was sent goes: what was typed while the answer was on its way stays (as the old page)
-		hi = -1;
-	} catch (e) { say("err", (e as Error).message); }
-}
-const lcp = (a: string[]) => a.reduce((p, c) => { let k = 0; while (k < p.length && p[k] === c[k]) k++; return p.slice(0, k); });
-/** Tab completes the word before the caret (the old page's `complete`, tmk/web/app.js): one candidate, or what they share, fills in; several are listed in the log. */
-async function complete() {
-	const v = input.value, at = input.selectionStart ?? v.length, cut = v.slice(0, at), text = cut.length > 1000 ? "x " + cut.slice(-1000) : cut;      // a very long line: its last words complete
-	let c: string[] = [];
-	try { c = (await api("/api/complete?text=" + encodeURIComponent(text))).candidates || []; } catch (e) { say("err", (e as Error).message); return; }
-	if (input.value !== v || input.selectionStart !== at || !c.length) return;      // typed meanwhile, or nothing to offer
-	if (c.length > 1) say("note", c.slice(0, 40).join("  ") + (c.length > 40 ? "  …" : ""));
-	const word = /\S*$/.exec(text)![0], pre = lcp(c);
-	if (pre.length >= word.length) input.setRangeText(pre + (c.length === 1 && !pre.endsWith("/") ? " " : ""), at - word.length, at, "end");
-}
-input.addEventListener("keydown", (e) => {
-	if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); void complete(); return; }      // the focus stays in the prompt
-	if (e.key === "Enter") { e.preventDefault(); void send(); }
-	else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.ctrlKey && !e.altKey && hist.length) {
-		e.preventDefault();
-		if (hi < 0) { draft = input.value; hi = hist.length; }
-		hi = Math.max(0, Math.min(hist.length, hi + (e.key === "ArrowUp" ? -1 : 1)));
-		input.value = hi >= hist.length ? draft : hist[hi];
-		if (hi >= hist.length) hi = -1;
-	}
-});
 say("note", WORDS.greeting, h("a", { href: "/desk/licenses.md", target: "_blank", rel: "noopener" }, WORDS.licences), WORDS.licencesAfter);
-const consoleEl = h("div", { class: "tmk-host tmk-console" }, log, working,
-	h("div", { class: "tmk-prompt" }, h("label", { class: "tmk-ps", text: TERMINAL.prompt }), input, stopBtn));
+const consoleEl = h("div", { class: "tmk-host tmk-console" }, log, working, prompt.hints, prompt.chips, prompt.build(h("label", { class: "tmk-ps", text: TERMINAL.prompt }), stopBtn));
 consoleEl.addEventListener("click", (e) => { if (!getSelection()?.toString() && e.target === log) input.focus(); });
 
 export function openConsole() {
@@ -362,11 +343,11 @@ function ask(ev: any) {
 
 function onEvent(ev: any) {
 	switch (ev.type) {
-		case "input": say("in", `${TERMINAL.prompt} ${ev.text}`); if (!ev.beside) setBusy(true); break;
+		case "input": { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest); } if (!ev.beside) setBusy(true); break;
 		case "output": if (!ev.q) say("out", String(ev.text)); break;
 		case "say": say("say", `${ev.brain || "brain"}: ${ev.text}`); break;
 		case "ui": say("note", WORDS.card(String(ev.payload?.title ?? ""))); break;
-		case "status": working.textContent = ev.text; if (!busy || ev.beside) say("note", ev.text); break;
+		case "status": workText = String(ev.text); paintWorking(); if (!busy || ev.beside) say("note", ev.text); break;
 		case "error": say("err", ev.text); break;
 		case "ask": if (ready) ask(ev); else held = ev.q ? ev : null; break;      // a question that is over by the end of the replay is not shown
 		case "done": if (!ev.beside) setBusy(false); if (ev.cancelled) say("note", WORDS.cancelled); else if (ev.ok === false) say("note", WORDS.unclean); break;
@@ -425,7 +406,7 @@ async function streamLoop() {
 							log.scrollTop = log.scrollHeight;
 						}
 						void sync();
-						api("/api/state").then((s) => { hist = s.history || hist; }).catch(() => {});
+						api("/api/state").then((s) => { prompt.setHistory(s.history || []); }).catch(() => {});
 					} else if (data) { try { const j = JSON.parse(data); if (name === "desk") onDesk(j); else if (name === "message") onEvent(j); } catch (e) { console.error("tmk message", e); } }
 				}
 			}

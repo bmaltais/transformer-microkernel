@@ -1,5 +1,5 @@
 """What the prompt of both frontends does with text that is too big to show: a big paste stands in the prompt as one token,
-`[Pasted text #1 +12 lines]`, and is sent in full. A pasted picture is `[Image #1]`. Pure: no terminal, no files. `tmk/web/app.js` holds
+`[Pasted text #1 +12 lines]`, and is sent in full. A pasted picture is `[Image #1]`. Pure: no terminal, no files. `desktop/overlay/prompt.ts` holds
 the same rules for the browser (tests/test_composer.py compares the numbers)."""
 
 from __future__ import annotations

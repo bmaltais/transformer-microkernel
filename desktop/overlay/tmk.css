@@ -19,7 +19,23 @@
 .tmk-working::before { content: "\2026 "; }
 .tmk-prompt { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--color-line); }
 .tmk-ps { color: var(--color-accent); }
-.tmk-line { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: inherit; font: inherit; padding: 0; }
+.tmk-field { position: relative; flex: 1; min-width: 0; display: flex; }
+.tmk-line { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: inherit; font: inherit; padding: 0; resize: none; display: block; overflow-y: auto; line-height: 1.4; }
+.tmk-probe { position: absolute; left: 0; top: 0; height: 0; visibility: hidden; pointer-events: none; overflow: hidden; }
+.tmk-ghost { position: absolute; inset: 0; pointer-events: none; overflow: hidden; white-space: pre; font: inherit; line-height: 1.4; color: var(--color-muted); }
+.tmk-ghost .typed { visibility: hidden; }
+.tmk-hints { padding: 0 10px 2px; color: var(--color-muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tmk-hints:empty { display: none; }
+.tmk-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px; }
+.tmk-chips:empty { display: none; }
+.chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--color-line); border-radius: 10px; padding: 1px 4px 1px 8px; font-size: 12px; }
+.chip button { border: 0; background: none; padding: 0 5px; color: inherit; cursor: pointer; }
+.tmk-attach { padding: 0 8px; align-self: flex-start; }
+.tmk-prompt { align-items: flex-end; }
+.tmk-prompt.drop { outline: 2px dashed var(--color-accent); outline-offset: -4px; }
+.tmk-working-time { margin-left: 8px; font-variant-numeric: tabular-nums; }
+details.fold summary { cursor: pointer; color: var(--color-muted); }
+details.fold pre { margin: 2px 0 0; white-space: pre-wrap; }
 .tmk-stop { padding: 2px 10px; }
 .tmk-working[hidden], .tmk-stop[hidden] { display: none; }
 /* Their top bar's Control Center and error button open the machine's panels (kernel, power, Linux apps), and the corner button shows the machine's resources: tmk has none. */

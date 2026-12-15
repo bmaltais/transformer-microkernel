@@ -125,11 +125,11 @@ def test_the_shortcuts_and_menus_hold_only_what_works_and_a_field_keeps_its_keys
     page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
     page.pump(0.5)
     page.eval("window.__ctrl = []; addEventListener('keydown', (e) => setTimeout(() => window.__ctrl.push([e.key, e.defaultPrevented]), 0)); const i = document.querySelector('.tmk-line'); i.focus();")
-    for text in ("hello", ""):      # in the prompt, with text or without, Ctrl+A, C and V are left to the browser (a shortcut that took one would have stopped it), and the prefix is not armed
+    for text in ("hello", ""):      # in the prompt, with text or without, Ctrl+A and V are left to the browser (a shortcut that took one would have stopped it; Ctrl+C clears the line when nothing is selected: test_desk_prompt.py), and the prefix is not armed
         page.eval(f"document.querySelector('.tmk-line').value = {text!r}")
-        for k in "acv":
+        for k in "av":
             page.key(k, mods=("ctrl",))
-        page.wait("window.__ctrl.length >= 3", what="the keys")
+        page.wait("window.__ctrl.length >= 2", what="the keys")
         assert page.eval("window.__ctrl.every(([, prevented]) => !prevented) && !document.body.innerText.includes('then')")
         page.eval("window.__ctrl = []")
     page.eval("document.activeElement.blur()")      # off the field, the prefix is armed: the help lists the Terminal, the launcher and the window snaps
@@ -365,7 +365,7 @@ def test_tab_in_the_terminal_completes_and_the_focus_stays_in_the_prompt(live, p
     page.eval("document.querySelector('.tmk-line').focus()")
     page.type(":a")
     page.key("Tab")
-    page.wait(f"{LOG}.includes(':apps')", what="the candidates in the log")      # several: they are listed, what they share is filled in
+    page.wait("document.querySelector('.tmk-hints').textContent.includes(':apps')", what="the candidates in the hint row")      # several: they are listed, what they share is filled in
     assert page.eval(PROMPT).startswith(":app") and page.eval(IN_PROMPT)
     page.pump(0.3)
     assert page.eval(IN_PROMPT)      # (the browser would have moved it to the next control)

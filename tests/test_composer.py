@@ -1,4 +1,4 @@
-"""tmk/composer.py, what the prompts of both frontends do with a big paste (#41): pure, no terminal, no files. The page (tmk/web/app.js) holds the
+"""tmk/composer.py, what the prompts of both frontends do with a big paste (#41): pure, no terminal, no files. The page (desktop/overlay/prompt.ts) holds the
 same numbers and the same token; the last tests read them out of it."""
 import json
 import re
@@ -10,7 +10,7 @@ import pytest
 
 from tmk import composer as C
 
-APP = (Path(__file__).parent.parent / "tmk" / "web" / "app.js").read_text()
+APP = (Path(__file__).parent.parent / "desktop" / "overlay" / "prompt.ts").read_text()
 
 
 def test_line_ends_become_one_kind():

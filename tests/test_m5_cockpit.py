@@ -870,7 +870,7 @@ def test_help_and_completion_know_the_new_lines(mk):
 
 
 def test_the_web_page_shows_a_status_outside_a_turn_as_a_line():
-    assert 'if (!busy || ev.beside) { add("note", ev.text); break; }' in Path(ROOT, "tmk", "web", "app.js").read_text()
+    assert 'if (!busy || ev.beside) say("note", ev.text); break;' in Path(ROOT, "desktop", "overlay", "bridge.ts").read_text()
 
 
 # ---- the real engine -----------------------------------------------------------------------------------------------------------------
