@@ -816,7 +816,7 @@ class Desktop:
             return next(reversed(self._scenes.values()), None)
         with self._drawn:
             if newest() is None:
-                return "; no page of the desktop is open, so nothing was raised and nothing can be checked"
+                return "; no page of the desktop has reported, so it is not known whether the window came to the front"
             self._drawn.wait_for(lambda: newest()["at"] > since, wait)
         view = self.scene_view(titles=False)
         win = self._named(name)

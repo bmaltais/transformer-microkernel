@@ -129,7 +129,7 @@ def test_where_a_raised_window_stands_is_said_as_the_page_drew_it_and_no_page_is
     w = world()
     w.ui.put_app("alpha", tiny("Alpha"), "user")
     w.desk.open("alpha")
-    assert "no page of the desktop is open" in w.ck._open_app("alpha", False)      # (nothing was raised: it does not say so)
+    assert "no page of the desktop has reported" in w.ck._open_app("alpha", False)      # (nothing was raised: it does not say so)
     w.desk.scene(scene(one(f"tmk-{w.desk.open('alpha')}", "", 0, 0, 100, 100)))      # (a page that said it before the raise, and says nothing after)
     assert "has not said how its desktop looks since" in w.desk.front("alpha", __import__("time").monotonic(), wait=0.05)
 

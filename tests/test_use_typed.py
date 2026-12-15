@@ -18,9 +18,16 @@ from test_use_room import Screen
 from test_use_window import FIXED, inst, life_world, said, use
 
 from tmk import apps as A
+from tmk import cockpit as C
 from tmk.security import Trust
 
 LINE = "test the app by using each buttons to make sure it display properly at different size"
+
+
+def test_the_press_words_a_brain_needs_are_in_the_system_text_so_it_need_not_fail_to_learn_them():
+    use_line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
+    for words in ("[Label] presses a button", "(Label=v) fills a field (labels, not HTML names)", "[Add #2] is the 2nd of that label", "{click ID} is for table rows only"):
+        assert words in use_line
 
 
 def calls(brain):
@@ -42,6 +49,7 @@ def test_the_users_line_that_names_no_app_uses_the_one_open_window(world):  # no
     w = told(life_world(world, brain, frontend=False))
     assert w.ck.submit(LINE)["ok"]
     assert "Open app windows: life." in asked(brain, LINE) and '"The app" is' not in asked(brain, LINE)      # one window: no question which
+    assert "Open app windows: life. A window you cannot see: cat /sys/ui/desktop." in asked(brain, LINE)      # (where the brain looks for a covered one)
     assert said(w) and inst(w).state["armed"] is True and not texts(w.ck, "error") and inst(w).size == (47, 12)      # done, and the size the user had is back
 
 
@@ -89,7 +97,7 @@ def test_an_app_changed_and_opened_in_a_turn_is_read_and_used_at_once_in_the_sam
     w.rt.on_run = lambda cmd: got.append(w.read(cmd.split()[-1]))
     assert w.ck.submit("resizing the window down break the app look, did you test that?")["ok"]
     out = texts(w.ck)
-    assert "app life opened" in out and not any("openedw" in t for t in out) and not texts(w.ck, "error")      # one sentence, and no window id stuck to it
+    assert any(t.startswith("app life opened") for t in out) and not any("openedw" in t for t in out) and not texts(w.ck, "error")      # one sentence, and no window id stuck to it
     assert said(w) and inst(w).state["armed"] is True and said(w)[0] == "use life: 2 of 2 as expected"
     assert len(got) == 2 and all(g is not None and "not open" not in g and "no such" not in g for g in got)
 

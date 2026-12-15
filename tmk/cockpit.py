@@ -300,7 +300,7 @@ If an action fails you get the exact error, and what already ran, which you must
 
 APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  make or replace an app of the desktop (a window that is data) and open it; see Apps below. Only on a line the user typed
  {"kind":"app","name":"tally","set":{"window.h":700,"view.1.columns":24}}   change a part of an app: paths and new values (null takes a key out); of a face: "face":[["old text","new text"]], each old text in the face once
- {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   work an open app window (or open it): [Button] (field=v) {click ID} key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again: no "more". What it would run, ask or open is named only
+ {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   work an open app window (or open it): [Label] presses a button, (Label=v) fills a field (labels, not HTML names), [Add #2] is the 2nd of that label, {click ID} is for table rows only; key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again: no "more". What it would run, ask or open is named only
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
@@ -2461,7 +2461,7 @@ class Cockpit:
         if not (names := sorted(self._seeing() if names is None else names)):
             return ""
         web = {n for n, e in self.desktop.ui.apps().items() if e.web}
-        return "Open app windows: " + ", ".join(n + " (web)" * (n in web) for n in names) + (f'. "The app" is {self.desktop.last_used()}, the one used last; ask only when two are as likely.' if len(names) > 1 else ".")
+        return "Open app windows: " + ", ".join(n + " (web)" * (n in web) for n in names) + (f'. "The app" is {self.desktop.last_used()}, the one used last; ask only when two are as likely.' if len(names) > 1 else ".") + " A window you cannot see: cat /sys/ui/desktop."
 
     def _desk_file(self):
         """A function that makes (the text of /sys/ui/desktop, its trust, the app that has it) while a line may read windows, else None: what the page that spoke last said of the desktop (`uifiles.desktop`).
