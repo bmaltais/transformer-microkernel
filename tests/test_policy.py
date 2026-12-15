@@ -170,6 +170,11 @@ def test_every_builtin_of_the_kernel_is_modelled():
     assert set(P._OPS) <= P.BUILTINS
 
 
+def test_json_reads_the_file_it_names_and_nothing_for_its_standard_input():
+    assert reads("json /home/wx.json a.b 0", "/") == {"/home/wx.json"} and not writes("json wx.json a", "/home")
+    assert reads("json wx.json a", "/home") == {"/home/wx.json"} and reads("cat /home/f | json - a.b") == {"/home/f"} and not fx("json - a").opaque
+
+
 def test_a_builtin_nobody_modelled_is_opaque(monkeypatch):
     monkeypatch.setattr(P, "BUILTINS", P.BUILTINS | {"rev"})
     assert "not modelled" in fx("rev f").opaque
