@@ -15,6 +15,7 @@ from test_vfs_kernel import reference_host
 from vfs_host import TinyHost
 
 from tmk.kernel import (
+    LANE,
     LANE_BIN,
     LANE_TXT,
     LANE_WASM,
@@ -24,7 +25,8 @@ from tmk.kernel import (
 )
 from tmk.runner import ENGINE
 
-pytestmark = pytest.mark.skipif(not (os.path.exists(LANE_WASM) and os.path.exists(LANE_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
+LANE_ENGINE = os.path.join(LANE, os.path.basename(ENGINE))      # the lane kernel has a circuit and an engine of its own
+pytestmark = pytest.mark.skipif(not (os.path.exists(LANE_WASM) and os.path.exists(LANE_BIN) and os.path.exists(LANE_ENGINE)), reason="run ./build.sh first")
 
 
 def _status_at():
@@ -32,9 +34,9 @@ def _status_at():
         return pyjson.load(f)["data"]["exit_status"][0]
 
 
-def run(lines, files=None):
-    """[(output, exit status)] for each typed line, the echo cut off. `files`: {path: bytes} the host holds."""
-    host = TinyHost()
+def run(lines, files=None, host=None):
+    """[(output, exit status)] for each typed line, the echo cut off. `files`: {path: bytes} the host holds (`host`: the TinyHost, to read what the lines wrote)."""
+    host = host or TinyHost()
     for path, data in (files or {}).items():
         host.put(path, data if isinstance(data, bytes) else data.encode())
     serve, at, seen = reference_host(host, LANE_TXT), _status_at(), []
@@ -343,7 +345,7 @@ def test_the_cpu_engine_gives_wasmtimes_answers_and_one_event_costs_tokens():
     host = TinyHost()
     for path, data in files.items():
         host.put(path, data.encode() if isinstance(data, str) else data)
-    sh = HostShell(host, model=LANE_BIN, program=LANE_TXT, extra_args=("--device", "cpu")).turn_on()
+    sh = HostShell(host, model=LANE_BIN, program=LANE_TXT, engine=LANE_ENGINE, extra_args=("--device", "cpu")).turn_on()
     got, costs = [], []
     for i in range(len(exprs)):
         t = time.perf_counter()
@@ -353,4 +355,254 @@ def test_the_cpu_engine_gives_wasmtimes_answers_and_one_event_costs_tokens():
     sh.close()
     print("app, tokens and seconds per event:", costs)
     assert [g.rstrip("\x1e") for g in got] == [w for w in want], (got, want)
+    assert max(c for c, _ in costs) < 4_000_000, costs
+
+
+# ---- piece 3: the steps that ask the host (request lines in /sys/req, written only once the event has succeeded), resume, `when` triggers, title and check.
+# The cases are tests/test_apps.py's, run through `app` instead of Instance._call, `resume`, `_whens` and `_exec`.
+def go(on, state=None, data=None, triggers=None, title=None, ev="call h", when="", now="1700000000.5 0"):
+    """(the lines printed, exit status, the request lines written) of one event of an app. `on`: {handler: definition}."""
+    files = ev_files(on, state, data)
+    files["/app/ev"] = f"app t\n{ev}\nnow {now}\nwhen {when}\n"
+    if triggers is not None:
+        files["/app/def/triggers"] = pyjson.dumps(triggers)
+    if title is not None:
+        files["/app/def/title"] = pyjson.dumps(title)
+    files["/sys/req"] = b""
+    host = TinyHost()
+    [(out, st)] = run(["app"], files, host)
+    out = out.encode("latin-1").decode("utf-8", "replace").rstrip("\n")
+    req = bytes(host.nodes[host.walk(b"/sys/req", 0)]["data"]).decode().splitlines()
+    return (out.split("\n") if out else []), st, [(ln.split(" ", 1)[0], pyjson.loads(ln.split(" ", 1)[1])) for ln in req]
+
+
+def one(steps, **kw):
+    return go({"h": {"do": steps}}, **kw)
+
+
+def test_a_visible_run_stops_the_handler_and_names_the_place_where_it_goes_on():
+    on = {"all": {"args": ["w"], "do": [{"if": "=go", "then": [{"run": "wc {f}"}, {"run": "cat {f}", "into": "out"}], "else": [{"run": "no"}]},
+                                        {"ask": "why {w}"}, {"open": "calc"}, {"close": True}]}}
+    st = {"f": "a.txt", "out": "", "go": True}
+    out, status, req = go(on, st, ev='call all ["now"]')
+    assert (out, status) == ([], 0) and req == [("@run", {"tpl": "wc {f}", "slots": {"f": "a.txt"}, "then": ["all", "1t1", ["now"]]})]      # it stops: what is behind waits
+    out, status, req = go(on, {**st, "go": False}, ev='resume all 1t1 ["now"]')           # (the `if` is not computed again: go is False now and the `then` goes on)
+    assert (out, status) == ([], 0) and req == [("@run", {"tpl": "cat {f}", "slots": {"f": "a.txt"}, "into": "out"}), ("@ask", {"tpl": "why {w}", "slots": {"w": "now"}}),
+                                                  ("@open", {"app": "calc"}), ("@close", {})]
+    out, status, req = go(on, {**st, "go": False}, ev='call all ["w"]')
+    assert req == [("@run", {"tpl": "no", "slots": {}, "then": ["all", "1e1", ["w"]]})]
+    out, status, req = go(on, st, ev='resume all 1e1 ["w"]')                              # an else path goes on behind the `if` all the same
+    assert req == [("@ask", {"tpl": "why {w}", "slots": {"w": "w"}}), ("@open", {"app": "calc"}), ("@close", {})]
+
+
+def test_the_state_before_a_visible_run_stands_and_the_steps_behind_it_do_not_run():
+    out, status, req = one([{"set": {"n": "=n + 1"}}, {"run": "rm x", "failed": {"on": "bad", "with": ["=n", "q"]}}, {"set": {"n": 99}}], state={"n": 1})
+    assert (out, status) == (["=n 2"], 0)
+    assert req == [("@run", {"tpl": "rm x", "slots": {}, "failed": ["bad", [2, "q"]], "then": ["h", "2", []]})]
+    out, status, req = one([{"run": "rm x"}], ev="resume h 1")                           # nothing is behind the line: nothing happens
+    assert (out, status, req) == ([], 0, [])
+
+
+def test_continuations_go_through_nested_ifs_and_on_with_the_steps_after_each():
+    steps = [{"set": {"log": "=log + 'a'"}},
+             {"if": "=1", "then": [{"set": {"log": "=log + 'b'"}}, {"if": "=1", "then": [{"run": "x"}, {"set": {"log": "=log + 'c'"}}], "else": []}, {"set": {"log": "=log + 'd'"}}]},
+             {"set": {"log": "=log + 'e'"}}]
+    out, status, req = one(steps, state={"log": ""})
+    assert out == ['=log "ab"'] and req[0][1]["then"] == ["h", "2t2t1", []]
+    out, status, req = one(steps, state={"log": "ab"}, ev="resume h 2t2t1")
+    assert (out, status, req) == (['=log "abcde"'], 0, [])
+    out, status, req = one(steps, state={"log": "ab"}, ev="resume h 2t2t9")             # (a place past the end of a list: the last steps of the others still run, then it says)
+    assert status == 1 and "not in the handler" in out[0]
+
+
+def test_every_kind_of_step_makes_its_request_and_a_quiet_read_does_not_stop():
+    out, status, req = one([{"run": "cat {f}", "into": "o"}, {"run": "ls", "into": "p"}, {"open": "calc"}, {"ask": "visible {f}"}, {"close": True}], state={"f": "a b", "o": "", "p": ""})
+    assert (out, status) == ([], 0)
+    assert req == [("@run", {"tpl": "cat {f}", "slots": {"f": "a b"}, "into": "o"}), ("@run", {"tpl": "ls", "slots": {}, "into": "p"}), ("@open", {"app": "calc"}),
+                   ("@ask", {"tpl": "visible {f}", "slots": {"f": "a b"}}), ("@close", {})]
+    out, status, req = one([{"run": "x {n} {n} {t} {z}"}], state={"n": 3, "t": True, "z": None})
+    assert req[0][1]["slots"] == {"n": 3, "t": True, "z": None}                          # each name once, with its value as it is: the host puts them in (ui_schema.resolve_callback)
+    for step, why in (({"run": "ls {zzz}"}, "missing value for {zzz}"), ({"run": "ls {l}"}, "missing value for {l}"), ({"ask": "hi {zzz}"}, "missing value for {zzz}")):
+        out, status, req = one([{"set": {"n": 7}}, step], state={"l": [1], "n": 0})
+        assert status == 1 and why in out[0] and "handler h step 2" in out[0] and req == []          # all or none: the set before it is not printed either
+    out, status, req = one([{"run": "ls", "into": "o"}, {"set": {"n": "=1 / 0 / 0"}}], state={"n": 0, "o": ""})
+    assert status == 1 and req == [] and out == ["! handler h step 2 (set 'n'): division by zero; the expression is 1 / 0 / 0"]
+
+
+def test_a_request_to_a_brain_has_its_text_its_variable_its_handlers_and_its_files():
+    steps = [{"ask": "q {a}\nline é {b}", "into": "seen", "reply": {"on": "back", "with": ["=a + 1", "lit"]}, "failed": {"on": "bad"}, "attach": ["/x/f", "='/y/' + b"]}]
+    out, status, req = one(steps, state={"a": 1, "b": "é", "seen": ""})
+    assert (out, status) == ([], 0)
+    assert req == [("@ask", {"text": "q 1\nline é é", "into": "seen", "reply": ["back", [2, "lit"]], "failed": ["bad", []], "attach": ["/x/f", "/y/é"]})]
+    out, status, req = one([{"ask": "='say ' + b", "reply": {"on": "back"}}], state={"b": "x"})
+    assert req == [("@ask", {"text": "say x", "reply": ["back", []]})]
+    out, status, req = one([{"ask": "{a}", "into": "o"}, {"ask": "{a}{a}", "into": "o"}], state={"a": "x" * 8200, "o": ""})      # a value is cut to 8192 characters, and 32,000 are the most of all
+    assert [len(r[1]["text"]) for r in req] == [8192, 16384]
+    out, status, req = one([{"ask": "{a}{a}{a}{a}{a}", "into": "o"}], state={"a": "é" * 7000, "o": ""})      # (characters, not bytes)
+    assert len(req[0][1]["text"]) == 32000 and req[0][1]["text"].endswith("é")
+    for step, why in (({"ask": "q", "into": "o", "attach": ["x"]}, "attach needs full paths"), ({"ask": "q", "into": "o", "attach": ["=5"]}, "attach needs full paths"),
+                      ({"ask": "{l}", "into": "o"}, "{l} needs text or a number, not list"), ({"ask": "{nope}", "into": "o"}, "missing value for {nope}"),
+                      ({"ask": "=l", "into": "o"}, "the message needs text or a number, not list")):
+        out, status, req = one([step], state={"l": [1], "o": ""})
+        assert status == 1 and why in out[0] and req == [], (step, out)
+
+
+def test_fetch_asks_for_a_url_into_a_variable_or_for_a_reply():
+    out, status, req = one([{"fetch": "http://h/x?q={q}", "into": "body"}, {"fetch": "='http://h/' + q", "reply": {"on": "got", "with": ["=q"]}, "failed": {"on": "bad", "with": [1]}}],
+                           state={"q": "a", "body": ""})
+    assert (out, status) == ([], 0)
+    assert req == [("@fetch", {"url": "http://h/x?q={q}", "into": "body"}), ("@fetch", {"url": "http://h/a", "reply": ["got", ["a"]], "failed": ["bad", [1]]})]      # (a literal url is as written: no slots)
+    out, status, req = one([{"fetch": "=1 / 0"}])
+    assert status == 1 and "handler h step 1 (fetch)" in out[0] and "division by zero" in out[0] and req == []
+
+
+def test_an_event_makes_at_most_8_effects_and_50_steps_and_fails_whole():
+    out, status, req = one([{"set": {"n": 1}}, *[{"open": "calc"}] * 8], state={"n": 0})
+    assert status == 0 and len(req) == 8 and out == ["=n 1"]
+    out, status, req = one([{"set": {"n": 1}}, *[{"open": "calc"}] * 9], state={"n": 0})
+    assert (status, req) == (1, []) and out == ["! handler h step 10 (open): an event has at most 8 effects"]
+    out, status, req = one([{"set": {"n": "=n + 1"}}] * 50, state={"n": 0})
+    assert (status, out) == (0, ["=n 50"])
+    out, status, req = one([{"set": {"n": "=n + 1"}}] * 51, state={"n": 0})
+    assert status == 1 and out == ["! handler h step 51 (?): an event runs at most 50 steps"] and req == []
+    deep = {"set": {"n": 7}}
+    for _ in range(5):
+        deep = {"if": "=1", "then": [deep]}
+    assert one([deep], state={"n": 0})[:2] == (["=n 7"], 0)
+    assert "nested at most 5" in one([{"if": "=1", "then": [deep]}], state={"n": 0})[0][0]
+
+
+def test_a_handler_that_is_not_there_does_nothing_and_a_wrong_count_of_values_fails():
+    assert one([], ev="call nope") == ([], 0, [])
+    out, status, _ = go({"h": {"args": ["a", "b"], "do": []}}, ev="call h [1]")
+    assert (out, status) == (["! h takes 2 values"], 1)
+
+
+def test_the_values_of_a_handler_hide_the_state_for_its_steps_and_a_set_of_one_is_a_set_of_the_variable():
+    out, status, _ = go({"h": {"args": ["a"], "do": [{"set": {"b": "=a + 1"}}, {"set": {"a": "=a * 10"}}, {"set": {"c": "=a"}}]}}, {"a": 5, "b": 0, "c": 0}, ev="call h [2]")
+    assert (out, status) == (["=b 3", "=a 20", "=c 20"], 0)
+
+
+# ---- when: a trigger that went from false to true runs its handler in the same event
+def triggered(*triggers, on=None):
+    return {"on": {"hit": {"args": ["k"], "do": [{"set": {"hits": "=hits + k"}}]}, "tick": {"do": [{"set": {"n": "=n + 1"}}]}, "boom": {"do": [{"set": {"hits": 500}}, {"set": {"n": "=1 / 0"}}]},
+                   **(on or {})}, "state": {"n": 1, "hits": 0}, "triggers": list(triggers)}
+
+
+def fire(d, bits="", ev="call tick", state=None):
+    return go(d["on"], {**d["state"], **(state or {})}, triggers=d["triggers"], ev=ev, when=bits)
+
+
+def test_a_when_trigger_runs_in_the_event_each_time_its_expression_goes_from_false_to_true():
+    d = triggered({"when": "=n >= 2", "on": "hit", "with": [1]})
+    out, status, _ = fire(d)                                                                  # n is 2 after the tick: false before, true now
+    assert (out, status) == (["=n 2", "=hits 1", "when 1"], 0)
+    out, _, _ = fire(d, "1", state={"n": 2})                                                    # it stays true: it does not fire again
+    assert out == ["=n 3", "when 1"]
+    out, _, _ = fire(d, "0", state={"n": 0, "hits": 4})                                         # false after the event: nothing, the bit is 0
+    assert out == ["=n 1", "when 0"]
+    out, _, _ = fire(d, "", state={"n": 5})                                                     # (no bits is all false: a new window or one reset)
+    assert out == ["=n 6", "=hits 1", "when 1"]
+    out, _, _ = fire(d, "1", ev="call nope", state={"n": 0})                                    # a call of no handler still looks at the triggers
+    assert out == ["when 0"]
+
+
+def test_a_when_that_cannot_be_computed_counts_as_false_and_shows_nothing():
+    d = triggered({"when": "=1 / zero > 0", "on": "hit", "with": [1]}, {"when": "=1 / (n - 1) > 0", "on": "hit", "with": [1]}, {"at": "open", "on": "hit", "with": [1]})
+    out, status, _ = fire(d, state={"n": 0})                                                    # (n is 1 after the tick: n - 1 is 0)
+    assert (out, status) == (["=n 1", "when 000"], 0)
+    out, _, _ = fire(d, state={"n": 1})
+    assert out == ["=n 2", "=hits 1", "when 010"]
+
+
+def test_the_conditions_are_all_looked_at_once_and_a_trigger_that_changes_one_waits_for_the_next_event():
+    d = {"on": {"pa": {"do": [{"set": {"b": True, "log": "=log + 'a'"}}]}, "pb": {"do": [{"set": {"log": "=log + 'b'"}}]}, "flip": {"do": [{"set": {"a": True}}]}},
+         "state": {"a": False, "b": False, "log": ""}, "triggers": [{"when": "=a", "on": "pa"}, {"when": "=b", "on": "pb"}]}
+    out, _, _ = fire(d, ev="call flip")
+    assert out == ["=a true", "=b true", '=log "a"', "when 10"]
+    out, _, _ = fire(d, bits="10", ev="call nope", state={"a": True, "b": True, "log": "a"})
+    assert out == ['=log "ab"', "when 11"]
+
+
+def test_the_effects_of_triggers_count_in_the_cap_of_the_event_and_a_failed_trigger_takes_back_only_its_own_work():
+    ask = {"ask": "q", "into": "seen"}
+    many = {"do": [{"set": {"hits": 50}}, *[ask] * 8]}
+    d = triggered({"when": "=n >= 2", "on": "many"}, {"when": "=n >= 2", "on": "one"}, {"when": "=n >= 2", "on": "hit", "with": [1]},
+                  on={"many": many, "one": {"do": [ask]}, "tick": {"do": [{"set": {"n": "=n + 1"}}, ask]}})
+    out, status, req = fire(d, state={"seen": ""})
+    assert status == 0 and req == [("@ask", {"text": "q", "into": "seen"})] * 2                  # the tick's, and the second trigger's: the first one's 8 do not fit, and none of its work stands
+    assert out[0].startswith("? handler many step 9 (ask)") and "at most 8 effects" in out[0] and out[1:] == ["=n 2", "=hits 1", "when 111"]
+    d = triggered({"at": "open", "on": "boom"}, {"when": "=n >= 2", "on": "boom"}, {"when": "=n >= 2", "on": "hit", "with": [3]})
+    out, status, req = fire(d)
+    assert status == 0 and out[0].startswith("? handler boom step 2 (set 'n'): division by zero") and out[1:] == ["=n 2", "=hits 3", "when 011"]
+    d = triggered({"when": "=n >= 2", "on": "hit", "with": ["=1 / 0"]}, {"when": "=n >= 2", "on": "hit", "with": [2]})
+    out, status, req = fire(d)
+    assert out == ["? the `with` of the trigger for hit: division by zero", "=n 2", "=hits 2", "when 11"]
+
+
+def test_a_trigger_sees_what_the_handler_set_and_a_failed_event_runs_none():
+    d = triggered({"when": "=hits == 7", "on": "hit", "with": [1]}, on={"seven": {"do": [{"set": {"hits": 7}}]}, "bad": {"do": [{"set": {"hits": 7}}, {"set": {"n": "=1 / 0"}}]}})
+    out, status, _ = fire(d, ev="call seven")
+    assert out == ["=hits 8", "when 1"]
+    out, status, _ = fire(d, ev="call bad")
+    assert status == 1 and out[0].startswith("! handler bad step 2") and len(out) == 1
+
+
+# ---- title and check
+def test_the_title_is_text_or_an_expression_of_the_state():
+    assert go({}, {"n": 3}, title="=upper('n=' + str(n))", ev="title") == (['title "N=3"'], 0, [])
+    assert go({}, title="Tally", ev="title") == (['title "Tally"'], 0, [])
+    out, status, _ = go({}, {"n": 0}, title="=1 / n", ev="title")
+    assert status == 1 and out[0].startswith("! title: division by zero")
+
+
+def check(items):
+    files = {"/app/ev": "app t\ncheck\nnow 1 0\nwhen \n", "/app/check": pyjson.dumps(items)}
+    [(out, st)] = run(["app"], files)
+    return out.strip(), st
+
+
+def test_check_reads_expressions_and_the_names_they_use_and_computes_nothing():
+    assert check([["=a + b * now", ["a", "b"]], ["len(a) if a else 1 / 0", ["a"]], ["='x'", []]]) == ("", 0)       # (a division by zero is not computed)
+    assert check([["=a", ["a"]], ["=a + c", ["a", "b"]]]) == ("! 1: unknown name 'c'", 1)
+    assert check([["=1 +", ["a"]]]) == ("! 0: this is not a valid expression", 1)
+    assert check([["=nope(1)", []]]) == ("! 0: unknown function 'nope'", 1)
+    assert check([["=len(a, a)", ["a"]]])[0].startswith("! 0: len takes 1 positional arguments")
+    assert check([["=a +", ["c"]], ["=b", []]])[0].startswith("! 0:") and check([["=x" * 300, []]])[0] == "! 0: an expression is at most 500 characters"
+
+
+def test_it_runs_in_the_app_engine_only():
+    [(out, st)] = run(["app"], {})
+    assert st == 2 and "app: runs in the app engine only" in out
+
+
+def test_the_cpu_engine_gives_the_same_requests_and_what_a_click_with_requests_and_a_trigger_costs():
+    import time
+
+    from vfs_host import HostShell
+    on = {"all": {"args": ["w"], "do": [{"set": {"n": "=n + 1"}}, {"if": "=n > 1", "then": [{"run": "wc {f}"}, {"set": {"n": 0}}], "else": [{"ask": "q {f}", "into": "o"}, {"open": "calc"}]}]},
+          "hit": {"args": ["k"], "do": [{"set": {"hits": "=hits + k"}}, {"fetch": "http://h/{f}", "into": "o"}]}}
+    state = {"n": 1, "f": "a.txt", "o": "", "hits": 0}
+    trig = [{"when": "=n > 1", "on": "hit", "with": [1]}]
+    cases = [("call all [\"x\"]", ""), ("resume all 2t1 [\"x\"]", "0")]
+    want = [go(on, state, triggers=trig, ev=ev, when=bits) for ev, bits in cases]
+    files = ev_files(on, state, None, {i: f"app t\n{ev}\nnow 1700000000.5 0\nwhen {bits}\n" for i, (ev, bits) in enumerate(cases)})
+    files["/app/def/triggers"] = pyjson.dumps(trig)
+    host = TinyHost()
+    for path, data in files.items():
+        host.put(path, data.encode() if isinstance(data, str) else data)
+    host.put("/sys/req", b"")
+    sh = HostShell(host, model=LANE_BIN, program=LANE_TXT, engine=LANE_ENGINE, extra_args=("--device", "cpu")).turn_on()
+    costs = []
+    for i, w in enumerate(want):
+        node = host.walk(b"/sys/req", 0)
+        host.nodes[node]["data"] = bytearray()
+        t = time.perf_counter()
+        r = sh.run(f"app /e/{i}")
+        costs.append((r["generated_tokens"], round(time.perf_counter() - t, 3)))
+        got = r["stdout"].split("\n", 1)[1] if r["stdout"].startswith("$ ") else r["stdout"]
+        assert got.rstrip("\x1e\n").split("\n") == w[0] or not w[0], (got, w[0])
+        assert [(ln.split(" ", 1)[0], pyjson.loads(ln.split(" ", 1)[1])) for ln in bytes(host.nodes[node]["data"]).decode().splitlines()] == w[2]
+    sh.close()
+    print("app, tokens and seconds per event with requests:", costs)
     assert max(c for c, _ in costs) < 4_000_000, costs

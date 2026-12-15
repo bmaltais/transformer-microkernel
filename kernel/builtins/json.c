@@ -86,6 +86,14 @@ static int js_u4(const char *p) {
     for (i = 0; i < 4; i++) { h = js_hv(byte_at(p + i)); if (h < 0) return -1; v = (v << 4) + h; }
     return v;
 }
+#ifdef TMK_LANE
+/* the lane kernel (build-out/lane) keeps a newline and a tab in a text, for the app engine: the output of a command is in its state. The base prints them as spaces. */
+static int js_keep(int c) { if (c == 10) return 1; __asm__("" : "+r"(c)); return c == 9; }
+static int js_ctlkeep(int e) { if (e == 'n') return 10; __asm__("" : "+r"(e)); return e == 't' ? 9 : ' '; }
+#else
+#define js_keep(c) 0
+#define js_ctlkeep(e) ' '
+#endif
 static void js_put(char *dst, int cap, int c) { if (js_n < cap) dst[js_n] = c; js_n++; }
 /* The string whose opening quote is at p, escapes decoded to UTF-8 (a lone surrogate is U+FFFD), a control byte as a space, into dst (at most cap
  * bytes). js_n is the decoded size; returns the end of the string. */
@@ -101,7 +109,7 @@ static const char *js_string(const char *p, char *dst, int cap) {
         if (c == '\\') {
             e = byte_at(p); p++;
             c = e;
-            if (js_ctlesc(e)) c = ' ';
+            if (js_ctlesc(e)) c = js_ctlkeep(e);
             if (e == 'u') {
                 cp = js_u4(p); p = p + 4;
                 if (cp >= 0xD800 && cp < 0xE000) {
@@ -110,7 +118,7 @@ static const char *js_string(const char *p, char *dst, int cap) {
                     if (lo >= 0xDC00 && lo < 0xE000) { cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); p = p + 6; }
                     else cp = 0xFFFD;
                 }
-                if (cp < 32 || cp == 127) cp = ' ';
+                if ((cp < 32 || cp == 127) && !js_keep(cp)) cp = ' ';
                 if (cp < 0x80) js_put(dst, cap, cp);
                 else if (cp < 0x800) { js_put(dst, cap, 0xC0 | (cp >> 6)); js_put(dst, cap, 0x80 | (cp & 63)); }
                 else if (cp < 0x10000) { js_put(dst, cap, 0xE0 | (cp >> 12)); js_put(dst, cap, 0x80 | ((cp >> 6) & 63)); js_put(dst, cap, 0x80 | (cp & 63)); }
@@ -118,7 +126,7 @@ static const char *js_string(const char *p, char *dst, int cap) {
                 continue;
             }
         }
-        if (c < 32 || c == 127) c = ' ';
+        if ((c < 32 || c == 127) && !js_keep(c)) c = ' ';
         js_put(dst, cap, c);
     }
 }

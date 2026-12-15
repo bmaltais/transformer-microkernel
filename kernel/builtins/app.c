@@ -319,16 +319,16 @@ static int ap_json(const char *s, int n) {
 static char *ap_o, *ap_oe;
 static void ap_oc(int c) { if (ap_o < ap_oe) { *ap_o = c; ap_o++; } else ap_fail("a value is too big"); }
 static void ap_os(const char *s, int n) { int i; for (i = 0; i < n; i++) ap_oc(byte_at(s + i)); }
-static void ap_ojs(const char *s, int n, int q) {             /* a text, quoted when q */
+static void ap_ojs(const char *s, int n, int q) {             /* a text, escaped when q, and quoted when q is 1 */
     int i, c;
-    if (q) ap_oc('"');
+    if (q == 1) ap_oc('"');
     for (i = 0; i < n; i++) {
         c = byte_at(s + i);
         if (q && (c == '"' || c == '\\')) { ap_oc('\\'); ap_oc(c); }
         else if (q && c < ' ') { ap_os("\\u00", 4); ap_oc('0' + (c >> 4)); c = c & 15; ap_oc(c < 10 ? '0' + c : 87 + c); }
         else ap_oc(c);
     }
-    if (q) ap_oc('"');
+    if (q == 1) ap_oc('"');
 }
 static void ap_onum(int v) { char b[40]; ap_os(b, ap_dstr(v, b)); }
 static void ap_dump(int v) {
@@ -434,6 +434,7 @@ static int ap_envnode(const char *name) {
     for (n = ap_env; n; n = AP_W(n, 0)) if (seq(AP_S(AP_W(n, 1)), name)) return n;
     return 0;
 }
+/* a node: [next, name, value, flags]; flag 1: the event set it, 4: the node is stale (a rolled back variable the files hold again, or none) */
 static int ap_envset(const char *name, int v) {
     int n = ap_envnode(name);
     if (!n) {
@@ -443,7 +444,40 @@ static int ap_envset(const char *name, int v) {
         ap_envt = n;
     }
     AP_W(n, 2) = v;
+    if (AP_W(n, 3) & 4) AP_W(n, 3) = 0;
     return n;
+}
+static int ap_ov;                                      /* the values of the handler's own arguments: they hide the window's for its steps */
+static int ap_jr;                                      /* the journal of assignments, newest first: [older, node, old value (-1: none), old flags] */
+static int ap_node(const char *name) {                 /* the node a name reads */
+    int n;
+    for (n = ap_ov; n; n = AP_W(n, 0)) if (seq(AP_S(AP_W(n, 1)), name)) return n;
+    n = ap_envnode(name);
+    return n && !(AP_W(n, 3) & 4) ? n : 0;
+}
+static void ap_arg(const char *name, int v) {
+    int n = ap_new(0, 0, 4);
+    AP_W(n, 0) = ap_ov; AP_W(n, 1) = ap_cstr(name); AP_W(n, 2) = v; AP_W(n, 3) = 0;
+    ap_ov = n;
+}
+static int ap_assign(const char *name, int v) {
+    int n = ap_envnode(name), j, o;
+    j = ap_new(0, 0, 12);
+    AP_W(j, 0) = ap_jr;
+    if (n && !(AP_W(n, 3) & 4)) { AP_L(j)[0] = n; AP_L(j)[1] = AP_W(n, 2); AP_L(j)[2] = AP_W(n, 3); }
+    else { n = ap_envset(name, 0); AP_L(j)[0] = n; AP_L(j)[1] = -1; AP_L(j)[2] = 0; }
+    ap_jr = j;
+    AP_W(n, 2) = v; AP_W(n, 3) = 1;
+    for (o = ap_ov; o; o = AP_W(o, 0)) if (seq(AP_S(AP_W(o, 1)), name)) AP_W(o, 2) = v;
+    return n;
+}
+static void ap_undo(int mark) {                        /* the assignments after the journal's `mark` are taken back */
+    while (ap_jr != mark) {
+        int j = ap_jr, n = AP_L(j)[0];
+        if (AP_L(j)[1] == -1) AP_W(n, 3) = 4;
+        else { AP_W(n, 2) = AP_L(j)[1]; AP_W(n, 3) = AP_L(j)[2]; }
+        ap_jr = AP_W(j, 0);
+    }
 }
 static int ap_file(const char *dir, const char *name) {      /* the value in a file of the window, ap_found says whether there is one */
     char path[48];
@@ -463,7 +497,7 @@ static int ap_okname(const char *s) {
     return i > 0 && i < 25;
 }
 static int ap_name(const char *name) {                /* the value of a name; ap_found says whether it exists */
-    int n = ap_envnode(name), v;
+    int n = ap_node(name), v;
     ap_found = 1;
     if (n) return AP_W(n, 2);
     if (!ap_okname(name)) { ap_found = 0; return 0; }
@@ -566,6 +600,13 @@ __attribute__((noinline)) static const char *ap_numend(const char *p) {
     }
     return p;
 }
+static int ap_chk, ap_names;           /* the `check` event: 1 while an expression is only checked, and the list of names it may use */
+static int ap_known(const char *name) {
+    int i;
+    if (seq(name, "now")) return 1;
+    for (i = 0; i < AP_N(ap_names); i++) if (seq(AP_S(AP_L(ap_names)[i]), name)) return 1;
+    return 0;
+}
 static int ap_atom(void) {
     int c = byte_at(ap_p), n, v;
     const char *q = ap_p;
@@ -627,7 +668,7 @@ static int ap_atom(void) {
         ap_hp = base;
         return v;
     }
-    if (!ap_ev) return 0;
+    if (!ap_ev) { if (ap_chk && !ap_known(ap_id)) { ap_mb("unknown name '"); ap_ms(ap_id); ap_ms("'"); ap_failm(); } return 0; }
     v = ap_name(ap_id);
     if (!ap_found) { ap_mb("unknown name '"); ap_ms(ap_id); ap_ms("'"); return ap_failm(); }
     return v;
@@ -1284,8 +1325,90 @@ casefn:
     return r;
 }
 
+static int ap_isx(int v) { return ap_ty(v) == AP_STR && AP_N(v) > 1 && AP_S(v)[0] == '='; }
+static int ap_evalv(int v) {                          /* an expression ("=...") is computed, anything else is itself */
+    if (!ap_isx(v)) return v;
+    ap_bad = 0;
+    return ap_run(AP_S(v) + 1);
+}
+/* ---- the request lines: `@verb {JSON}`, built in a region of tas (the lane never runs it), written to /sys/req after the event has succeeded */
+#define AP_RQ 190000
+#define ap_rq hi(TAS_IMM_AT)
+static int ap_rl, ap_ne, ap_nf;                    /* the bytes of request lines, the effects of the event, whether the object has a key */
+static void ap_rbeg(const char *verb) { ap_o = ap_rq + ap_rl; ap_oe = ap_rq + AP_RQ; ap_oc('@'); ap_os(verb, slen(verb)); ap_os(" {", 2); ap_nf = 0; }
+static void ap_rkey(const char *k) { if (ap_nf) ap_oc(','); ap_nf = 1; ap_oc('"'); ap_os(k, slen(k)); ap_os("\":", 2); }
+static void ap_rend(void) { ap_os("}\n", 2); ap_rl = ap_o - ap_rq; ap_ne++; }
+static int ap_args;                                /* the values the handler was called with, a list (0: none) */
+static char ap_hn[32], ap_path[48];
+static int ap_pl, ap_stop, ap_depth;
+static const char *ap_rs;                          /* the resume path not yet reached */
+static void ap_rcall(const char *k, int cb) {      /* a handler and the values it is called with, computed now: [H, [values]] */
+    int w = ap_member(cb, "on", 2), i, v;
+    ap_rkey(k); ap_oc('['); ap_dump(w); ap_os(",[", 2);
+    w = ap_member(cb, "with", 4);
+    if (ap_has && ap_ty(w) == AP_LIST)
+        for (i = 0; i < AP_N(w) && !ap_bad; i++) {
+            v = ap_evalv(AP_L(w)[i]);
+            if (ap_bad) return;
+            if (i) ap_oc(',');
+            ap_dump(v);
+        }
+    ap_os("]]", 2);
+}
+static int ap_slotc(int c) { return c == '_' || c == ' ' || c == '-' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+static int ap_slot(const char *p, char *b) {       /* the name of the {slot} at p into b, and its length (0: none there) */
+    int k = 0;
+    if (byte_at(p) != '{') return 0;
+    while (k < 41 && ap_slotc(byte_at(p + 1 + k))) k++;
+    if (k < 1 || k > 40 || byte_at(p + 1 + k) != '}') return 0;
+    for (b[k] = 0; k; k--) b[k - 1] = byte_at(p + k);
+    return slen(b);
+}
+static void ap_slots(const char *t) {              /* "slots": {name: value} for each {name} of the template: the values of the line's words, which the host puts in */
+    const char *p, *r;
+    char b[44];
+    int k, v, first = 1;
+    ap_oc('{');
+    for (p = t; *p; p++) {
+        k = ap_slot(p, b);
+        if (!k) continue;
+        for (r = t; r < p; r++) if (ap_slot(r, ap_t) == k && seq(ap_t, b)) break;
+        if (r < p) { p = p + k + 1; continue; }
+        v = ap_name(b);
+        if (!ap_found || ap_ty(v) == AP_LIST || ap_ty(v) == AP_OBJ) { ap_mb("missing value for {"); ap_ms(b); ap_ms("}"); ap_failm(); return; }
+        if (!first) ap_oc(',');
+        first = 0;
+        ap_ojs(b, k, 1); ap_oc(':'); ap_dump(v);
+        p = p + k + 1;
+    }
+    ap_oc('}');
+}
+static int ap_cpb(const char *s, int k) {          /* the bytes of the first k code points of s */
+    int n = 0, c;
+    while ((c = byte_at(s + n))) { if (c < 128 || c >= 192) { if (!k) break; k--; } n++; }
+    return n;
+}
+static void ap_message(const char *t) {            /* the text of a request: {name} are the values as text, each at most 8192 characters and 32000 in all */
+    const char *p;
+    char b[44];
+    int k, v, left = 32000, cp, m;
+    for (p = t; *p; p++) {
+        k = ap_slot(p, b);
+        if (!k) { ap_ojs(p, 1, 2); continue; }
+        v = ap_name(b);
+        if (!ap_found) { ap_mb("missing value for {"); ap_ms(b); ap_ms("}"); ap_failm(); return; }
+        ap_t[0] = '{'; { int j; for (j = 0; j < k; j++) ap_t[j + 1] = b[j]; ap_t[k + 1] = '}'; ap_t[k + 2] = 0; }
+        v = ap_txt(v, ap_t);
+        if (ap_bad) return;
+        cp = left < 8192 ? left : 8192;
+        m = ap_cps(v);
+        if (m > cp) m = cp;
+        left = left - m;
+        ap_ojs(AP_S(v), ap_cpb(AP_S(v), cp), 2);
+        p = p + k + 1;
+    }
+}
 /* ---- the steps of a handler */
-static char ap_hn[32];
 static int ap_wl, ap_nstep, ap_loc;
 static void ap_wc(const char *s) { while (*s && ap_wl < 100) { ap_wh[ap_wl] = *s; ap_wl++; s++; } ap_wh[ap_wl] = 0; }
 static void ap_at(const char *step, const char *what, const char *k) {      /* "handler H step N (what 'k')" */
@@ -1310,24 +1433,99 @@ static void ap_locate(int src) {
     ap_fin[n] = 0;
     ap_bad = ap_fin;
 }
-static int ap_isx(int v) { return ap_ty(v) == AP_STR && AP_N(v) > 1 && AP_S(v)[0] == '='; }
-static int ap_evalv(int v) {                          /* an expression ("=...") is computed, anything else is itself */
-    if (!ap_isx(v)) return v;
-    ap_bad = 0;
-    return ap_run(AP_S(v) + 1);
+static int ap_text(int v, const char *what) {         /* a request's text: an expression is computed, a number is its text */
+    v = ap_evalv(v);
+    return ap_bad ? 0 : ap_txt(v, what);
 }
-static int ap_assign(const char *name, int v) { int n = ap_envset(name, v); AP_W(n, 3) = 1; return n; }
+static void ap_then(int idx) {                        /* the place behind a visible run: [handler, path, values] (the path ends with the step's number) */
+    char b[12];
+    ap_rkey("then"); ap_oc('['); ap_ojs(ap_hn, slen(ap_hn), 1); ap_os(",\"", 2); ap_ojs(ap_path, ap_pl, 2);
+    ap_os(b, fmt_int(b, idx));
+    ap_os("\",", 2);
+    if (ap_args) ap_dump(ap_args); else ap_os("[]", 2);
+    ap_oc(']');
+}
+/* a step that asks the host for something. 0: not one; 1: its request is made; 2: a visible run (the handler stops here) */
+__attribute__((noinline)) static int ap_effect(int s, const char *num, int idx) {
+    int w, into, ih, rep, rh, fl, fh, at, ah, r = 1, k;
+    static const char *kinds[5] = { "run", "ask", "fetch", "open", "close" };
+    for (k = 0; k < 5; k++) { w = ap_member(s, kinds[k], slen(kinds[k])); if (ap_has) break; }
+    if (k == 5) return 0;
+    ap_at(num, kinds[k], 0);
+    if (ap_ne >= 8) { ap_fail("an event has at most 8 effects"); return 1; }
+    into = ap_member(s, "into", 4); ih = ap_has;
+    rep = ap_member(s, "reply", 5); rh = ap_has;
+    fl = ap_member(s, "failed", 6); fh = ap_has;
+    at = ap_member(s, "attach", 6); ah = ap_has;
+    if (k == 0 || (k == 1 && !ih && !rh)) {      /* a command line, or a visible ask: the template, and the values of its slots for the host to put in */
+        int vis = k == 0 && !ih;
+        if (ap_ty(w) != AP_STR) { ap_fail("this needs one line of text"); return 1; }
+        ap_rbeg(k ? "ask" : "run");
+        ap_rkey("tpl"); ap_ojs(AP_S(w), AP_N(w), 1);
+        ap_rkey("slots"); ap_slots(AP_S(w));
+        if (k == 0 && ih) { ap_rkey("into"); ap_dump(into); }
+        if (vis && fh) ap_rcall("failed", fl);
+        if (vis) { ap_then(idx); r = 2; }
+    } else if (k == 1 || k == 2) {                    /* a request to a brain, or a fetch */
+        ap_rbeg(k == 1 ? "ask" : "fetch");
+        if (k == 1 && ap_ty(w) == AP_STR && !ap_isx(w)) { ap_rkey("text"); ap_oc('"'); ap_message(AP_S(w)); ap_oc('"'); }
+        else { w = ap_text(w, k == 1 ? "the message" : "the url"); if (ap_bad) return 1; ap_rkey(k == 1 ? "text" : "url"); ap_ojs(AP_S(w), AP_N(w), 1); }
+        if (ih) { ap_rkey("into"); ap_dump(into); }
+        if (rh) ap_rcall("reply", rep);
+        if (fh) ap_rcall("failed", fl);
+        if (k == 1 && ah && ap_ty(at) == AP_LIST) {
+            ap_rkey("attach"); ap_oc('[');
+            for (k = 0; k < AP_N(at) && !ap_bad; k++) {
+                w = ap_evalv(AP_L(at)[k]);
+                if (ap_bad) return 1;
+                if (ap_ty(w) != AP_STR || AP_S(w)[0] != '/' || AP_N(w) > 200) { ap_fail("attach needs full paths of tmk's file system (they start with /)"); return 1; }
+                if (k) ap_oc(',');
+                ap_dump(w);
+            }
+            ap_oc(']');
+        }
+    } else if (k == 3) { ap_rbeg("open"); ap_rkey("app"); ap_dump(w); }
+    else ap_rbeg("close");
+    if (ap_bad) return 1;
+    ap_rend();
+    return r;
+}
+static int ap_push(int i, int letter) {              /* the path of the branch taken: step i, then (t) or else (e) */
+    int was = ap_pl;
+    char b[12];
+    int n = fmt_int(b, i), j;
+    if (ap_pl + n + 1 < 46) { for (j = 0; j < n; j++) { ap_path[ap_pl] = b[j]; ap_pl++; } ap_path[ap_pl] = letter; ap_pl++; }
+    return was;
+}
+static int ap_rnum(void) { int n = 0; while (*ap_rs >= '0' && *ap_rs <= '9') { n = (n << 3) + (n << 1) + *ap_rs - '0'; ap_rs++; } return n; }
+/* the steps of a list, from the one a resume path names (the path says which branch was taken, so no `if` is computed again). 1: the handler is over (a failure, or a visible run) */
 static int ap_steps(int list, const char *at) {
-    int i, n = AP_N(list), s, set, k, base;
+    int i, n = AP_N(list), s, set, k, base, first = 1, was;
     char num[24];
-    for (i = 1; i <= n; i++) {
-        int j = 0, x = i;
-        const char *a = at;
-        ap_nstep++;
-        while (*a) { num[j] = *a; j++; a++; }
-        { char r[8]; int d = 0; while (x) { int q = tmk_div(x, 10); r[d] = '0' + x - ((q << 3) + (q << 1)); d++; x = q; } while (d) { d--; num[j] = r[d]; j++; } }
-        num[j] = 0;
+    if (ap_rs) first = ap_rnum();
+    for (i = first; i <= n; i++) {
+        int j = 0;
+        char b[12];
         s = AP_L(list)[i - 1];
+        if (ap_rs && i == first) {
+            if (!*ap_rs) { ap_rs = 0; continue; }                     /* the visible run itself: what is behind it comes next */
+            set = *ap_rs; ap_rs++;
+            k = ap_ty(s) == AP_OBJ ? ap_member(s, set == 't' ? "then" : "else", 4) : 0;
+            if (!ap_has || ap_ty(k) != AP_LIST) { ap_fail("this place is not in the handler"); return 1; }
+            set = ap_push(i, set);
+            while (at[j]) { num[j] = at[j]; j++; }
+            j = j + fmt_int(num + j, i); num[j] = '.'; num[j + 1] = 0;
+            ap_depth++;
+            if (ap_steps(k, num)) return 1;
+            ap_depth--; ap_pl = set;
+            if (ap_rs) { ap_fail("this place is not in the handler"); return 1; }
+            continue;
+        }
+        ap_nstep++;
+        while (at[j]) { num[j] = at[j]; j++; }
+        b[fmt_int(b, i)] = 0;
+        for (k = 0; b[k]; k++) { num[j] = b[k]; j++; }
+        num[j] = 0;
         ap_at(num, "?", 0);
         if (ap_nstep > 50) { ap_fail("an event runs at most 50 steps"); ap_locate(0); return 1; }
         if (ap_ty(s) != AP_OBJ) { ap_fail("a step is an object"); ap_locate(0); return 1; }
@@ -1351,18 +1549,31 @@ static int ap_steps(int list, const char *at) {
             ap_at(num, "if", 0);
             then = ap_evalv(set);
             if (ap_bad) { ap_locate(set); return 1; }
-            { char sub[24]; int m = 0; while (num[m]) { sub[m] = num[m]; m++; } sub[m] = '.'; sub[m + 1] = 0;
-              k = ap_truth(then) ? ap_member(s, "then", 4) : ap_member(s, "else", 4);
-              if (ap_has && ap_ty(k) == AP_LIST && ap_steps(k, sub)) return 1; }
+            { int tk = ap_truth(then); char sub[24]; int m = 0; while (num[m]) { sub[m] = num[m]; m++; } sub[m] = '.'; sub[m + 1] = 0;
+              k = tk ? ap_member(s, "then", 4) : ap_member(s, "else", 4);
+              if (ap_has && ap_ty(k) == AP_LIST) {
+                  if (ap_depth >= 5) { ap_fail("an if is nested at most 5 deep"); ap_locate(0); return 1; }
+                  was = ap_push(i, tk ? 't' : 'e');
+                  ap_depth++;
+                  if (ap_steps(k, sub)) return 1;
+                  ap_depth--; ap_pl = was;
+              } }
             continue;
         }
-        ap_fail("this step is not a kind the app engine knows yet"); ap_locate(0);
+        k = ap_effect(s, num, i);
+        if (k) {
+            if (ap_bad) { ap_locate(0); return 1; }
+            if (k == 2) { ap_stop = 1; return 1; }
+            continue;
+        }
+        ap_fail("this step is not a kind the app engine knows"); ap_locate(0);
         return 1;
     }
     return 0;
 }
 
 /* ---- the event */
+static char ap_was[16], ap_now_b[16], ap_due[8];                 /* `when BITS` as the host holds it, and as it is after this event: a char of 0 or 1 for each trigger */
 static int ap_line(const char **p, char *dst, int cap) {         /* the next word of a line into dst, 0 when there is none */
     int n = 0;
     while (**p == ' ') (*p)++;
@@ -1371,26 +1582,133 @@ static int ap_line(const char **p, char *dst, int cap) {         /* the next wor
     dst[n] = 0;
     return 1;
 }
+static void ap_bind(const char *name, int args, int names) {      /* the handler's values, by the names it declares */
+    int nl = names ? AP_N(names) : 0, i;
+    if ((args ? AP_N(args) : 0) != nl) { ap_mb(name); ap_ms(" takes "); { char b[12]; b[fmt_int(b, nl)] = 0; ap_ms(b); } ap_ms(" values"); ap_failm(); return; }
+    for (i = 0; i < nl; i++) ap_arg(AP_S(AP_L(names)[i]), AP_L(args)[i]);
+}
+/* handler `name` with `args` (a list or 0), from the place `path` when it is a resume. 0: no such handler; 1: it ran; 2: it failed (ap_bad says why, with the place) */
+static int ap_handler(const char *name, int args, const char *path) {
+    int def, names, v, i;
+    for (i = 0; name[i] && i < 31; i++) ap_hn[i] = name[i];
+    ap_hn[i] = 0;
+    ap_nstep = 0; ap_loc = 0; ap_pl = 0; ap_stop = 0; ap_depth = 0; ap_ov = 0; ap_args = args; ap_rs = path && path[0] ? path : 0;
+    ap_bad = 0; ap_ev = 1;
+    def = ap_file("/app/def/on/", ap_hn);
+    if (!ap_found) return 0;
+    if (!ap_bad) {
+        names = ap_member(def, "args", 4);
+        ap_bind(ap_hn, args, ap_has && ap_ty(names) == AP_LIST ? names : 0);
+    }
+    if (!ap_bad) {
+        v = ap_member(def, "do", 2);
+        if (ap_has && ap_ty(v) == AP_LIST) ap_steps(v, "");
+        if (!ap_bad && ap_rs) ap_fail("this place is not in the handler");
+    }
+    ap_ov = 0;
+    return ap_bad ? 2 : 1;
+}
+static void ap_whens(void) {                          /* the `when` triggers that went from false to true: all looked at once, then run in order, each in the same event */
+    int tr, n, k, t, w, v, hw = 0, mark, rl, ne, base, i;
+    tr = ap_file("/app/def/triggers", "");
+    if (!ap_found || ap_ty(tr) != AP_LIST) return;
+    n = AP_N(tr) < 8 ? AP_N(tr) : 8;
+    for (k = 0; k < n; k++) {
+        ap_now_b[k] = '0'; ap_due[k] = 0;
+        t = AP_L(tr)[k];
+        w = ap_ty(t) == AP_OBJ ? ap_member(t, "when", 4) : 0;
+        if (!ap_has) continue;
+        hw = 1;
+        ap_bad = 0; ap_loc = 0;
+        v = ap_evalv(w);                              /* an expression that cannot be computed counts as false, and shows nothing */
+        if (!ap_bad && ap_truth(v)) { ap_now_b[k] = '1'; if (ap_was[k] != '1') ap_due[k] = 1; }
+        ap_bad = 0;
+    }
+    ap_now_b[hw ? n : 0] = 0;
+    for (k = 0; k < n; k++) {
+        if (!ap_due[k]) continue;
+        t = AP_L(tr)[k];
+        mark = ap_jr; rl = ap_rl; ne = ap_ne; base = ap_hp;
+        ap_bad = 0; ap_loc = 0;
+        w = ap_member(t, "with", 4);
+        v = 0;
+        if (ap_has && ap_ty(w) == AP_LIST) {
+            for (i = 0; i < AP_N(w) && !ap_bad; i++) { int x = ap_evalv(AP_L(w)[i]); if (!ap_bad) { ap_hs[ap_hp] = x; ap_hp++; } }
+            if (!ap_bad) v = ap_mklist(base, ap_hp - base);
+        }
+        ap_hp = base;
+        w = ap_member(t, "on", 2);
+        if (ap_bad) {
+            ap_wl = 0; ap_wc("the `with` of the trigger for "); ap_wc(AP_S(w)); ap_locate(0);
+        } else if (ap_handler(AP_S(w), v, 0) == 2) {
+            ap_undo(mark); ap_rl = rl; ap_ne = ne;
+        } else continue;
+        puts_fd(1, "? "); puts_fd(1, ap_bad); putc_fd(1, '\n');
+    }
+}
+static void ap_print(void) {                          /* what the event changed: the variables it set that differ from the files */
+    int n, v;
+    for (n = ap_env; n; n = AP_W(n, 0)) {
+        const char *nn = AP_S(AP_W(n, 1));
+        if (!(AP_W(n, 3) & 1) || (AP_W(n, 3) & 4) || !nn[0]) continue;
+        v = ap_file("/app/state/", nn);
+        if (ap_found && ap_same(v, AP_W(n, 2))) continue;
+        ap_o = ap_ob; ap_oe = ap_ob + AP_OB;
+        ap_oc('='); ap_os(nn, slen(nn)); ap_oc(' '); ap_dump(AP_W(n, 2)); ap_oc('\n');
+        if (ap_bad) return;
+        write(1, ap_ob, ap_o - ap_ob);
+    }
+}
+static int ap_fails(const char *prefix) { puts_fd(1, "! "); puts_fd(1, prefix); puts_fd(1, ap_bad); putc_fd(1, '\n'); return 1; }
+static int ap_title(void) {                           /* the title of the window: a text, or an expression computed from the state */
+    int v = ap_file("/app/def/", "title");
+    if (!ap_found || ap_bad) { ap_mb("this app has no title"); ap_failm(); return ap_fails(""); }
+    v = ap_text(v, "the title");
+    if (ap_bad) return ap_fails("title: ");
+    ap_o = ap_ob; ap_oe = ap_ob + AP_OB;
+    puts_fd(1, "title "); ap_dump(v); ap_oc('\n');
+    write(1, ap_ob, ap_o - ap_ob);
+    return 0;
+}
+static int ap_checks(void) {                          /* /app/check: [[expression, [names]], ...]: each is only read, nothing is computed. `! N: why` for the first that is not one */
+    int v = ap_file("/app/", "check"), i, x;
+    if (!ap_found || ap_bad || ap_ty(v) != AP_LIST) { ap_mb("a list of [expression, names] is needed"); ap_failm(); return ap_fails(""); }
+    for (i = 0; i < AP_N(v); i++) {
+        x = AP_L(v)[i];
+        if (ap_ty(x) != AP_LIST || AP_N(x) != 2 || ap_ty(AP_L(x)[0]) != AP_STR || ap_ty(AP_L(x)[1]) != AP_LIST) { ap_mb("each is [expression, names]"); ap_failm(); break; }
+        ap_names = AP_L(x)[1];
+        ap_bad = 0; ap_psyn = 0; ap_chk = 1; ap_ev = 0; ap_dp = 0; ap_p = AP_S(AP_L(x)[0]);
+        if (byte_at(ap_p) == '=') ap_p++;                  /* (with the leading = or without) */
+        if (AP_N(AP_L(x)[0]) > 500) ap_pfail("an expression is at most 500 characters");
+        else { ap_sk(); ap_expr(); if (byte_at(ap_p)) ap_syn(); }
+        ap_chk = 0; ap_ev = 1;
+        if (ap_bad) break;
+    }
+    if (ap_bad) { char b[12]; b[fmt_int(b, i)] = 0; puts_fd(1, "! "); puts_fd(1, b); puts_fd(1, ": "); puts_fd(1, ap_bad); putc_fd(1, '\n'); return 1; }
+    return 0;
+}
 static int cmd_app(void) {
     const char *l, *e;
-    char w[32], nm[32], when[16];
-    int n, args = 0, def, names, v, i, rc = 0, nl;
+    char w[32], nm[32], path[32];
+    int n, v, ok, fd;
     n = ap_rd(argc > 1 ? argv[1] : "/app/ev");
     if (n < 0) { puts_fd(2, "app: runs in the app engine only\n"); return 2; }
-    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0;
+    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0; ap_jr = 0; ap_ov = 0; ap_rl = 0; ap_ne = 0; ap_args = 0; ap_chk = 0;
     l = iobuf;
     ap_line(&l, w, 32);                                  /* app NAME */
     while (*l && *l != '\n') l++;
     if (*l) l++;
     ap_line(&l, w, 32);                                  /* the event */
-    if (!seq(w, "call") && !seq(w, "resume")) { err("app", "bad event line", 0); return 2; }
-    ap_line(&l, ap_hn, 32);
-    if (w[0] == 'r') ap_line(&l, nm, 32);                /* a resume: its path (slice 3) */
+    ok = seq(w, "call") || seq(w, "resume");
+    if (!ok && !seq(w, "title") && !seq(w, "check")) { err("app", "bad event line", 0); return 2; }
+    ap_hn[0] = 0; path[0] = 0;
+    if (ok) ap_line(&l, ap_hn, 32);
+    if (ok && w[0] == 'r') ap_line(&l, path, 32);        /* a resume: where it goes on */
     while (*l == ' ') l++;
     if (*l == '[') {
         e = l;
         while (*e && *e != '\n') e++;
-        args = ap_json(l, e - l);
+        { char sv = *e; *(char *)e = 0; ap_args = ap_json(l, e - l); *(char *)e = sv; }      /* (the scan ends at the NUL, not at the length) */
         l = e;
     }
     if (*l) l++;
@@ -1398,31 +1716,25 @@ static int cmd_app(void) {
     if (ap_line(&l, nm, 32)) { ap_now = ap_pnum(nm, slen(nm)); if (ap_line(&l, nm, 32)) { v = ap_pnum(nm, slen(nm)); ap_tz = ap_int(v, "tz"); } }
     while (*l && *l != '\n') l++;
     if (*l) l++;
-    ap_line(&l, when, 16);
+    ap_line(&l, ap_was, 16);                             /* when BITS: the word after `when` is the bits */
+    if (seq(ap_was, "when")) { ap_was[0] = 0; ap_line(&l, ap_was, 16); } else ap_was[0] = 0;
     if (ap_bad) { err("app", ap_bad, 0); return 2; }
     ap_envset("now", ap_now ? ap_now : ap_nnew(0));
-    def = ap_file("/app/def/on/", ap_hn);
-    if (!ap_found) return 0;
-    if (ap_bad) goto fail;
-    names = ap_member(def, "args", 4);
-    nl = ap_has && ap_ty(names) == AP_LIST ? AP_N(names) : 0;
-    if ((args ? AP_N(args) : 0) != nl) { ap_mb(ap_hn); ap_ms(" takes "); { char b[12]; b[fmt_int(b, nl)] = 0; ap_ms(b); } ap_ms(" values"); ap_failm(); goto fail; }
-    for (i = 0; i < nl; i++) ap_envset(AP_S(AP_L(names)[i]), AP_L(args)[i]);
-    v = ap_member(def, "do", 2);
-    if (ap_has && ap_ty(v) == AP_LIST) ap_steps(v, "");
-    if (ap_bad) goto fail;
-    for (n = ap_env; n; n = AP_W(n, 0)) {
-        const char *nn = AP_S(AP_W(n, 1));
-        if (!AP_W(n, 3) || !nn[0]) continue;
-        v = ap_file("/app/state/", nn);
-        if (ap_found && ap_same(v, AP_W(n, 2))) continue;
-        ap_o = ap_ob; ap_oe = ap_ob + AP_OB;
-        ap_oc('='); ap_os(nn, slen(nn)); ap_oc(' '); ap_dump(AP_W(n, 2)); ap_oc('\n');
-        if (ap_bad) goto fail;
-        write(1, ap_ob, ap_o - ap_ob);
+    if (seq(w, "title")) return ap_title();
+    if (seq(w, "check")) return ap_checks();
+    ok = ap_handler(ap_hn, ap_args, path);
+    if (ok == 2) return ap_fails("");
+    if (ok == 1 && path[0] && !ap_nstep) return 0;       /* nothing came behind the line that ran: nothing happens */
+    ap_now_b[0] = 0;
+    ap_whens();
+    if (ap_rl) {                                         /* the requests, now that the event has succeeded */
+        fd = open("/sys/req", M_APPEND);
+        v = fd < 0 ? -1 : write(fd, ap_rq, ap_rl);
+        if (fd >= 0) close(fd);
+        if (v != ap_rl) { ap_mb("the requests cannot be written to /sys/req"); ap_failm(); return ap_fails(""); }
     }
-    return rc;
-fail:
-    puts_fd(1, "! "); puts_fd(1, ap_bad); putc_fd(1, '\n');
-    return 1;
+    ap_print();
+    if (ap_bad) return ap_fails("");
+    if (ap_now_b[0]) { puts_fd(1, "when "); puts_fd(1, ap_now_b); putc_fd(1, '\n'); }
+    return 0;
 }

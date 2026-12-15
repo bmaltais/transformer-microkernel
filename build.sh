@@ -24,19 +24,23 @@ bake() {   # bake DIR: DIR/microkernel.txt -> DIR/microkernel.bin, skipped when 
 }
 bake build-out
 bake build-out/lane
-echo "[3/3] building the engine: sparse C++ core, then the circuit compiled from the weights"
+echo "[3/3] building the engine: sparse C++ core, then the circuit compiled from the weights (the lane kernel's too: its own circuit, on the CPU only)"
 gen=build-out/generic   # the engine without a circuit, only to hash the weights: the installed engine is replaced once, at the end
 mkdir -p "$gen"; rm -f "$gen/tmk_circuit.h"
 sh engine/build.sh "$gen"
-hash=$("$gen/tmk_engine" build-out/microkernel.bin --circuit-hash)
-if uv run python -m tmk.fuse build-out/microkernel.bin --hash "$hash" --out "$gen/tmk_circuit.h"; then
-  mv "$gen/tmk_circuit.h" build-out/tmk_circuit.h   # not left in $gen: the engine there stays without a circuit
-  sh engine/build.sh build-out
-else
-  rm -f build-out/tmk_circuit.h build-out/libtmk_cuda.so
-  cp "$gen/tmk_engine" build-out/tmk_engine.new
-  mv build-out/tmk_engine.new build-out/tmk_engine
-  rm -f build-out/engine.key
-  echo "  WARNING: these weights do not compile to a circuit; the engine falls back to the generic sparse path" >&2
-fi
+engine() {   # engine DIR: DIR/microkernel.bin -> DIR/tmk_engine with its circuit (the generic engine when the weights do not compile to one)
+  hash=$("$gen/tmk_engine" "$1/microkernel.bin" --circuit-hash)
+  if uv run python -m tmk.fuse "$1/microkernel.bin" --hash "$hash" --out "$gen/tmk_circuit.h"; then
+    mv "$gen/tmk_circuit.h" "$1/tmk_circuit.h"   # not left in $gen: the engine there stays without a circuit
+    sh engine/build.sh "$1"
+  else
+    rm -f "$1/tmk_circuit.h" "$1/libtmk_cuda.so"
+    cp "$gen/tmk_engine" "$1/tmk_engine.new"
+    mv "$1/tmk_engine.new" "$1/tmk_engine"
+    rm -f "$1/engine.key"
+    echo "  WARNING: these weights do not compile to a circuit; the engine falls back to the generic sparse path" >&2
+  fi
+}
+engine build-out
+TMK_NO_CUDA=1 engine build-out/lane
 echo "done: build-out/microkernel.bin, build-out/tmk_engine"
