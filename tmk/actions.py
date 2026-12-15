@@ -5,6 +5,8 @@ results of these actions are known. parse_reply() turns the raw text into valida
 Action objects or raises ActionError with a reason that can be sent back to the brain for a repair turn. Nothing here
 executes anything; tmk/cockpit.py does, and new code always goes through tc -> tas -> POST -> splice.
 
+A key a kind does not take is refused with the key and what to use, never dropped (a dropped one is a change the brain believes it made).
+
 Kinds (fields):
   run      cmd                        one tmk-os shell line
   build    name, source, usage?       grow a tool from Tiny C (see tc.c for the subset); the name of a grown tool replaces it
@@ -52,6 +54,8 @@ UI_KINDS = ("app", "remove_app", "open_app", "desk", "style", "use", "component"
 _OBJECTS = ("payload", "def", "set", "edit")
 _PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 _OPTIONAL = {"build": ("usage",)}
+_ALTERNATES = {"app": ("def", "set"), "component": ("set", "edit")}      # the keys of the other form, named when a key is refused
+_EXTRA = {"use": ("do",)}      # keys a kind takes that `validate` does not store in args by field name (`do` is any JSON value, checked when it runs)
 
 
 class ActionError(ValueError):
@@ -97,6 +101,7 @@ def validate(raw) -> Action:
         if "set" in raw:
             raise ActionError("component: give a 'set' of fields or an 'edit' of small changes, not both")
         fields = ("name", "edit")
+    _refuse_unknown_keys(kind, raw, fields)
     args = {}
     for f in fields:
         v = raw.get(f)
@@ -135,6 +140,19 @@ def validate(raw) -> Action:
     if kind == "use":
         args["do"] = [raw["do"]] if isinstance(raw.get("do"), str) else raw.get("do")      # (any JSON value: `Cockpit._do_use` checks it, so a bad one does not void the answer beside it)
     return Action(kind, args)
+
+
+def _refuse_unknown_keys(kind, raw, fields):
+    """A key the kind does not take is refused, never dropped: a dropped one is a change the brain believes it made."""
+    known = {"kind", *fields, *_OPTIONAL.get(kind, ()), *_EXTRA.get(kind, ())}
+    bad = [k for k in raw if k not in known]
+    if not bad:
+        return
+    k = bad[0]
+    if kind == "app" and k in apps.TOP:      # a key of the definition, put beside 'set' instead of inside it
+        raise ActionError(f"app: '{k}' is a key of the app, not of the action: put it inside 'set' ({{\"set\": {{\"{k}\": ...}}}}) or inside 'def'; nothing was changed")
+    takes = sorted(known - {"kind"} | set(_ALTERNATES.get(kind, ())))
+    raise ActionError(f"{kind}: unknown key '{k}'; this action takes {', '.join(takes)}; nothing was changed")
 
 
 def _ui_action(kind, args):
