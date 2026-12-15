@@ -7,7 +7,8 @@
 which windows), then the page's size, the Dock and the page's errors. It is there on the user's own act (a typed line, or a click in a window of tmk), for no app can have its name.
 A window is there only for the apps `Cockpit._seeing` allows; the cockpit and desktop come in through callbacks.
 /sys/cmd/NAME is the Tiny C source of a grown command (`sources`).
-/skills/NAME/skill.md and /skills/NAME/ref/... are the skills that are on (`skills`)."""
+/skills/NAME/skill.md and /skills/NAME/ref/... are the skills that are on (`skills`).
+/etc/style and /etc/keys are writable (`Settings`): a file for each setting, which a line writes into a box that the cockpit applies to the layer after the line."""
 
 from __future__ import annotations
 
@@ -18,9 +19,10 @@ import re
 
 from .livelayer import edited
 from .security import Trust
-from .vfs import DIR, Node
+from .vfs import DIR, FILE, Node
 
 SCREEN_MAX = 6000                # bytes of one file: the rest is cut, and says so
+SETTING_MAX = 1024               # bytes of a setting a line may write
 RUN = re.compile(r"(.)\1{5,}")
 
 
@@ -420,3 +422,63 @@ def folders(vfs, get, note=lambda low, name: None):
             return folder(name, path + "/")
         return _Dir(vfs, lambda: sorted({p[len(prefix):].split("/")[0] for p in made(name)[0] if p.startswith(prefix)}), child)
     return _Dir(vfs, lambda: sorted(get()), folder)
+
+
+class _Setting(Node):
+    """A file of `settings`: it reads as `get()` says, and a write goes to `put(bytes)`, never to the file."""
+
+    def __init__(self, vfs, get, put):
+        super().__init__(vfs)
+        self.get, self.put = get, put
+
+    @property
+    def size(self):
+        return len(self.get())
+
+    def read(self, off, n):
+        return self.get()[off:off + n]
+
+    def write(self, off, data):
+        now = self.get()
+        if off > len(now) or off + len(data) > SETTING_MAX:
+            raise OSError("a setting is a short line of text")
+        self.put(now[:off] + data + now[off + len(data):])
+
+    def truncate(self, n):
+        self.put(self.get()[:n])
+
+
+class Settings(_Dir):
+    """A folder for `vfs` (/etc/style, /etc/keys) that a line may write: a file for each of `names()`, holding `text(name)`. What a line writes (a file made, changed or removed) goes into
+    `box` ({path: bytes, or None for a removal}), which the cockpit applies to the layer after the line (`Cockpit._apply_files`): the layer stays the only copy, so `:undo` needs nothing, and
+    a read in the same line sees the box first. `live()` is false while the unsaved lines of an earlier session run again: they write nothing."""
+
+    def __init__(self, vfs, root, names, text, box, live):
+        self.root, self.box, self.live = root, box, live
+        super().__init__(vfs, lambda: sorted({*names(), *(p[len(root) + 1:] for p, b in box.items() if b is not None and p.startswith(root + "/"))}), lambda name: self._file(name, text))
+
+    def _file(self, name, text):
+        path = f"{self.root}/{name}"
+
+        def get():
+            b = self.box.get(path, True)
+            return f"{text(name)}\n".encode("utf-8", "replace") if b is True else b or b""
+
+        def put(b):
+            if self.live():
+                self.box[path] = b
+        return _Setting(self.vfs, get, put)
+
+    def create(self, name, kind, node=None):
+        if kind != FILE:
+            raise OSError("a folder of settings holds files only")
+        if node is None:
+            node = self._file(name, lambda _: "")
+            node.put(b"")
+        node.parent, node.name = self, name
+        self.kids[name] = node
+        return node
+
+    def remove(self, name):
+        self.box[f"{self.root}/{name}"] = None
+        return self.kids.pop(name, None)

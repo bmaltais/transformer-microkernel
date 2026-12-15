@@ -277,8 +277,7 @@ class ComponentLayer(LiveLayer):
 
     def set_accent(self, hue, by):
         """The accent colour of every face (a whole hue 0 to 360), or None to give it back to the faces. The sentence that says what happened; Error for anything else."""
-        if hue is not None and not (type(hue) is int and 0 <= hue <= 360):
-            raise self.Error("the accent is a hue: a whole number from 0 to 360 (258 blue, 150 green, 55 orange, 300 purple, 20 red), or default")
+        check_hue(hue)
         def edit(doc):
             if hue is None:
                 doc.pop("accent", None)
@@ -311,6 +310,12 @@ class ComponentLayer(LiveLayer):
                 fields[k] = edited(fields[k], one, f"{name} {k}")
             doc["elements"][name] = {**fields, "by": by}
         return self.change(change, by, f"component {name}")
+
+
+def check_hue(hue):
+    """ComponentsError unless `hue` is None (the faces' own) or a whole hue from 0 to 360."""
+    if hue is not None and not (type(hue) is int and 0 <= hue <= 360):
+        raise ComponentsError("the accent is a hue: a whole number from 0 to 360 (258 blue, 150 green, 55 orange, 300 purple, 20 red), or default")
 
 
 def _name_error(name):

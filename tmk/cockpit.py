@@ -67,6 +67,7 @@ from . import (
     composer,
     dialect,
     introspect,
+    osfiles,
     packs,
     ui_schema,
     uifiles,
@@ -126,8 +127,8 @@ _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys 
 _META = (":approve", ":no", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":trace",
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
          ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]", ":history",
-         ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
-         ":skill [NAME]", ":skill on NAME", ":skill off NAME", ":skill undo", ":component [NAME]", ":component on NAME", ":component off NAME", ":component accent HUE", ":component undo",
+         ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":layout desktop", ":undo-ui",
+         ":skill [NAME]", ":skill on NAME", ":skill off NAME", ":skill undo", ":component [NAME]", ":component on NAME", ":component off NAME", ":component undo",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST",
          ":requests [stop [APP]]", ":bar [on|off]")
 _MEMORY_KINDS = ("remember", "recall", "forget")
@@ -156,7 +157,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
-                "_last_ask", "_last_rx", "_logged", "_exit")      # the last four: what the next line's correction looks at; a line beside must not change them
+                "_last_ask", "_last_rx", "_logged", "_exit", "_files_gate")      # the last four: what the next line's correction looks at; a line beside must not change them
 _APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps"}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 _LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
@@ -211,10 +212,10 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :history       the changes made to the tools and the layers: who, what and why, and which are taken back
 :apps          the apps of the desktop    :app NAME   open one (an app that ships with tmk-os is installed first)    :close NAME|all   close windows
 :app DIR       make or update an app from its spec folder on this computer, after its checks and tests (the guide: examples/apps/README.md)
-:rm-app NAME   remove an app and its keys        :key F7 app:NAME|pin:NAME|none|default   what a function key (F2 to F9) or META (the Windows key, alone) opens
-:layout desktop|split   how the page lays out the windows    :style [KEY VALUE]   the look (alone: what is set)    :undo-ui   take back the last change of ui.tmk, style.tmk or components.tmk
+:rm-app NAME   remove an app and its keys        :layout desktop|split   how the page lays out the windows    :undo-ui   take back the last change of ui.tmk, style.tmk or components.tmk
+/etc/keys/KEY   what a key opens (echo app:NAME > /etc/keys/f7; rm puts the default back; ls lists them)    /etc/style/KEY   the look (echo dark > /etc/style/theme; ls /etc/style lists the settings, accent included)
 :skill         the skills a brain gets when a request needs them (alone: the list)    :skill NAME   show one    :skill on|off NAME   turn one on or off    :skill undo   go back one change
-:component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME   turn one on or off    :component accent HUE|default   the accent colour of every face    :component undo   go back one change
+:component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME   turn one on or off    :component undo   go back one change
 :pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
 :net [on|off]  the network, the hosts a brain may fetch and where each came from; on or off for this session
@@ -306,7 +307,7 @@ APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  mak
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9 and meta: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
- {"kind":"style","set":{"density":"compact"}}                change the look (theme auto|light|dark|NAME, font, density, window): a patch of style.tmk
+ {"kind":"run","cmd":"echo dark > /etc/style/theme"}         the look is a file for each setting (ls /etc/style: theme, density, fonts, window tokens, accent): your own request only, and it fails when the value is wrong
  {"kind":"component","name":"switch","edit":{"css":[["--sw:25px","--sw:34px"]]}}   change an element every app face uses (the gui-app skill lists them; cat /components/NAME/element.css): "edit" = small edits of css, js, use; "set":{"use","css","js"} makes or replaces one. Not from a mini-app or a web page's button
 """
 
@@ -522,6 +523,8 @@ class Cockpit:
                                  credential=self.gate.credential) if trace is not None and reload is not None else None)
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._exit = 0                         # the exit status of the last line this turn ran (`done` says it)
+        self._outbox, self._files = {}, {}     # what a line wrote to the files of the look and the keys, to apply after it (`_apply_files`); the folder of each (`osfiles.folders`)
+        self._files_gate = (False, "user")     # may the line that runs write them (the user's own act, or approved: `_perform`), and who is it (`by` of the layer's change)
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self._own = False                      # the turn is the user's own act: a line they typed, or a click, key or form of a window of tmk that web text did not make (`_turn_of`)
         self._app_reader = None                          # (thread, may read) of an app's own read (`_app_read`): an app of the user's reads what the user may, one web text shaped does not
@@ -560,16 +563,15 @@ class Cockpit:
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
                       "reflexes": self._m_reflexes, "sleep": self._m_sleep, "budget": self._m_budget, "evolution": self._m_evolution, "devolve": self._m_devolve, "undo": self._m_undo, "history": self._m_history,
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
-        self._meta.update({"apps": self._m_apps, "app": self._m_app, "rm-app": self._m_rm_app, "close": self._m_close, "key": self._m_key,
-                           "layout": self._m_layout, "style": self._m_style, "undo-ui": self._m_undo_ui})
+        self._meta.update({"apps": self._m_apps, "app": self._m_app, "rm-app": self._m_rm_app, "close": self._m_close,
+                           "layout": self._m_layout, "undo-ui": self._m_undo_ui})
         self._meta["skill"] = self._m_skill
         self._meta["component"] = self._m_component
         self._meta.update({"net": self._m_net, "net-allow": self._m_net_allow, "net-deny": self._m_net_deny, "requests": self._m_requests,
                            "bar": self._m_bar})
         self._raw = {"evolve": self._m_evolve, "compile": self._m_compile, "pack": self._m_pack}   # these take the rest of the line as typed
         self._ui_verbs = {"open": self._open_entry, ":open": self._m_open_arg, ":explain": lambda name: self._m_explain([name]),
-                          ":app": lambda name: self._desk().open(name, install=False),
-                          ":style": lambda rest: self._look_click(":style", rest), ":component": lambda rest: self._look_click(":component", rest)}   # the only local verbs a payload may call
+                          ":app": lambda name: self._desk().open(name, install=False)}   # the only local verbs a payload may call
 
     # ---- events ---------------------------------------------------------------------------------------------------------
     def subscribe(self, fn):
@@ -1249,16 +1251,6 @@ class Cockpit:
             return False
         return self._guard(Action("run", {"cmd": cmd}))
 
-    def _look_click(self, verb, rest):
-        """`:style KEY VALUE` and `:component accent HUE` from a button of an app, with no brain: the look is changed by a line of the OS (an app's `run` step), not by
-        a turn that asks a brain to find the name of a theme. Only the user's own click, key or form (`_own`); never a window that web text shaped, a clock or an answer."""
-        if not self._own:
-            raise ValueError(f"{verb} changes the look: only your own click or line does (not a window that web text shaped, a clock or an answer)")
-        args = rest.split()
-        if verb == ":component" and args[:1] != ["accent"]:
-            raise ValueError("a button changes one thing of the elements: the accent (:component accent HUE)")
-        (self._m_style if verb == ":style" else self._m_component)(args)
-
     def _guard(self, action):
         return self._guard_fn(lambda: self._perform(action))
 
@@ -1555,8 +1547,6 @@ class Cockpit:
             return self._beside_why_run(f"cat {rest.strip()}", trust)
         if verb == ":explain":
             return ""
-        if verb in (":style", ":component"):
-            return "it changes the look, which a turn that waits for a brain does not allow beside it"
         if verb in self._ui_verbs:
             return f"{verb} opens a window or a pin"
         cmd = text.strip()
@@ -2316,11 +2306,16 @@ class Cockpit:
         next prompt. _Fail when the brain could fix it, _Hold when the action needs more trust than its author has (unless
         the user approved it), and a policy that forbids it is a _Fail too (nobody can approve it)."""
         self._check_cancel()
-        trust = self._trust if trust is None else trust
+        explicit, trust = trust is not None, self._trust if trust is None else trust      # (a brain's action comes with its trust)
         if action.kind in UI_KINDS and not approved and not self._own:       # apps, keys and the look: the user's own act (a typed line or a click in a window web text did not make)
             raise _Denied("the apps, the function keys and the look are not changed by a mini-app, a page's button, an app that web text shaped, an app's clock or an attachment "
                           "alone: nothing was changed")
         v = self._judge([action], trust, approved)[0]
+        if action.kind == "run":      # the files of the look and the keys (osfiles.py) change the layers: the user's own act, a line that read no web text, or approved
+            ok = approved or (self._own and min(trust, self.gate.read_trust(v.fx)) >= Trust.MODEL)
+            self._files_gate = ok, self._by() if explicit else "user"
+            if not ok and any(map(self._is_file, v.fx.writes)):
+                raise _Hold(action, trust, "it would change the look or the keys, which only your own typed line or click does (or what you approve)")
         self._acted = self._acted or not self._pure_read(action, v.fx)
         self._cur, self._fx, self._res = trust, v.fx, trust
         try:
@@ -2382,6 +2377,7 @@ class Cockpit:
             raise _Fail(str(e)) from None
         began = self._label(self.gate.begin, cmd, self._fx, self._cur, self.runtime.folders())    # before the line, so no failure leaves web text without its label
         read, why = began.read, began.why      # decided before the line: `cat page; rm page` drops the label
+        self._outbox.clear()      # (what no line of this turn wrote is no write)
         self._window_read = lambda low, app: self._read_window(low, app, began.watch)
         try:
             try:
@@ -2396,6 +2392,8 @@ class Cockpit:
             self._window_read = None
             for note in self.gate.end(began, self.runtime.absent, self.runtime.folders):
                 self._status(note)
+            wrote = dict(self._outbox)
+            self._outbox.clear()
         self._res = min(self._cur, read, self._res)      # its output is as trusted as the files it read, and the windows it read
         if self._res < Trust.MODEL and why:
             self._cause(why)
@@ -2408,7 +2406,33 @@ class Cockpit:
             raise _Fail(f"unknown command: {', '.join(res['missing'])}")
         if bad:
             raise _Fail(f"`{cmd}` printed a UI1 line that was rejected: {bad}")
+        if wrote:
+            self._apply_files(wrote)
         return f"run {cmd} -> " + _clip(res["text"].strip(), APP_CHARS if _WHOLE.search(cmd) else 1500)
+
+    def _is_file(self, path):
+        """The path is one of the files of the look or the keys (a folder of `self._files`)."""
+        return any(path == r or path.startswith(r + "/") for r in self._files)
+
+    def _apply_files(self, wrote):
+        """After the line: what it wrote to /etc/style and /etc/keys ({path: bytes, or None for a removed file}) is one change of the layer for each folder (an undo row, the layer's
+        checks), then one `sync` of the desktop. A write that is wrong, or that the line had no right to (its effects were not known: `_perform` holds the ones that were), changes nothing
+        and fails the line: the exit status is 1, so an app's next steps are skipped and its `failed` handler runs. (The kernel's own `$?` was 0, so a `&&` after the write has run.)"""
+        ok, by = self._files_gate
+        todo = {}
+        for path, data in wrote.items():
+            root, _, name = path.rpartition("/")
+            todo.setdefault(root, {})[name] = data
+        try:
+            if not ok:
+                raise ValueError("only your own typed line or click changes it (or what you approve): nothing was changed")
+            for root, files in todo.items():
+                self._files[root].apply({n: None if d is None else d.decode() for n, d in files.items()}, by)
+        except ValueError as e:      # (a layer's refusal, and a file that is not text)
+            self._exit = 1
+            raise _Fail(f"{', '.join(sorted(todo))}: {e}") from None
+        finally:
+            self._desk().sync()
 
     def _record_cmd(self, cmd, tokens):
         """A command this turn ran, with the kernel tokens it cost, for the trace (the two lists stay as long as each other)."""
@@ -2803,9 +2827,6 @@ class Cockpit:
     def _do_desk(self, **a):
         return self._ui_change("desk changed", lambda: self._desk().configure(a["set"], self._by()), "desk")
 
-    def _do_style(self, **a):
-        return self._ui_change("look changed", lambda: self._desk().restyle(a["set"], self._by()), "style")
-
     def _do_component(self, name, **a):
         if self._cur < Trust.MODEL:      # (the gate refuses it first) an element is code that runs in every face: never from text the web shaped
             raise _Denied("component: web text shaped this turn, and an element runs in every app face: nothing was changed")
@@ -2907,6 +2928,8 @@ class Cockpit:
             path, folders = P.norm(outfile, self.runtime.cwd()), self.runtime.folders()
             if path in folders:      # the kernel cannot write to a folder; and a label on one would make everything in it web
                 raise _Fail(f"cannot save {outfile}: it is a folder")
+            if self._is_file(path):      # a line writes these, and the cockpit applies the write after it (`_apply_files`): this is no line
+                raise _Fail(f"cannot save {outfile}: write it with a line (echo ... > {outfile})")
             self._label(self.gate.mark_file, path, Trust.WEB)     # what came from the web is web, before it is written
             try:
                 self.runtime.put_files({outfile: text.encode()})
@@ -3244,31 +3267,10 @@ class Cockpit:
             raise ValueError(f"no window of {name} is open")
         self._say_out("closed " + ("every window" if name == "all" else name), ":close")
 
-    def _m_key(self, args):
-        if len(args) != 2:
-            raise ValueError("usage: :key F2..F9|META app:NAME | pin:NAME | help stats trace canvas brains layers apps quit | none | default")
-        key, target = args[0].lower(), args[1]
-        self._desk().configure({"keys": {key: None if target == "default" else target}}, "user")
-        self._say_out(f"{key.upper()} " + ("is as it was" if target == "default" else f"now: {target}"), ":key")
-
     def _m_layout(self, args):
         what = self._one(args, ":layout desktop|split")
         self._desk().configure({"layout": {"web": what}}, "user")
         self._say_out(f"the page lays out as {what} (the terminal always shows the windows over the main area)", ":layout")
-
-    def _m_style(self, args):
-        from . import style
-        desk = self._desk()
-        if not args:
-            self._say_out(style.describe(desk.style.doc), ":style")
-            return
-        if len(args) < 2:
-            raise ValueError("usage: :style [KEY VALUE]; :style alone shows the settings")
-        if args[0].lower() == "components":
-            raise ValueError("the CSS of the faces is in the elements now: :component lists them")
-        desk.restyle(style.parse_setting(args[0], " ".join(args[1:])), "user")
-        key = args[0].lower()
-        self._say_out(f"{key} set" + ("" if key in style.DESK_USES else " (the page at /desk/ does not use it)"), ":style")
 
     def _skills_layer(self):
         if self.skills is None:
@@ -3300,19 +3302,14 @@ class Cockpit:
                           min((s.trust for s in every.values() if s.trust < Trust.KEYBOARD), default=None))
 
     def _m_component(self, args):
-        """`:component` lists the elements, `:component NAME` shows one, `:component on|off NAME`, `:component accent HUE|default` and `:component undo` change components.tmk."""
+        """`:component` lists the elements, `:component NAME` shows one, `:component on|off NAME` and `:component undo` change components.tmk."""
         desk = self._desk()
         if args[:1] in (["on"], ["off"]):
             self._say_out(desk.switch_element(self._one(args[1:], f":component {args[0]} NAME"), args[0] == "on", "user"), ":component")
         elif args == ["undo"]:
             self._say_out(desk.undo("user", only="components"), ":component")
-        elif len(args) == 2 and args[0] == "accent":      # (`:component accent` alone shows an element of that name, if the user has one)
-            word = args[1].lower()
-            said = desk.components.set_accent(None if word == "default" else int(word) if word.isascii() and word.isdigit() else word, "user")
-            desk.sync()      # (every face is loaded again with it)
-            self._say_out(said, ":component")
         elif args and args[0] in ("on", "off", "undo"):
-            raise ValueError("usage: :component [NAME]; :component on NAME; :component off NAME; :component undo; :component accent HUE")
+            raise ValueError("usage: :component [NAME]; :component on NAME; :component off NAME; :component undo")
         else:
             every = desk.components.elements(only_on=False)
             if args:
@@ -3334,7 +3331,7 @@ class Cockpit:
 
     def _m_trace(self, args):
         """The trace is a panel of the terminal cockpit, which opens it itself (even while a turn runs, when no line is taken); here there is none."""
-        self._say_out("the brain trace is a panel of the terminal cockpit: start tmk with --tui and type :trace there (or map a key: :key F7 trace)", ":trace")
+        self._say_out("the brain trace is a panel of the terminal cockpit: start tmk with --tui and type :trace there (or map a key: echo trace > /etc/keys/f7)", ":trace")
 
     def _m_help(self, args):
         self._say_out(HELP, ":help")
@@ -3823,6 +3820,9 @@ def open_cockpit(opts):
     from .uilayer import UILayer
     ck.desktop = Desktop(ck, UILayer(runtime.state, abi), StyleLayer(runtime.state, abi), ComponentLayer(runtime.state, abi), runtime=runtime)
     ck.skills = SkillLayer(runtime.state, abi)
+    ck._files = osfiles.folders(ck.desktop)
+    for root, folder in ck._files.items():      # the look and the keys: files a line writes (`cat /etc/style/theme`, `echo dark > /etc/style/theme`), applied to the layers after it
+        runtime.mount(root, lambda vfs, root=root, folder=folder: uifiles.Settings(vfs, root, folder.names, folder.text, ck._outbox, lambda: not runtime.replaying))
     runtime.mount("/skills", lambda vfs: uifiles.folders(vfs, ck._skill_files, ck._window_note))      # what a brain reads of the skills that are on (`cat /skills/NAME/skill.md`)
     runtime.mount("/components", lambda vfs: uifiles.folders(vfs, ck._component_files, ck._window_note))      # the elements that are on, as files (`cat /components/switch/element.css`)
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)

@@ -303,7 +303,7 @@ class Runtime:
             self.pending.clear()   # nothing to run again, and a stale header must not tag the next lines
         if dropped:
             self._note(f"{dropped} command(s) of the last session were not run again: the saved files changed after them")
-        lost = 0
+        lost, self.replaying = 0, True      # (a mount that a line writes to takes no write meanwhile: `uifiles.Settings`)
         with self._armed():
             for ln in lines:
                 try:
@@ -320,6 +320,7 @@ class Runtime:
                     self._note(f"re-running the unsaved commands of the last session failed or stopped the engine: they are in "
                                f"{kept}, and the session starts from the saved files")
                     return self._open()
+        self.replaying = False
         self._npend = len(lines) - lost
         if lines:
             self._note(f"{len(lines) - lost} unsaved command(s) of the last session were run again")

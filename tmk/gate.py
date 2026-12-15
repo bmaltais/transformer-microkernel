@@ -319,7 +319,7 @@ class Gate:
             elif k == "component" and trust < Trust.MODEL:       # an element is code in every face: refused (not held) when web text shaped the answer
                 raise P.Denied("an element of the look runs in every app face, so it is never made from text the web shaped")
             elif k in UI_KINDS:
-                if (k in ("app", "desk", "style", "component") and trust < Trust.MODEL
+                if (k in ("app", "desk", "component") and trust < Trust.MODEL
                         and self.vault.hard_leaks(json.dumps(a.get("def", a.get("set", a.get("edit")))))):     # the user's own turn may keep one (ui.tmk is 0600): a page may not
                     raise P.Denied("web text shaped this turn and it holds a credential (a vendor key, a PEM block, a secret environment value), which it must not copy into a layer; nothing was changed")
                 need = ["show" if k == "open_app" else "ui"]      # (an installed app that opens changes nothing)
@@ -551,8 +551,8 @@ class Gate:
         if action.kind == "use":
             do = a["do"]      # (any JSON value: `Cockpit._do_use` refuses a bad one when it runs)
             return f"click, type and resize in the window of the app {_show(a['name'])}:\n{_show(chr(10).join(do) if isinstance(do, list) and all(isinstance(x, str) for x in do) else json.dumps(do), _TEXT)}"
-        if action.kind in ("desk", "style"):
-            return f"change the {'look' if action.kind == 'style' else 'desk (keys, layout, start)'} with:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}"
+        if action.kind == "desk":
+            return f"change the desk (keys, layout, start) with:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}"
         if action.kind == "component":
             return f"{'replace' if 'set' in a else 'change'} the element {_show(a['name'])} of the look that every app face uses, with:\n{_show(json.dumps(a.get('set', a.get('edit')), indent=1, ensure_ascii=False), _TEXT)}"
         return f"{action.kind}: {_show(a.get('payload', {}).get('title', '') if action.kind == 'ui' else a.get('text', ''))}"
@@ -568,8 +568,8 @@ class Gate:
         if action.kind == "app":
             return (f"make or replace the app {_show(a['name'])}, {len(json.dumps(a['def']))} characters of definition" if "def" in a else
                     clip(f"change the app {_show(a['name'])} with {_show(json.dumps(a['set'], ensure_ascii=False))}", 700))
-        if action.kind in ("desk", "style"):
-            return clip(f"change the {'look' if action.kind == 'style' else 'desk'} with {_show(json.dumps(a['set'], ensure_ascii=False))}", 700)
+        if action.kind == "desk":
+            return clip(f"change the desk with {_show(json.dumps(a['set'], ensure_ascii=False))}", 700)
         if action.kind == "component":
             return clip(f"change the element {_show(a['name'])} with {_show(json.dumps(a.get('set', a.get('edit')), ensure_ascii=False))}", 700)
         return clip(Gate.describe(action, tools).partition("\n")[0], 700)

@@ -1716,11 +1716,6 @@ class Desktop:
         self.sync()
         return changed
 
-    def restyle(self, patch, by):
-        changed = self.style.configure(patch, by)
-        self.sync()
-        return changed
-
     def recompose(self, name, by, values=None, edits=None):
         """Make or change the element `name` of components.tmk (`ComponentLayer.put`): every face is loaded again with it."""
         changed = self.components.put(name, by, values, edits)

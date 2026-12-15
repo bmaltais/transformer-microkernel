@@ -32,7 +32,8 @@ NAME = "ui.tmk"
 APP_NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 PIN_NAME = re.compile(r"[a-z0-9_-]{1,40}")      # what `Cockpit.pin` makes; the cockpit and the web server use this one (fullmatch)
 BUILTINS = ("help", "stats", "trace", "canvas", "brains", "layers", "apps", "quit")
-KEY_NAMES = (*(f"f{i}" for i in range(2, 10)), "meta")      # meta: the Windows key, let go alone (the page at /desk/; the terminal has none)
+KEY_NAME = re.compile(r"[a-z0-9+-]{1,24}")      # a file /etc/keys/NAME: f7, meta (the Windows key, let go alone), ctrl+k
+RESERVED_KEYS = ("f1", "f10", "esc", "ctrl+c")      # help, quit, and the page's: Esc hands the keys back to the prompt, Ctrl+C is the browser's
 DEFAULT_KEYS = {"f1": "help", "f2": "stats", "f3": "canvas", "f4": "brains", "f5": "layers", "f6": "apps", "f7": "none", "f8": "none",
                 "f9": "none", "f10": "quit", "meta": "apps"}
 DEFAULT_LAYOUT = {"web": "split", "side": None, "panes": []}      # side None: each frontend keeps its own width
@@ -68,9 +69,13 @@ def _names(what, v, one):
 def _config(cfg):
     keys_in("config", cfg, ("keys", "layout", "autostart"))
     keys = cfg.get("keys", {})
-    if isinstance(keys, dict) and {"f1", "f10"} & set(keys):
-        raise ValueError("F1 always opens help and F10 always quits")
-    for t in keys_in("keys", keys, KEY_NAMES).values():
+    if not isinstance(keys, dict):
+        raise ValueError("keys must be an object")  # noqa: TRY004 - a ValueError is the sentence for the user
+    if reserved := sorted(set(keys) & set(RESERVED_KEYS)):
+        raise ValueError(f"{reserved[0]} is not for an app: F1 always opens help, F10 quits, Esc goes back to the prompt, Ctrl+C is the browser's")
+    for k, t in keys.items():
+        if not (isinstance(k, str) and KEY_NAME.fullmatch(k)):
+            raise ValueError(f"a key is a name of letters, digits, + and - (f7, meta, ctrl+k), not {one_line(str(k), 30)!r}")
         _target(t)
     layout = keys_in("layout", cfg.get("layout", {}), DEFAULT_LAYOUT)
     if "web" in layout:
@@ -132,7 +137,7 @@ def _about(e):
 def _capabilities(doc):
     caps = [Capability("panel", n, f":app {n}", _about(e)) for n, e in sorted(doc["apps"].items())]
     cfg = _usable(doc["config"])[0]
-    caps += [Capability("hotkey", k.upper(), f":key {k.upper()} {t}", "does nothing" if t == "none" else f"opens {t}")
+    caps += [Capability("hotkey", k.upper(), f"echo {t} > /etc/keys/{k}", "does nothing" if t == "none" else f"opens {t}")
              for k, t in sorted(cfg.get("keys", {}).items())]
     if layout := cfg.get("layout"):
         caps.append(Capability("rule", "desk layout", f":layout {layout.get('web', DEFAULT_LAYOUT['web'])}",
@@ -247,7 +252,7 @@ class UILayer(LiveLayer):
         def edit(d):
             d["apps"][name] = {"def": copy.deepcopy(defn), "by": by, "web": bool(web)}
             keys = d["config"].get("keys", {})
-            if key in KEY_NAMES and DEFAULT_KEYS[key] == "none" and isinstance(keys, dict) and key not in keys:
+            if DEFAULT_KEYS.get(key) == "none" and isinstance(keys, dict) and key not in keys:
                 d["config"]["keys"] = {**keys, key: f"app:{name}"}
         with self._lock:
             verb = "changed" if name in self._doc["apps"] else "added"
