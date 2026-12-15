@@ -467,8 +467,9 @@ window.addEventListener("message", (e) => {
 
 // ---- a face: the web page of an app (tmk/face.py) ---------------------------------------------------------------------
 // A frame that holds `face` is drawn as an iframe of the window, sandboxed like an html block, whose document the server makes for the window (`/api/desk_face`, served from
-// /frame/<id>). The state goes into it as messages ({tmk:"state"}), and out of it come only five: `call` (the name of a handler of the app and its values, after a click or
-// a key in that frame, as an html block's callbacks), `set` (declared state, the server checks the names), `key` (a key the app maps) and `up` (a shortcut of the desktop). The
+// /frame/<id>). The state goes into it as messages ({tmk:"state"}), and out of it come only six: `call` (the name of a handler of the app and its values, after a click or
+// a key in that frame, as an html block's callbacks), `set` (declared state, the server checks the names), `key` (a key the app maps), `up` (a shortcut of the desktop) and
+// `seen` (how the bridge measured the page, for a brain to read: data only, built again here from the fields it knows, `faceReport`). The
 // server decides what each means: it checks the handler's name and the values against the app's definition.
 // None of them is ever a line: a window's input bar (a definition's `line`) is the page's own, outside this frame (bridge.ts `paintLine`), and sends /api/desk_line only for text a person
 // typed in it. Do not add a message that reaches that route (AGENTS.md rule 16, "A window's line"; tests/test_desk_line.py).
@@ -477,7 +478,7 @@ const lookOf = () => document.documentElement.dataset.theme || (matchMedia("(pre
 function faceState(fc) {
   const f = fc.f;      // a state that waits for the answer of a `set` (its frame is not here yet) or for the frame's document is not told: the face holds what it set until the frame that has it
   if (!fc.ready || !f || fc.iframe.contentWindow == null || f.rev < fc.waitRev) return;
-  fc.iframe.contentWindow.postMessage({ tmk: "state", state: { ...f.face.data, ...f.face.state }, keys: f.keys || [], ack: fc.acked, look: lookOf() }, "*");
+  fc.iframe.contentWindow.postMessage({ tmk: "state", state: { ...f.face.data, ...f.face.state }, keys: f.keys || [], ack: fc.acked, look: lookOf(), rev: f.rev }, "*");
 }
 
 // A failed load leaves the stamp as it was, and is tried again with the next frame and by a timer (a static app has no next frame): after 1 s, 2 s, 4 s ... 30 s, six times.
@@ -514,6 +515,8 @@ function faceFrame(w, f) {
     w.grid.hidden = true;
     w.body.append(iframe);
     faces.add(fc);
+    fc.sees = new ResizeObserver(() => faceTell(fc));      // a window shown again or sized: the measure of it that waits is told now
+    fc.sees.observe(iframe);
   }
   fc.iframe.style.colorScheme = lookOf();
   fc.f = f;
@@ -526,11 +529,48 @@ function faceGone(w) {
   if (!fc) return;
   faces.delete(fc);
   clearTimeout(fc.retry);
+  fc.sees.disconnect();
   fc.iframe.remove();
   w.face = null;
   w.body.classList.remove("face");
   w.grid.hidden = false;
 }
+
+// What a brain reads of a face (tmk/uifiles.py: layout, screen, `fits`): the bridge measures the page and says `seen`. It is data at the app's own trust, like its frames. A face is
+// a script that can post anything, so the report is built here again from the fields it should have (whole numbers, strings, a list of controls, each with its problems, all
+// within limits that the server checks again, tmk/webui.py `_seen`); one that is not as it should be is dropped whole, with no note and no error.
+const SEEN_KIND = /^(button|link|field|select|heading|text|tmk-[a-z0-9-]{1,30})$/, SEEN_CODES = ["cut", "clipped", "covered", "text"];
+const whole = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
+const same = (o, keys) => !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
+const lines = (l, n, max) => Array.isArray(l) && l.length <= n && l.every((x) => typeof x === "string" && x.length <= max);
+
+function faceReport(d) {
+  const ok = same(d, ["tmk", "rev", "w", "h", "sw", "sh", "text", "controls", "errors"]) && whole(d.rev, 0, 1e9) && whole(d.w, 1, 1e5) && whole(d.h, 1, 1e5) && whole(d.sw, 0, 1e6) && whole(d.sh, 0, 1e6)
+    && typeof d.text === "string" && d.text.length <= 6000 && Array.isArray(d.controls) && d.controls.length <= 200 && lines(d.errors, 5, 200)
+    && d.controls.every((c) => same(c, ["k", "l", "x", "y", "w", "h", "p"]) && SEEN_KIND.test(c.k) && typeof c.l === "string" && c.l.length <= 80 && whole(c.x, -1e6, 1e6) && whole(c.y, -1e6, 1e6)
+      && whole(c.w, 0, 1e6) && whole(c.h, 0, 1e6) && Array.isArray(c.p) && c.p.length <= 4 && c.p.every((q) => Array.isArray(q) && q.length === 2 && SEEN_CODES.includes(q[0]) && typeof q[1] === "string" && q[1].length <= 60));
+  if (!ok) return null;
+  const { rev, w, h, sw, sh, text, controls, errors } = d;
+  return { rev, w, h, sw, sh, text, errors, controls: controls.map(({ k, l, x, y, w, h, p }) => ({ k, l, x, y, w, h, p: p.map(([a, b]) => [a, b]) })) };
+}
+
+/** Tells the server the newest measure of a face, as the window is now: the window is in sight (as `desk_drew` is), the measure is of the frame the page holds and of the size the
+ * frame has now (the page's own `told` says the room in characters: the use that resizes a window waits for the report of that room). One in flight, the newest waiting. */
+function faceTell(fc) {
+  const d = fc.seen, w = fc.w, f = fc.f, i = fc.iframe;
+  if (!d || !f || d.rev !== f.rev || document.hidden || !(w.shown ? w.shown() : true) || !w.told || w.sizeFrame || Math.abs(d.w - i.clientWidth) > 1 || Math.abs(d.h - i.clientHeight) > 1) return;
+  const body = { win: w.id, rev: d.rev, cols: w.told[0], rows: w.told[1], ...d }, key = JSON.stringify(body);
+  if (key === fc.tellKey) return;
+  fc.tellKey = key;
+  fc.tellNext = body;
+  if (fc.telling) return;
+  fc.telling = true;
+  void (async () => {
+    for (let b; (b = fc.tellNext); ) { fc.tellNext = null; try { await host.api("/api/desk_seen", b); } catch { /* a report that is refused is nobody's error */ } }
+    fc.telling = false;
+  })();
+}
+document.addEventListener("visibilitychange", () => { for (const fc of faces) faceTell(fc); });
 
 // What a face may do needs a person: a click or a key in its own frame. The page cannot see inside the frame, so it asks for two things together. The bridge says
 // {tmk:"gesture"} at a real (trusted) pointer, key, change or input event in the frame; the browser says the page has a user activation (a script's own message has none)
@@ -554,6 +594,7 @@ function fromFace(fc, d) {
   if (!d || typeof d !== "object") return;
   if (d.tmk === "ready") { fc.epoch = fc.next; fc.ready = true; faceState(fc); return; }
   if (d.tmk === "gesture") { if (hasFocus(fc)) fc.armed = performance.now(); return; }
+  if (d.tmk === "seen") { const r = faceReport(d); if (r) { fc.seen = r; faceTell(fc); } return; }
   if (d.tmk === "set") {      // declared state, with no click (the page does not tell them apart: a face that sets state can do no more than the app lets it)
     if (!d.values || typeof d.values !== "object" || Array.isArray(d.values) || !Number.isInteger(d.n)) return;
     if (fc.epoch < 0) { fc.acked = Math.max(fc.acked, d.n); return; }      // (no document has said `ready` yet: this is the old one's, and it is answered as a refused set)

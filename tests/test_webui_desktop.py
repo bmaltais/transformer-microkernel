@@ -12,7 +12,7 @@ from test_desktop import World, world  # noqa: F401 - the fixture
 from test_webui import SSE, FakeCockpit, home, post, req  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import style as styles
-from tmk import webui
+from tmk import uifiles, webui
 
 WEB = Path(webui.__file__).parent / "web"
 
@@ -58,7 +58,7 @@ def test_without_a_desktop_the_page_has_no_windows_and_the_desk_endpoints_say_so
     ui = webui.WebUI(fake, port=0).start()
     try:
         assert get(ui, "/api/desk")[2] == {"desktop": False}
-        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_focus", "desk_drew", "desk_remove", "desk_undo"):
+        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_focus", "desk_drew", "desk_seen", "desk_remove", "desk_undo"):
             assert post(ui, name, {"name": "calc", "win": "w1", "rev": 1, "block": 0})[0] == 404
         st = get(ui, "/api/state")[2]
         assert st["theme"] == "" and st["look"] == {"stamp": ""}
@@ -161,6 +161,48 @@ def test_a_report_of_the_page_is_numbers_and_the_ids_of_the_frame_and_its_types_
     assert post(ui, "desk_drew", {**body, "rev": 10**9})[0] == 200 and post(ui, "desk_drew", {**body, "rev": 10**9 + 1})[0] == 400      # a rev up to 10**9, as the other endpoints take it
 
 
+# ---- how the page measured a face (roadmap 3a): strict keys, limits, only for the frame that is shown ------------------------------------------
+FACED = {"title": "Faced", "state": {"n": 0}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}}, "face": "<button data-call=inc>Add</button>"}
+CONTROL = {"k": "button", "l": "Add", "x": 10, "y": 20, "w": 80, "h": 30, "p": [["cut", "5 px past the right"]]}
+
+
+def seen_body(w, wid, **kw):
+    return {"win": wid, "rev": w.win(wid)["frame"]["rev"], "cols": 40, "rows": 12, "w": 320, "h": 200, "sw": 320, "sh": 200, "text": "Add", "controls": [CONTROL], "errors": ["boom"], **kw}
+
+
+def test_a_measure_of_a_face_is_kept_as_the_layout_and_one_that_is_not_as_it_should_be_is_refused_and_leaves_the_last_as_it_was(site):
+    w, ui = site
+    w.ui.put_app("faced", FACED, "user")
+    wid = w.desk.open("faced")
+    body = seen_body(w, wid)
+    assert post(ui, "desk_seen", body)[0] == 200
+    report, frame, _ = w.desk.seen("faced")
+    assert (report["cols"], report["rows"], report["face"]["controls"]) == (40, 12, [CONTROL]) and "face.1 button \"Add\" at 10,20 80x30; cut by the window edge (5 px past the right)" in uifiles.layout(report, frame)
+    long = {**CONTROL, "l": "x" * 81}
+    bad = [{**body, "x": 1}, {k: v for k, v in body.items() if k != "text"}, {**body, "rev": True}, {**body, "cols": 0}, {**body, "rows": 1001}, {**body, "w": 0}, {**body, "sw": -1}, {**body, "sh": 1.5},
+           {**body, "text": "x" * 6001}, {**body, "text": 5}, {**body, "errors": ["e"] * 6}, {**body, "errors": ["e" * 201]}, {**body, "errors": "boom"}, {**body, "win": "w1;"},
+           {**body, "controls": "x"}, {**body, "controls": [CONTROL] * 201}, {**body, "controls": [5]}, {**body, "controls": [{**CONTROL, "extra": 1}]}, {**body, "controls": [long]},
+           {**body, "controls": [{**CONTROL, "k": "script"}]}, {**body, "controls": [{**CONTROL, "k": "tmk-" + "a" * 31}]}, {**body, "controls": [{**CONTROL, "x": 10**7}]},
+           {**body, "controls": [{**CONTROL, "w": -1}]}, {**body, "controls": [{**CONTROL, "p": [["bogus", "z"]]}]}, {**body, "controls": [{**CONTROL, "p": [["cut", "z" * 61]]}]},
+           {**body, "controls": [{**CONTROL, "p": [["cut", "a"]] * 5}]}, {**body, "controls": [{**CONTROL, "p": [["cut"]]}]}, {**body, "controls": [{**CONTROL, "x": True}]}]
+    for one in bad:
+        assert post(ui, "desk_seen", one)[0] == 400, one
+    assert w.desk.seen("faced")[0] is report                                              # none of them was taken
+    assert post(ui, "desk_seen", {**body, "controls": [{**CONTROL, "k": "tmk-switch"}] * 200, "text": "x" * 6000})[0] == 200      # the most it may hold
+    assert post(ui, "desk_seen", {**body, "rev": body["rev"] + 1, "cols": 41})[0] == 200 and w.desk.seen("faced")[0]["cols"] == 40     # not the newest frame: nothing to say
+    assert post(ui, "desk_seen", {**body, "win": "w99"})[0] == 200                       # a window that is gone: ignored
+
+
+def test_a_measure_is_for_a_window_with_a_face_and_what_it_quotes_is_defanged(site):
+    w, ui = site
+    wid = w.desk.open("calc")      # an app of blocks has no face to measure
+    assert post(ui, "desk_seen", seen_body(w, wid))[0] == 200 and w.desk.seen("calc")[0] is None
+    w.ui.put_app("faced", FACED, "user")
+    wid = w.desk.open("faced")
+    ok = post(ui, "desk_seen", seen_body(w, wid, controls=[{**CONTROL, "l": "a\x1b[31mred"}]))
+    assert ok[0] == 200 and "\x1b" not in w.desk.seen("faced")[0]["face"]["controls"][0]["l"]
+
+
 def test_a_brain_waits_for_a_drawing_only_while_a_page_with_an_open_stream_is_there(site):
     w, ui = site
     w.desk.open("calc")
@@ -216,7 +258,7 @@ def test_a_malformed_request_is_a_400_and_changes_nothing(site, name, body):
 
 def test_the_desk_endpoints_need_the_token_and_the_origin(site):
     _, ui = site
-    for name in ("desk_open", "desk_event", "desk_remove", "desk_undo", "desk_fault", "desk_close", "desk_size", "desk_drew"):
+    for name in ("desk_open", "desk_event", "desk_remove", "desk_undo", "desk_fault", "desk_close", "desk_size", "desk_drew", "desk_seen"):
         assert post(ui, name, {}, token=False)[0] == 401
         assert post(ui, name, {}, token="wrong")[0] == 401
         assert post(ui, name, {}, headers={"Origin": "http://evil.example"})[0] == 403
@@ -367,7 +409,7 @@ def test_the_page_names_windows_and_never_a_command():
     own = "".join((Path(webui.__file__).parents[1] / "desktop" / "overlay" / n).read_text() for n in ("bridge.ts", "reports.ts"))
     for needle in ("/api/desk_open", "/api/desk_close", "/api/desk_remove", "/api/desk_undo", "/api/desk_focus", "/api/desk_size", "/api/desk_drew", "/api/desk"):
         assert needle in own, needle
-    for needle in ("/api/desk_event", "/api/desk_fault"):
+    for needle in ("/api/desk_event", "/api/desk_fault", "/api/desk_seen"):
         assert needle in blocks, needle
     assert "/api/submit" not in blocks and "/api/ui_event" not in blocks                   # a window sends ids, never a line or a command
 

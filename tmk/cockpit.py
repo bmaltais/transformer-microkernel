@@ -2365,14 +2365,16 @@ class Cockpit:
         """How the window of an app just made or changed was drawn, for the answer (waits DRAW_WAIT seconds at most): one line for each thing wrong, and the
         brain is asked again (`_again`); or "it fits", with no new round. No frontend that draws and no error: ''."""
         report, frame, trust = self.desktop.seen(name, DRAW_WAIT)
-        if (frame or {}).get("error") and trust is not None:      # the answer quotes the error of the window
+        face = (report or {}).get("face") is not None
+        bad = uifiles.problems(report, (frame or {}).get("error") or "")
+        if ((frame or {}).get("error") or face and bad) and trust is not None:      # the answer quotes the error of the window, or what the page of a face says of its controls
             self._read_window(trust, name)
         at = "drawn" + (f" at {report['cols']}x{report['rows']}" if report else "")
-        if bad := uifiles.problems(report, (frame or {}).get("error") or ""):
+        if bad:
             self._again = True
             return f"; {at}: " + "; ".join(bad)
-        if (frame or {}).get("face"):
-            return "; it has a face, drawn in the desktop at /desk/ (a face is a page of its own: its drawing is not measured)"
+        if (frame or {}).get("face") and not face:
+            return f"; it has a face, drawn in the desktop at /desk/ (no page said how it was drawn in time: cat /sys/ui/{name}/layout)"
         return f"; {at}, it fits" if report else ""
 
     def _do_use(self, name, do):

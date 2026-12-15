@@ -61,10 +61,8 @@ const run=f=>{try{f(now)}catch(e){oops(e&&e.stack?e.message+" "+(e.stack.match(/
 addEventListener("error",e=>oops(e.message+" line "+e.lineno));addEventListener("unhandledrejection",e=>oops(e.reason));
 addEventListener("securitypolicyviolation",e=>oops("not allowed here: "+e.violatedDirective+" "+e.blockedURI));
 addEventListener("message",e=>{if(e.source!==up)return;const m=e.data||{};
-  if(m.tmk==="state"){if((m.ack||0)<k)return;now=m.state;keys=m.keys||[];if(m.look)document.documentElement.dataset.look=m.look;fns.forEach(run);seen()}
-  else if(m.tmk==="look")document.documentElement.dataset.look=m.look;
-  else if(m.tmk==="press"){const b=ctl().find(x=>label(x)===m.label&&!x.disabled);if(b)b.click();post({tmk:"pressed",ok:!!b,n:m.n})}
-  else if(m.tmk==="ping")post({tmk:"pong",n:m.n})});
+  if(m.tmk==="state"){if((m.ack||0)<k)return;now=m.state;rev=m.rev|0;keys=m.keys||[];if(m.look)document.documentElement.dataset.look=m.look;fns.forEach(run);seen()}
+  else if(m.tmk==="look")document.documentElement.dataset.look=m.look});
 // ---- data-call="handler" data-x="..": a button, a form, a field that calls by itself
 const vals=el=>{const {call,...v}=el.dataset;return v};
 addEventListener("click",e=>{const b=e.target.closest("[data-call]");if(b&&!/^(FORM|INPUT|SELECT|TEXTAREA)$/.test(b.nodeName))call(b.dataset.call,vals(b))});
@@ -83,15 +81,51 @@ addEventListener("keydown",e=>{
   const k=(e.ctrlKey?"ctrl+":"")+(K[e.key]||(e.key.length===1?e.ctrlKey?e.key.toLowerCase():e.key:"")),field=/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.nodeName);
   if(!e.altKey&&!e.metaKey&&keys.includes(k)&&!(field&&!e.ctrlKey)){e.preventDefault();post({tmk:"key",key:k})}
   else if(e.altKey||e.metaKey||/^F\d+$/.test(e.key)||(e.ctrlKey&&!field&&!"acvxz".includes(e.key)))post({tmk:"up",key:e.key,code:e.code,ctrl:e.ctrlKey,alt:e.altKey,meta:e.metaKey,shift:e.shiftKey})},true);
-// ---- what a brain is told of the face: size, text, what is cut, controls, script errors
-const ctl=()=>[...document.querySelectorAll("button,[data-call],input,select,textarea,a[href]")].filter(x=>x.nodeName!=="FORM"&&x.getClientRects().length);
-const label=x=>(x.ariaLabel||x.innerText||x.placeholder||x.name||"").trim().slice(0,60);
-const report=()=>{t=0;const d=document.documentElement,b=document.body;if(!b)return;const W=innerWidth,H=innerHeight;
-  const rolls=x=>{for(;x;x=x.parentElement)if(x.scrollHeight>x.clientHeight+1&&/auto|scroll/.test(getComputedStyle(x).overflowY))return true};
-  const out=ctl().filter(x=>{if(rolls(x.parentElement))return false;const r=x.getBoundingClientRect();return r.right>W+1||r.left<-1||r.bottom>H+1||r.top<-1}).map(label);
-  const cut=[...b.querySelectorAll("*")].filter(x=>x.children.length===0&&x.textContent.trim()&&x.scrollWidth>x.clientWidth+1&&x.clientWidth&&getComputedStyle(x).overflowX!=="visible").map(x=>x.textContent.trim().slice(0,40));
-  post({tmk:"seen",w:W,h:H,need:[Math.max(d.scrollWidth,b.scrollWidth),Math.max(d.scrollHeight,b.scrollHeight)],text:b.innerText.slice(0,4000),out:out.slice(0,20),cut:cut.slice(0,20),
-    controls:ctl().map(x=>({label:label(x),call:x.dataset.call||(x.form&&x.form.dataset.call)||"",kind:x.nodeName.toLowerCase()})).slice(0,80),errors:errs.slice()})};
-const seen=()=>{if(!t)t=setTimeout(report,300)};
+// ---- what a brain is told of the face: its size, text, controls with what is wrong with each, script errors. tmk's own measure (a face cannot make this message:
+// the page builds the report again from the fields it knows, `blocks.js` `faceReport`). 100 ms after the last state, resize or script error, and only when it changed.
+const SHOWN=x=>x.getClientRects().length&&getComputedStyle(x).visibility==="visible";
+const kindOf=x=>{const n=x.nodeName.toLowerCase();
+  return n.startsWith("tmk-")?n:n==="a"&&x.hasAttribute("href")?"link":n==="select"?"select":n==="textarea"||n==="input"&&!/^(button|submit|reset|image)$/.test(x.type)?"field":n==="input"||n==="button"||x.getAttribute("role")==="button"||(x.hasAttribute("data-call")&&n!=="form")?"button":/^h[1-6]$/.test(n)?"heading":""};
+const label=x=>(x.getAttribute("aria-label")||(x.nodeName!=="INPUT"||/^(button|submit|reset)$/.test(x.type)?x.innerText:"")||x.placeholder||(x.type==="password"?"":x.value)||x.name||x.title||"").replace(/\s+/g," ").trim().slice(0,80);
+const named=a=>a.nodeName.toLowerCase()+(a.id?"#"+a.id:a.classList[0]?"."+a.classList[0]:"");
+// The ancestors of x that have an overflow of their own, from x up: each with its box (l t r b), whether it hides what is past it in x and y (hx hy) or scrolls there (sx sy). An absolute or fixed element is not cut by what is not its containing block.
+function clips(x){const out=[];let e=x,skip=false;
+  for(let a=e.parentElement;a&&a!==document.documentElement&&a!==document.body;e=a,a=a.parentElement){
+    const ps=getComputedStyle(e).position;if(ps==="fixed")break;if(ps==="absolute")skip=true;
+    const cs=getComputedStyle(a);if(skip&&cs.position==="static")continue;skip=false;
+    const r=a.getBoundingClientRect(),nx=cs.overflowX!=="visible",ny=cs.overflowY!=="visible";
+    if(nx||ny)out.push({a,l:r.left+a.clientLeft,t:r.top+a.clientTop,r:r.left+a.clientLeft+a.clientWidth,b:r.top+a.clientTop+a.clientHeight,
+      hx:/^(hidden|clip)$/.test(cs.overflowX),hy:/^(hidden|clip)$/.test(cs.overflowY),sx:/^(auto|scroll)$/.test(cs.overflowX)&&a.scrollWidth>a.clientWidth+1,sy:/^(auto|scroll)$/.test(cs.overflowY)&&a.scrollHeight>a.clientHeight+1})}
+  return out}
+// the document scrolls in an axis unless the root (or the body, whose value it takes) hides it
+const vscroll=a=>{const o=getComputedStyle(document.documentElement)["overflow"+a],v=o==="visible"?getComputedStyle(document.body)["overflow"+a]:o;return v!=="hidden"&&v!=="clip"};
+function check(x,r,W,H,k){const p=[],cl=clips(x),sx=vscroll("X"),sy=vscroll("Y"),cs=getComputedStyle(x);
+  const ax=r.left+scrollX,ay=r.top+scrollY,out=[];      // the page's own coordinates: a scroll does not move them
+  if(ax<-1)out.push(Math.round(-ax)+" px past the left");if(ay<-1)out.push(Math.round(-ay)+" px past the top");
+  if(r.right+scrollX>W+1&&!(sx||cl.some(c=>c.sx)))out.push(Math.round(r.right+scrollX-W)+" px past the right");
+  if(r.bottom+scrollY>H+1&&!(sy||cl.some(c=>c.sy)))out.push(Math.round(r.bottom+scrollY-H)+" px past the bottom");
+  if(out.length)p.push(["cut",out.join(", ")]);
+  const hid=cl.find(c=>(c.hx&&(r.left<c.l-1||r.right>c.r+1))||(c.hy&&(r.top<c.t-1||r.bottom>c.b+1)));
+  if(hid)p.push(["clipped",named(hid.a)+", overflow hidden"]);
+  let L=Math.max(r.left,0),T=Math.max(r.top,0),R=Math.min(r.right,W),B=Math.min(r.bottom,H);      // what of it is in sight
+  for(const c of cl){L=Math.max(L,c.l);T=Math.max(T,c.t);R=Math.min(R,c.r);B=Math.min(B,c.b)}
+  if(R>L&&B>T&&cs.pointerEvents!=="none"){const hit=document.elementFromPoint((L+R)/2,(T+B)/2);if(hit&&!x.contains(hit))p.push(["covered","by "+named(hit)])}
+  for(const y of /^(field|select)$/.test(k)?[]:[x,...x.querySelectorAll("*")].slice(0,30)){const s=getComputedStyle(y);
+    if((/^(hidden|clip)$/.test(s.overflowX)&&y.scrollWidth>y.clientWidth+1&&y.clientWidth)){p.push(["text","needs "+y.scrollWidth+" px, has "+y.clientWidth]);break}
+    if((/^(hidden|clip)$/.test(s.overflowY)&&y.scrollHeight>y.clientHeight+1&&y.clientHeight)){p.push(["text","needs "+y.scrollHeight+" px, has "+y.clientHeight]);break}}
+  return p.slice(0,4)}
+const measure=()=>{const d=document.documentElement,b=document.body,W=innerWidth,H=innerHeight,all=[...b.querySelectorAll("*")].slice(0,4000),own=[],list=[];
+  for(const x of all){const k=kindOf(x)||(x.children.length===0&&x.textContent.trim()&&!x.closest("button,a,select,textarea")?"text":"");
+    if(!k||own.some(o=>o.contains(x))||!SHOWN(x))continue;
+    if(k.startsWith("tmk-"))own.push(x);
+    const r=x.getBoundingClientRect(),p=check(x,r,W,H,k);
+    if(k==="text"&&!p.length)continue;
+    list.push({k,l:label(x),x:Math.round(r.left+scrollX),y:Math.round(r.top+scrollY),w:Math.round(r.width),h:Math.round(r.height),p,i:list.length})}
+  const kept=list.length>200?[...list.filter(c=>c.p.length),...list.filter(c=>!c.p.length)].slice(0,200).sort((a,b)=>a.i-b.i):list;
+  return{w:W,h:H,sw:Math.max(d.scrollWidth,b.scrollWidth),sh:Math.max(d.scrollHeight,b.scrollHeight),text:b.innerText.slice(0,6000),
+    controls:kept.map(({i,...c})=>c),errors:errs.map(e=>e.slice(0,200))}};
+let rev=0,last="";
+const report=()=>{t=0;if(!document.body)return;const m=measure(),s=JSON.stringify([rev,m]);if(s===last)return;last=s;post({tmk:"seen",rev,...m})};
+const seen=()=>{clearTimeout(t);t=setTimeout(report,100)};
 addEventListener("resize",seen);addEventListener("load",()=>{post({tmk:"ready"});loaded=true;early.splice(0).forEach(post);seen()});
 })();
