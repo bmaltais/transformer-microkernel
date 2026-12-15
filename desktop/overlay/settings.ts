@@ -17,7 +17,7 @@ export const LOG_MAX = 1000;        // lines the Terminal keeps
 export const ASK_ARM_MS = 500;      // how long a question is on the Terminal before it counts as shown (the terminal's `ARM` waits as long)
 export const SYNC_MS = 10000;       // the longest a snapshot may take
 export const ATTACH_MAX = 8;        // pictures and files that go with one line
-export const ATTACH_BYTES = 15 * 1024 * 1024;      // and the most they weigh together
+export const ATTACH_BYTES = 15 * 1024 * 1024;      // and the most they weigh together (tmk/composer.py MAX_ATTACH_TOTAL: the server's body cap holds them in base64 and a full line; tests/test_composer.py)
 export const BAR_MS = 120;          // how long a typed text rests before the input bar is asked for a ghost
 
 export const WORDS = {
@@ -34,13 +34,13 @@ export const WORDS = {
 	cancelled: "Cancelled.",
 	unclean: "The turn did not finish cleanly.",
 	attach: "Attach a picture or a file",
-	remove: (name: string) => `Remove ${name}`,
+	removeFile: (name: string) => `Remove ${name}`,
 	tooLong: (max: number, n: number) => `A text can be at most ${max.toLocaleString("en-US")} characters; this one has ${n.toLocaleString("en-US")}. Nothing was sent.`,
 	tooMany: (max: number) => `At most ${max} attachments.`,
 	tooBig: (name: string, max: number) => `${name} would take the attachments over ${max / 1024 / 1024} MB.`,
 	unreadable: (name: string) => `Could not read ${name}.`,
 	undo: "Undo last change",
-	remove_: (title: string) => `Remove ${title}`,
+	removeApp: (title: string) => `Remove ${title}`,
 	removed: (title: string) => `Removed ${title}. Undo last change brings it back.`,
 	working: "working…",
 	fetched: (cmd: string, lines: number, chars: number) => `${cmd} · ${lines} lines · ${chars} characters (click to show)`,

@@ -12,7 +12,7 @@ const holdsToken = (t: string) => t.search(TOKEN) >= 0, isToken = (t: string) =>
 const lcp = (a: string[]) => a.reduce((p, c) => { let k = 0; while (k < p.length && p[k] === c[k]) k++; return p.slice(0, k); });
 
 export interface PromptHost {
-	api(path: string, body?: unknown): Promise<any>;
+	api(path: string, body?: unknown, until?: AbortSignal): Promise<any>;
 	say(cls: string, text: string): void;
 	busy(): boolean;
 	stop(): void;
@@ -41,7 +41,7 @@ export function makePrompt(host: PromptHost) {
 	const field = h("div", { class: "tmk-field" }, ghostEl, input, probe), chips = h("div", { class: "tmk-chips" }), hints = h("div", { class: "tmk-hints", "aria-live": "polite" });
 	const file = h("input", { type: "file", multiple: "", hidden: true }) as HTMLInputElement;
 	const attach = h("button", { type: "button", class: "tmk-attach", title: WORDS.attach, "aria-label": WORDS.attach, text: "+", onclick: () => file.click() });
-	let hist: string[] = [], hi = -1, draft = "", pending: Pending[] = [], ghost = "", barTimer: ReturnType<typeof setTimeout> | undefined, barSeq = 0, pasteN = 0;
+	let hist: string[] = [], hi = -1, draft = "", pending: Pending[] = [], ghost = "", barTimer: ReturnType<typeof setTimeout> | undefined, barSeq = 0, barFetch: AbortController | undefined, pasteN = 0;
 	const pastes = new Map<number, string>();      // token number -> the text it stands for
 	const search = { on: false, q: "", at: 0, saved: "" };
 	const note = (t: string) => host.say("err", t);
@@ -89,11 +89,13 @@ export function makePrompt(host: PromptHost) {
 	}
 	function askBar() {
 		clearTimeout(barTimer);
+		barFetch?.abort();      // a text that is no longer the newest must not hold one of the browser's few connections to this host
 		const text = input.value, seq = ++barSeq;
 		if (!ready() || host.busy()) { ghost = ""; hints.textContent = search.on ? hints.textContent : ""; return; }
 		barTimer = setTimeout(async () => {
 			let a: { ghost?: string; hint?: string } = {};
-			try { a = await host.api("/api/bar?text=" + encodeURIComponent(text)); } catch { return; }      // (the bar is a help: nothing is said of a failure)
+			const mine = barFetch = new AbortController();
+			try { a = await host.api("/api/bar?text=" + encodeURIComponent(text), undefined, mine.signal); } catch { return; }      // (the bar is a help: nothing is said of a failure)
 			if (seq !== barSeq || input.value !== text || !ready()) return;
 			ghost = a.ghost || ""; hints.textContent = a.hint || "";
 			paintGhost();
@@ -238,15 +240,18 @@ export function makePrompt(host: PromptHost) {
 	}
 	function paintChips() {
 		chips.replaceChildren(...pending.map((p, k) => h("span", { class: "chip" }, `${p.name} (${Math.max(1, Math.round(p.size / 1024))} KB)`,
-			h("button", { type: "button", text: "×", "aria-label": WORDS.remove(p.name), onclick: () => { pending.splice(k, 1); paintChips(); input.focus(); } }))));
+			h("button", { type: "button", text: "×", "aria-label": WORDS.removeFile(p.name), onclick: () => { pending.splice(k, 1); paintChips(); input.focus(); } }))));
 	}
 	file.addEventListener("change", () => { void addFiles([...(file.files ?? [])]); file.value = ""; });
 	const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes("Files");
 	const row = h("div", { class: "tmk-prompt" });
-	document.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); row.classList.add("drop"); } });
+	// Pictures and files go to the prompt from anywhere on the page but an app: not into a window of an app, and not into another field (a form's input is the app's, not ours).
+	const mine = (t: EventTarget | null) => { const el = t instanceof Element ? t : null; return !el || (!el.closest(".tmk-app") && (el === input || !el.closest("input, textarea, select, [contenteditable]"))); };
+	const own = (t: EventTarget | null) => !(t instanceof Element) || !t.closest("input[type=file]");      // (a file input takes what is dropped on it itself; anywhere else a drop that nobody takes would open the file in the page)
+	document.addEventListener("dragover", (e) => { if (!hasFiles(e)) return; if (mine(e.target)) { e.preventDefault(); row.classList.add("drop"); } else if (own(e.target)) { e.preventDefault(); row.classList.remove("drop"); } });
 	document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) row.classList.remove("drop"); });
-	document.addEventListener("drop", (e) => { if (!hasFiles(e)) return; e.preventDefault(); row.classList.remove("drop"); void addFiles([...e.dataTransfer!.files]); });
-	document.addEventListener("paste", (e) => { const files = e.clipboardData ? [...e.clipboardData.files] : []; if (files.length) { e.preventDefault(); void addFiles(files); } });
+	document.addEventListener("drop", (e) => { if (!hasFiles(e)) return; row.classList.remove("drop"); if (mine(e.target)) { e.preventDefault(); void addFiles([...e.dataTransfer!.files]); } else if (own(e.target)) e.preventDefault(); });
+	document.addEventListener("paste", (e) => { const files = e.clipboardData && mine(e.target) ? [...e.clipboardData.files] : []; if (files.length) { e.preventDefault(); void addFiles(files); } });
 
 	return { chips, hints, row, field, file, attach, input, send, grow, setHistory: (l: string[]) => { hist = l; }, setPrompt,
 		/** The row of the prompt: the label, the field, the buttons (`...more`). */

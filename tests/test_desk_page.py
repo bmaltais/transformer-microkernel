@@ -385,7 +385,7 @@ def face_page():
     p = browser.page(1100, 700)
     yield p
     p.pump()
-    errors = [e for e in p.errors if e and "'webrtc'" not in e]      # (what Chromium logs for the frame's `webrtc 'block'`: it does not know that directive)
+    errors = [e for e in p.errors if e and "'webrtc'" not in e and "focus-without-user-activation" not in e]      # (what Chromium logs for the frame's `webrtc 'block'`: it does not know that directive; and for a face's script that moves the focus with nobody pressing in it)
     browser.close()
     shutil.rmtree(root, ignore_errors=True)
     assert errors == [], errors
@@ -481,6 +481,34 @@ def test_a_face_with_no_person_cannot_call_press_a_key_or_send_a_shortcut_even_a
     until(page, "the call", lambda: n() >= 1)
     page.pump(0.5)
     assert n() == 1
+
+
+def test_a_face_moving_the_focus_into_itself_is_never_use_only_a_press_on_its_window_is(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("grab", {"title": "Grab", "face": "<input id=f><script>window.grab = () => f.focus()</script>"}, "user")
+    w.ui.put_app("other", {"title": "Other", "view": [{"type": "text", "text": "hi"}]}, "user")
+    grab = opened(page, w, ui, "grab", front=True)
+    other = w.desk.open("other")
+    page.wait("[...document.querySelectorAll('.wm-name')].some((e) => e.textContent === 'Other')", what="the second window")
+    page.pump(0.5)
+    page.click_on(f"#win-tmk-{other} .wm-name")      # the page has had a click (an activation), and the window used last is Other
+    assert until(page, "Other used", lambda: w.desk.last_used() == "other")
+    page.pump(0.3)
+    page.eval("window.__fi = []; document.addEventListener('focusin', (e) => window.__fi.push(e.target.tagName), true)")
+    until(page, "the face", lambda: in_face(page, "typeof window.grab") == "function")
+    in_face(page, "window.grab()")      # its own script moves the focus to its field, nobody pressing in it
+    page.pump(0.7)
+    assert not page.eval("document.activeElement.matches('iframe.face')") and w.desk.last_used() == "other"      # Chromium refuses it (focus-without-user-activation): it never reaches the page
+    face_click(page, "#f")      # a person's press in the frame gives the frame the focus
+    page.wait("document.activeElement.matches('iframe.face')", what="the focus in the frame")
+    page.click_on(f"#win-tmk-{other} .wm-name")      # the person leaves it; the frame now has been pressed in, and its script may focus again
+    until(page, "Other used", lambda: w.desk.last_used() == "other" and not page.eval("document.activeElement.matches('iframe.face')"))
+    in_face(page, "window.grab()")
+    page.pump(0.7)
+    assert w.desk.last_used() == "other"      # whether or not the browser let that focus through, it is not use: only a press on the window (title bar, frame) says it
+    page.click_on(f"#win-tmk-{grab} .wm-name")
+    assert until(page, "the use", lambda: w.desk.last_used() == "grab"), w.desk.last_used()
 
 
 CLOCK = {"title": "Clock", "state": {"t": 0, "note": ""}, "tick": 250, "on": {"tick": {"do": [{"set": {"t": "=t + 1"}}]}},

@@ -524,6 +524,29 @@ def test_a_pasted_picture_is_a_chip_that_goes_with_the_line_and_the_limits_are_t
     page.wait("document.querySelectorAll('.tmk-chips .chip').length === 8 && document.querySelector('.tmk-log').innerText.includes('At most 8 attachments.')", what="eight chips and the word for the ninth")
 
 
+def test_a_file_pasted_or_dropped_into_an_apps_window_or_field_is_not_a_prompt_attachment_but_the_prompt_and_the_desktop_take_it(live, page):
+    w, ui = live
+    w.ui.put_app("memo", F.counter(view=[{"type": "display", "text": "=str(n)"}, {"type": "form", "fields": [{"name": "note", "type": "text"}], "submit": {"on": "tick"}}]), "user")
+    desk_page(page, ui)
+    w.desk.open("memo")
+    page.wait("document.querySelector('.tmk-app input[type=text]')", what="the app's field")
+    chips = lambda: page.eval("document.querySelectorAll('.tmk-chips .chip').length")      # noqa: E731
+    paste = "(sel) => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'a.txt', {type: 'text/plain'})); const t = sel ? document.querySelector(sel) : document.body; t.focus && t.focus(); t.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); }"
+    drop = "(sel) => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'd.txt', {type: 'text/plain'})); const t = sel ? document.querySelector(sel) : document.body; const e = new DragEvent('drop', {dataTransfer: dt, bubbles: true, cancelable: true}); t.dispatchEvent(e); return e.defaultPrevented; }"
+    for sel in (".tmk-app input[type=text]", ".tmk-app .blocks", ".tmk-app"):      # the app's own field, its blocks, its window
+        page.eval(f"({paste})({sel!r})")
+        page.eval(f"({drop})({sel!r})")
+    settle(page)
+    assert chips() == 0
+    page.eval(f"({paste})('.tmk-line')")      # the prompt
+    page.wait("document.querySelectorAll('.tmk-chips .chip').length === 1", what="the prompt's chip")
+    page.eval(f"({drop})(null)")      # the empty desktop (the page's body)
+    page.wait("document.querySelectorAll('.tmk-chips .chip').length === 2", what="the dropped chip")
+    page.eval(f"({paste})('.tmk-console')")      # the Terminal's window
+    page.wait("document.querySelectorAll('.tmk-chips .chip').length === 3", what="the Terminal's chip")
+    assert page.eval(f"({drop})('.tmk-app .blocks')") is True      # a drop nobody takes is still not left to open the file in the page
+
+
 def test_the_input_bar_shows_a_ghost_and_a_hint_and_right_takes_it(live, page, monkeypatch):
     _, ui = live
     monkeypatch.setattr(webui._BarAnswers, "ask", lambda self, text: {"ghost": ":apps", "hint": "the list of apps"} if text == ":ap" else {})
@@ -537,6 +560,22 @@ def test_the_input_bar_shows_a_ghost_and_a_hint_and_right_takes_it(live, page, m
     page.wait("document.querySelector('.tmk-ghost').textContent === ':apps'")
     page.key("ArrowRight")
     assert val(page) == ":apps" and page.eval("document.querySelector('.tmk-ghost').textContent") == ""
+
+
+def test_a_newer_text_cancels_the_bar_request_of_the_older_one_so_it_holds_no_connection(live, page, monkeypatch):
+    _, ui = live
+    release = threading.Event()
+    monkeypatch.setattr(webui._BarAnswers, "ask", lambda self, text: release.wait(10) and {})      # the server holds every ask
+    load(page, ui)
+    page.eval("window.__bar = []; const f = window.fetch; window.fetch = (u, o) => { if (String(u).includes('/api/bar')) window.__bar.push(o.signal); return f(u, o); }")
+    try:
+        put(page, ":ap")
+        page.wait("window.__bar.length === 1", what="the first ask")
+        put(page, ":app")
+        page.wait("window.__bar.length === 2", what="the second ask")
+        assert page.eval("[window.__bar[0].aborted, window.__bar[1].aborted]") == [True, False]
+    finally:
+        release.set()
 
 
 def test_the_working_clock_and_the_placeholder_stand_while_a_turn_runs_and_go_with_its_end(live, page):

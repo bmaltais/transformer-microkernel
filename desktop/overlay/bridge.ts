@@ -18,10 +18,10 @@ export const CONSOLE = TERMINAL.window;
 
 // ---- token and api (the fragment is taken at load and at every change of it, kept per tab, stripped from the address bar) ----
 let token = sessionStorage.getItem("tmk-token") || "";
-export async function api(path: string, body?: unknown, ms?: number): Promise<any> {
+export async function api(path: string, body?: unknown, until?: number | AbortSignal): Promise<any> {      // until: a time limit (ms) or a signal that cancels it
 	let r: Response;
 	try {
-		r = await fetch(path, { headers: { "X-TMK-Token": token, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) }, ...(ms ? { signal: AbortSignal.timeout(ms) } : {}), ...(body !== undefined ? { method: "POST", body: JSON.stringify(body) } : {}) });
+		r = await fetch(path, { headers: { "X-TMK-Token": token, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) }, ...(until ? { signal: typeof until === "number" ? AbortSignal.timeout(until) : until } : {}), ...(body !== undefined ? { method: "POST", body: JSON.stringify(body) } : {}) });
 	} catch { throw new Error(WORDS.unreachable); }
 	const d = await r.json().catch(() => ({}));
 	if (!r.ok) throw Object.assign(new Error(d.error || `The request failed (${r.status}).`), { status: r.status });
@@ -138,7 +138,8 @@ let following = false;
 const touched = (win: string | undefined) => { if (win && views.has(win)) api("/api/desk_focus", { win }).catch(() => {}); };
 const inWindow = (t: EventTarget | null) => (t as Element | null)?.closest?.(".wm-win")?.id.replace(/^win-tmk-/, "");
 document.addEventListener("pointerdown", (e) => touched(inWindow(e.target)), true);
-document.addEventListener("focusin", (e) => { if (!following) touched(inWindow(e.target)); });
+// A face's frame is not heard: a script in it can take the focus for itself (a browser that fires `focusin` on the iframe for it, or after a press in it), and that is no person's act. Only a press on the window is.
+document.addEventListener("focusin", (e) => { if (!following && !(e.target as Element | null)?.closest?.("iframe.face")) touched(inWindow(e.target)); });
 document.addEventListener("click", (e) => touched(((e.target as Element | null)?.closest?.("#dock [data-win]") as HTMLElement | null)?.dataset.win?.replace(/^tmk-/, "")), true);      // a Dock tile, by mouse or key
 
 function closeRec(win: string) {
@@ -276,7 +277,7 @@ async function removeApp(name: string, title: string) {
 /** Added by build (vite.config.ts) to unkernel's window items, before Close Window: for every window, Undo; for an app's, Remove. */
 export function windowActions(id: string): MenuEntry[] {
 	const v = views.get(id.replace(/^tmk-/, "")), app = v && tmk.apps.find((a) => a.name === v.name && a.installed);
-	return [{ label: WORDS.undo, run: () => void undoLast() }, ...(app ? [{ label: WORDS.remove_(app.title), run: () => void removeApp(app.name, app.title) }] : [])];
+	return [{ label: WORDS.undo, run: () => void undoLast() }, ...(app ? [{ label: WORDS.removeApp(app.title), run: () => void removeApp(app.name, app.title) }] : [])];
 }
 
 // ---- the look: tmk's theme and fonts on unkernel's variables ----
