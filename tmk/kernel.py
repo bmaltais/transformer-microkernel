@@ -15,7 +15,9 @@ KERNEL_WASM = os.path.join(BUILD, "microkernel.wasm")
 KERNEL_TXT = os.path.join(BUILD, "microkernel.txt")
 KERNEL_BIN = os.path.join(BUILD, "microkernel.bin")
 BUILTINS_DIR = os.path.join(ROOT, "kernel", "builtins")
-BASE_HELP = "help uname ls mkdir cd pwd echo cat wc rm grep head tr touch stat ps wait".split()
+BASE_HELP = [
+    "help", "uname", "ls", "mkdir", "cd", "pwd", "echo", "cat", "wc", "rm", "grep", "head", "tr", "touch", "stat", "ps", "wait",
+]
 INPORT = 0x200  # see getc_in() in kernel/microkernel.c
 
 

@@ -340,7 +340,7 @@ def _parse_engine_out(text: str, prompts: list[int], circuit: str):
     for line in text.splitlines():
         d = json.loads(line)
         if not isinstance(d, dict):
-            raise ValueError("a line is not an object")
+            raise ValueError("a line is not an object")  # noqa: TRY004  (the caller turns a ValueError into OffloadError)
         if "job" in d:
             ok = (isinstance(d["job"], int) and 0 <= d["job"] < len(prompts) and d["job"] not in jobs
                   and d.get("prompt_tokens") == prompts[d["job"]]
@@ -371,7 +371,8 @@ class Peer:
     def run_engine(self, scripts, *, model=KERNEL_BIN, tokens=False, max_gen=None, timeout=None, device="auto", fastpath=True):
         """Same shape as tmk.runner.run_engine: (results, info). tokens=False asks the engine for --outputs-only: results then
         have no "tokens" key and little data comes back. Any failure raises OffloadError."""
-        from .runner import decode_stdout   # runner may import this module: not at the top
+        # runner may import this module: not at the top
+        from .runner import decode_stdout
         t0 = time.time()
         scripts = list(scripts)
         if (device not in DEVICES or not (max_gen is None or (isinstance(max_gen, int) and max_gen >= 0))

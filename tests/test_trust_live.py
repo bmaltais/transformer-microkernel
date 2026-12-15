@@ -12,20 +12,20 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeBrain, FakeRouter, reply, run  # noqa: E402
+from test_cockpit import FakeBrain, FakeRouter, reply, run
 
-from tmk import cockpit as C  # noqa: E402
-from tmk import layers as L  # noqa: E402
-from tmk import policy as P  # noqa: E402
-from tmk import userfs as U  # noqa: E402
-from tmk.console import Console  # noqa: E402
-from tmk.gate import Gate  # noqa: E402
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.runtime import Runtime  # noqa: E402
-from tmk.security import Labels, Trust  # noqa: E402
-from tmk.shadow import Shadow  # noqa: E402
-from tmk.store import DirStore, open_store  # noqa: E402
+from tmk import cockpit as C
+from tmk import layers as L
+from tmk import policy as P
+from tmk import userfs as U
+from tmk.console import Console
+from tmk.gate import Gate
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT
+from tmk.runner import ENGINE
+from tmk.runtime import Runtime
+from tmk.security import Labels, Trust
+from tmk.shadow import Shadow
+from tmk.store import DirStore, open_store
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 

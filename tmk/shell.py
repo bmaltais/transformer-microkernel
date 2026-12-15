@@ -3,6 +3,7 @@ kept alive between commands (wait_input injection, no history replay)."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -18,7 +19,6 @@ from .hardware import engine_args
 from .hostos import cancel, engine_kwargs
 from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens, ksyms_path
 from .runner import ENGINE, RS
-
 
 DESYNCED = "the engine was interrupted in the middle of a line: close it and start a new one"
 NAK = "\x15"  # kernel prefix of a "command not found" error (structured detection)
@@ -523,10 +523,8 @@ class LiveShell:
         except subprocess.TimeoutExpired:
             pass
         for f in (self.p.stdin, self.p.stdout, self.p.stderr):
-            try:
+            with contextlib.suppress(Exception):
                 f.close()
-            except Exception:  # noqa: BLE001
-                pass
         self._cleanup()
 
     def __enter__(self):
@@ -536,5 +534,5 @@ class LiveShell:
         if self.p.poll() is None:
             try:
                 self.close()
-            except Exception:
+            except Exception:  # noqa: BLE001  (a close that fails is a kill)
                 self.kill()

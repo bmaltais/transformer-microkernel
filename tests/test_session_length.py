@@ -2,13 +2,13 @@
 once did not pop its operand, so each output byte left the depth one higher and the latest-write lookup broke after ~2 KB."""
 import os
 import re
-import time
 import sys
+import time
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+from tmk.shell import LiveShell, strip_echo
 
 
 def test_every_output_token_pops_the_stack():
@@ -41,8 +41,8 @@ def test_live_session_past_the_old_limits():
 
 @pytest.mark.slow
 def test_a_mount_larger_than_the_old_cap_round_trips(tmp_path):
-    from tmk.layers import compute_base_abi_hash
     from tmk.kernel import KERNEL_TXT
+    from tmk.layers import compute_base_abi_hash
     from tmk.userfs import StateDir, UserFS, save_userfs
 
     fs, state = UserFS(cwd="/home"), StateDir(str(tmp_path / "s"))

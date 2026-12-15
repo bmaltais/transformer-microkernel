@@ -7,9 +7,9 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from tmk import userfs as U  # noqa: E402
-from tmk import vfs as V  # noqa: E402
-from tmk.blobs import CHUNK, BlobStore  # noqa: E402
+from tmk import userfs as U
+from tmk import vfs as V
+from tmk.blobs import CHUNK, BlobStore
 
 PATH_A, PATH_B, BUF = 0x100, 0x1100, 0x10000
 

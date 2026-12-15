@@ -7,8 +7,8 @@ import threading
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import userfs as U  # noqa: E402
-from tmk.store import DirStore, open_store  # noqa: E402
+from tmk import userfs as U
+from tmk.store import DirStore, open_store
 
 H = bytes(range(32))
 

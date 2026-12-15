@@ -6,7 +6,20 @@ import struct
 import tempfile
 import time
 
-from tmk.dma import COUNTS, FILE_BYTES, INODE, NAMELEN, NINODE, T_DIR, T_FILE, T_FREE, _inodes, _name, _peek, _tables
+from tmk.dma import (
+    COUNTS,
+    FILE_BYTES,
+    INODE,
+    NAMELEN,
+    NINODE,
+    T_DIR,
+    T_FILE,
+    T_FREE,
+    _inodes,
+    _name,
+    _peek,
+    _tables,
+)
 from tmk.userfs import BASE_DIRS, K_DIR
 
 

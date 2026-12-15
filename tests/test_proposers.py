@@ -12,14 +12,24 @@ import time
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import tmk.bake as bake  # noqa: E402
-from tmk.evolve import (MAX_RESPONSE_BYTES, MOCK_LIBRARY, Evolver, EvolvingShell, OpenAIProposer, ProposerError, QueueProposer,  # noqa: E402
-                        chat_completions_url, extract_c, make_proposer)
-from tmk.kernel import KERNEL_BIN  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import strip_echo  # noqa: E402
+from test_evolve import live_copy, read_log
 
-from test_evolve import live_copy, read_log  # noqa: E402
+from tmk import bake
+from tmk.evolve import (
+    MAX_RESPONSE_BYTES,
+    MOCK_LIBRARY,
+    Evolver,
+    EvolvingShell,
+    OpenAIProposer,
+    ProposerError,
+    QueueProposer,
+    chat_completions_url,
+    extract_c,
+    make_proposer,
+)
+from tmk.kernel import KERNEL_BIN
+from tmk.runner import ENGINE
+from tmk.shell import strip_echo
 
 FENCE = chr(96) * 3
 SECRET = "sk-test-SUPERSECRET-0123456789"

@@ -9,13 +9,16 @@ from unittest import mock
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import dma, kernel as K, userfs as U  # noqa: E402
-import dma_mount  # noqa: E402
-from tmk.evolve import EvolvingShell, make_proposer  # noqa: E402
-from tmk.kernel import KERNEL_BIN, shell_segments  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
-from test_tas import live_copy  # noqa: E402
+import dma_mount
+from test_tas import live_copy
+
+from tmk import dma
+from tmk import kernel as K
+from tmk import userfs as U
+from tmk.evolve import EvolvingShell, make_proposer
+from tmk.kernel import KERNEL_BIN, shell_segments
+from tmk.runner import ENGINE
+from tmk.shell import LiveShell, strip_echo
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bench"))
 from wasmmap import wasm_names
@@ -243,9 +246,9 @@ def test_tc_tools_survive_cold_boot(tc_session):
 
 
 # ---- tc against gcc: the kernel's own tc compiles each program, a small tas interpreter runs it, gcc runs the same source.
-import shutil  # noqa: E402
-import subprocess  # noqa: E402
-import tempfile  # noqa: E402
+import shutil
+import subprocess
+import tempfile
 
 SHIM = r'''#include <stdio.h>
 #include <string.h>
@@ -372,7 +375,7 @@ class TasRun:
         elif n == "tmk_getc":
             d, o = self.fds[pop()]
             st.append(d[o] if o < len(d) else -1)
-            self.fds[0 if d is self.fds[0][0] else [k for k, v in self.fds.items() if v[0] is d][0]] = (d, o + (o < len(d)))
+            self.fds[0 if d is self.fds[0][0] else next(k for k, v in self.fds.items() if v[0] is d)] = (d, o + (o < len(d)))
         elif n == "tmk_close": pop(); st.append(0)
         elif n == "tmk_strlen": st.append(len(self.cstr(pop())))
         elif n == "tmk_strcmp": b, a = self.cstr(pop()), self.cstr(pop()); st.append((a > b) - (a < b))

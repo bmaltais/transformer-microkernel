@@ -229,9 +229,8 @@ class Console:
                         self.log(f"[{note}]")
             if st.get("aborted"):
                 return st
-            if self.store is not None and not self.evolve:
-                if self.store.record(line, missing=tuple(missing_commands(st["stdout"]))):
-                    st["session_save_seconds"] = round(self.store.save(), 4)
+            if self.store is not None and not self.evolve and self.store.record(line, missing=tuple(missing_commands(st["stdout"]))):
+                st["session_save_seconds"] = round(self.store.save(), 4)
             self._save(line, st)
             return st
 
@@ -315,8 +314,6 @@ class Console:
             if self.evolve and self.sh.pool:
                 self.sh.pool.stop_ev.set()
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 self.live_shell.kill()
-            except Exception:  # noqa: BLE001
-                pass
             self._unlock()

@@ -9,12 +9,15 @@ import tempfile
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import dma, splice as S, userfs as U  # noqa: E402
-import dma_mount  # noqa: E402
-from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, input_tokens, ksyms_path, reference_trace  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+import dma_mount
+
+from tmk import dma
+from tmk import splice as S
+from tmk import userfs as U
+from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
+from tmk.kernel import BUILD, KERNEL_BIN, input_tokens, ksyms_path, reference_trace
+from tmk.runner import ENGINE
+from tmk.shell import LiveShell, strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 

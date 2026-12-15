@@ -13,14 +13,14 @@ import warnings
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.kernel import KERNEL_BIN, ROOT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
+from tmk.kernel import KERNEL_BIN, ROOT
+from tmk.runner import ENGINE
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
-    import asyncssh  # noqa: E402
+    import asyncssh
 
-from tmk.ssh_server import check_auth_policy, is_loopback, load_or_create_host_key  # noqa: E402
+from tmk.ssh_server import check_auth_policy, is_loopback, load_or_create_host_key
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 PROMPT = "tmk$ "

@@ -59,7 +59,7 @@ class Hardware:
         return _SIMD_RANK.get(self.simd, 0) < _SIMD_RANK.get(self.cpu_simd, 0)
 
     def describe(self) -> str:
-        gb = lambda n: f"{n / 2**30:.0f} GB"   # noqa: E731
+        gb = lambda n: f"{n / 2**30:.0f} GB"
         cores = f"{self.physical_cores} cores / " if self.physical_cores else ""
         built = f" (engine built for {self.simd})" if self.simd != self.cpu_simd else ""
         lines = [f"system  {self.os} {self.arch}",
@@ -78,7 +78,7 @@ class Hardware:
 
 # ------------------------------------------------------------------ the probe
 def _engine_json(gpu: bool) -> dict:
-    from .runner import ENGINE   # lazy: runner imports this module
+    from .runner import ENGINE  # lazy: runner imports this module
 
     cmd = [ENGINE, "--probe", *([] if gpu else ["--device", "cpu"])]
     try:

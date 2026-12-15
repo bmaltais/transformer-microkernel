@@ -1,8 +1,8 @@
 """Self-growing / self-optimizing loop (offline mock proposer)."""
+import glob
 import hashlib
 import json
 import os
-import glob
 import shutil
 import sys
 import tempfile
@@ -11,10 +11,10 @@ import time
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.evolve import Evolver, EvolvingShell, Ledger, LiveKernel, make_proposer  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, ROOT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import strip_echo  # noqa: E402
+from tmk.evolve import Evolver, EvolvingShell, Ledger, LiveKernel, make_proposer
+from tmk.kernel import BUILD, KERNEL_BIN, ROOT
+from tmk.runner import ENGINE
+from tmk.shell import strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 

@@ -10,11 +10,11 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+from test_fused import INPUT_BASE, first_diff, run, write_model
+
 from tmk import splice as S
 from tmk.kernel import KERNEL_BIN
 from tmk.runner import ENGINE
-
-from test_fused import INPUT_BASE, first_diff, run, write_model
 
 LO, HI = 0x20000, 0x40000   # tool RAM: [LO, HI)
 SCRATCH = 4096

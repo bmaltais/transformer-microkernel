@@ -11,9 +11,9 @@ import time
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import blobs as B  # noqa: E402
-from tmk import layers as L  # noqa: E402
-from tmk import userfs as U  # noqa: E402
+from tmk import blobs as B
+from tmk import layers as L
+from tmk import userfs as U
 
 H = bytes(range(32))
 

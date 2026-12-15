@@ -7,12 +7,12 @@ import tempfile
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import splice as S  # noqa: E402
-from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, ksyms_path  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.selfcheck import post_expected, post_line, post_ok  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+from tmk import splice as S
+from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
+from tmk.kernel import BUILD, KERNEL_BIN, ksyms_path
+from tmk.runner import ENGINE
+from tmk.selfcheck import post_expected, post_line, post_ok
+from tmk.shell import LiveShell, strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
@@ -167,7 +167,7 @@ def test_post_promotion_post_failure_reverts_atomically(monkeypatch):
             return real(self)
         return {"ok": False, "why": "forced", "tokens": 0, "seconds": 0.0}
     monkeypatch.setattr(EvolvingShell, "run_post", fail_on_new_engine)
-    sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()  # noqa: E731
+    sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
     before = {e: sha(live.path(e)) for e in ("bin", "txt", "wasm")}
     btxt = open(os.path.join(live.builtins, "builtins.txt")).read()
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, cooldown=0)

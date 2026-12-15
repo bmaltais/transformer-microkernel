@@ -13,7 +13,15 @@ import pytest
 import run as run_py
 from tmk import runner
 from tmk.hardware import Gpu, Hardware, probe, set_backend
-from tmk.scheduler import BACKGROUND, NORMAL, URGENT, Scheduler, background_cpus, lower_priority, place
+from tmk.scheduler import (
+    BACKGROUND,
+    NORMAL,
+    URGENT,
+    Scheduler,
+    background_cpus,
+    lower_priority,
+    place,
+)
 
 WAIT = 20   # seconds: a bound for a wait that normally ends at once
 
@@ -203,7 +211,7 @@ class FakeRemote:
         self.fail, self.calls = fail, []
 
     def run_engine(self, scripts, *, model, tokens, max_gen, timeout, device, fastpath):
-        self.calls.append(dict(scripts=list(scripts), model=model, tokens=tokens, max_gen=max_gen, timeout=timeout, device=device, fastpath=fastpath))
+        self.calls.append({"scripts": list(scripts), "model": model, "tokens": tokens, "max_gen": max_gen, "timeout": timeout, "device": device, "fastpath": fastpath})
         if self.fail:
             raise self.fail
         return [{"stdout": "remote"}], {"wall_seconds": 1.0}

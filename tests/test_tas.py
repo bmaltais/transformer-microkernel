@@ -9,11 +9,18 @@ import tempfile
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import splice as S  # noqa: E402
-from tmk.evolve import EvolvingShell, LiveKernel, make_proposer  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, input_tokens, ksyms_path, reference_trace  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+from tmk import splice as S
+from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
+from tmk.kernel import (
+    BUILD,
+    KERNEL_BIN,
+    KERNEL_TXT,
+    input_tokens,
+    ksyms_path,
+    reference_trace,
+)
+from tmk.runner import ENGINE
+from tmk.shell import LiveShell, strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
@@ -256,6 +263,7 @@ def test_tas_costs_at_most_5000_tokens_per_instruction_on_a_realistic_mix():
     """35M tokens a turn, 5000 instructions a program: the assembler's budget. The host's parser checks the frame (hex form, counts,
     checksum)."""
     import dma_mount
+
     from tmk import userfs as U
     from tmk.tas import find_frame, parse_frame
 

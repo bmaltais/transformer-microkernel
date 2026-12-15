@@ -9,8 +9,8 @@ import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from tmk.kernel import KERNEL_BIN, load_program, reference_trace, session_input  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
+from tmk.kernel import KERNEL_BIN, load_program, reference_trace, session_input
+from tmk.runner import ENGINE
 
 INC = ["-I" + os.path.join(ROOT, "engine"), "-I" + os.path.join(ROOT, "vendor/transformer-vm/transformer_vm/attention")]
 
@@ -60,6 +60,7 @@ def test_boot_checkpoint_resume_bit_exact_and_invalidation(tmp_path, engine_args
     """Post-boot checkpoint: a resumed session is bit-identical to a booted one; a changed model/program (mtime) or a
     corrupt file is never loaded (the engine boots normally and rewrites it)."""
     import shutil
+
     from tmk.kernel import KERNEL_TXT
     from tmk.shell import LiveShell
 
@@ -119,6 +120,7 @@ def test_boot_checkpoint_corrupt_files_fall_back_to_normal_boot(tmp_path):
     garbage, empty file) must never OOM/crash the engine: it boots normally, rewrites the file, and the next boot loads."""
     import shutil
     import struct
+
     from tmk.kernel import KERNEL_TXT
     from tmk.shell import LiveShell
 
@@ -172,6 +174,7 @@ def test_boot_checkpoint_corrupt_files_fall_back_to_normal_boot(tmp_path):
 def test_boot_checkpoint_key_includes_engine_binary_identity(tmp_path):
     """Reviewer B1: rebuilding tmk_engine (a different binary at a different size/mtime) invalidates old checkpoints."""
     import shutil
+
     from tmk.kernel import KERNEL_TXT
     from tmk.shell import LiveShell
 

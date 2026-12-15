@@ -22,6 +22,7 @@ ignored, CRLF output). Without a PTY, stdin lines are run as they arrive; an exe
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import os
 import signal
@@ -162,10 +163,8 @@ class SSHBridge:
         if self.acceptor is not None:
             self.acceptor.close()
         for conn in list(self.connections):
-            try:
+            with contextlib.suppress(Exception):
                 conn.close()
-            except Exception:  # noqa: BLE001
-                pass
         if self.tasks:
             done, pending = await asyncio.wait(list(self.tasks), timeout=grace)
             for t in pending:
@@ -176,10 +175,8 @@ class SSHBridge:
         if self.shared is not None:
             await asyncio.to_thread(_close_or_kill, self.shared)
         if self.acceptor is not None:
-            try:
+            with contextlib.suppress(Exception):  # a timeout is one
                 await asyncio.wait_for(self.acceptor.wait_closed(), 10)
-            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
-                pass
         self.log(f"[tmk-ssh] stopped ({self.served} connection(s) served)")
 
     # ------------------------------------------------------------------ per connection
@@ -187,11 +184,9 @@ class SSHBridge:
         task = asyncio.current_task()
         if self.active >= self.max_sessions:
             self.rejected += 1
-            try:
+            with contextlib.suppress(Exception):
                 process.stderr.write(f"tmk-os: too many sessions (max {self.max_sessions}); try again later\r\n")
                 process.exit(1)
-            except Exception:  # noqa: BLE001
-                pass
             return
         self.active += 1
         self.tasks.add(task)
@@ -199,36 +194,33 @@ class SSHBridge:
         console = None
         code = 0
         try:
-            if self.stopping:
-                process.stderr.write("tmk-os is shutting down\r\n")
-                code = 1
-                return
-            if self.shared is not None:
-                console = self.shared
-            else:
-                try:
-                    console = await asyncio.to_thread(Console, self.opts, lambda m: None)
-                except Exception as e:  # noqa: BLE001
-                    process.stderr.write(f"tmk-os: cannot start the engine: {e}\r\n")
+            with contextlib.suppress(asyncssh.Error, ConnectionError, BrokenPipeError, asyncio.CancelledError):
+                if self.stopping:
+                    process.stderr.write("tmk-os is shutting down\r\n")
                     code = 1
                     return
-                self.consoles.add(console)
-            if process.command is not None:
-                code = await self._exec(process, console, process.command)
-            elif process.get_terminal_type():
-                await self._pty(process, console)
-            else:
-                code = await self._lines(process, console)
-        except (asyncssh.Error, ConnectionError, BrokenPipeError, asyncio.CancelledError):
-            pass
+                if self.shared is not None:
+                    console = self.shared
+                else:
+                    try:
+                        console = await asyncio.to_thread(Console, self.opts, lambda m: None)
+                    except Exception as e:  # noqa: BLE001
+                        process.stderr.write(f"tmk-os: cannot start the engine: {e}\r\n")
+                        code = 1
+                        return
+                    self.consoles.add(console)
+                if process.command is not None:
+                    code = await self._exec(process, console, process.command)
+                elif process.get_terminal_type():
+                    await self._pty(process, console)
+                else:
+                    code = await self._lines(process, console)
         finally:
             if console is not None and console is not self.shared:
                 await asyncio.to_thread(_close_or_kill, console)
                 self.consoles.discard(console)
-            try:
+            with contextlib.suppress(Exception):
                 process.exit(code)
-            except Exception:  # noqa: BLE001
-                pass
             self.active -= 1
             self.tasks.discard(task)
 

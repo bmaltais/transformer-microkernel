@@ -5,8 +5,8 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.kernel import KERNEL_BIN, load_program, reference_trace, wasmtime_stdout  # noqa: E402
-from tmk.runner import ENGINE, RS, plan_script, run_engine, run_script  # noqa: E402
+from tmk.kernel import KERNEL_BIN, load_program, reference_trace, wasmtime_stdout
+from tmk.runner import ENGINE, RS, plan_script, run_engine, run_script
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 

@@ -6,14 +6,16 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.evolve import EvolvingShell, make_proposer  # noqa: E402
-from tmk.kernel import KERNEL_BIN  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.session import READ_ONLY, SessionStore, changes_state, sha256  # noqa: E402
-from tmk.shell import strip_echo  # noqa: E402
+from test_evolve import live_copy
 
-from test_evolve import live_copy  # noqa: E402
-from tmk.shell import missing_commands  # noqa: E402
+from tmk.evolve import EvolvingShell, make_proposer
+from tmk.kernel import KERNEL_BIN
+from tmk.runner import ENGINE
+from tmk.session import READ_ONLY, SessionStore, changes_state, sha256
+from tmk.shell import (
+    missing_commands,
+    strip_echo,
+)
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 

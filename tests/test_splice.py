@@ -9,10 +9,19 @@ import time
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import splice as S  # noqa: E402
-from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, input_tokens, ksyms_path, load_program, reference_trace, reference_trace_swaps  # noqa: E402
-from tmk.runner import ENGINE, decode_stdout  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+from tmk import splice as S
+from tmk.kernel import (
+    BUILD,
+    KERNEL_BIN,
+    KERNEL_TXT,
+    input_tokens,
+    ksyms_path,
+    load_program,
+    reference_trace,
+    reference_trace_swaps,
+)
+from tmk.runner import ENGINE, decode_stdout
+from tmk.shell import LiveShell, strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 ALLOC = os.path.join(BUILD, "allocation.yaml")
@@ -30,7 +39,7 @@ def engine(model, script, extra=(), program=None):
     assert p.returncode == 0, p.stderr
     js = [json.loads(ln) for ln in p.stdout.splitlines()]
     toks = open(tr).read().split()
-    return toks, js[0]["model"], [j for j in js if "job" in j][0]
+    return toks, js[0]["model"], next(j for j in js if "job" in j)
 
 
 @pytest.fixture(scope="module")

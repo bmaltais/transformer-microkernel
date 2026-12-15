@@ -1,13 +1,20 @@
 """Live persistent shell: state across commands, wait_input injection, no replay."""
 import os
 import sys
+from typing import ClassVar
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.kernel import KERNEL_BIN, load_program, reference_trace, session_input, wasmtime_stdout  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.shell import LiveShell, strip_echo  # noqa: E402
+from tmk.kernel import (
+    KERNEL_BIN,
+    load_program,
+    reference_trace,
+    session_input,
+    wasmtime_stdout,
+)
+from tmk.runner import ENGINE
+from tmk.shell import LiveShell, strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
@@ -92,7 +99,7 @@ def test_ctrl_c_in_the_interactive_loop_closes_without_a_traceback(monkeypatch, 
     log = []
 
     class Con:
-        boot = {"wall_seconds": 0.0, "segment_generated": 0}
+        boot: ClassVar[dict] = {"wall_seconds": 0.0, "segment_generated": 0}
         sh = live_shell = None
 
         def __init__(self, opts):
@@ -125,7 +132,7 @@ def test_a_strict_console_refuses_tas_and_persist_but_not_a_grown_tool_or_a_typo
 
     class Sh:
         halted, _mount_had_errors = None, False
-        vfs = SimpleNamespace(changed=False, folders=lambda: [], absent=lambda paths: set(), exists=lambda path: False)
+        vfs = SimpleNamespace(changed=False, folders=list, absent=lambda paths: set(), exists=lambda path: False)
 
         def cwd_path(self):
             return "/"

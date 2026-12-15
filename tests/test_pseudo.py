@@ -11,11 +11,12 @@ import time
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk.cockpit import NO_PROGRAM  # noqa: E402
-from tmk import layers as L, userfs as U  # noqa: E402
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT  # noqa: E402
-from tmk.runner import ENGINE  # noqa: E402
-from tmk.runtime import Runtime  # noqa: E402
+from tmk import layers as L
+from tmk import userfs as U
+from tmk.cockpit import NO_PROGRAM
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT
+from tmk.runner import ENGINE
+from tmk.runtime import Runtime
 
 pytestmark = [pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first"),
               pytest.mark.xdist_group("pseudo")]   # one shared session: one worker, in order

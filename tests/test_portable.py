@@ -9,10 +9,10 @@ import tempfile
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from tmk import hostos  # noqa: E402
-from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens, session_input  # noqa: E402
-from tmk.runner import ENGINE, decode_stdout  # noqa: E402
-from tmk.userfs import StateDir, StateLocked, lock_state  # noqa: E402
+from tmk import hostos
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT, input_tokens, session_input
+from tmk.runner import ENGINE, decode_stdout
+from tmk.userfs import StateDir, StateLocked, lock_state
 
 needs_engine = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
