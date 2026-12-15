@@ -17,7 +17,7 @@ Like a syscall table: a short list that changes rarely, each row with a reason t
 | `gate` | The gate, the vault, policy and origin checks | Must sit outside the code it guards; undo cannot recall data that has left |
 | `brain` | Transport to brains: calls, limits, cancel | A deterministic engine cannot block on I/O |
 | `net` | Transport to the net: listed hosts, GET, size and time limits, peers | Same; and the gate judges every request |
-| `files` | Durable file and blob I/O: the state dir, layers, the file system the kernel mounts, `put_file` (bytes written straight into it, write-ahead) | The disk is outside the engine |
+| `files` | Durable file and blob I/O: the state dir, layers, the file system the kernel mounts, `put_files` (bytes written straight into it, write-ahead: one fsync for a batch), the state of the apps (`/apps/NAME/state/VAR`, one file per variable) | The disk is outside the engine |
 | `clock` | Time and timers | Time is not deterministic |
 | `engine` | Run and build the weights, refresh, splice, POST, the undo journal | The floor: the original system must always start |
 
@@ -26,7 +26,7 @@ that is on its way into the OS at planned move N (N orders the moves). It is a d
 
 ## Where things live
 
-- **OS data** is files the person and the OS own (`/etc/model` exists; look, keys and app state follow).
+- **OS data** is files the person and the OS own (`/etc/model` and the state of the apps, `/apps/NAME/state/VAR`, exist; look and keys follow).
   The host reads them through a thin seam and does not interpret more than it must.
 - **OS behaviour** is kernel code, grown tools and layers. When one needs a service, it asks the host by
   printing a request line that the gate judges. The answer comes back as a file and an event. (Planned:

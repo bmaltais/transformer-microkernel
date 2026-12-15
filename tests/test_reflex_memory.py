@@ -1008,7 +1008,7 @@ def test_real_weights_a_corrupt_layer_file_is_set_aside_the_slot_comes_back_and_
     brain = FakeBrain("scripted", [reply(run("echo one"))] * 3 + [reply(run("echo two"))] * 3)
     ck = _open(state, monkeypatch, brain)
     try:
-        ck.runtime.put_file("/keep", b"kept in the ramfs\n")
+        ck.runtime.put_files({"/keep": b"kept in the ramfs\n"})
         assert ck.submit(":remember my cat is grey")["ok"]                      # a new fact puts the reflexes on probation: so it comes first
         for _ in range(3):
             assert ck.submit(LINE)["ok"]

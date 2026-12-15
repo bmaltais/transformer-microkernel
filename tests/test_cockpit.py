@@ -62,13 +62,14 @@ class FakeRuntime:
     def details(self, path="."):
         return [{"name": n, "type": t, "size": s} for n, t, s in self.files]
 
-    def put_file(self, path, data, parents=False):
-        if len(data) > 131072 or any(b < 32 and b not in (9, 10) for b in data):
-            raise ValueError("file too big or has control bytes")
-        if self.on_write:
-            self.on_write(path)
-        self.written[path] = data.decode()
-        self.parents[path] = parents
+    def put_files(self, files, parents=False):
+        for path, data in files.items():
+            if len(data) > 131072 or any(b < 32 and b not in (9, 10) for b in data):
+                raise ValueError("file too big or has control bytes")
+            if self.on_write:
+                self.on_write(path)
+            self.written[path] = data.decode()
+            self.parents[path] = parents
 
     def folders(self):
         return frozenset(self.dirs)
@@ -1005,7 +1006,7 @@ def test_english_request_builds_a_tool_runs_it_and_it_survives_a_restart(tmp_pat
         return C.Cockpit(rt_mod.Runtime(state), FakeRouter([brain]), store)
     ck = open_()
     try:
-        ck.runtime.put_file("/f", b"a\nb\nc\n")
+        ck.runtime.put_files({"/f": b"a\nb\nc\n"})
         assert ck.submit("make me a tool that counts the lines of a file and run it on /f")["ok"]
         assert "3 lines" in texts(ck)[-1]
     finally:

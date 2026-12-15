@@ -205,7 +205,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   `Runtime` (the cockpit), which passes `max_gen` through `LiveShell`/`EvolvingShell`. With a state dir the files live in the host
   VFS (`tmk/vfs.py`, served to the engine through its host-call stop, no mount and no size limit); `user-fs.tmk` is read at open and
   written back by `LiveShell.sync`. Without one the ramfs is as before (`tmk/dma.py`).
-- **Typed text is at most 1 KiB** (a typed byte costs about 1000 tokens). A file the host writes (`Runtime.put_file`, the `persist` action, a fetch's `-o` file, `Runtime.build`'s source) goes straight into the files: up to 128 KiB (`FILE_MAX`), no tokens, any bytes but control ones below 32 other than tab and newline.
+- **Typed text is at most 1 KiB** (a typed byte costs about 1000 tokens). A file the host writes (`Runtime.put_files`, the `persist` action, a fetch's `-o` file, `Runtime.build`'s source) goes straight into the files: up to 128 KiB (`FILE_MAX`), no tokens, any bytes but control ones below 32 other than tab and newline.
 - Context costs about 6 MB per million tokens on the compiled circuit, 550 MB with `--no-fused` (memory follows the tokens used, never
   `--max-gen`). The cockpit reopens its session from the state directory after 15M tokens (`REFRESH_TOKENS`), and before a build that
   would not fit in what is left. Budgets are in `tmk/runtime.py`: a user command may use 35M (`HARD_TOKENS`), the `tc` turn and the `tas`
@@ -281,7 +281,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 - **Add a kind of secret:** a row in `DETECTORS` (`tmk/security.py`), with a line it must hide and an ordinary line it must leave alone in
   `tests/test_security.py`. Build the fake secret at run time: the repo holds nothing that looks like a key. A kind that is surely a credential (a vendor prefix, a PEM block)
   also goes in `HARD` (automatic: every kind not in `PERSONAL` or `GUESSED`); a kind that is the user's own data and no credential goes in `PERSONAL`.
-- **Keep something across restarts:** a document in `DocStore` (`tmk/store.py`), never a new file format.
+- **Keep something across restarts:** a document in `DocStore` (`tmk/store.py`), never a new file format. The one exception is an app's state, which is OS data: one file per
+  variable, `/apps/NAME/state/VAR`, written with `Runtime.put_files` (by the state writer of `Desktop`, one thread with a FIFO of save, load, forget and erase jobs (`:rm-app` removes the state with the app) that is the only one to wait for the runtime: a click, a tick, an open or a close only queues a job, so none waits for a run or a build, and an open never runs the refresh of the session (`Runtime.details(wait=False)` says `Held`); a window that opens before its files are read is `loading`: it shows one line saying so and refuses clicks, keys, forms and calls, and its clock and timers run no handler, until its `Load` lands; `shutdown` waits for it, 30 s at most; the text of each by its declared type is `apps.state_text`). A person or a brain reads and sets it with
+  `cat` and `echo`, and removes a file to start that variable anew. State that web text shaped keeps the gate's web label on its files (`gate.mark_file`, as `curl -o` does).
 
 ## Git
 Branch off `main` and open a PR. Do not commit build output. Say in the PR what you ran and what you did not.

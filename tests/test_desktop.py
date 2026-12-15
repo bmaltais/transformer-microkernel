@@ -759,7 +759,7 @@ def test_a_frame_read_before_an_app_turned_web_shaped_is_never_sent_after_the_fr
             go.wait(5)
         return got
     win.inst.shown = slow
-    tick = threading.Thread(target=lambda: w.desk._frame(win), name="tick")
+    tick = threading.Thread(target=lambda: w.desk._draw(win), name="tick")
     tick.start()
     assert read.wait(5)
     w.ui.put_app("a", tiny(), "brain:x", web=True)      # the same definition, web-shaped: the sync sends the mark

@@ -490,8 +490,8 @@ class PendingLines(RuntimeError):
 
 class PendingLine(str):
     """A line to run again, with the (read, write) scopes it ran under, or None when the file that held it kept none (written before
-    scopes bound typed lines): the caller then uses the scopes of the session. A put (`Pending.put`) is a PendingLine whose text is the
-    path and whose `data` is the bytes to write there again (None for a line)."""
+    scopes bound typed lines): the caller then uses the scopes of the session. A put (`Pending.put`) gives one PendingLine for each of its files: its text is the
+    path and its `data` the bytes to write there again (None for a line)."""
 
     def __new__(cls, line, scopes=None, data=None):
         text = super().__new__(cls, line)
@@ -503,7 +503,7 @@ class Pending:
     """The write-ahead file: one JSON header with the tag of the state the lines ran on (UserFS.tag) and the kernel they ran on (`kernel`:
     the hex of the Base ROM's compute_base_abi_hash; a file with none is from before it was kept), then one JSON value per
     line, each after a newline and fsynced (a torn last line is skipped): a string, or {"line", "read", "write"} when the scopes it
-    ran under are kept, or {"put": path, "b64": the bytes, "read", "write"} for a file the host wrote straight into the files. A tag that does not match the saved state means a sync wrote user-fs.tmk and died before clearing this file:
+    ran under are kept, or {"put": {path: the bytes in base 64}, "read", "write"} for the files the host wrote straight into the files in one batch. A tag that does not match the saved state means a sync wrote user-fs.tmk and died before clearing this file:
     the lines are in it already, so they are dropped, never run twice."""
 
     def __init__(self, path):
@@ -511,17 +511,20 @@ class Pending:
 
     @staticmethod
     def _row(value):
+        """The PendingLines of one row of the file: one for a line, one for each file of a put; none when the row is not one (all or none: a put with a file that is
+        not whole gives none)."""
         if isinstance(value, str):
-            return PendingLine(value)
-        if isinstance(value, dict) and isinstance(value.get("line", value.get("put")), str):
+            return [PendingLine(value)]
+        if isinstance(value, dict) and isinstance(value.get("line", value.get("put")), (str, dict)):
             scopes = tuple(value.get(k) for k in ("read", "write"))
             if all(isinstance(s, list) and all(isinstance(x, str) for x in s) for s in scopes):
                 scopes = tuple(tuple(s) for s in scopes)
                 if "put" not in value:
-                    return PendingLine(value["line"], scopes)
+                    return [PendingLine(value["line"], scopes)]
+                put = value["put"] if isinstance(value["put"], dict) else {value["put"]: value.get("b64")}      # (a row of before a batch had one file, and its bytes beside it)
                 with contextlib.suppress(TypeError, ValueError):   # binascii.Error is a ValueError
-                    return PendingLine(value["put"], scopes, base64.b64decode(value.get("b64"), validate=True))
-        return None
+                    return [PendingLine(p, scopes, base64.b64decode(b, validate=True)) for p, b in put.items()]
+        return []
 
     def lines(self, tag):
         """(lines to re-run as PendingLine, lines dropped). The header's tag may be the one of UserFS.tag() or one of its `older` (a file written before UFS2)."""
@@ -532,12 +535,8 @@ class Pending:
             return [], 0
         lines = []
         for r in rows[1:]:
-            try:
-                row = self._row(json.loads(r))
-            except ValueError:
-                row = None
-            if row is not None:
-                lines.append(row)
+            with contextlib.suppress(ValueError):
+                lines += self._row(json.loads(r))
         try:
             head = json.loads(rows[0]).get("tag")
             same = head == tag or head in getattr(tag, "older", ())   # `older` is looked up only when the new tag does not match
@@ -555,8 +554,15 @@ class Pending:
 
     def add(self, tag, line, scopes=None, kernel=None):
         """Append a line, with the (read, write) scopes it ran under when given. `kernel` goes into the header of a new file."""
+        self._append(tag, line if scopes is None else {"line": line, "read": list(scopes[0]), "write": list(scopes[1])}, kernel)
+
+    def put(self, tag, files, scopes, kernel=None):
+        """Append the files the host wrote into the files, `files` a dict of path to bytes, with the scopes they were written under: one row, one write and one
+        fsync for all of them, so a kill in the middle of the write keeps the whole batch or none of it (a torn last row is skipped)."""
+        self._append(tag, {"put": {p: base64.b64encode(d).decode() for p, d in files.items()}, "read": list(scopes[0]), "write": list(scopes[1])}, kernel)
+
+    def _append(self, tag, row, kernel):
         new = not os.path.exists(self.path)
-        row = line if scopes is None else {"line": line, "read": list(scopes[0]), "write": list(scopes[1])}
         with open(self.path, "a") as f:
             if new:
                 f.write(json.dumps({"tag": tag, "kernel": kernel}))
@@ -565,10 +571,6 @@ class Pending:
             os.fsync(f.fileno())
         if new:
             fsync_dir(os.path.dirname(self.path))
-
-    def put(self, tag, path, data, scopes, kernel=None):
-        """Append a file the host wrote into the files: `path`, its bytes and the scopes it was written under."""
-        self.add(tag, {"put": path, "b64": base64.b64encode(data).decode(), "read": list(scopes[0]), "write": list(scopes[1])}, kernel=kernel)
 
     def set_aside(self):
         """Keep lines that cannot be re-run as <path>.failed (a unique name when one is there already), out of the way of the

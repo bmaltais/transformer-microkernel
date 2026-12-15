@@ -900,7 +900,7 @@ def engine(tmp_path):
 def test_compile_a_typed_file_to_a_working_tool_with_nothing_left_behind(engine):
     ck, rt = engine()
     program = 'set total to 0\nfor i from 1 to args\n  add arg i to total\nsay "the sum of" args "numbers is" total\n'
-    rt.put_file("/sum.txt", program.encode())
+    rt.put_files({"/sum.txt": program.encode()})
     rt.run("mkdir /work")
     rt.run("cd /work")
     def where():       # a reopened session lists a folder in another order: the names are what counts
@@ -912,7 +912,7 @@ def test_compile_a_typed_file_to_a_working_tool_with_nothing_left_behind(engine)
     assert next(e for e in rt.tool_entries() if e["name"] == "pseudo")["pack"] == "pseudo" and "pack" not in next(e for e in rt.tool_entries() if e["name"] == "addup")
     assert ck.submit("addup 4 5 6")["ok"] and "the sum of 3 numbers is 15" in texts(ck)[-1]
     assert ck.submit(":compile again /sum.txt")["ok"] and len([e for e in rt.tool_entries() if e["name"] == "pseudo"]) == 1
-    rt.put_file("/bad.txt", b"set x to 1\nsay y\n")
+    rt.put_files({"/bad.txt": b"set x to 1\nsay y\n"})
     pending = rt._npend
     assert not ck.submit(":compile broken /bad.txt")["ok"] and errors(ck)[-1].startswith("pseudo: line 2:") and "broken" not in rt.tools()
     assert not ck.submit(":compile broken /nope.txt")["ok"] and "broken" not in rt.tools()

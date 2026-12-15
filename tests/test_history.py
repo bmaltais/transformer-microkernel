@@ -524,7 +524,7 @@ def _other_hi(rt):
 
 def _grow_typed(r, name, src):
     """A tool the way a user grows one by hand: its source in /src, then typed tc and tas."""
-    r.put_file(f"/src/{name}.c", src.encode(), parents=True)
+    r.put_files({f"/src/{name}.c": src.encode()}, parents=True)
     assert "error" not in r.run(f"tc /src/{name}.c -n {name} -o /tmp/{name}.s")["text"].lower()
     r.run(f"tas /tmp/{name}.s")
     assert name in r.tools(), name
@@ -611,7 +611,7 @@ def test_a_typed_tas_and_a_persist_are_recorded_and_a_tool_typed_twice_comes_bac
         assert r.edit_tools([("remove", "t")])["ok"] and r.tool_entries() == []
         assert r.undo()["ok"] and len(r.tool_entries()) == 2 and r.run("t")["text"] == "v1\n"      # "in the entries twice" does not block an undo
         assert r.undo()["ok"] and _bytes(r) == once and r.undo()["ok"] and _bytes(r) == start and r.undo()["error"] == "no change to take back"
-        r.put_file("/p.txt", b"hello\n")
+        r.put_files({"/p.txt": b"hello\n"})
         before = _bytes(r)
         assert "TMKW1" in r.run("persist /p.txt")["text"] and r.history.changes()[-1]["why"] == "ran persist"
         saved = _bytes(r)
@@ -619,7 +619,7 @@ def test_a_typed_tas_and_a_persist_are_recorded_and_a_tool_typed_twice_comes_bac
         assert got["ok"] and "stays" in got["text"] and _bytes(r) == saved and r.run("cat /p.txt")["text"] == "hello\n"      # the file is not lost
         assert r.undo()["error"] == "no change to take back" and before != saved
         for text in ("v1", "v2", "v1"):                                          # the same content twice: the third persist is the one that wins
-            r.put_file("/q.txt", (text + "\n").encode())
+            r.put_files({"/q.txt": (text + "\n").encode()})
             assert "TMKW1" in r.run("persist /q.txt")["text"]
         assert r.undo()["ok"] and _weights(r, "/q.txt") == "v1\n"                # what the weights hold, not only the journal
 

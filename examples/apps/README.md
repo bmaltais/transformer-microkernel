@@ -90,6 +90,27 @@ Type `:app ~/tmk-apps/laps` again (the up arrow brings it back). The open window
 counted is still there. A state variable starts anew only when it is new or its kind of value changed (and all of them do when the app stops
 reading a `host.*` source).
 
+### The state is files
+
+What an app remembers survives a restart of tmk-os, because it is stored as files of tmk-os itself: one per variable, `/apps/NAME/state/VAR`
+(`/apps/counter/state/n`). The window saves the variables that changed after every click, key, tick or answer, all in one write, and reads the files
+back when it opens. A file holds the variable as text, by the kind of value the app starts it with:
+
+| The app starts it as | The file holds | Example |
+|---|---|---|
+| text | the text, as it is | `hello` |
+| a number | its digits | `5` |
+| true or false | `true` or `false` | `false` |
+| a list or a table | JSON | `[1, 2, 3]` |
+
+So `cat /apps/counter/state/n` shows the number, and `echo 5 > /apps/counter/state/n` sets it the next time the window opens (a window that is open
+does not reread its files: close it and open it again). A file that does not read as its kind (`echo five > .../n`), or a variable whose kind changed
+when you changed the app, starts that variable from the app's start value and keeps the others. A variable the app no longer has is ignored. To start
+the whole app anew, remove its files (`rm /apps/NAME/state/n`, one for each variable; `ls /apps/NAME/state` names them) and open it again. `:forget TEXT`
+removes the files that hold the text, in every app. State that web text shaped (a quiet read of a web file, an app made from the web) keeps its web
+label on the files, and comes back as a window of the web. An app that binds `host.*` data or has a `line` is not saved: it starts anew every time.
+With the `strict` policy, which writes only in a few folders, the state is not saved (the desktop says so once) until `/apps` is among them.
+
 Nothing is installed when anything is wrong: the cockpit keeps the version it has and says which file, and where in it. `view[0]` is the first
 block and `do[0]` the first step.
 
@@ -273,7 +294,7 @@ no `open`, no `close`.
   ```
 
   then `:app ~/tmk-apps/laps`. Any earlier version installs again this way, however long ago it was.
-- **Remove it:** `:rm-app laps` (and `:undo-ui` if you did not mean it). The folder stays.
+- **Remove it:** `:rm-app laps` (and `:undo-ui` if you did not mean it: the app comes back, its saved state does not). The folder stays.
 
 ## Tables
 

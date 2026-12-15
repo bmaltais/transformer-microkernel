@@ -797,7 +797,7 @@ def test_f4_1_with_the_real_kernel_a_tool_that_a_web_file_made_stays_web_across_
         return [t for role, _, t in ck._recent if role == "kernel"]
     ck = start()
     try:
-        ck.runtime.put_file("/w.c", b'int tw() { puts("hi"); return 0; }')
+        ck.runtime.put_files({"/w.c": b'int tw() { puts("hi"); return 0; }'})
         assert ck.submit("tc /w.c -n tw -o /w.s")["ok"]
         ck.gate.labels.mark("/w.s", Trust.WEB)                               # as a page saved with curl -o would be
         assert ck.submit("tas /w.s")["ok"] and [e.get("web") for e in ck.runtime.tool_entries()] == [True]      # a typed tas of it tags the tool

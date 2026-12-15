@@ -126,5 +126,5 @@ def test_a_session_opens_with_the_standard_library_only(tmp_path):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     code = ("import sys; sys.modules['numpy'] = None; from tmk.shell import LiveShell; "
             "sh = LiveShell(checkpoint='', state_dir=sys.argv[1]); print(sh.run('cat /etc/model')['stdout']); sh.close()")
-    r = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=root, capture_output=True, text=True, timeout=60)
+    r = subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=root, capture_output=True, text=True, timeout=60, check=False)
     assert r.returncode == 0 and "sonnet" in r.stdout, r.stderr[-2000:]

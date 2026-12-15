@@ -31,9 +31,12 @@ a request that waits for the user's word about a host TRY-takes the turn lock ev
      their order is the order of what they say; `snapshot` is built, `fault` decided and `scrub` (`:forget`) done under it too: a window that is being made is in the table
      before a forget looks, so what it was made of is forgotten with the rest. It calls the layers (3), the sources (4), the request lock (6), the cockpit's data
      lock and the subscribers, never the turn lock (the reads a reload or an open asks for run after it is let go)
-  2b. a window's `order` lock    held by one `_frame` of that window from the read to the send, so that its frames go out in the order they were read (a read made
+  2b. a window's `order` lock    held by one `_draw` of that window from the read to the send, so that its frames go out in the order they were read (a read made
      before a change, a tick's, is never sent after the frame that carried the change). Taken under 1 and 2 only (never under 3 to 9); it takes the leaves 7 and 8 and calls
      the subscribers, which only queue; no other window's order lock is wanted while it is held
+  2c. the state writer    (`_Writer`: one thread, one FIFO of jobs) the only thread that waits for the runtime's own lock (outside this list: held for one kernel operation) for the files of an app's state, so no click, tick or open ever waits for
+     a run or a build. Everyone else only queues a job (`Save`, `Load`, `Forget`, `Erase`: a queue's own lock, a leaf, taken under any lock above) or, on `open`, tries one read without waiting. Its jobs take the sync lock to hand what they read to a window (`Load`),
+     and nothing under the sync lock waits for the writer; `shutdown` is the one that does, with no lock held
   3. a layer's lock (UILayer, StyleLayer)    held for one change or one poll: a stat, a trial and a write
   4. Sources._lock    held while a source is read (one reader at a time); a reader of `tmk.*` calls the cockpit's data lock (telemetry) or `_mlock` (stats)
   5. Desktop._mlock    guards the metrics of `tmk.stats`; it calls the cockpit's data lock (the replay of its events) and nothing of this module
@@ -66,14 +69,17 @@ override in a title, a state value or a source value shows as a visible \\x1b an
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import copy
 import functools
 import hmac
+import json
 import secrets
 import threading
 import time
 from dataclasses import replace
+from typing import NamedTuple
 
 from . import apps as A
 from . import face, uifiles
@@ -82,13 +88,17 @@ from .brainservice import Request
 from .cockpit import DRAW_WAIT, Busy
 from .gate import defang
 from .jsonlayer import same_json
+from .policy import Denied
+from .runtime import Held
 from .security import Trust
 from .sources import Sources
 from .ui_schema import UIError
 from .uiexpr import deadline
+from .userfs import quote
 
 MAX_WINDOWS = 16
 SCENE_PAGES = 8             # the pages whose account of their desktop (`scene`) is kept: the one that said it last is the one a brain reads
+LOADING = "Loading its saved state: clicks and keys wait until it is in."      # the one line of a window that opened while the files could not be read (its `Load` is not done)
 POLL = 1.0                  # seconds between two looks at the files of ui.tmk and style.tmk
 SLOW = 0.2                  # seconds a tick may take before the app is slowed down
 NOTES_KEPT = 20
@@ -100,6 +110,7 @@ SETTLE = 0.3                # seconds that several open frontends have at the en
 UNASKED = "not asked: a brain was testing this window"
 PRESS_WAIT = 2.0            # seconds the page has to carry out one press of a brain's `use` (the face's calls and sets with it must be there by then)
 PRESS_CALLS = 8             # calls and sets one press lets through
+FLUSH_WAIT = 30             # seconds `shutdown` gives the state writer to write what is queued (a run or a build can hold the runtime for minutes)
 
 
 def safe(v):
@@ -134,8 +145,8 @@ class _Win:
     def __init__(self, kind, name, inst=None, uid="", payload=None, trust=Trust.LOCAL):
         self.id, self.kind, self.name, self.inst, self.uid, self.payload, self._trust = "", kind, name, inst, uid, payload, trust
         self.due, self.sent, self.rev = 0.0, (0, ""), 1      # next tick (or retry); last frame sent (its rev, and the stamp of its face); a card's frame
-        self.mark = ""                                 # the mark of trust that went out with it: a change of the mark alone is a message too (`_frame`)
-        self.order = threading.Lock()                  # one `_frame` of this window at a time, from the read to the send: frames go out in the order they were read
+        self.mark = ""                                 # the mark of trust that went out with it: a change of the mark alone is a message too (`_draw`)
+        self.order = threading.Lock()                  # one `_draw` of this window at a time, from the read to the send: frames go out in the order they were read
         self.tries, self.redo = RETRIES, None          # retries left; the first read to make up for (an Effect), or None
         self.timers = []                               # [index of the `every` trigger, seconds, next time] of each, on the desktop's monotonic clock
         self.gone = []                                 # effects of requests that ended in a reload that is being taken back: the app is told after it
@@ -144,6 +155,8 @@ class _Win:
         self.report = None                             # how the terminal says it drew the window (`Desktop.drew`), in memory only
         self.using = None                              # while a brain's `use` works the window: its `_Using` (`named` is the list of what the app asks, `_apply`), else None
         self.lines, self.held = [], []                 # visible lines whose steps wait for them (`Effect.then`), from the click to the end of their turn; the one that the cockpit holds for :approve (both under Desktop._rlock)
+        self.kept, self.failed = {}, None              # the text of each state file as last read or written (the state writer's); the state a refused save could not write (told once, not tried again until it changes)
+        self.loading = False                           # opened while the state writer or a run had the files: its `Load` has not taken them yet; it saves nothing, takes no input and runs no clock before
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
 
     @property
@@ -386,12 +399,76 @@ class _Using:
         return "; ".join(uifiles.problems(report)) if report else "cannot be known here: no terminal or page reports how the window is drawn"
 
 
+class _Job(NamedTuple):
+    """A job of the state writer. `save`: the state of `win`, `arg` its last one when the window is gone, else its newest when the job runs (a click that came meanwhile is never lost,
+    nor written before an older one). `load`: the state of a window that opened while its files could not be read. `forget`: `arg` says which files hold a forgotten text. `erase`: `arg` is the name of an app that was removed: its state goes."""
+    kind: str
+    win: object = None
+    arg: object = None
+
+
+class _Writer:
+    """The state writer: one thread, one FIFO of jobs, for everything done to the files of an app's state. It is the only thread that waits for the runtime (a run or a build
+    can have it for minutes), so a click, a tick or an open only queues a job. A job that fails is told, never the end of the thread."""
+
+    def __init__(self, runs, note):
+        self._runs, self._note, self._cv = runs, note, threading.Condition()
+        self._q, self._now, self._ended = collections.deque(), None, False
+        threading.Thread(target=self._loop, name="tmk-state", daemon=True).start()
+
+    def put(self, job):
+        """Queue `job`, unless the writer has ended or the same one is queued already (a queued save reads the newest state when it runs)."""
+        with self._cv:
+            if not self._ended and job not in self._q:
+                self._q.append(job)
+                self._cv.notify_all()
+
+    def holds(self, name):
+        """A job that touches the files of the app `name` is queued or running (a forget touches all)."""
+        with self._cv:
+            return any(j is not None and (j.win is None or j.win.name == name) for j in (*self._q, self._now))
+
+    def waiting(self, kind):
+        """A job of this kind is queued."""
+        with self._cv:
+            return any(j.kind == kind for j in self._q)
+
+    def flush(self, timeout):
+        """Wait for what is queued to be done: False when `timeout` seconds were not enough."""
+        with self._cv:
+            return self._cv.wait_for(lambda: not self._q and self._now is None, timeout)
+
+    def stop(self):
+        """No more jobs; the thread ends after the ones it has."""
+        with self._cv:
+            self._ended = True
+            self._cv.notify_all()
+
+    def _loop(self):
+        while True:
+            with self._cv:
+                self._cv.wait_for(lambda: self._q or self._ended)
+                if not self._q:
+                    return
+                job = self._now = self._q.popleft()
+            try:
+                self._runs[job.kind](job)
+            except Exception as e:   # noqa: BLE001 - one bad window or file must not end the writer
+                self._note(f"state: {type(e).__name__}: {e}")
+            with self._cv:
+                self._now = None
+                self._cv.notify_all()
+
+
 class Desktop:
     """`cockpit`: peek, app_event, brain_service, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer; `components`: a ComponentLayer.
+    `runtime`: the kernel's files (details, read_file, put_files, run, absent), or None for a desktop that keeps no state: an app's state is read from /apps/NAME/state when its window opens and written
+    there, the variables that changed, after every call that changed one, one file per variable (`A.VAR`) of an app (`A.NAME`). All of it is the state writer's (`_Writer`): a click, a tick, an open or a
+    close only queues a job, so none waits for a run or a build that has the runtime; a window that opens while it is busy shows the app as it starts and takes its state when the writer has read it (until then it says so in its one line, refuses input and runs no clock: `loading`).
     `clock` is epoch seconds (what an app's `now` is), `monotonic` drives the ticks; `thread=False` leaves the ticking to `tick_once()`."""
 
-    def __init__(self, cockpit, ui, style, components, sources=None, clock=time.time, monotonic=time.monotonic, thread=True):
-        self.cockpit, self.ui, self.style, self.components = cockpit, ui, style, components
+    def __init__(self, cockpit, ui, style, components, sources=None, clock=time.time, monotonic=time.monotonic, thread=True, runtime=None):
+        self.cockpit, self.ui, self.style, self.components, self.runtime = cockpit, ui, style, components, runtime
         self._clock, self._mono = clock, monotonic
         self._lock, self._sync_lock, self._mlock = threading.Lock(), threading.RLock(), threading.Lock()
         self._rlock, self._blk, self._bseq = threading.Lock(), threading.Lock(), 0      # the requests of the windows; the busy messages and their number
@@ -406,6 +483,8 @@ class Desktop:
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
+        self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
+                               self._note) if runtime is not None else None      # (what each kind of job does, on the writer's thread)
         cockpit.brain_service.on_change = self._busy_changed
         if thread:
             self._thread = threading.Thread(target=self._loop, name="tmk-desktop", daemon=True)
@@ -525,6 +604,11 @@ class Desktop:
                     win.sent, win.mark = (frame["rev"], frame.get("face", {}).get("stamp", "")), _mark(trust)       # the `open` message carries this frame
                 self._wake.set()
             self._announce(win, focus)
+            if new and win.kind == "app":      # (after the window is out: every variable has its file from the first moment, `cat` shows it)
+                if win.loading:
+                    self._writer.put(_Job("load", win))
+                else:
+                    self._save(win)
         return win.id
 
     def _room(self, name, evict=True):
@@ -552,6 +636,16 @@ class Desktop:
             if w.id in self._wins:
                 self._send({"type": "open", "gen": self._next_gen(), "win": self._public(w), **({"focus": True} if focus else {})})
 
+    def _saved(self, name):
+        """{variable: (text, label)} of the app's state files, tried once and without waiting; None when the runtime is busy or the state writer has a job that touches them (a save
+        not written yet, a `:forget`): the window then opens as the app starts and a `Load` takes the files after those jobs."""
+        if self.runtime is None:
+            return {}
+        try:
+            return None if self._writer.holds(name) else self._read_state(name, wait=False)
+        except Held:
+            return None
+
     def _app(self, name, install):
         entries = self.ui.apps()
         if name not in entries:
@@ -563,11 +657,33 @@ class Desktop:
         entry = entries[name]
         inst = A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
-        epoch, data = self._readings(inst)
-        effects = self._started(inst, data, epoch)
+        saved = self._saved(name)
+        win.loading = saved is None
+        if win.loading:
+            self._note(f"{name}: its saved state is read when the run or build that has the files is done")
+            inst.waiting(LOADING)
+        win.kept = {k: t for k, (t, _) in (saved or {}).items()}
+        effects = self._resumed(inst, saved or {})
         win.due = self._mono() + (win.tick or 0) / 1000
         self._arm(win)
         return win, effects
+
+    def _resumed(self, inst, saved, late=False):
+        """What the app asks when it starts from `saved` ({variable: (text, label)}: the files of its state): the variables it declares that read as their type are
+        taken (`Instance.restore`), under the lowest label of those files. `late`: a window that opened before its files could be read; it starts again only if
+        there was state to take."""
+        files = {k: t for k, (t, _) in saved.items() if k in inst.defn.get("state", {})}
+        low = min((saved[k][1] for k in files), default=Trust.KEYBOARD)
+        back = inst.restore(files, low if low < Trust.LOCAL else None)
+        if late and not back:
+            return []
+        epoch, data = self._readings(inst)
+        effects = self._started(inst, data, epoch)
+        if back and inst.undrawable():      # the state the files gave cannot be drawn: the app starts anew
+            inst.reset()
+            epoch, data = self._readings(inst)
+            effects = self._started(inst, data, epoch)
+        return effects
 
     @staticmethod
     def _started(inst, data, epoch):
@@ -611,7 +727,11 @@ class Desktop:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(2)
-        self.close("all")
+        self.close("all")      # each window queues its last state
+        if self.runtime is not None:
+            if not self.flush(FLUSH_WAIT):      # a run or a build still has the runtime: what is not written is told, and lost with the session
+                self._note(f"the state of the apps was not all written in {FLUSH_WAIT} s: a run or a build has the files")
+            self._writer.stop()
         with self._lock:
             self._subs.clear()
         self.sources.close()
@@ -619,6 +739,10 @@ class Desktop:
             metrics, self._metrics = self._metrics, None
         if metrics is not None:
             metrics.close()
+
+    def flush(self, timeout=FLUSH_WAIT):
+        """Wait for the state writer to do all that is queued: False when `timeout` seconds were not enough (a run or a build has the runtime)."""
+        return self._writer is None or self._writer.flush(timeout)
 
     def _windows(self):
         with self._lock:
@@ -630,6 +754,7 @@ class Desktop:
                 gone = self._wins.pop(win.id, None)
             if gone is not None:
                 if gone.inst is not None:
+                    self._save(gone, True)
                     gone.inst.close()
                     self._drop_requests(gone)      # what it asked a brain is not wanted any more: a brain that is running is stopped
                 self._send({"type": "close", "win": win.id})
@@ -696,7 +821,14 @@ class Desktop:
             w = self._wins.get(win)
         if w is None or w.kind != "app" or "face" not in w.defn:
             raise ValueError("that window is not open, or it is not an app with a face")
+        self._ready(w)
         return w
+
+    @staticmethod
+    def _ready(w):
+        """ValueError for a window that is still loading its saved state: a click, key, form or call now would be overwritten by the load, so none is taken (the window says so)."""
+        if w.loading:
+            raise ValueError(f"{w.name} is loading its saved state: try again in a moment")
 
     def _pressing(self, w, press, page, epoch):
         """The press of a brain's `use` that a call or set of the page `page` tagged with `press` belongs to (`_Using.hold`: it lowers the app to the turn's trust), None for an ordinary one
@@ -923,6 +1055,7 @@ class Desktop:
             return
         if w.kind == "card":
             return self._turns(w, [functools.partial(self.cockpit.ui_event, w.uid, block, item, values)])
+        self._ready(w)
         w.fails = 0      # the user's own hand: a retry loop that was stopped may ask again
         w.touched = time.monotonic_ns()
         self._after(w, w.inst.event(rev, block=block, item=item, key=key, values=values, act=act), hand=True, own=True)
@@ -1239,7 +1372,7 @@ class Desktop:
             except Busy as e:
                 if own and w.inst is not None:      # the window the click was made in says so too (a card has no instance)
                     w.inst.refuse(f"busy: {e}")
-                    self._frame(w)
+                    self._draw(w)
                 return self._note(f"busy: {e}")
             except (UIError, ValueError) as e:
                 return self._note(f"{w.name}: {e}")
@@ -1257,14 +1390,118 @@ class Desktop:
             self._apply(w, effects, first, budget=budget, named=named if named is not None else None if hand or w.using is None else w.using.named, own=own)
         except Exception as e:   # noqa: BLE001 - one window must not stop the clock of the others
             self._note(f"{w.name}: {type(e).__name__}: {e}")
-        self._frame(w)
+        self._draw(w)
+        self._save(w)
 
     def _finish(self, todo):
         """The reads a sync asked for, with the sync lock let go."""
         for w, effects in todo:
             self._after(w, effects, True)
 
-    def _frame(self, w):
+    def _read_state(self, name, wait=True):
+        """{variable: (text, label)} of the files of /apps/NAME/state: only a variable's name (`A.VAR`) of an app's (`A.NAME`) counts, and a file that is not text of at most
+        STATE_MAX bytes, a folder the policy hides or one that is not there is no state. `Held` (with `wait` False) when a run or a build has the runtime."""
+        where, labels, got = f"/apps/{name}/state", self.cockpit.gate.labels, {}
+        if not A.NAME.fullmatch(name):
+            return got
+        try:
+            for var in [e["name"] for e in self.runtime.details(where, wait=wait) if e["type"] == "file" and A.VAR.fullmatch(e["name"])]:
+                with contextlib.suppress(OSError, ValueError):      # (a file over the limit, or text that is not UTF-8)
+                    got[var] = self.runtime.read_file(f"{where}/{var}", A.STATE_MAX, wait).decode(), Trust.KEYBOARD if labels is None else labels.of(f"{where}/{var}")
+        except (OSError, ValueError, RuntimeError):      # no such folder, the policy does not let the session see it, or the runtime is closed
+            return {}
+        return got
+
+    def _save(self, w, final=False):
+        """Queue the state of a window for the state writer, which writes what changed: nothing here waits. `final`: the window is closing, so its last state goes with the job
+        (a window that is loading has none of its own yet, and writes nothing)."""
+        if self.runtime is not None and w.kind == "app" and not w.loading:
+            try:
+                keep = w.inst.keep() if final else None
+            except Exception as e:   # noqa: BLE001 - a state that cannot be read must not keep its window open
+                return self._note(f"{w.name}: its last state is not saved ({type(e).__name__}: {e})")
+            self._writer.put(_Job("save", w, keep))
+
+    def _write(self, w, keep):
+        """The state variables of `w` that differ from what was last written for it, as one `put_files` call (one batch, one fsync). A refused save is told once and is not tried again
+        until the state is another one (a policy that keeps /apps out of the write scope would make every frame try it)."""
+        now, trust = keep
+        changed = {k: t for k, t in now.items() if w.kept.get(k) != t}
+        if not changed or now == w.failed:
+            return
+        gate, labels, where = self.cockpit.gate, self.cockpit.gate.labels, f"/apps/{w.name}/state"
+        try:
+            paths = {f"{where}/{var}": text.encode() for var, text in changed.items()}
+            for var in dict.fromkeys([*changed, *now]) if trust < Trust.MODEL and labels is not None else ():      # web-shaped text: the state is one thing, every file carries the web's label
+                if labels.of(f"{where}/{var}") >= Trust.MODEL:
+                    gate.mark_file(f"{where}/{var}", trust)
+            self.runtime.put_files(paths, parents=True)
+        except (Denied, ValueError, OSError, RuntimeError) as e:
+            for var in changed:      # (a label on a file that was not written goes)
+                gate.unwritten(f"{where}/{var}", self.runtime.absent)
+            if w.failed is None:
+                self._note(f"{w.name}: its state is not saved ({e})")
+            w.failed = now
+            return
+        w.kept.update(changed)
+        w.failed = None
+
+    def _load(self, w):
+        """A window that opened while the files could not be read takes its state now (the writer waits for the runtime, the window did not). A `:forget` queued behind this goes first: the
+        load goes to the back of the line, so what was forgotten is never read back."""
+        saved = self._read_state(w.name)
+        with self._sync_lock:
+            if self._named(w.name) is not w:
+                return      # closed meanwhile
+            if self._writer.waiting("forget"):
+                self._writer.put(_Job("load", w))
+                return
+            w.inst.waiting(None)
+            effects = self._resumed(w.inst, saved, True)
+            w.kept, w.loading = {k: t for k, (t, _) in saved.items()}, False
+        self._wake.set()      # (its clock and timers were left out while it loaded)
+        self._after(w, effects, True)
+
+    def _remove(self, drawn):
+        """`:forget`: every state file whose text holds a forgotten word (`drawn`, the cockpit's own test of a value: the text and, for JSON, what it holds) is removed (the variable starts anew), whichever
+        app it belongs to and whether or not its window is open. Only the real names of apps and variables are looked at, and each path is quoted, so no name a person or a web page made can be a line."""
+        try:
+            apps = [e["name"] for e in self.runtime.details("/apps") if e["type"] == "dir"]
+        except OSError:      # no /apps, or the policy does not let the session see it
+            return
+        except (RuntimeError, Held) as e:      # the runtime is closed or went to a run
+            return self._note(f"forget: the state files were not looked at ({e})")
+        gone = []
+        for name in apps:
+            for var, (text, _) in self._read_state(name).items():
+                with contextlib.suppress(ValueError, RecursionError):
+                    if drawn(text) or drawn(json.loads(text)):
+                        gone.append((name, var))
+        failed = 0
+        for i in range(0, len(gone), 8):      # (a line is at most 511 bytes)
+            res = self.runtime.run("rm " + " ".join(quote(f"/apps/{n}/state/{v}") for n, v in gone[i:i + 8]))
+            failed += bool(res["aborted"] or res["exit"])
+        if failed:
+            self._note("forget: some state files were not removed (the kernel refused or stopped the removal)")
+        for name, var in gone:
+            self.cockpit.gate.unwritten(f"/apps/{name}/state/{var}", self.runtime.absent)
+            if (w := self._named(name)) is not None:      # an open window's file is gone: its variable is written again
+                w.kept.pop(var, None)
+                self._save(w)
+
+    def _erase(self, name):
+        """`:rm-app`: the files of the removed app's state go, so an app that comes later with its name does not inherit them."""
+        where = f"/apps/{name}/state"
+        try:
+            gone = [e["name"] for e in self.runtime.details(where)]
+        except OSError:      # no state, or the policy does not let the session see it
+            return
+        if (res := self.runtime.run(f"rm -r {quote(where)}"))["aborted"] or res["exit"]:
+            self._note(f"{name}: its state files were not removed (the kernel refused or stopped the removal)")
+        for var in gone:
+            self.cockpit.gate.unwritten(f"{where}/{var}", self.runtime.absent)
+
+    def _draw(self, w):
         """Send the window's frame when it, or the mark of its trust, changed since the last one sent: an app that turned web-shaped and draws the same
         must still get its `[web]` (a label that tells the user what to trust)."""
         with w.order:      # read and send in one step: a read made before a change (a tick's) can never be sent after the frame that carried the change
@@ -1306,9 +1543,10 @@ class Desktop:
             self._synced = now
             self.sync()
         with self._lock:
-            due = [w for w in self._wins.values() if w.tick and w.due <= now]
-            again = [w for w in self._wins.values() if w.redo is not None and w.due <= now]
-            timed = [(w, t) for w in self._wins.values() for t in w.timers if t[2] <= now]
+            wins = [w for w in self._wins.values() if not w.loading]      # (a window that waits for its state runs no handler: what it did would be overwritten by the load, which wakes the clock)
+            due = [w for w in wins if w.tick and w.due <= now]
+            again = [w for w in wins if w.redo is not None and w.due <= now]
+            timed = [(w, t) for w in wins for t in w.timers if t[2] <= now]
         for w in again:
             self._restart(w)
         for w, t in timed:
@@ -1330,7 +1568,8 @@ class Desktop:
                 gap, after = max(w.tick / 1000, 10 * cost) if cost > SLOW else w.tick / 1000, self._mono()
                 w.due = w.due + gap if w.due + gap > after else after + gap       # a late tick is skipped, never queued
         with self._lock:
-            nxt = min([w.due for w in self._wins.values() if w.tick or w.redo is not None] + [t[2] for w in self._wins.values() for t in w.timers] + [self._synced + POLL])
+            wins = [w for w in self._wins.values() if not w.loading]
+            nxt = min([w.due for w in wins if w.tick or w.redo is not None] + [t[2] for w in wins for t in w.timers] + [self._synced + POLL])
         return max(0.0, nxt - self._mono())
 
     def _restart(self, w):
@@ -1367,7 +1606,7 @@ class Desktop:
             if gen[2] != before[2]:
                 for w in self._windows():      # the elements are in every face: a face is loaded again when they changed (its stamp)
                     if w.kind == "app" and "face" in w.defn:
-                        self._frame(w)
+                        self._draw(w)
             if gen[0] != before[0]:
                 entries = self.ui.apps()
                 self._track(entries)
@@ -1398,7 +1637,7 @@ class Desktop:
         inst, trust = w.inst, Trust.WEB if entry.web else Trust.LOCAL
         if same_json(entry.definition, w.defn):
             inst.retrust(trust)
-            return self._frame(w)      # the trust alone may have changed: the window's mark with it
+            return self._draw(w)      # the trust alone may have changed: the window's mark with it
         gone, w.gone = w.gone + self._drop_requests(w) + self._drop_lines(w), []      # the replace below grows the epoch: nothing asked of the old definition is wanted
         try:
             fresh, epoch, data = self._fit(w, entry.definition, trust, True)
@@ -1422,7 +1661,9 @@ class Desktop:
                 told = inst.sized()      # (a definition with a `resized` that the old one lacked, or a new one: it is told the size)
                 if gone:      # the state stayed: the app hears that what it had out ended
                     todo.append((w, self._ended(w, gone, "ended: the app was changed")))
-                self._frame(w)
+                else:
+                    todo.append((w, []))      # (the variables the new definition started anew are saved when the sync lock is let go: `_finish`)
+                self._draw(w)
                 if told:
                     todo.append((w, told))
 
@@ -1467,6 +1708,8 @@ class Desktop:
                     del cfg["layout"]
         self.ui.change(edit, by, f"removed {name}")
         self.sync()
+        if self.runtime is not None:      # (after the sync: the window's last save is queued first) a later app of this name, from web text say, starts from nothing
+            self._writer.put(_Job("erase", arg=name))
 
     def configure(self, patch, by):
         changed = self.ui.configure(patch, by)
@@ -1592,6 +1835,8 @@ class Desktop:
                 old.close()
             self.sources.drop("tmk.stats")
             self._cards()
+            if self.runtime is not None:      # the files of every app, open or not: a variable that holds the text starts anew (an open window's own state is below). The writer removes them,
+                self._writer.put(_Job("forget", arg=drawn))      # after every job queued before, and no open takes the files before it is done (`_saved`)
             todo = []
             for w in self._windows():
                 if w.kind == "app":

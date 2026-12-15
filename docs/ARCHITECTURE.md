@@ -233,7 +233,7 @@ and `act`, so a test never sees an index; an id that is not in sight, an act tha
 | `tmk/face.py`, `tmk/web/face/` | faces: the web page of an app (`"face"` in its definition). `bridge.js` (`tmk.on`, `tmk.call`, `tmk.set`, `tmk.draw`, `html`, `tmk.chart`, `data-call`, `tmk.Element`, `tmk.define`, keys, and what a brain will be told of a face) is served inside every face after the CSS of the elements of `components.tmk`; `document` makes the frame's text |
 | `tmk/components.py`, `packs/components/` | `components.tmk`: the elements of the look (see "The components layer") and `/components` (`uifiles.folders`) |
 | `tmk/sources.py` | the read-only data an app may bind: `host.*` through psutil (the GPU on its own thread) and `tmk.*` from the cockpit |
-| `tmk/desktop.py` | the windows, the clock, events in and frames out, shared by both frontends |
+| `tmk/desktop.py` | the windows, the clock, events in and frames out, shared by both frontends; the state of the apps as files (`/apps/NAME/state/VAR`, one per variable): read when a window opens (once, without waiting: a window that finds the runtime busy, or a save or `:forget` of its app queued, opens as the app starts, says "Loading its saved state" in its one line, takes no click, key, form or tick until the writer has read its files, and then shows them; a refresh or reopen of the session that is due counts as busy), the variables that changed saved after every call that changed one (one `put_files` batch, one fsync). All of it is one state-writer thread with a FIFO of save, load, forget and erase jobs, the only one that waits for the runtime, so no click, tick, open or close waits for a run or a build; a close queues the window's last state and `shutdown` waits for the writer (30 s at most), the gate's web label on the files of a web-touched app, `:forget` removing the files that hold the text and `:rm-app` (or a brain's `remove_app`) removing the app's whole state folder (a variable's text by its declared type is `apps.state_text` / `state_value`; a state read back keeps a variable as `Instance.replace` does, the rest starts from the definition; a window that is open does not reread the files when someone edits one) |
 | `tmk/appspec.py` `play_lines`, `Desktop.using` | the `use` action: a brain works an open window in the words of `tests.spec`; what the app would do beyond a quiet read is named, not done |
 | `tmk/uifiles.py`, `/sys/ui/` | the read-only folder `/sys/ui/NAME/` (`layout`, `screen`, `screen.N`, `definition`) of each window a turn may see: how it was drawn, its text and the app as stored (compact JSON, also for a closed app), made when read, never saved in `user-fs.tmk`; `/sys/ui/desktop` is the desktop as a whole (see "The desktop as a file"); `/sys/cmd/NAME` is the Tiny C of a grown command (not one that web text shaped), for a brain that must change one the request does not name |
 | `tmk/webui.py`, `tmk/web/` | the server of the page: `/` goes to `/desk/` (the built desktop, `desktop/`), `/blocks.js`, `/desk/theme.css`; the `desk_*` endpoints and the named SSE event `desk` |
@@ -372,7 +372,7 @@ The live weights, on the state dir of Milestone 2.
 Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None}
 .details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
-.put_file(path, data, parents=False)  # bytes straight into the files (no kernel line, no tokens) under the session's scopes, write-ahead as a `put` row; ValueError over FILE_MAX (128 KiB), on a control byte, or when the policy refuses
+.put_files({path: data}, parents=False, watch=None)  # bytes straight into the files (no kernel line, no tokens), all or none, under the session's scopes, write-ahead as `put` rows (one write and one fsync for the batch); ValueError over FILE_MAX (128 KiB), on a control byte, or when the policy refuses
 .build(name, source, usage="", by="user", tag=None) -> dict          # tc -> tas -> verifier -> dry run -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
 .edit_tools(edits, by="user", reason=None) -> dict   # ("remove", name), ("rename", old, new), ("build", name, source[, usage[, tag]]) in order, one swap_tools: same result shape as build(), stage "plan"|"swap" too
 .swap_tools(entries, by="host", reason=None) -> dict          # the whole journal replaced at once, checked cold, rolled back on any failure: {"ok", "error", "post", "seconds"}
@@ -388,12 +388,12 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .layers() -> list[dict]               # the Base ROM and every *.tmk of the state dir; type from the 64-byte header
 .close()
 ```
-- A cancelled turn reports `aborted: "cancelled"` (`run`, `build`, `edit_tools`) or raises (`details`). `put_file` cannot be cancelled: it is one write that
+- A cancelled turn reports `aborted: "cancelled"` (`run`, `build`, `edit_tools`) or raises (`details`). `put_files` cannot be cancelled: it is one write that
   is done or refused, never half a file. A missing path raises `FileNotFoundError`; a state dir in use raises
   `StateLocked`; a line over 511 bytes raises `ValueError`.
 - **One way in.** Opening, refreshing a long session and replacing a dead engine are the same step: boot, load `user-fs.tmk` into the VFS,
   re-run the pending lines. A refresh syncs first.
-- **Nothing is lost between syncs.** Every state-changing line goes to `<state>/pending.json` before its answer is shown. So does every `put_file`, as a `put` row (the path, its bytes in base64 and the scopes, in the order of the lines); the next open writes it again. The file
+- **Nothing is lost between syncs.** Every state-changing line goes to `<state>/pending.json` before its answer is shown. So does every `put_files`, as a `put` row for each file (the path, its bytes in base64 and the scopes, in the order of the lines); the next open writes it again. The file
   carries the tag of the saved files it ran on (`UserFS.tag`), so after a kill in the middle of a sync the lines are dropped
   instead of run twice. Lines that stop the engine are set aside in `pending.json.failed`, and so are lines dropped because a damaged
   `user-fs.tmk` was replaced by an older slot (a second one gets a unique name; nothing is overwritten). The tag is read from the
