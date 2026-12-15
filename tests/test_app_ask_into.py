@@ -28,6 +28,7 @@ from tmk.brains import BrainError
 from tmk.brainservice import Request
 from tmk.metrics import Metrics
 from tmk.net import NetError
+from tmk.prompting import REQUEST_ROUNDS
 from tmk.security import Trust
 
 H = bytes(range(32))
@@ -397,10 +398,10 @@ def test_two_asks_of_one_click_are_two_requests_that_overlap(world):
 
 
 def test_a_brain_that_only_reads_pages_is_stopped_after_its_rounds(world):
-    brain = FakeBrain("b", [reply(FETCH)] * (C.ROUNDS + 5))
+    brain = FakeBrain("b", [reply(FETCH)] * (REQUEST_ROUNDS + 5))
     w = world(brain, net=FakeNet(Resp(body=b"22 degrees")))
     go(w)
-    assert wait_for(lambda: "never gave an answer" in error(w)) and len(brain.calls) == C.ROUNDS + 1
+    assert wait_for(lambda: "never gave an answer" in error(w)) and len(brain.calls) == REQUEST_ROUNDS + 1
 
 
 def test_an_app_that_is_gone_before_the_request_is_made_asks_no_brain(world):

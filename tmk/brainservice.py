@@ -42,7 +42,7 @@ from .netaccess import url_host
 from .prompting import (
     ACTIONS_MAX,
     REPAIRS,
-    ROUNDS,
+    REQUEST_ROUNDS,
     attachment_part,
     data,
     is_image,
@@ -446,7 +446,7 @@ class BrainService:
         return parts, tuple(binary)
 
     def _attempt(self, job, brain, parts, binary):
-        """One brain's go: "" when it gave the final say, else why not, as the user reads it. Each brain gets REPAIRS repairs and ROUNDS looks at what its
+        """One brain's go: "" when it gave the final say, else why not, as the user reads it. Each brain gets REPAIRS repairs and REQUEST_ROUNDS looks at what its
         fetches returned."""
         job.entry.brain = brain.name
         ran, raw, fail, repairs, rounds = [], None, "", 0, 0
@@ -469,7 +469,7 @@ class BrainService:
                 repairs += 1
                 if repairs > REPAIRS:
                     return why_not(brain.name, fail)
-            elif more and rounds < ROUNDS:
+            elif more and rounds < REQUEST_ROUNDS:
                 rounds += 1
             else:
                 return "" if job.text is not None else why_not(brain.name, "it kept asking to read pages and never gave an answer")
