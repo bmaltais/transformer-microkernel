@@ -87,6 +87,7 @@ from .ui_schema import UIError
 from .uiexpr import deadline
 
 MAX_WINDOWS = 16
+SCENE_PAGES = 8             # the pages whose account of their desktop (`scene`) is kept: the one that said it last is the one a brain reads
 POLL = 1.0                  # seconds between two looks at the files of ui.tmk and style.tmk
 SLOW = 0.2                  # seconds a tick may take before the app is slowed down
 NOTES_KEPT = 20
@@ -393,6 +394,7 @@ class Desktop:
         self._lock, self._sync_lock, self._mlock = threading.Lock(), threading.RLock(), threading.Lock()
         self._rlock, self._blk, self._bseq = threading.Lock(), threading.Lock(), 0      # the requests of the windows; the busy messages and their number
         self._wins, self._n, self._subs, self._closed, self._gen = {}, 0, [], False, 0
+        self._scenes = {}                                  # page -> the account that page gave of its desktop (`scene`), the newest last, in memory only
         self._metrics = None
         self.sources = sources or Sources({"tmk.telemetry": cockpit.telemetry, "tmk.stats": lambda: self._stats(), "tmk.brains": cockpit.gate.tokens.snapshot}, monotonic)
         self.notes = []
@@ -794,6 +796,35 @@ class Desktop:
         with self._lock:
             if w := self._wins.get(win):
                 w.touched = time.monotonic_ns()
+
+    def scene(self, body):
+        """A page says how its desktop looks (`WebUI.api_desk_scene`, checked there): windows from the bottom up, the focus, the page's size, the Dock and its errors. It is kept for that
+        page (at most SCENE_PAGES, the one that spoke longest ago goes first) and every string of it is defanged: it is data for `uifiles.desktop`, never a line, a call or state."""
+        page = body["page"]
+        with self._lock:
+            self._scenes.pop(page, None)
+            self._scenes[page] = {**safe({k: v for k, v in body.items() if k != "page"}), "page": page, "at": time.monotonic()}
+            while len(self._scenes) > SCENE_PAGES:
+                del self._scenes[next(iter(self._scenes))]
+
+    def scene_view(self, titles=True):
+        """What a brain reads of the desktop as a whole (`uifiles.desktop`): the account of the page that spoke last, how many pages have one, seconds since it was given, and what
+        the server knows of each of its windows (`known`: window id -> name, kind, title and trust, as `Instance.shown` has them, the trust with the title). None when no page said.
+        With `titles` off the titles are '' and no frame is drawn: all that `uifiles.desktop_trust` needs."""
+        with self._lock:
+            if not self._scenes:
+                return None
+            got = next(reversed(self._scenes.values()))
+            wins, pages = list(self._wins.values()), len(self._scenes)
+        known = {}
+        for w in wins:
+            if titles:
+                frame, trust, _ = w.inst.shown() if w.kind == "app" else (self._card_frame(w), w.trust, None)
+                title = defang(str(frame["title"]))
+            else:
+                trust, title = w.inst.trust if w.kind == "app" else w.trust, ""
+            known[w.id] = {"name": w.name, "kind": w.kind, "title": title, "trust": trust}
+        return {**got, "pages": pages, "age": time.monotonic() - got["at"], "known": known}
 
     def last_used(self):
         """The name of the open app window that was opened, raised or clicked last, or ''."""

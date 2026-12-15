@@ -58,7 +58,7 @@ def test_without_a_desktop_the_page_has_no_windows_and_the_desk_endpoints_say_so
     ui = webui.WebUI(fake, port=0).start()
     try:
         assert get(ui, "/api/desk")[2] == {"desktop": False}
-        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_focus", "desk_drew", "desk_seen", "desk_remove", "desk_undo"):
+        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_focus", "desk_drew", "desk_seen", "desk_scene", "desk_remove", "desk_undo"):
             assert post(ui, name, {"name": "calc", "win": "w1", "rev": 1, "block": 0})[0] == 404
         st = get(ui, "/api/state")[2]
         assert st["theme"] == "" and st["look"] == {"stamp": ""}
@@ -259,7 +259,7 @@ def test_a_malformed_request_is_a_400_and_changes_nothing(site, name, body):
 
 def test_the_desk_endpoints_need_the_token_and_the_origin(site):
     _, ui = site
-    for name in ("desk_open", "desk_event", "desk_remove", "desk_undo", "desk_fault", "desk_close", "desk_size", "desk_drew", "desk_seen"):
+    for name in ("desk_open", "desk_event", "desk_remove", "desk_undo", "desk_fault", "desk_close", "desk_size", "desk_drew", "desk_seen", "desk_scene"):
         assert post(ui, name, {}, token=False)[0] == 401
         assert post(ui, name, {}, token="wrong")[0] == 401
         assert post(ui, name, {}, headers={"Origin": "http://evil.example"})[0] == 403

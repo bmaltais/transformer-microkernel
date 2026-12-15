@@ -417,6 +417,8 @@ class Gate:
 
     @staticmethod
     def window_cause(app) -> str:
+        if not app:      # (the desktop's file: a window that is gone or a Dock tile has the web label, or a window of a card)
+            return "the desktop file names a window or a Dock tile that shows text from the web (close it, or change the app)"
         return f"the window of the app {app} shows text from the web (close it, or change the app)"
 
     def read_cause(self, fx) -> str:

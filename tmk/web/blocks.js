@@ -919,4 +919,4 @@ function keyName(e) {
 /** A field that takes the keys itself. */
 const typing = (n) => !!n && (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) || n.isContentEditable);
 
-export { app, block, buttons, chart, compactFmt, facePress, fillLast, form, fullFmt, h, inOrder, keyName, numFmt, pane, paintFrame, s, sendEvent, span, table, tree, typing };
+export { PAGE, app, block, buttons, chart, compactFmt, facePress, fillLast, form, fullFmt, h, inOrder, keyName, numFmt, pane, paintFrame, s, sendEvent, span, table, tree, typing };

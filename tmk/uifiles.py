@@ -3,6 +3,8 @@
              Of a face (a page the desktop draws in a frame): the size of the page and a line for each control, with what is wrong with it there (`face.N`).
   screen     the text of the window, from the newest frame (runs shortened: `. x40`); `screen.N` is block N alone. Of a face: the text the page shows.
   definition the app as stored (compact JSON).
+/sys/ui/desktop is the desktop as a whole, as the page that spoke last said it (`desktop`): a line for each window from the top (its name, title, place, whether it is minimized, focused or covered, and by
+which windows), then the page's size, the Dock and the page's errors. It is there on a line the user typed, for no app can have its name.
 A window is there only for the apps `Cockpit._seeing` allows; the cockpit and desktop come in through callbacks.
 /sys/cmd/NAME is the Tiny C source of a grown command (`sources`).
 /skills/NAME/skill.md and /skills/NAME/ref/... are the skills that are on (`skills`)."""
@@ -10,10 +12,12 @@ A window is there only for the apps `Cockpit._seeing` allows; the cockpit and de
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import re
 
 from .livelayer import edited
+from .security import Trust
 from .vfs import DIR, Node
 
 SCREEN_MAX = 6000                # bytes of one file: the rest is cut, and says so
@@ -95,6 +99,107 @@ def face_control(face, what, label):
     if wrong or not (c["w"] and c["h"]):
         return None, f"{word} {c['l']!r} (face.{n + 1}) cannot be pressed: " + ("; ".join(wrong) or "it has no size")
     return (n, c), ""
+
+
+DESK_WINDOWS, DESK_DOCK, DESK_ERRORS, DESK_TEXT, DESK_TITLE, DESK_TILE = 40, 40, 5, 200, 120, 80      # the most that a page's account of its desktop holds (tmk/webui.py `_scene` checks them again; settings.ts SCENE_MAX is the page's side)
+DESKTOP = "desktop"      # /sys/ui/desktop: no app has this name in /sys/ui
+WEB_LABEL = "[web]"      # said first in the title of what web text shaped (desktop/overlay/settings.ts WEB_LABEL: the page shows it so)
+_OWN = re.compile(r"tmk-(w\d{1,9})")      # the id that the page gives a window of tmk (`wid` in bridge.ts); the Terminal and the page's own windows have others
+
+
+def _inter(a, b):
+    """The rectangle (x, y, w, h) that two have in common, or None."""
+    x, y = max(a[0], b[0]), max(a[1], b[1])
+    w, h = min(a[0] + a[2], b[0] + b[2]) - x, min(a[1] + a[3], b[1] + b[3]) - y
+    return (x, y, w, h) if w > 0 and h > 0 else None
+
+
+def _share(rect, over):
+    """The part (0 to 1) of `rect` that the rectangles `over` hide together (each cut to `rect` first): the cells that their edges make, so an overlap is counted once."""
+    area = rect[2] * rect[3]
+    cuts = [c for o in over if (c := _inter(rect, o))]
+    if not area or not cuts:
+        return 0.0
+    xs, ys = sorted({v for c in cuts for v in (c[0], c[0] + c[2])}), sorted({v for c in cuts for v in (c[1], c[1] + c[3])})
+    hidden = sum((x2 - x1) * (y2 - y1) for x1, x2 in itertools.pairwise(xs) for y1, y2 in itertools.pairwise(ys) if any(c[0] <= x1 and x2 <= c[0] + c[2] and c[1] <= y1 and y2 <= c[1] + c[3] for c in cuts))
+    return hidden / area
+
+
+def _pct(share):
+    """A part (0 to 1) as whole percent, half up."""
+    return int(share * 100 + 0.5)
+
+
+def _quoted(text):
+    return json.dumps(text, ensure_ascii=False)
+
+
+def _person(w, known):
+    """(its name, its title, what is said after it, its trust, the app whose window it is) for the window `w` of a scene, as the server knows it (`known`: window id -> name, kind, title, trust)."""
+    if not (m := _OWN.fullmatch(w["id"])):      # (the Terminal, a window of the page's own: its title is the page's)
+        return w["id"].removeprefix("tmk-"), w["t"], "", Trust.KEYBOARD, ""
+    if (k := known.get(m[1])) is None:
+        return m[1], w["t"], " (not open any more)", Trust.WEB, ""
+    return k["name"], (WEB_LABEL + " " if k["trust"] < Trust.MODEL else "") + k["title"], "", k["trust"], k["name"] if k["kind"] == "app" else ""
+
+
+def _lowest(view, people):
+    """(the lowest trust of the windows `people` (`_person`) and of the Dock's tiles, the app whose window has it): the one rule of what reading the file does to a turn, for the text and for
+    the cockpit's check before a line runs (`desktop_trust`)."""
+    low, app = min(((p[3], p[4]) for p in people), default=(Trust.KEYBOARD, ""))
+    return (Trust.WEB, "") if any(t.startswith(WEB_LABEL) for t in view["dock"]) else (low, app)
+
+
+def desktop_trust(view):
+    """(the lowest trust of what `desktop(view)` shows, the app whose window has it) without making the text: it takes the windows and the Dock only, so a check before every read of `/`, `/sys` or
+    `/sys/ui` costs no more than a pass over the windows."""
+    return (Trust.KEYBOARD, "") if view is None else _lowest(view, (_person(w, view["known"]) for w in view["wins"]))
+
+
+def desktop(view):
+    """(the text of `/sys/ui/desktop`, the lowest trust of what it shows, the name of the app whose window has it ('' when it is not one)) from `Desktop.scene_view()`, or the text that says no
+    page has told. One line for each window, from the top: its name (an app's), its title in quotes (`[web]` first when web text shaped the window, as the page shows it), where it is and how big
+    (x,y WxH in the page's pixels), and `minimized`, `maximized`, `focused`, `hidden` (a narrow page shows one window), `covered by NAME (N %)` for each window above it that hides a part of it
+    (and the share of all of them, with more than one), `N % off the page`. Then the page's size, the Dock's tiles and the page's errors. A window that is minimized or hidden covers nothing.
+    The title of a window of tmk is the server's, the page's own windows (the Terminal) are said by the page: both quoted, so no text can make a line of its own. The lowest trust is that of the
+    windows it names, and WEB for a window that is no longer open (it cannot be known) and for a Dock tile that has the web label (`_lowest`). The page's errors are data, defanged and capped, and they
+    lower nothing: `KW.errors` holds only the desk page's own errors (the window `error` and `unhandledrejection` handlers of early.js; faces and html blocks run in sandboxed frames and cannot add
+    one), so an exception message must never carry frame or state data (a face's text, a window's state): nothing here would label it."""
+    if view is None:
+        return "not reported: no page of the desktop has said how it looks\n", Trust.KEYBOARD, ""
+    order, known = list(reversed(view["wins"])), view["known"]      # (top first)
+    who = {w["id"]: _person(w, known) for w in order}
+    low, app = _lowest(view, who.values())
+    page, drawn, lines = (view["area"]["w"], view["area"]["h"]), [w for w in order if w["shown"] and not w["min"]], []
+    for n, w in enumerate(order):
+        name, title, after, _, _ = who[w["id"]]
+        rect = (w["x"], w["y"], w["w"], w["h"])
+        notes = [*["minimized"] * w["min"], *["maximized"] * w["max"], *["focused"] * (w["id"] == view["focused"]), *["hidden: the page is narrow and shows one window"] * (not w["min"] and not w["shown"])]
+        if w in drawn:
+            above = [(who[x["id"]][0], (x["x"], x["y"], x["w"], x["h"])) for x in order[:n] if x in drawn]
+            by = sorted(((a, p) for a, r in above if (p := _share(rect, [r])) >= 0.005), key=lambda t: -t[1])
+            if not (w["w"] and w["h"]):
+                notes.append("no size")
+            if by:
+                notes.append("covered by " + ", ".join(f"{a} ({_pct(p)} %)" for a, p in by) + (f"; {_pct(_share(rect, [r for _, r in above]))} % hidden in all" if len(by) > 1 else ""))
+            if page[0] and page[1] and rect[2] * rect[3] and (out := 1 - _share_in(rect, page)) >= 0.005:
+                notes.append(f"{_pct(out)} % off the page")
+        lines.append(f"{name} {_quoted(title)}{after} at {w['x']},{w['y']} {w['w']}x{w['h']}" + "".join(f"; {x}" for x in notes))
+    head = f"windows, top first (the desktop as page {view['page']} said it {int(view['age'])} s ago" + (f", the newest of {view['pages']} pages" if view["pages"] > 1 else "") + "):"
+    # (the page's errors lower no trust: KW.errors holds only the desk page's own errors, from early.js's `error` and `unhandledrejection`; faces and html blocks are sandboxed. An exception message of the
+    # page must never carry frame or state data, for nothing here labels it.)
+    tail = [*["focus: no window"] * (not view["focused"]), f"page {page[0]}x{page[1]} px" + ("; narrow: one window shows at a time" if view["compact"] else ""),
+            "dock: " + (", ".join(_quoted(t) for t in view["dock"]) or "empty"), *([f"page error: {_quoted(e)}" for e in view["errors"]] or ["page errors: none"])]
+    body, foot = "\n".join(lines or ["(no window)"]), "\n".join(tail)
+    if len(body) > (room := SCREEN_MAX - len(head) - len(foot) - 100):      # (the page, the Dock and the errors are the part that a long list of windows must not cut)
+        body = body[:max(room, 0)] + f"\n(cut: the list of {len(lines)} windows is longer than a file holds)"
+    return _cut(f"{head}\n{body}\n{foot}") + "\n", low, app
+
+
+def _share_in(rect, page):
+    """The part (0 to 1) of `rect` that is inside the page's room (0,0 to its width and height)."""
+    seen = _inter(rect, (0, 0, *page))
+    return seen[2] * seen[3] / (rect[2] * rect[3]) if seen else 0.0
 
 
 def _cut(text):
@@ -238,10 +343,11 @@ class _Dir(Node):
         return sorted(((n, k) for n in self.list() if (k := self.lookup(n)) and k.id > after), key=lambda p: p[1].id)
 
 
-def mount(vfs, see, source, note, known=frozenset, definition=None):
+def mount(vfs, see, source, note, known=frozenset, definition=None, desk=None):
     """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame, trust) of an open window, `note(trust, name)`
     called when a file gives its text to a reader, `known()` the installed apps (one that is not open has the files too, saying how to open it), `definition(name)`
-    the (text, trust) of its `definition`."""
+    the (text, trust) of its `definition`. `desk()` is None while no line may read the file `desktop`: then there is no such file, and an app of that name is not shown (`DESKTOP` is the file's);
+    else a function that gives its (text, trust, app) as `desktop(...)` has them, called when the file is read."""
     def block_ids(name):
         frame = source(name)[1]
         return [str(b["id"]) for b in frame["blocks"] if b["type"] != "pane"] if frame and not (frame.get("face") and not frame["face"]["view"]) else []
@@ -258,7 +364,19 @@ def mount(vfs, see, source, note, known=frozenset, definition=None):
             return _File(vfs, make, lambda low: note(low, name))
         base = ["layout", "screen", *["definition"] * bool(definition)]
         return _Dir(vfs, lambda: [*base, *(f"screen.{i}" for i in block_ids(name))] if name in see() else base if name in known() else [], kid)
-    return _Dir(vfs, lambda: sorted(see() | known()), app)
+
+    def desktop_file():
+        who = [""]
+
+        def make():
+            got = desk and desk()
+            if not got:
+                return "the desktop is not open to this line\n", None
+            got = got()
+            who[0] = got[2]
+            return got[0], got[1]
+        return _File(vfs, make, lambda low: note(low, who[0]))
+    return _Dir(vfs, lambda: sorted((see() | known()) - {DESKTOP} | ({DESKTOP} if desk and desk() is not None else set())), lambda name: desktop_file() if name == DESKTOP else app(name))
 
 
 def sources(vfs, get):

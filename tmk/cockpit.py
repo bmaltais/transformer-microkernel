@@ -2445,6 +2445,15 @@ class Cockpit:
         web = {n for n, e in self.desktop.ui.apps().items() if e.web}
         return "Open app windows: " + ", ".join(n + " (web)" * (n in web) for n in names) + (f'. "The app" is {self.desktop.last_used()}, the one used last; ask only when two are as likely.' if len(names) > 1 else ".")
 
+    def _desk_file(self):
+        """A function that makes (the text of /sys/ui/desktop, its trust, the app that has it) while a line may read windows, else None: what the page that spoke last said of the desktop (`uifiles.desktop`).
+        The text is made when the file is read, not when the folder is listed."""
+        return (lambda: uifiles.desktop(self.desktop.scene_view())) if self._reading() and self.desktop is not None else None
+
+    def _desk_trust(self):
+        """(the lowest trust of what /sys/ui/desktop names, the app that has it) as `_window_trust` has it: none lowers when the file is not there for this line. It does not make the text."""
+        return uifiles.desktop_trust(self.desktop.scene_view(titles=False)) if self._desk_file() else (Trust.KEYBOARD, "")
+
     def _window_note(self, low, name):
         """A file gave the text of `name` to a reader, made at the trust `low`: a line that runs takes it (`_read_window`)."""
         if self._window_read:
@@ -2467,8 +2476,12 @@ class Cockpit:
             return self._components_trust(parts[1:2])
         if parts[:2] != ["sys", "ui"] and parts not in ([""], ["sys"]):
             return Trust.KEYBOARD, ""
+        if parts[:3] == ["sys", "ui", uifiles.DESKTOP]:
+            return self._desk_trust()
         names = frozenset(parts[2:3]) if parts[:2] == ["sys", "ui"] and len(parts) > 2 else self._seeing()
         shown = min(((t, n) for n in names & self._seeing() if (t := self.desktop.seen(n)[2]) is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
+        if len(parts) < 3 or parts[:2] != ["sys", "ui"]:      # (a listing, or a read of everything, may read the desktop file too)
+            shown = min(shown, self._desk_trust())
         return min(shown, self._skills_trust(()), self._components_trust(())) if parts == [""] else shown      # a line that reads everything may read a skill or an element too
 
     def _do_remove_app(self, name):
@@ -3474,7 +3487,7 @@ def open_cockpit(opts):
     runtime.mount("/skills", lambda vfs: uifiles.folders(vfs, ck._skill_files, ck._window_note))      # what a brain reads of the skills that are on (`cat /skills/NAME/skill.md`)
     runtime.mount("/components", lambda vfs: uifiles.folders(vfs, ck._component_files, ck._window_note))      # the elements that are on, as files (`cat /components/switch/element.css`)
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)
-    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition))      # what a brain reads of every open window on a line the user typed (`cat /sys/ui/NAME/layout`)
+    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition, ck._desk_file))      # what a brain reads of every open window on a line the user typed (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust
     if getattr(opts, "sleep", 0):
         ck.start_sleep(opts.sleep)

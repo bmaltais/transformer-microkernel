@@ -18,6 +18,8 @@ export const ASK_ARM_MS = 500;      // how long a question is on the Terminal be
 export const SYNC_MS = 10000;       // the longest a snapshot may take
 export const ATTACH_MAX = 8;        // pictures and files that go with one line
 export const ATTACH_BYTES = 15 * 1024 * 1024;      // and the most they weigh together (tmk/composer.py MAX_ATTACH_TOTAL: the server's body cap holds them in base64 and a full line; tests/test_composer.py)
+export const SCENE_MS = 100;        // how long the desktop is at rest before the page says how it looks (`desk_scene`; tmk/uifiles.py DESK_* hold the same limits)
+export const SCENE_MAX = { windows: 40, dock: 40, errors: 5, text: 200, title: 120, tile: 80 };      // the most of each that it holds, and the longest text
 export const BAR_MS = 120;          // how long a typed text rests before the input bar is asked for a ghost
 
 export const WORDS = {

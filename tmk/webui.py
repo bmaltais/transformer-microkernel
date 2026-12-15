@@ -109,6 +109,29 @@ def _seen(body):
                     and all(isinstance(q, list) and len(q) == 2 and q[0] in uifiles.FACE_PROBLEMS and isinstance(q[1], str) and len(q[1]) <= uifiles.FACE_DETAIL for q in c["p"]) for c in controls))
 
 
+_SCENE = {"page", "area", "compact", "focused", "wins", "dock", "errors"}
+_SCENE_WIN = {"id", "t", "x", "y", "w", "h", "min", "max", "shown"}
+_SCENE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+
+
+def _scene(body):
+    """Whether `body` is the page's account of its desktop (`api_desk_scene`) and holds nothing more than it should: the keys exactly, whole numbers within limits, booleans that are booleans,
+    strings of at most `uifiles.DESK_TEXT` characters (a title `DESK_TITLE`, a tile `DESK_TILE`), at most `uifiles.DESK_WINDOWS` windows (each id once, each of exactly its keys), `uifiles.DESK_DOCK` tiles and `uifiles.DESK_ERRORS`
+    errors. What the page says is data: `Desktop.scene` defangs every string, and `uifiles.desktop` quotes it."""
+    area, wins, dock, errors = body.get("area"), body.get("wins"), body.get("dock"), body.get("errors")
+
+    def text(v, n=uifiles.DESK_TEXT):
+        return isinstance(v, str) and len(v) <= n
+    return (set(body) == _SCENE and _token(body["page"], 8) and type(body["compact"]) is bool and isinstance(body["focused"], str) and (body["focused"] == "" or _SCENE_ID.fullmatch(body["focused"]))
+            and isinstance(area, dict) and set(area) == {"w", "h"} and all(_whole(area[k], 0, 10**6) for k in area)
+            and isinstance(wins, list) and len(wins) <= uifiles.DESK_WINDOWS
+            and all(isinstance(w, dict) and set(w) == _SCENE_WIN and isinstance(w["id"], str) and _SCENE_ID.fullmatch(w["id"]) and text(w["t"], uifiles.DESK_TITLE)
+                    and all(_whole(w[k], -10**6, 10**6) for k in ("x", "y")) and all(_whole(w[k], 0, 10**6) for k in ("w", "h")) and all(type(w[k]) is bool for k in ("min", "max", "shown")) for w in wins)
+            and len({w["id"] for w in wins}) == len(wins)      # (each window once)
+            and isinstance(dock, list) and len(dock) <= uifiles.DESK_DOCK and all(text(t, uifiles.DESK_TILE) for t in dock)
+            and isinstance(errors, list) and len(errors) <= uifiles.DESK_ERRORS and all(text(e) for e in errors))
+
+
 class HTTPError(Exception):
     def __init__(self, code, why):
         super().__init__(why)
@@ -882,6 +905,17 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     api_desk_seen.method = "POST"
+
+    def api_desk_scene(self, body):
+        """How the page's desktop looks as a whole (desktop/overlay/scene.ts): what `uifiles.desktop` reads as `/sys/ui/desktop`. One that is not as `_scene` says is a 400 for the page to drop, and
+        changes nothing. It is kept for the page that said it (`Desktop.scene`); a face cannot reach this route, and nothing in it is a line, a call or state."""
+        desk = self._desk()
+        if not _scene(body):
+            raise HTTPError(400, "A scene is page, area, compact, focused, wins, dock and errors, each within its limits.")
+        desk.scene(body)
+        self._json({"ok": True})
+
+    api_desk_scene.method = "POST"
 
     def api_desk_fault(self, body):
         why = body.get("why")
