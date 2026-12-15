@@ -20,6 +20,7 @@ from tmk import cockpit as C
 from tmk import desktop as D
 from tmk import policy as P
 from tmk import userfs as U
+from tmk.components import ComponentLayer
 from tmk.security import Trust
 from tmk.store import DirStore
 from tmk.style import StyleLayer
@@ -81,8 +82,8 @@ class World:
         self.clock, self.sources = Clock(), sources or Sources()
         self.rt = runtime or QRuntime()
         self.ck = C.Cockpit(self.rt, Router(brains), DirStore(root / "docs"))
-        self.ui, self.style = UILayer(self.state, H), StyleLayer(self.state, H)
-        self.desk = D.Desktop(self.ck, self.ui, self.style, self.sources, clock=self.clock.wall, monotonic=self.clock, thread=False)
+        self.ui, self.style, self.components = UILayer(self.state, H), StyleLayer(self.state, H), ComponentLayer(self.state, H)
+        self.desk = D.Desktop(self.ck, self.ui, self.style, self.components, self.sources, clock=self.clock.wall, monotonic=self.clock, thread=False)
         self.ck.desktop = self.desk
         self.got = []
         self.desk.subscribe(self.got.append)

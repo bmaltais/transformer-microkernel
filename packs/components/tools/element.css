@@ -1,0 +1,4 @@
+/* The bar of tools at the top of the content: the title grows, at most three things at its right. */
+.tools{display:flex;align-items:center;gap:10px;min-width:0;min-height:34px}.tools h1{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tools input[type=search]{width:170px;flex:0 1 170px;min-width:90px}
+@media(max-width:480px){.tools input[type=search]{flex:1 1 90px}}

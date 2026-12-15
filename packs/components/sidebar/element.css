@@ -1,0 +1,6 @@
+/* A floating list of places beside the content (.split holds .side and the content); on a narrow window it becomes a bar. */
+.split{display:grid;grid-template-columns:minmax(150px,200px) minmax(0,1fr);gap:18px;min-height:0}body>.split{flex:1 1 0}.split>*{min-height:0}
+.side{display:flex;flex-direction:column;gap:2px;padding:9px;margin:-6px 0 -8px -8px;border-radius:20px;background:var(--card);box-shadow:var(--lift);overflow:auto;scrollbar-width:none}
+.side h3{padding:8px 9px 4px}.side button{justify-content:flex-start;gap:9px;width:100%;min-height:32px;padding:4px 9px;border-radius:11px;background:none;box-shadow:none;font-weight:450;color:var(--fg)}
+.side button:hover{background:var(--faint)}.side button[aria-pressed=true]{background:var(--tint);color:var(--fg);font-weight:550}.side button svg{color:var(--accent)}.side button .num{margin-left:auto;color:var(--dim)}
+@media(max-width:480px){.split{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:12px}.side{flex-direction:row;margin:0;border-radius:99px;padding:4px;min-height:40px!important}.side h3,.side .num{display:none}.side button{width:auto;flex:none;border-radius:99px}}

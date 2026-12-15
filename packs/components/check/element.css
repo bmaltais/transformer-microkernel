@@ -1,0 +1,6 @@
+/* A checkbox is a round tick. The tick is drawn with a border, not an image: an element may load nothing. */
+input[type=checkbox],input[type=radio],progress{accent-color:var(--accent)}
+input[type=checkbox]{appearance:none;position:relative;width:20px;height:20px;margin:0;border-radius:50%;box-shadow:inset 0 0 0 1.5px color-mix(in oklab,var(--fg) 38%,transparent);cursor:pointer;flex:none;transition:background var(--dur)}
+input[type=checkbox]:checked{background:var(--accent);box-shadow:none}
+input[type=checkbox]:not(.switch):checked::after{content:"";position:absolute;left:6.9px;top:2.6px;width:6.2px;height:11.4px;border:solid #fff;border-width:0 2.4px 2.4px 0;border-radius:1.5px;transform:rotate(45deg)}
+input[type=checkbox]:disabled,input[type=radio]:disabled{opacity:.4;pointer-events:none}

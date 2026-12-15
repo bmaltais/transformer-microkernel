@@ -429,8 +429,9 @@ def face_page():
     assert errors == [], errors
 
 
-def in_face(page, js):
-    """What a script gives in the face's own frame (an opaque origin: the page cannot reach it, the debugger can); None while the frame has no script context yet."""
+def in_face(page, js, app=None):
+    """What a script gives in the face's own frame (an opaque origin: the page cannot reach it, the debugger can); None while the frame has no script context yet.
+    With several faces open, `app` is the one meant: the face whose element `#who` says that name (else the newest frame)."""
     main = page.call("Page.getFrameTree")["frameTree"]["frame"]["id"]
     page.pump(0.05)
     live = {}      # the script contexts there are, in the order the debugger said them
@@ -442,9 +443,11 @@ def in_face(page, js):
         elif e.get("method") == "Runtime.executionContextsCleared":
             live.clear()
     ctx = [c for c in live.values() if c["auxData"].get("isDefault") and c["auxData"].get("frameId") != main]
-    if not ctx:
-        return None
     try:
+        if app:
+            ctx = [c for c in ctx if page.call("Runtime.evaluate", expression="(document.getElementById('who')||{}).textContent", contextId=c["id"], returnByValue=True)["result"].get("value") == app]
+        if not ctx:
+            return None
         return page.call("Runtime.evaluate", expression=js, contextId=ctx[-1]["id"], awaitPromise=True, returnByValue=True)["result"].get("value")
     except RuntimeError as e:      # the document was replaced between the list and the call
         if "context" in str(e):
@@ -532,8 +535,8 @@ def test_a_set_made_in_a_reloaded_face_is_not_overwritten_by_a_push_while_it_wai
     for i in range(3):      # the first document counts its sets up (its answers move what the page has acked)
         in_face(page, f"tmk.set({{note: 'a{i}'}})")
         until(page, "the set to be stored", lambda i=i: w.win(wid)["frame"]["face"]["state"]["note"] == f"a{i}")
-    w.desk.restyle({"components": "h1{color:red}"}, "user")      # a new document: it counts from 0 again
-    until(page, "the new document", lambda: in_face(page, "[...document.querySelectorAll('style')].some((s) => s.textContent === 'h1{color:red}')"))
+    w.desk.recompose("zed", "user", values={"use": "a test element", "css": "h1{color:red}"})      # a new document: it counts from 0 again
+    until(page, "the new document", lambda: in_face(page, "!!document.querySelector('style[data-element=zed]')"))
     page.eval("{ const f = window.fetch; window.fetch = (u, o) => String(u).includes('desk_set') ? new Promise((r) => setTimeout(() => r(f(u, o)), 900)) : f(u, o); }")      # the answer is slow
     in_face(page, "window.__seen = []; setInterval(() => __seen.push(tmk.state.note), 40); tmk.set({note: 'b'})")
     for _ in range(12):      # the clock ticks: each tick is a frame, a push of the state to the face, while the set waits for its answer
@@ -888,3 +891,103 @@ def test_a_tile_taken_off_the_dock_stays_off_when_the_apps_change_and_after_a_re
     page.call("Page.reload")      # nor after a reload
     page.wait("document.querySelector('#dock [aria-label=Other]')", 10, "the dock")
     assert "Tiny" not in page.eval(DOCK)
+
+
+# ---- the elements of components.tmk in the desk ------------------------------------------------------------------------------------------
+def _switch_app(who):
+    """A face with a switch of each kind (a checkbox of class switch, and the tag) and a #who that says which app it is."""
+    return {"title": who, "state": {"on": False}, "face": f"<h1 id=who>{who}</h1><input type=checkbox class=switch id=cb><tmk-switch bind=on id=tag aria-label=on></tmk-switch>"}
+
+
+SIZE = "(() => { const r = document.querySelector('%s').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })()"
+
+
+def test_an_own_bigger_switch_reaches_two_face_apps_with_no_change_to_any_app_and_undo_restores_it(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("one", _switch_app("one"), "user")
+    w.ui.put_app("two", _switch_app("two"), "user")
+    opened(page, w, ui, "one")
+    w.desk.open("two")
+    sizes = lambda: [in_face(page, SIZE % sel, app) for app in ("one", "two") for sel in ("#cb", "#tag")]
+    until(page, "both faces drawn", lambda: all(sizes()))
+    assert sizes() == [[42, 25]] * 4      # the shipped switch: --sw 25px, the width is 1.68 of it
+    before = [w.win(wid)["frame"]["face"]["stamp"] for wid in ("w1", "w2")]
+    w.desk.recompose("switch", "user", edits={"css": [["--sw:25px", "--sw:40px"]]})      # one change of the one element
+    until(page, "both faces drawn again with the bigger switch", lambda: sizes() == [[67, 40]] * 4, seconds=12)
+    assert [w.win(wid)["frame"]["face"]["stamp"] for wid in ("w1", "w2")] != before and w.ui.apps()["one"].definition == _switch_app("one")      # no app was touched
+    w.desk.undo("user")
+    until(page, "both faces back to the shipped switch", lambda: sizes() == [[42, 25]] * 4, seconds=12)
+
+
+RATE = {"title": "Rate", "state": {"stars": 0}, "face": "<h1 id=h></h1><tmk-rating bind=stars></tmk-rating><script>tmk.on(s=>{h.textContent='stars='+s.stars})</script>"}
+RATING = {"use": "five stars, <tmk-rating bind=\"stars\"></tmk-rating>: a click on a star stores its number in the bound state",
+          "css": "tmk-rating{display:inline-flex;gap:6px;font-size:28px}tmk-rating>span{color:var(--faint);cursor:pointer}tmk-rating>span.on{color:var(--accent)}",
+          "js": "tmk.define('rating',class extends tmk.Element{init(){this.keepKids=true;for(let i=1;i<=5;i++){const s=document.createElement('span');s.textContent='*';s.dataset.n=i;this.append(s)}"
+                "this.addEventListener('click',e=>{const n=+e.target.dataset.n;if(n)this.put(n===this.value?0:n)})}sync(){[...this.children].forEach((s,i)=>s.classList.toggle('on',i<(+this.value||0)))}})"}
+
+
+def test_a_new_rating_element_with_js_used_by_name_changes_state_on_a_click_and_undo_takes_the_element_away(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("rate", RATE, "user")
+    wid = opened(page, w, ui, "rate")
+    until(page, "the face", lambda: in_face(page, "document.getElementById('h') && document.getElementById('h').textContent") == "stars=0")
+    assert in_face(page, "customElements.get('tmk-rating') === undefined")      # no such element yet: the tag is plain
+    w.desk.recompose("rating", "brain:b", values=RATING)      # the element is made: every face is loaded again with it
+    until(page, "the element in the face", lambda: in_face(page, "!!customElements.get('tmk-rating') && document.querySelectorAll('tmk-rating > span').length"))
+    assert in_face(page, "document.querySelectorAll('tmk-rating > span').length") == 5
+    face_click(page, "tmk-rating > span:nth-child(4)")      # a click on the fourth star
+    until(page, "the state stored", lambda: w.win(wid)["frame"]["face"]["state"]["stars"] == 4)
+    until(page, "the face to show it", lambda: in_face(page, "document.getElementById('h').textContent + ' ' + document.querySelectorAll('tmk-rating > span.on').length") == "stars=4 4")
+    face_click(page, "tmk-rating > span:nth-child(4)")      # the same star again clears it
+    until(page, "the state cleared", lambda: w.win(wid)["frame"]["face"]["state"]["stars"] == 0)
+    w.desk.undo("user")
+    until(page, "the element gone", lambda: in_face(page, "customElements.get('tmk-rating') === undefined && document.querySelectorAll('tmk-rating > span').length === 0"))
+    assert "rating" not in w.components.elements()
+
+
+SYNCS = {"title": "Syncs", "state": {"n": 0}, "face": "<h1 id=h></h1><div id=l></div><script>tmk.on(s=>{h.textContent='n='+s.n;tmk.draw('#l',html`<tmk-nosync></tmk-nosync><tmk-boom></tmk-boom><tmk-ok></tmk-ok>`)})</script>"}
+SYNCS_JS = ("tmk.define('nosync',class extends tmk.Element{});tmk.define('boom',class extends tmk.Element{sync(){throw new Error('boom')}});"
+            "tmk.define('ok',class extends tmk.Element{sync(){this.setAttribute('data-s','1')}})")
+
+
+def test_a_draw_syncs_every_element_after_it_even_when_one_has_no_sync_or_throws(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("syncs", SYNCS, "user")
+    w.desk.recompose("syncs", "user", values={"use": "three test elements", "css": "tmk-ok{display:block}", "js": SYNCS_JS})
+    opened(page, w, ui, "syncs")
+    until(page, "the face", lambda: in_face(page, "document.getElementById('h').textContent") == "n=0")
+    until(page, "the first draw", lambda: in_face(page, "document.querySelector('tmk-ok').getAttribute('data-s')") == "1")
+    # a draw takes data-s off tmk-ok, and puts it back only when the draw goes on past the elements before it (no sync of its own, and one that throws)
+    again = "(() => { tmk.draw('#l', html`<tmk-nosync></tmk-nosync><tmk-boom></tmk-boom><tmk-ok></tmk-ok>`); return document.querySelector('tmk-ok').getAttribute('data-s'); })()"
+    assert in_face(page, again) == "1"
+
+
+ALL = {"title": "All", "state": {"on": False, "view": "a", "level": 10}, "face": "<h1 id=who>all</h1><tmk-switch bind=on id=sw aria-label=on></tmk-switch>"
+       "<tmk-seg bind=view id=seg><button value=a>A</button><button value=b>B</button><button value=c>C</button></tmk-seg><tmk-slider bind=level id=sl min=0 max=100 readout></tmk-slider>"}
+
+
+def test_the_switch_the_seg_and_the_slider_bind_to_declared_state_with_clicks_and_keys(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("all", ALL, "user")
+    wid = opened(page, w, ui, "all")
+    state = lambda: w.win(wid)["frame"]["face"]["state"]
+    until(page, "the elements drawn", lambda: in_face(page, "document.querySelectorAll('#seg button').length === 3 && document.getElementById('sw').getAttribute('aria-checked')") == "false")
+    assert in_face(page, "[...document.querySelectorAll('#seg button')].map(b => b.getAttribute('aria-pressed')).join()") == "true,false,false"
+    assert in_face(page, "document.querySelector('#sl output').textContent") == "10" and in_face(page, "document.querySelector('#sl input').style.getPropertyValue('--p')") == "10%"
+    face_click(page, "#sw")      # a click flips it
+    until(page, "the switch on", lambda: state()["on"] is True)
+    until(page, "aria-checked true", lambda: in_face(page, "document.getElementById('sw').getAttribute('aria-checked')") == "true")
+    face_click(page, "#seg button:nth-child(2)")
+    until(page, "the seg on b", lambda: state()["view"] == "b")
+    page.key("ArrowRight")      # on the chosen button, an arrow moves the choice and the focus
+    until(page, "the seg on c", lambda: state()["view"] == "c")
+    until(page, "the seg shows c", lambda: in_face(page, "[...document.querySelectorAll('#seg button')].map(b => b.getAttribute('aria-pressed')).join()") == "false,false,true")
+    in_face(page, "(() => { const i = document.querySelector('#sl input'); i.value = 70; i.dispatchEvent(new Event('input', {bubbles: true})); })()")
+    until(page, "the slider stored", lambda: state()["level"] == 70)
+    until(page, "the readout and the fill", lambda: in_face(page, "document.querySelector('#sl output').textContent + document.querySelector('#sl input').style.getPropertyValue('--p')") == "7070%")
+    w.desk.recompose("chip", "user", edits={"css": [["12px", "13px"]]})      # a reload keeps the state the app holds, and the elements take it again
+    until(page, "the new document with the state", lambda: in_face(page, "document.getElementById('sw').getAttribute('aria-checked') + document.querySelector('#sl output').textContent") == "true70")

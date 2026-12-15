@@ -73,7 +73,44 @@ def _undone(changelog):
     return last
 
 
-# ---- the checks both documents use: each raises ValueError with one sentence ---------------------------------------------------
+# ---- the checks the documents use: each raises ValueError with one sentence ---------------------------------------------------
+def plain(what, v, limit, multi=True):
+    """`v` is non-blank printable text of at most `limit` characters (new lines and tabs only when `multi`)."""
+    if not isinstance(v, str) or not v.strip():
+        raise ValueError(f"{what} must be text")
+    if len(v) > limit:
+        raise ValueError(f"{what} must be at most {limit} characters, not {len(v)}: shorten it, it is not cut")
+    if any(c not in ("\n\t" if multi else "") and not c.isprintable() for c in v):
+        raise ValueError(f"{what} must be plain text{'' if multi else ' on one line'}")
+    return v
+
+
+def front(text, what="skill.md"):
+    """(the front matter's keys, the rest) of a file that begins with `---`, lines of `key: value`, `---`; ValueError when it has no front matter."""
+    head, sep, rest = text.partition("\n---\n") if text.startswith("---\n") else ("", "", "")
+    if not sep:
+        raise ValueError(f"{what} must begin with a front matter between --- lines")
+    keys = {}
+    for line in head[4:].split("\n"):
+        k, colon, v = line.partition(":")
+        if not colon or k.strip() in keys:
+            raise ValueError("the front matter is lines of key: value")
+        keys[k.strip()] = v.strip()
+    return keys, rest.strip("\n")
+
+
+def edited(old, edits, what):
+    """The text `old` with each [old, new] of `edits` applied in order, the old text found exactly once at that point; ValueError names the edit that was not."""
+    for n, edit in enumerate(edits, 1):
+        if not (isinstance(edit, list) and len(edit) == 2 and all(isinstance(t, str) for t in edit) and edit[0]):
+            raise ValueError(f'set {what}: edit {n} is ["old text", "new text"]')
+        found = old.count(edit[0])
+        if found != 1:
+            raise ValueError(f"set {what}: edit {n} ({edit[0][:40]!r}) was {'not found' if not found else f'found {found} times'}; the old text must be in the {what} exactly once")
+        old = old.replace(edit[0], edit[1], 1)
+    return old
+
+
 def keys_in(what, value, allowed):
     """`value` is an object whose keys are all in `allowed`."""
     if not isinstance(value, dict):

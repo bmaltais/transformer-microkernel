@@ -1,0 +1,6 @@
+/* A field is sunk into the glass. The focus ring comes last so that it wins over the inset shadow. */
+input:not([type=checkbox],[type=radio],[type=range],[type=color]),select,textarea{width:100%;min-height:36px;padding:7px 11px;border:1px solid transparent;border-radius:11px;background:light-dark(#0000000d,#0000003d);box-shadow:inset 0 1px 2px light-dark(#00000014,#0005),inset 0 0 0 .5px var(--line)}
+input[type=search]{border-radius:99px;padding-left:14px}
+input::placeholder,textarea::placeholder{color:color-mix(in oklab,var(--dim) 80%,transparent)}
+input:not([type=checkbox],[type=radio],[type=range],[type=color]):focus,select:focus,textarea:focus{outline:0;border-color:var(--ring);box-shadow:0 0 0 3px var(--tint)}
+input:disabled,select:disabled,textarea:disabled{opacity:.5}

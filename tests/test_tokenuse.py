@@ -17,6 +17,7 @@ from tmk import desktop as D
 from tmk import policy as P
 from tmk import userfs as U
 from tmk.actions import parse_reply
+from tmk.components import ComponentLayer
 from tmk.conversation import Conversation
 from tmk.gate import Gate
 from tmk.store import DirStore
@@ -149,7 +150,7 @@ def test_an_app_on_tmk_brains_shows_what_a_brain_call_used(tmp_path):
     state = U.StateDir(str(tmp_path / "state"))
     ck = C.Cockpit(QRuntime(), Router([Counting("claude", [reply(say="ok")], [("tokens", (4200, 310, 0.02))])]), DirStore(tmp_path / "docs"))
     now = [1_700_000_000.0]
-    desk = D.Desktop(ck, UILayer(state, bytes(range(32))), StyleLayer(state, bytes(range(32))), clock=lambda: now[0], monotonic=lambda: now[0], thread=False)
+    desk = D.Desktop(ck, UILayer(state, bytes(range(32))), StyleLayer(state, bytes(range(32))), ComponentLayer(state, bytes(range(32))), clock=lambda: now[0], monotonic=lambda: now[0], thread=False)
     ck.desktop = desk
     desk.subscribe(lambda m: None)      # nothing is read for a desktop that nobody watches
     try:

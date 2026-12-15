@@ -13,7 +13,7 @@ function patch(a,b){
   for(const n of [...a.attributes])if(!b.hasAttribute(n.name))a.removeAttribute(n.name);
   for(const n of b.attributes)if(a.getAttribute(n.name)!==n.value){a.setAttribute(n.name,n.value);if(a!==document.activeElement){if(n.name==="value")a.value=n.value}}
   if(a.type==="checkbox")a.checked=b.hasAttribute("checked");
-  if(a.nodeName==="TEXTAREA")return;
+  if(a.nodeName==="TEXTAREA"||a.keepKids)return;      // (an element that made its own children keeps them: tmk.Element)
   kids(a,b)}
 function kids(a,b){
   let x=a.firstChild;
@@ -23,7 +23,8 @@ function kids(a,b){
     else if(x&&!y.id&&!x.id){const n=x.nextSibling;x.replaceWith(y);x=n}
     else a.insertBefore(y,x)}
   while(x){const n=x.nextSibling;x.remove();x=n}}
-function draw(el,h){const d=document.createElement("template");d.innerHTML=str(h);kids(typeof el==="string"?document.querySelector(el):el,d.content)}
+function draw(el,h){const d=document.createElement("template");d.innerHTML=str(h);el=typeof el==="string"?document.querySelector(el):el;kids(el,d.content);
+  for(const x of el.querySelectorAll("*"))if(x instanceof El)run(s=>x.sync(s))}      // what a draw took off an element (an attribute its script set) is put back
 // ---- a chart: one list of numbers or several; {max, min, bars}
 function chart(s,o={}){
   const all=(Array.isArray(s[0])?s:[s]).map(x=>x.map(v=>+v||0)),hi=o.max??Math.max(1e-9,...all.flat())*1.1,lo=o.min??0,n=Math.max(2,...all.map(x=>x.length));
@@ -37,7 +38,24 @@ function chart(s,o={}){
 const call=(n,v)=>post({tmk:"call",name:String(n),values:v||{}});
 let k=0,loaded=false;const early=[];      // a set made before the document has loaded waits and goes after `ready`: the page takes an epoch only from that
 const set=v=>{now={...now,...v};const m={tmk:"set",values:v,n:++k};loaded?post(m):early.push(m);fns.forEach(run);seen()};
-window.tmk={call,set,draw,chart,on(f){fns.push(f);run(f)},get state(){return now}};
+window.tmk={call,set,draw,chart,on(f){fns.push(f);run(f);return()=>{const i=fns.indexOf(f);if(i>=0)fns.splice(i,1)}},get state(){return now},define:(n,c)=>customElements.get("tmk-"+n)||customElements.define("tmk-"+n,c)};
+// ---- tmk.Element: the base of an element with behaviour (<tmk-NAME>, made by the JS of an element of components.tmk with tmk.define). It is light DOM, so the CSS of the element styles it.
+// bind="x" is the declared state x (read through tmk.on, written with tmk.set); call="h" calls the handler h with {value}. A subclass has init() (once), sync(state) (paint; at each change and after a draw: only set what differs)
+// and uses this.value (the state x, or what put() last stored when there is no bind) and this.put(v). A direct child that is added or taken away is a sync too. An element
+// whose init makes children sets this.keepKids=true: a draw of the face then changes its attributes and leaves its children.
+class El extends HTMLElement{
+  static observedAttributes=["bind","call","min","max","step","disabled"];
+  connectedCallback(){if(this.stop)return;if(!this.ready){this.ready=true;if(this.init)this.init()}
+    this.stop=window.tmk.on(s=>this.sync(s));(this.mo=new MutationObserver(()=>this.sync(now))).observe(this,{childList:true})}
+  disconnectedCallback(){if(this.stop)this.stop();this.stop=null;if(this.mo)this.mo.disconnect()}
+  attributeChangedCallback(){if(this.stop)this.sync(now)}
+  sync(){}      // a subclass paints here
+  get bound(){return this.getAttribute("bind")}
+  get value(){return this.bound?now[this.bound]:this.v}
+  put(v){this.v=v;const c=this.getAttribute("call");if(this.bound)set({[this.bound]:v});if(c)call(c,{value:v});if(!this.bound)this.sync(now)}
+  attr(k,v,el=this){if(el.getAttribute(k)!==v)el.setAttribute(k,v)}
+}
+window.tmk.Element=El;
 const oops=m=>{errs.push(String(m).slice(0,200));errs.splice(0,errs.length-5);seen()};
 const run=f=>{try{f(now)}catch(e){oops(e&&e.stack?e.message+" "+(e.stack.match(/:(\d+:\d+)/)||[""])[0]:e)}};
 addEventListener("error",e=>oops(e.message+" line "+e.lineno));addEventListener("unhandledrejection",e=>oops(e.reason));

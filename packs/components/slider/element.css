@@ -1,0 +1,9 @@
+/* A slider: a capsule track that fills with the accent up to a pill thumb. --p (the share, set by <tmk-slider>) is the filled part. */
+input[type=range]{appearance:none;height:22px;background:none;margin:0;flex:1;min-width:60px}
+input[type=range]::-webkit-slider-runnable-track{height:5px;border-radius:9px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--faint) 0);box-shadow:inset 0 0 0 .5px var(--line)}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:26px;height:18px;margin-top:-6.5px;border-radius:99px;background:#fff;box-shadow:0 1px 4px #0005,0 0 0 .5px #0002}
+input[type=range]::-moz-range-track{height:5px;border-radius:9px;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--faint) 0)}
+input[type=range]::-moz-range-thumb{width:26px;height:18px;border:0;border-radius:99px;background:#fff;box-shadow:0 1px 4px #0005}
+input[type=range]:disabled{opacity:.4}
+tmk-slider{display:flex;align-items:center;gap:var(--sp3);flex:1;min-width:60px}
+tmk-slider output{min-width:3ch;text-align:right;color:var(--dim)}

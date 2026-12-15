@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeBrain, reply
 from test_desktop import World
 
+from tmk import components as complib
 from tmk import introspect, uifiles
 from tmk import skills as S
 from tmk import userfs as UF
@@ -55,7 +56,7 @@ def test_every_skill_that_ships_checks_and_gui_app_is_the_first():
     g = S.shipped()["gui-app"]
     assert not g.own and g.on and g.by == "host" and g.trust == Trust.KEYBOARD
     assert len(g.text) <= S.TEXT_MAX and "/skills/gui-app/ref/reminders" in g.text
-    assert sorted(g.ref) == ["reminders/app.json", "reminders/face.html"]
+    assert sorted(g.ref) == ["components.md", "reminders/app.json", "reminders/face.html"]
     assert g.files()["skill.md"].startswith("---\nname: gui-app\nwhen: ") and g.files()["ref/reminders/app.json"] == g.ref["reminders/app.json"]
 
 
@@ -155,7 +156,7 @@ def rt(tmp_path_factory):
     layer.switch("gui-app", True, "user")
     noted = []
     r = Runtime(str(tmp_path_factory.mktemp("skillkernel")))
-    r.mount("/skills", lambda vfs: uifiles.skills(vfs, lambda: {n: (s.files(), None if s.trust >= Trust.KEYBOARD else s.trust) for n, s in layer.skills().items()},
+    r.mount("/skills", lambda vfs: uifiles.folders(vfs, lambda: {n: (s.files(), None if s.trust >= Trust.KEYBOARD else s.trust) for n, s in layer.skills().items()},
                                                   lambda low, name: noted.append((low, name))))
     r.noted, r.layer = noted, layer
     yield r
@@ -170,7 +171,7 @@ def read(rt, line):
 
 def test_ls_and_cat_read_the_skills_that_are_on_and_nothing_can_be_written(rt):
     assert read(rt, "ls /skills").split() == ["gui-app/", "mine/", "theirs/"]
-    assert read(rt, "ls /skills/gui-app").split() == ["ref/", "skill.md"] and read(rt, "ls /skills/gui-app/ref").split() == ["reminders/"]
+    assert read(rt, "ls /skills/gui-app").split() == ["ref/", "skill.md"] and read(rt, "ls /skills/gui-app/ref").split() == ["components.md", "reminders/"]
     assert read(rt, "ls /skills/gui-app/ref/reminders").split() == ["app.json", "face.html"]
     assert read(rt, "cat /skills/gui-app/skill.md").startswith("---\nname: gui-app\nwhen: ") and '"title":"Reminders"' in read(rt, "cat /skills/gui-app/ref/reminders/app.json")
     assert read(rt, "cat /skills/mine/ref/d/f.txt") == "ref text" and "my text" in read(rt, "cat /skills/mine/skill.md")
@@ -223,14 +224,15 @@ def texts(ck):
 def test_every_request_lists_the_skills_that_are_on_and_a_request_that_needs_one_has_its_whole_text(world):
     w = world(reply(say="ok"), reply(say="ok"), reply(say="ok"))
     g = S.shipped()["gui-app"]
+    text = complib.fill(g.text, w.components.elements())      # the place of the elements is filled with the layer's list
     plain, matched = prompt(w, "what is the weather"), prompt(w, "make me an app to track my habits")
     line = f"gui-app: {g.when}"
-    assert line in plain and line in matched and "cat /skills/NAME/skill.md" in plain and g.text not in plain
-    assert g.text in matched and matched.count(g.text) == 1 and "this request needs it" in matched
-    assert plain.index("Skills (") < plain.index("Request: ") and matched.index(g.text) < matched.index("Request: ")
+    assert line in plain and line in matched and "cat /skills/NAME/skill.md" in plain and text not in plain
+    assert text in matched and matched.count(text) == 1 and "this request needs it" in matched
+    assert plain.index("Skills (") < plain.index("Request: ") and matched.index(text) < matched.index("Request: ")
     w.ck.submit(":skill off gui-app")
     again = prompt(w, "make me an app to track my habits")
-    assert line not in again and g.text not in again and "Skills (" not in again      # off: not listed, not given, and no empty heading
+    assert line not in again and text not in again and "Skills (" not in again      # off: not listed, not given, and no empty heading
 
 
 def test_the_text_of_a_skill_a_brain_wrote_is_not_above_model_trust_and_nothing_gives_it_rights(world):
@@ -248,7 +250,8 @@ def test_a_follow_up_of_the_same_turn_does_not_repeat_the_text(world):
     g = S.shipped()["gui-app"]
     first = w.ck._compose("make an app", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())[0]
     follow = w.ck._compose("make an app", (), (), "", "prev", [], [], [], Trust.KEYBOARD, frozenset(), follow=True)[0]
-    assert g.text in first and g.text not in follow and f"gui-app: {g.when}" in follow
+    text = complib.fill(g.text, w.components.elements())
+    assert text in first and text not in follow and f"gui-app: {g.when}" in follow
 
 
 def test_a_bare_cockpit_has_no_skills_and_a_prompt_as_before(tmp_path):

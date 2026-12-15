@@ -1,0 +1,2 @@
+/* A chip is a small capsule label. */
+.chip{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:99px;background:var(--faint);box-shadow:inset 0 0 0 .5px var(--line);color:var(--fg);font-size:12px;font-weight:500;white-space:nowrap}
