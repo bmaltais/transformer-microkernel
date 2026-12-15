@@ -178,6 +178,7 @@ def test_an_answer_that_reaches_more_than_four_new_hosts_is_held_whole_and_appro
     w = world(brain)
     assert w.ck.submit("get them all")["ok"] and w.net.calls == [] and len(w.ck._held) == len(urls) and len(brain.calls) == 1      # nothing ran, nobody refused
     assert "it would fetch h4.example, which you have not allowed, and one answer reaches at most 4 hosts nobody allowed" in "\n".join(held(w.ck))
+    assert "h0.example" not in w.access.status() and w.access.once_lan() == ()      # the first four were no more allowed than the fifth: nothing is granted for an answer that is held
     assert w.ck.submit(":approve")["ok"] and [c[0] for c in w.net.calls] == urls and w.access.names() == () and not w.net.allow      # all five, for this run only
 
 

@@ -1116,7 +1116,8 @@ class Cockpit:
         page chose is no host of the user's. At most `NA.MAX_FREE` hosts. Any other new public host is not refused: `_unfree` says why it was not allowed
         and `_carry_out` holds the whole answer for the user's `:approve`, which comes back here with `approved`: the user saw the hosts, so they are allowed
         for that run, public addresses only (a page's choice never reaches the machine's own network). A private address that was not allowed (a turn
-        web text shaped, a paste that does not name it, over the cap) is no hold: only `:net-allow HOST --lan` opens it."""
+        web text shaped, a paste that does not name it, over the cap) is no hold: only `:net-allow HOST --lan` opens it. It decides first and grants after: an answer that is held
+        gets no host allowed (nothing of it runs on this turn)."""
         a, self._unfree = self.access, {}
         if a is None or a.closed:
             return
@@ -1129,7 +1130,6 @@ class Cockpit:
             free = [h for h in new if not a.unaskable(h)]
         elif not_own:
             held, free = dict.fromkeys(new, not_own), []
-            a.narrow_lan_once()      # a name freed on an earlier answer of this turn may be the one a page chose: its DNS is no longer the user's
         else:
             paste = self._atts or "\n" in (self._typed or "")
             named = NA.named_hosts(self._typed or "") if paste else None
@@ -1137,8 +1137,13 @@ class Cockpit:
             free = [h for h in new if h not in held]
             held.update({h: f"one answer reaches at most {NA.MAX_FREE} hosts nobody allowed" for h in free[NA.MAX_FREE:]})
             free = free[:NA.MAX_FREE]
-            a.lan_once([h for h in hosts if h not in new])      # a host the user listed reaches this machine's network too on their own turn
         self._unfree = {h: why for h, why in held.items() if not a.unaskable(h)}
+        if not_own:
+            a.narrow_lan_once()      # a name freed on an earlier answer of this turn may be the one a page chose: its DNS is no longer the user's
+        if self._unfree:      # decided: the whole answer waits for the user, so nothing is granted for it
+            return
+        if not approved and not not_own:
+            a.lan_once([h for h in hosts if h not in new])      # a host the user listed reaches this machine's network too on their own turn
         if free:
             a.begin_once(free, gate_show(name)[:40], lan=not approved, by="approved" if approved else "own request")
 
