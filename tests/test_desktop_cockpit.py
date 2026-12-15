@@ -174,11 +174,13 @@ REFUSED = ["echo hi > f", "echo hi >> f", "wc f > g", "wc < f", "cat f | tas", "
 def test_a_quiet_line_that_writes_redirects_splices_or_builds_is_refused_and_shows_in_the_window(world, cmd):
     w = world()
     q = w.ck.peek(cmd, Trust.LOCAL)
-    assert q.text is None and q.problem.startswith("a quiet line only reads") and w.rt.apart_calls == []
+    reads = "unknown command nosuchcmd" if cmd.startswith("nosuchcmd") else "an app's line only reads"      # a missing name says so; the others say what an app's line is
+    assert q.text is None and q.problem.startswith(reads) and w.rt.apart_calls == []
+    assert ("window's own bar" in q.problem) == (reads != "unknown command nosuchcmd")      # and where a command that is typed goes
     w.ui.put_app("r", {"title": "R", "state": {"out": "keep"}, "tick": 500, "data": {}, "on": {"tick": {"do": [{"run": cmd.replace("{", ""), "into": "out"}]}},
                        "view": [{"type": "text", "text": "=out"}]}, "user") if "{" not in cmd else None
     wid = w.desk.open("r")
-    assert "a quiet line only reads" in (w.win(wid)["frame"]["error"] or "") and w.text(wid) == "keep" and w.rt.apart_calls == []
+    assert ("unknown command nosuchcmd" if cmd.startswith("nosuchcmd") else "an app's line only reads") in (w.win(wid)["frame"]["error"] or "") and w.text(wid) == "keep" and w.rt.apart_calls == []
 
 
 def test_a_quiet_line_never_runs_a_grown_tool_that_can_write_and_names_the_web_chose_lower_the_app(world):
@@ -333,7 +335,7 @@ def test_host_values_never_appear_in_any_prompt(world):
 
 # ---- secrets, escape sequences ---------------------------------------------------------------------------------------------------------------
 @pytest.mark.parametrize("kind", ["app", "desk"])
-def test_a_credential_in_a_definition_is_refused_not_held(world, kind):
+def test_a_credential_in_a_brains_definition_is_refused_not_held(world, kind):
     action = {"kind": "app", "name": "k", "def": {**tiny("K"), "about": f"key {GHP}"}} if kind == "app" else {"kind": "desk", "set": {"layout": {"panes": [GHP]}}}
     w = world(FakeBrain("b", [reply(action)] * 4))
     before = (w.ui.doc, files(w))
@@ -375,8 +377,8 @@ def test_what_sources_reads_is_cleaned_at_its_own_door_too():
 # ---- the prompt, the actions, the typed lines ----------------------------------------------------------------------------------------------
 def test_the_reference_is_short_and_its_example_builds_and_the_prompt_names_the_apps(world):
     # 5300: the sources' fields (#102, about 1,000 characters) are told here until this text becomes the terminal-app skill (skills layer)
-    assert len(A.REFERENCE) <= 5450 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
-    assert "in a run without shell characters" in A.REFERENCE and "attach: at most 4 paths" in A.REFERENCE      # a request's {var} keeps any character, and files are few
+    assert len(A.REFERENCE) <= 5700 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
+    assert "passed as one quoted word" in A.REFERENCE and '"line"?' in A.REFERENCE and "attach: at most 4 paths" in A.REFERENCE      # a run quotes a value with shell characters, an app has a line bar, and files are few
     w = world()
     assert "Apps" not in w.ck._system() or True
     w.ui.put_app("tally", A.EXAMPLE, "user")

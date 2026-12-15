@@ -193,7 +193,7 @@ def test_the_main_prompt_and_the_bar_run_the_same_line_the_same_way(desk):
 
 def test_a_line_that_writes_a_meta_line_and_an_unknown_command_all_run_as_a_typed_line_does(desk):
     w, ui, win = desk()
-    assert "a quiet line only reads" in w.ck.peek("echo hi > out.txt", Trust.LOCAL).problem      # what an app's own quiet read may not do ...
+    assert "an app's line only reads" in w.ck.peek("echo hi > out.txt", Trust.LOCAL).problem      # what an app's own quiet read may not do ...
     typed(w, ui, win, "echo hi > out.txt")
     until(lambda: "$ echo hi > out.txt" in state(w, win)["out"], "the writing line")
     assert w.rt.calls == ["echo hi > out.txt"]      # ... a person's line may

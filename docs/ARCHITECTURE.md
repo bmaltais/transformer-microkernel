@@ -277,6 +277,7 @@ it, and a `frame` whose `rev` is not above the one it holds. A `frame` is also s
 
 **Quiet lines.** `Cockpit.peek(cmd, trust)` runs a read for a window: judged by `Gate.judge`, it must write nothing, splice nothing and not be opaque, and is capped at 4M tokens.
 It takes the turn lock without waiting (busy = skipped, the old value stays; free while a turn waits for a brain: it changes nothing that turn keeps) and leaves no event, history, trace, reflex or idle-timer mark.
+What the window shows when it refuses says what is wrong: `unknown command NAME` for a name nothing answers to (`Effects.unknown`), else `an app's line only reads (it would write files | splice code | redirects ...); commands you type go in the window's own bar`: an app's `run ... into` is the app's, never a typed line, and the way to run what a person types is the app's `line` (the REFERENCE the brains read says so).
 
 **Requests and triggers.** An `ask` with `into` or `reply`, from any handler, is a request of the brain service ([The brain service](#the-brain-service-tmkbrainservicepy-68)), not a turn: `Desktop._request`
 submits it at once (not after the visible turns of the same click) with the instance's `hosts`, whether a click, row, form or key made it (`attended`) and the epoch of the effect as its `live` test, and returns. Each window
@@ -303,7 +304,7 @@ visible `run`, and a reload that drops the binding or the `line` starts its stat
 
 **What each side may do.** The user changes the layers with a typed line (`:app` with a name or a spec folder, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`) and with the chrome of a frontend
 (launcher, dock, a window's menu). A brain may make, replace or remove an app, open one, and set the keys, layout and look, through the actions `app remove_app open_app desk style use`,
-only on a turn of a typed line (never from a button, an app or a mini-app), at MODEL trust or it is held; a definition with a credential in it is refused. A window, a click or a key
+only on a turn of a typed line (never from a button, an app or a mini-app), at MODEL trust or it is held; a definition with a credential in it that the vault is sure of (a vendor key, a PEM block, an environment value or a value it hid before; not a `password: x` label) is refused. A typed `:app DIR` is never refused for what looks like a credential. A window, a click or a key
 can only open an app that is installed, and so can a brain answer that web text shaped (`_do_open_app`: no install, no key mapped); an open window is raised, un-minimized and given the keys, and the answer says what the page then reported of its desktop (`Desktop.front`: "in front", still covered or minimized, or that no page told), never more; an app that ships is installed only by the user's own line or a clean answer. A frontend sends a window id, the frame's `rev`, a block id, an item index, a key or form values (and, for a table row or a tree item, what was done: `act`, "click", "open" for a table row double-clicked or entered, or "toggle" for the arrow of a tree item; a block that has no meaning for it ignores it), never a command or an
 expression; the server takes the callback from its own copy of the frame (the last eight are kept; an older `rev` is ignored). Every string of every frame is defanged before it is drawn. A frontend that
 cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`, from a rollback slot, so without a new trial) once for each change made in
@@ -664,11 +665,12 @@ brain through the `remember` action only when its text is quoted from the line t
 articles ignored): text from a file, a page, an attachment or a mini-app can never be promoted. Everything else in English ("remember
 my cat is grey", "remember to buy milk", a compound statement) goes to a brain, which has the `remember` action. If the typed line holds
 not, never or a word ending in n't, the brain's quote must hold it too ("quote the negation as well"). A brain's fact is stored unpinned
-and never replaces one the user said; its status line names the text it replaced. A secret, a question and a text over 400 characters
-are refused: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or plural) followed within about
+and never replaces one the user said; its status line names the text it replaced. A brain's fact is a quote of the typed line when the turn has an attachment, read a file,
+fetched a page or holds web text, and else may be a paraphrase (more than half of its distinctive words are the line's). A question and a text over 400 characters are refused; so is a secret
+from a brain unless it is quoted as typed, and from the sleep pass. The user's own `:remember` and "remember that" keep a secret (it is their file: 0600, local): it is said once a session
+that it is stored as plain text, and the vault still hides it on the way to a brain. What looks like a secret: password, passphrase, passcode, pin, api/secret/private key, secret or token (singular or plural) followed within about
 six words by is/are/was/were or `:`/`=`, unless the next word makes it another thing (manager, budget, policy, length, limit, count,
-usage, prompt, store), and well-known key prefixes. That is what looks like a secret, not a guarantee. A "remember" line
-refused for a secret reaches no brain and leaves the history (`?line` insists). "X is Y" (is, are, or `=` with a
+usage, prompt, store), and well-known key prefixes. That is what looks like a secret, not a guarantee. "X is Y" (is, are, or `=` with a
 space on both sides) has the address X, so "my editor is emacs" replaces "my editor is vim"; anything else has its whole text as
 address. Addresses compare exact tokens (`assoc.tokens`: `c` and `c++`, `5` and `-5` differ). A memory answer is for "what is/are/'s
 my X" and "who is/'s my X" only.
@@ -859,7 +861,7 @@ Limits: a pack is not signed and its tools are not sandboxed: they can read ever
 - New code passes `tc`, the `tas` verifier, the dry-run gate and POST before it stays. `tas` checks structure, not memory
   safety; a tool compiled by `tc` is held in its 128 KiB of tool RAM because `tc` stores only with `tool.store8`/`tool.store` (see Tools grown
   in Tiny C). Hand-written `tas` is trusted code inside the kernel, not a sandbox.
-- A UI can only fire callbacks its payload declared. Values that go into a command may not hold shell metacharacters.
+- A UI can only fire callbacks its payload declared. A value that goes into a `run` command with shell characters (`; | < > & " \\ #`) is passed as one quoted word, as the kernel reads one (`resolve_callback`: the slot must be a word of its own or inside quotes, else it is refused), so it can never be a second command, a redirect or a comment.
 - A tool draws a UI by printing a `UI1 {json}` line. It only counts when the last stage of the line is a grown tool; what `cat` or
   `curl` prints is somebody else's text and stays text.
 - `html` blocks run in a sandboxed iframe with no network and no access to the page. Two policies hold together: the frame's own CSP
@@ -884,8 +886,9 @@ state dir or this repo as you is outside this model. Every crossing has one plac
 | Outside text into files | `Gate.mark_file`, `write_doc` | labels what came from the web, across restarts |
 | Outside text into commands | `resolve_callback`, `Cockpit._show` | declared callbacks only, with the trust of the UI they belong to |
 
-**Secrets** (`security.Vault`). Keys, tokens, passwords, card and account numbers, e-mail addresses, phone numbers, and the values of environment
-variables named `*KEY`, `*TOKEN`, `*SECRET`, `*PASSWORD`... become `[secret-<tag>:<n>:<kind>]` before a prompt is built. The brain answers with
+**Secrets** (`security.Vault`). Keys, tokens, passwords, card and account numbers, and the values of environment
+variables named `*KEY`, `*TOKEN`, `*SECRET`, `*PASSWORD`... become `[secret-<tag>:<n>:<kind>]` before a prompt is built. The user's own e-mail address and phone number do not: the brain is the one they chose
+(`scrub(keep=OWN_DATA)`); a pack export, a URL a brain fetches and the files of the trace still treat them as personal data. The brain answers with
 the placeholder and the cockpit puts the value back on this machine. It is pattern matching, not a guarantee: it does not see a random
 password with no label, a secret in a picture, or an encoded one. Local brains get the same scrubbed text.
 

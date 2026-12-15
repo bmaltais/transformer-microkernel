@@ -626,7 +626,7 @@ def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_is_take
 
 # ---- the list of fields -----------------------------------------------------------------------------------------------------------------
 SHARED = {"bar_on", "_beside_on", "_brain_calls", "_closed", "_held", "_held_named", "_held_see", "_held_talk", "_history", "_hits", "_idle", "_last_ui", "_net_q", "_qid", "_qlines", "_qseq", "_running", "_seq", "_talks", "_trace_timer",
-          "_ui_n", "_parked", "_turn_n"}      # what the cockpit keeps across turns: a line beside may leave it as it finds it (it never touches the held list or the question) or it is the turn's own to change
+          "_ui_n", "_parked", "_plain_said", "_turn_n"}      # what the cockpit keeps across turns: a line beside may leave it as it finds it (it never touches the held list or the question) or it is the turn's own to change
 
 
 def assigned():

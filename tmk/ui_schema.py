@@ -52,7 +52,9 @@ BLOCK_KEYS = {
 MARK = "UI1 "
 _SLOT = re.compile(r"\{([A-Za-z0-9_ -]{1,40})\}")
 _IMG = re.compile(r"^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$")
-_ARG = re.compile(r"^[^\x00-\x1f\x7f;|<>&\"\\#]*$")   # value characters that cannot change the shape of a kernel shell line
+_CTRL = re.compile(r"[\x00-\x1f\x7f]")
+_PLAIN = re.compile(r"^[^;|<>&\"\\#]*$")      # value characters that cannot change the shape of a kernel shell line: such a value goes in as it is
+_BREAK = " \t|><&"                              # the characters that end a word in the kernel's shell (kernel/microkernel.c `ends_word`); `;` and a newline end the segment
 
 
 class UIError(ValueError):
@@ -280,8 +282,9 @@ def slots(template):
 
 
 def resolve_callback(cb, values) -> tuple[str, str]:
-    """(kind, text) with {slots} filled. In a 'run' template a value may not carry shell metacharacters, so form
-    input can never add a second command or a redirection."""
+    """(kind, text) with {slots} filled. In a 'run' template a value with a shell character (`; | < > & " \\ #`) is passed as one quoted word, as the kernel
+    reads one, so form input ("pay #5 bill") works and can never add a second command or a redirection. That needs the slot to be a word of its own
+    (or inside quotes already): glued to other text (`--to={x}`) such a value is refused, since a quote opens only at the start of a word."""
     kind, tpl = next(iter(cb.items()))
 
     def sub(m):
@@ -289,7 +292,40 @@ def resolve_callback(cb, values) -> tuple[str, str]:
             raise UIError(f"missing value for {{{m.group(1)}}}")
         v = values[m.group(1)]
         v = ("true" if v else "false") if isinstance(v, bool) else "" if v is None else str(v)
-        if kind == "run" and not _ARG.match(v):
-            raise UIError(f"value of {{{m.group(1)}}} has characters that are not allowed in a command")
-        return v[:400].replace("\n", " ")
+        if kind != "run":
+            return v[:400].replace("\n", " ")
+        if _CTRL.search(v):
+            raise UIError(f"value of {{{m.group(1)}}} has control characters that are not allowed in a command")
+        v = v[:400]
+        if _PLAIN.match(v):
+            return v
+        quoted = v.replace("\\", "\\\\").replace('"', '\\"')
+        inside, alone = _slot_place(tpl, m.start(), m.end())
+        if inside:
+            return quoted
+        if alone:
+            return f'"{quoted}"'
+        raise UIError(f"value of {{{m.group(1)}}} has characters that are not allowed in a command here: the slot must be a word of its own, or inside quotes, "
+                      "for a value with ; | < > & \" \\ or # to be passed")
     return kind, _SLOT.sub(sub, tpl)
+
+
+def _slot_place(tpl, start, end):
+    """(inside quotes, a word of its own) for the slot at tpl[start:end], read as the kernel reads a line: a `"` opens a quote only at the start of a word,
+    inside quotes `\\"` and `\\\\` are escapes, and `;` ends a segment only outside them."""
+    quote, word, i = False, True, 0
+    while i < start:
+        c = tpl[i]
+        if quote:
+            if c == "\\" and tpl[i + 1:i + 2] in ('"', "\\"):
+                i += 1
+            elif c == '"':
+                quote, word = False, True
+        elif c == '"' and word:
+            quote = True
+        else:
+            word = c in _BREAK or c in ";\n"
+        i += 1
+    if quote:
+        return True, False
+    return False, word and (end >= len(tpl) or tpl[end] in _BREAK or tpl[end] in ";\n")

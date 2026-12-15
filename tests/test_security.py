@@ -1142,3 +1142,33 @@ def test_a_query_credential_is_its_own_kind_and_a_paging_parameter_is_no_secret(
         assert S.without_paging(url) == f"https://h/f?{name}=&q=1" and v.leaks(S.without_paging(url)) == [], name
     assert S.without_paging(f"https://h/f?token={sig}") == f"https://h/f?token={sig}"                        # a credential is not paging
     assert S.without_paging(f"https://h/f?a=1;x_page_token={sig}#frag") == "https://h/f?a=1;x_page_token=#frag"
+
+
+def test_scrub_can_keep_kinds_in_the_text_and_every_other_kind_is_still_hidden():
+    """L11: the gate keeps the user's own e-mail address and phone number in what a brain gets; the default hides every kind (a pack export)."""
+    v = Vault(env={})
+    text = f"mail bob@example.com call 514-555-1234 card {CARD} key {GHP} password={PW}"
+    kept = v.scrub(text, keep=S.OWN_DATA)
+    assert "bob@example.com" in kept and "514-555-1234" in kept and not any(x in kept for x in (CARD, GHP, PW))
+    assert v.scrub(kept, keep=S.OWN_DATA) == kept                                       # idempotent
+    assert "bob@example.com" not in Vault(env={}).scrub(text) and "514-555-1234" not in Vault(env={}).scrub(text)
+    again = v.scrub(f"{GHP} then bob@example.com", keep=S.OWN_DATA)                      # a known value in the same text: its neighbours are as before
+    assert "bob@example.com" in again and GHP not in again
+    assert S.OWN_DATA <= S.PERSONAL
+
+
+def test_hard_leaks_find_only_what_no_plain_text_looks_like():
+    """L12: vendor prefixes, a PEM block, an environment value, a value this vault hid before, a placeholder; not a label, a URL password, an email or a card."""
+    env = {"MY_TOKEN": "Zq7Rk2" + "Lm9Xv4Tb8Wc3"}
+    v = Vault(env=env)
+    assert v.hard_leaks(f"a {GHP} b") == ["github"] and v.hard_leaks(f"a {AWS}") == ["aws"] and v.hard_leaks(PEM) == ["pem"]
+    assert v.hard_leaks(env["MY_TOKEN"]) == ["env"]
+    for plain in (f"password={PW}", f"my password is {PW}", f"user:{PW}@host", "bob@example.com 514-555-1234", CARD, "123-45-6789", "https://h/f?token=a1B2c3D4e5F6"):
+        assert v.hard_leaks(plain) == [], plain
+    assert v.leaks(f"password={PW}") == ["assignment"]                      # (the full check still finds the label)
+    ph = v.scrub(f"password: {PW}")
+    assert v.hard_leaks(ph) == ["placeholder"] and v.hard_leaks(f"it is {PW}") == ["assignment"]      # a value the vault hid once is known wherever it stands
+    v.scrub("write to bob@example.com")
+    assert v.hard_leaks("bob@example.com") == []                                  # a personal value it hid is no credential
+    assert {d.kind for d in S.HARD} == {"pem", "openai", "github", "aws", "slack", "google", "stripe", "huggingface", "npm", "gitlab", "jwt", "sendgrid",
+                                        "tailscale", "pypi", "docker", "digitalocean", "twilio", "webhook"}

@@ -99,8 +99,8 @@ def test_1_only_the_gate_holds_a_call_of_a_brain():
         with open(os.path.join(ROOT, "tmk", name), encoding="utf-8") as f:
             for n, line in enumerate(f, 1):
                 code = line.split("#")[0]
-                found += [(name, n, m[1]) for m in re.finditer(r"(\w+)\.ask\(", code) if m[1] != "gate" and not code.lstrip().startswith(("def ", '"""'))]
-    assert found == [("gate.py", found[0][1], "target")], found      # `target` is the brain, or its conversation: the gate's one line
+                found += [(name, n, m[1]) for m in re.finditer(r"(\w+)\.ask\(", code) if m[1] not in ("gate", "bar") and not code.lstrip().startswith(("def ", '"""'))]
+    assert found == [("gate.py", found[0][1], "target")], found      # `target` is the brain, or its conversation: the gate's one line; `bar` is the input bar (tmk/bar.py), which asks no brain
 
 
 def test_1_the_places_that_call_the_gate_to_ask_a_brain_are_the_known_ones():
@@ -180,7 +180,7 @@ def test_1_sleep_with_the_days_calls_used_up_ends_quietly(mk):
 
 # ---- 11. sleep asks a reflex the way an awake turn does -------------------------------------------------------------------------------------
 def test_11_the_question_of_sleep_is_the_awake_prompt_word_for_word_with_the_same_secret_hidden_the_same_way(mk):
-    mail = "bob@example.com"        # a personal kind: hidden from a brain, but a reflex may hold it (a credential is never kept in reflex.tmk)
+    mail = "4111 1111 " + "1111 1111"        # a personal kind (a card): hidden from a brain, but a reflex may hold it (a credential is never kept in reflex.tmk)
     line = f"list the stuff, then think about {mail}"
     brain = Brain()
     ck, _ = mk(brain)
@@ -203,7 +203,7 @@ def test_11_the_layer_list_of_a_prompt_holds_no_date(mk):
     assert "Layers of this system" in brain.calls[0][1] and not re.search(r"\d{4}-\d\d-\d\d", brain.calls[0][1])
 
 
-def full_vault(text):
+def full_vault(text, keep=frozenset()):
     raise VaultFull
 
 
@@ -636,8 +636,8 @@ def test_f4_7_sleep_asks_no_reflex_question_when_a_part_of_its_prompt_was_withhe
     monkeypatch.setattr(S, "MAX_SECRETS", 1)
     brain = Brain()
     ck, rt = mk(brain)
-    ck.gate.scrub("my mail is first@example.com")                              # the one place there is
-    rt.dirs["/"] = ["home/", "second@mail.co"]                                 # a name that holds a new secret: withheld from the prompt
+    ck.gate.scrub("my card is 4111 1111 1111 1111")                            # the one place there is
+    rt.dirs["/"] = ["home/", "5500000000000004"]                                # a name that holds a new secret: withheld from the prompt
     ck.reflexes.observe(LINE, ["ls"], "/", ck.runtime.commands())
     ck.reflexes.observe(LINE, ["ls"], "/", ck.runtime.commands())
     ck.trace.add(LINE, "/", ["ls"], "b", True, T.KEYBOARD)

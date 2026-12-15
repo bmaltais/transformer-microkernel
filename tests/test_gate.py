@@ -1014,7 +1014,7 @@ def test_f3_10_a_full_vault_says_so_in_one_status_line_and_a_turn_that_withheld_
     brain = FakeBrain("b", [reply(say="ok")] * 3)
     ck, _rt = make(brain)
     assert ck.submit("say hi")["ok"] and not [t for t in texts(ck, "status") if "vault" in t]
-    assert ck.submit(f"my key is {KEY} and my mail is bob@example.com")["ok"]
+    assert ck.submit(f"my key is {KEY} and my card is 4111 1111 1111 1111")["ok"]
     said = [t for t in texts(ck, "status") if "withheld" in t]
     assert len(said) == 1 and "restart" in said[0] and "vault" in said[0] and KEY not in said[0]
     assert "[withheld" in brain.calls[-1][1]
@@ -1027,13 +1027,13 @@ def test_the_withheld_flag_is_one_per_thread_so_a_request_beside_a_turn_neither_
     from tmk import security as S
     monkeypatch.setattr(S, "MAX_SECRETS", 1)
     gate = make(FakeBrain("b", []))[0].gate
-    gate.scrub(f"my key is {KEY} and my mail is bob@example.com")      # this thread's text is withheld
+    gate.scrub(f"my key is {KEY} and my card is 4111 1111 1111 1111")      # this thread's text is withheld
     assert gate.withheld
     other = []
 
     def beside():      # another thread: a request of the brain service
         other.append(gate.withheld)
-        gate.scrub("a second secret: bob@example.com and sk-" + "Z9y8X7w6V5u4T3s2R1q0" * 2)
+        gate.scrub("a second secret: 5500 0000 0000 0004 and sk-" + "Z9y8X7w6V5u4T3s2R1q0" * 2)
         other.append(gate.withheld)
         gate.withheld = False
     t = threading.Thread(target=beside)
@@ -1059,15 +1059,16 @@ def test_f3_15_the_system_prompt_says_that_what_the_web_shaped_waits_and_what_a_
     assert "waits for the user's approval" in system and "not that it is done" in system and "[secret-...]" in system
 
 
-def test_remember_refuses_a_credential_only_the_vault_knows(make):
-    """memory.tmk is not encrypted: an environment value or a labelled one is refused there as it is in the trace, and an e-mail address is not."""
+def test_remember_keeps_a_credential_only_the_vault_knows_when_the_user_asks_and_a_brain_when_it_is_their_words(make):
+    """memory.tmk is private and local: what the user remembers is kept (R1), said once to be plain text. A brain keeps one only as typed."""
     value = "plain" + "words" + "joined"
     ck, _rt = make(memory=True, env={"DEPLOY_TOKEN": value})
     for line in (f":remember the deploy word is {value}", f"remember that my deploy word is {value}"):
-        ck.submit(line)
-        assert "looks like a secret" in texts(ck, "error")[-1]
-    assert value not in json.dumps(ck.history) and not ck.memory.all()
-    assert ck.submit(":remember my email is bob@example.com")["ok"] and len(ck.memory.all()) == 1
+        assert ck.submit(line)["ok"]
+    assert [r.text for r in ck.memory.all()] == [f"the deploy word is {value}", f"my deploy word is {value}"] or ck.memory.count() == 2
+    assert len([t for t in texts(ck) if "plain text" in t]) == 1 and ck.history[0].endswith(value)      # told once; the history keeps what they typed
+    assert ck.submit(":remember my email is bob@example.com")["ok"] and ck.memory.count() == 3
+    assert len([t for t in texts(ck) if "plain text" in t]) == 1
 
 
 # ---- #42: a grown tool can write files, and no rule is weaker for it ---------------------------------------------------------------
@@ -1536,3 +1537,42 @@ def test_the_word_of_a_host_window_whose_question_ended_is_not_typed_as_a_line(t
     assert w.ck.submit("always", (), window=ev["q"]) is None
     assert not [e for e in w.ck.events()[n:] if e["type"] == "input"]
     w.ck.close()
+
+
+# ---- the data rules do not refuse the user's own content (L11, L12) -------------------------------------------------------------------
+CARD = "4111 1111 " + "1111 1111"      # built at run time
+SSN = "123-45-" + "6789"
+
+
+def test_the_users_own_email_and_phone_reach_the_brain_they_chose_while_cards_and_credentials_stay_hidden(make):
+    brain = FakeBrain("b", [reply(say="ok")])
+    ck, _rt = make(brain, env={})
+    assert ck.submit(f"mail bob@example.com or call 514-555-1234, card {CARD}, ssn {SSN}, key {KEY}")["ok"]
+    sent = brain.calls[0][1]
+    assert "bob@example.com" in sent and "514-555-1234" in sent       # the user's own address and number: the brain is theirs
+    assert not any(v in sent for v in (CARD, SSN, KEY)) and sent.count("[secret-") == 3
+    g = ck.gate
+    assert g.scrub("bob@example.com and 514-555-1234") == "bob@example.com and 514-555-1234" and CARD not in g.scrub(CARD)
+    assert "email" in g.vault.leaks("bob@example.com") and "phone" in g.vault.leaks("514-555-1234")      # still found where it matters
+    assert "bob@example.com" not in Vault().scrub("bob@example.com") and "514-555-1234" not in Vault().scrub("514-555-1234")      # a pack export hides every kind
+    assert "email" in g.url_problem("http://example.com/?m=bob@example.com")      # and a brain's fetch URL never carries them out
+    assert not g.credential("bob@example.com 514-555-1234") and g.credential(KEY)
+
+
+def test_a_brains_app_desk_style_or_component_is_refused_for_a_credential_the_vault_is_sure_of_not_for_a_label(make):
+    pem = "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END RSA " + "PRIVATE KEY-----"
+    ck, _rt = make(FakeBrain("b", []), env={"APP_TOKEN": "Zq7Rk2" + "Lm9Xv4Tb8Wc3"})
+    g = ck.gate
+
+    def verdict(kind, text):
+        spec = {"app": {"name": "t", "def": {"title": "T", "about": text}}, "desk": {"set": {"note": text}},
+                "style": {"set": {"font": text}}, "component": {"name": "chip", "set": {"note": text}}}[kind]
+        return g.judge(Action(kind, spec), Trust.KEYBOARD)
+    for kind in ("app", "desk", "style", "component"):
+        for plain in ("my password: correcthorse9 stays", "the api key is Zq7Rk2Lm9Xv4Tb8 here", "user:hunter2xx@host", "password = Zq7Rk2Lm9Xv"):
+            assert verdict(kind, plain).kind != "deny", (kind, plain)      # what only a label suggests is not refused (L12)
+        for sure in (KEY, pem, "gh" + "p_" + "a1B2" * 9, "Zq7Rk2" + "Lm9Xv4Tb8Wc3"):      # a vendor key, a PEM block, an environment value
+            v = verdict(kind, f"note {sure}")
+            assert v.kind == "deny" and "credential" in v.why, (kind, sure)
+    g.scrub("password: Qw3rTy7UiOp9")      # a value the vault hid once is known: it is a credential wherever it stands
+    assert verdict("app", "the word is Qw3rTy7UiOp9").kind == "deny" and verdict("app", "bob@example.com 514-555-1234").kind != "deny"

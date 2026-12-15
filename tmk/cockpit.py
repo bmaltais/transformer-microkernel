@@ -85,7 +85,7 @@ from .gate import _show as gate_show
 from .gate import clip as _clip
 from .grown import followed_commands
 from .manifest import body_digest
-from .memory import SECRET
+from .memory import PLAIN, SECRET
 from .prompting import ACTIONS_MAX, REPAIRS, ROUNDS, attachment_part, page_feedback
 from .prompting import data as _data
 from .prompting import is_image as _is_image
@@ -147,13 +147,14 @@ DRAW_WAIT = 1.0                    # seconds the host waits for a frontend to dr
 APP_CHARS = 12000                  # characters of the definitions of the apps a request names, in a prompt and in a read of one or a source
 PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
 PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
+_OWN_BAR = "commands you type go in the window's own bar"      # the `line` of an app: what a person types there runs as a typed line
 _WHOLE = re.compile(r"/sys/(?:cmd/|ui/[^/\s]+/definition)")      # a read of these is not cut at 1500
 _OPEN_LINE = re.compile(r"(open |launch )?(?:the )?([a-z][a-z0-9_]{0,15})(?: app)?")      # a line that names an app and nothing else
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # What a turn sets for itself, saved when it parks to wait for a brain and put back when it goes on (`Cockpit._waiting`): the one list. A line beside the
 # turn is a turn with fields of its own, so a field that a turn assigns and is not here would leak between the two. `tests/test_cockpit_beside.py` fails when
 # the cockpit assigns a field that is neither here nor named there as shared.
-_TURN_FIELDS = ("_acted", "_answering", "_asked", "_asked_text", "_atts", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
+_TURN_FIELDS = ("_acted", "_answering", "_asked", "_asked_text", "_atts", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_read_a_file", "_rec",
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed",
                 "_last_ask", "_last_rx", "_logged")      # the last three: what the next line's correction looks at; a line beside must not change them
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
@@ -405,7 +406,13 @@ class Quiet(NamedTuple):
     busy: bool = False
 
 
-_REMEMBER_LINE = re.compile(r"(?:please\s+)?remember\b", re.IGNORECASE)
+
+
+def _says_most_of(line, text):
+    """True when more than half of the distinctive words of `text` are words of `line`: a paraphrase of what the user typed ("I use vim as my editor" for
+    "my editor is vim"), not a fact of the brain's own."""
+    have, want = set(words(line)), distinctive(text)
+    return bool(want) and 2 * len(want & have) > len(want)
 
 
 def _negated(text):
@@ -472,6 +479,7 @@ class Cockpit:
         self._held_talk = None                 # the conversation to tell how that went
         self._held_see = False                 # whether that turn could see the windows: a held `use` finds its window again when it is approved
         self.access = None                     # tmk.netaccess.NetAccess (made by open_cockpit): what a brain may fetch and how the user changes it; None = as `net` alone
+        self._plain_said = False               # the user was told once that a secret they remember is kept in plain text (`memory.PLAIN`)
         self._asked_text = ""                  # what the last `_ask` gave the brains (a `?line` without its ?)
         self._net_q = None                     # the NetAccess Question waiting for the user's one word (taken at the next turn, like _held)
         self._qseq = self._qid = 0             # the question that waits for the user now (held actions or a host), as the `ask` events number it; 0 = none
@@ -482,6 +490,7 @@ class Cockpit:
         self._trust = Trust.KEYBOARD           # the author trust of what this turn performs (a typed line; a UI's own for its callbacks)
         self._ran_low = self._turn_low = Trust.KEYBOARD   # lowest result this turn; lowest prompt this turn (what a brain says is as little trusted)
         self._res = self._cur = Trust.KEYBOARD  # trust of the last action's result, of the action being performed
+        self._read_a_file = False              # this turn ran a line that reads a file, or fetched a page: a brain's `remember` must then quote the typed line
         self._causes = []                      # in words, what lowered the trust of this turn (a hold says it)
         self._fx, self._ui_trust = None, {}
         self.desktop = None                    # the live windows (tmk/desktop.py): made by open_cockpit, None in a bare cockpit
@@ -706,10 +715,15 @@ class Cockpit:
             except ValueError as e:
                 return found.append(Quiet(None, trust, str(e)))
             fx = v.fx
-            why = (v.why if v.kind != "ok" else "it would write files" if fx.writes or fx.writer else "it would splice code" if fx.splice or fx.code
-                   else f"what it does is not known ({fx.opaque})" if fx.opaque else P.quiet_problem(cmd))
-            if why:
-                return found.append(Quiet(None, trust, f"a quiet line only reads: {why}"))
+            if v.kind != "ok" and not (fx and fx.splice):      # (a line that splices is told as one below, not as "not for a brain")
+                return found.append(Quiet(None, trust, f"an app's line only reads: {v.why}"))
+            if fx.unknown and not (fx.writes or fx.writer or fx.splice):     # a missing name is not a wish to splice code: say which one
+                return found.append(Quiet(None, trust, self.gate.scrub(f"unknown command {_clip(fx.unknown[0], 40)}")))
+            why = "it would write files" if fx.writes or fx.writer else "it would splice code" if fx.splice or fx.code else ""
+            if fx.opaque and not why:
+                return found.append(Quiet(None, trust, f"an app's line only reads: what it does is not known ({fx.opaque})"))
+            if why or (why := P.quiet_problem(cmd)):
+                return found.append(Quiet(None, trust, f"an app's line only reads ({why})" + ("" if why.startswith("the kernel") else f"; {_OWN_BAR}")))
             low = min(trust, self.gate.read_trust(fx))
             try:
                 res = self.runtime.run_apart(cmd, QUIET_TOKENS, "read")
@@ -810,6 +824,7 @@ class Cockpit:
             self._typed, self._had, self._atts = None, frozenset(self.runtime.tools()), ()
             self._see, self._again = False, False
             self._trust, self._ran_low, self._turn_low, self._causes, self._acted = trust, Trust.KEYBOARD, Trust.KEYBOARD, [], False
+            self._read_a_file = False
             self._beside = aside
             if aside:      # a turn of its own beside the one that waits: nothing of that one is dropped, answered or corrected
                 self._cur = self._res = trust      # (`_cancel` is its own since `_take_the_lock`)
@@ -983,8 +998,6 @@ class Cockpit:
         if not self._beside:      # a line beside a turn that waits for a brain says nothing of that brain's last answer
             self._maybe_correct(text)
         intent = dialect.Intent("ask", text or "(see the attachments)") if atts else dialect.interpret(text, self.runtime.commands())
-        if self.memory is not None and intent.source != "forced" and _REMEMBER_LINE.match(text) and self._secret(text):
-            return self._refuse_secret()           # not even a brain may see it: ?line is the way to insist
         answering = self._asked and not atts       # the brain asked something last turn: this line is its answer, not a command to remember
         m = None if atts or intent.source == "forced" else re.fullmatch(r"explain\s+(\S+)", text, re.IGNORECASE)
         if m and (said := self._explain(m[1])) is not None:         # only when it names a layer: any other "explain" is an ask
@@ -1442,23 +1455,17 @@ class Cockpit:
         """What memory.tmk may not hold (it is not encrypted): what looks like a secret there, or a credential the vault knows."""
         return looks_like_secret(text) or self.gate.credential(text)
 
-    def _refuse_secret(self):
-        """False, after saying why. The line leaves our copies, the history file included: "not stored" must be true."""
-        self._scrub((), self._typed)
-        self._emit("error", text=SECRET)
-        return False
-
     def _user_remember(self, text):
         if self.memory is None:
             raise ValueError("memory is off in this session")
-        if self._secret(text):
-            return self._refuse_secret()
-        told = self.memory.tell(text, pinned=True)     # ValueError: a secret, a question, too long; LayerFull: every slot is pinned
+        told = self.memory.tell(text, pinned=True, secret_ok=True)     # ValueError: a question, too long; LayerFull: every slot is pinned. A secret is theirs to keep
         self._save(self.memory, "memory")
         if told.status in ("new", "replaced"):
             self._facts_changed()
         self._say_out({"new": f"remembered: {told.text}", "replaced": f"remembered: {told.text} (instead of: {told.old})",
                        "already": "already remembered"}[told.status], ":remember")
+        if told.status in ("new", "replaced") and self._secret(told.text):
+            self._plain_note(lambda note: self._say_out(note, ":remember"))
         return True
 
     def _facts_changed(self):
@@ -2075,6 +2082,7 @@ class Cockpit:
                           "attachment alone: tell the user to type the request")
         v = self._judge([action], trust, approved)[0]
         self._acted = self._acted or not self._pure_read(action, v.fx)
+        self._read_a_file = self._read_a_file or action.kind == "fetch" or bool(v.fx and v.fx.reads)
         self._cur, self._fx, self._res = trust, v.fx, trust
         try:
             record = getattr(self, "_do_" + action.kind)(**action.args)
@@ -2555,25 +2563,47 @@ class Cockpit:
         return f"persist {path} -> ok" if not kernel else f"persist {path} -> stored as a note, but not in the kernel's files: {kernel}"
 
     def _do_remember(self, text):
-        """A brain's fact: accepted only when it is quoted from the line the user typed in this turn, so what a file, a page, an
-        attachment or a mini-app says can never be promoted into memory. Stored unpinned (the user's own facts are never replaced by it)."""
+        """A brain's fact. With an attachment, a file read or web text in the turn, accepted only when it is quoted from the line the user typed in
+        this turn, so what a file, a page, an attachment or a mini-app says can never be promoted into memory. A turn with none of those may
+        paraphrase the user's own words. Stored unpinned (the user's own facts are never replaced by it)."""
         if self.memory is None:
             raise _Fail("remember: memory is off")
-        if self._typed is None or not mentions(self._typed.lstrip("? "), text):
-            raise _Fail("remember: only words quoted from the line the user typed in this turn can be remembered; quote them as written, or do not remember")
+        if self._typed is None:
+            raise _Fail("remember: only what the user typed in this turn can be remembered: there is no typed line here")
+        line = self._typed.lstrip("? ")
+        if self._paraphrase_ok():
+            if not (mentions(line, text) or _says_most_of(line, text)):
+                raise _Fail("remember: only what the user said in the line they typed in this turn can be remembered, in their words or close to them; "
+                            "this text says something else, so it was not stored")
+        elif not mentions(line, text):
+            raise _Fail("remember: this turn has an attachment, a file it read or web text, so only words quoted from the line the user typed can be remembered; "
+                        "quote them as written, or do not remember")
         if _negated(self._typed) and not _negated(text):
-            raise _Fail("remember: the line the user typed holds a negation (not, never, n't) that this text leaves out; quote the negation as well, or do not remember")
-        if self._secret(text):
-            raise _Fail(f"remember: {SECRET}")
+            raise _Fail("remember: the line the user typed holds a negation (not, never, n't) that this text leaves out; keep the negation, or do not remember")
+        secret = self._secret(text)
+        if secret and not mentions(self._typed.lstrip("? "), text):
+            raise _Fail(f"remember: {SECRET}")      # a secret is kept for the user's own words only, as typed
         try:
-            told = self.memory.tell(text, pinned=False)
-        except ValueError as e:     # a secret, too long, a question; LayerFull and LayerError are ValueErrors
+            told = self.memory.tell(text, pinned=False, secret_ok=secret)
+        except ValueError as e:     # too long, a question; LayerFull and LayerError are ValueErrors
             raise _Fail(f"remember: {e}") from None
         self._save(self.memory, "memory")
         if told.status in ("new", "replaced"):
             self._facts_changed()
             self._status(f"remembered: {told.text}" + (f" (instead of: {told.old})" if told.status == "replaced" else ""))
+            if secret:
+                self._plain_note(self._status)
         return f"remember -> {told.status}"
+
+    def _plain_note(self, say):
+        """Tell the user, once a session, that a secret they remembered is kept as plain text (`memory.PLAIN`)."""
+        if not self._plain_said:
+            self._plain_said = True
+            say(PLAIN)
+
+    def _paraphrase_ok(self):
+        """A brain may put the user's typed words in its own: nothing in this turn but the user's line (no attachment, no file read, no page, no web text)."""
+        return not (self._atts or self._read_a_file or self._causes) and self._turn_low >= Trust.MODEL
 
     def _do_fetch(self, url):
         return self._fetch(url, None, allowlist_only=True)
@@ -2909,8 +2939,6 @@ class Cockpit:
             spec = appspec.load(path, self.gate.policy, self.runtime.writers(), self.gate.host_problem)
         except appspec.SpecError as e:
             raise ValueError(self.gate.scrub(e)) from None      # a failed test quotes what the window shows
-        if self.gate.credential(json.dumps(spec.definition)):      # ui.tmk is not private (Gate.judge refuses a brain's app for the same)
-            raise ValueError(f"{spec.name} holds what looks like a credential, and ui.tmk is not private; nothing was changed")
         changed, key = self._install_app(spec.name, spec.definition, "user")
         self._say_out(f"{spec.name} {spec.version}: {spec.tests} tests pass, " + (f"installed{key} (:undo-ui goes back)" if changed else "nothing changed"), ":app")
         self._ask_app_hosts(spec)

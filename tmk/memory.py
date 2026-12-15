@@ -8,8 +8,8 @@ after a ROM change the file is simply stamped again.
 "X is Y" (is, are, or = with a space on both sides) has the address X, anything else its whole text, so "my editor is emacs" replaces "my editor is vim", while
 "I prefer tabs over spaces" and "I prefer spaces over tabs" stay two facts. A subject that starts with when, if, because, after, before,
 while or unless is a condition, not a subject: the whole text is the address. Addresses and "the same fact" compare exact tokens
-(assoc.tokens: `c` and `c++`, `5` and `-5` differ). A question is never a fact, a secret is refused (the error
-never repeats it), and what is stored is plain UTF-8 text with no control characters. After each write the layer is encoded and
+(assoc.tokens: `c` and `c++`, `5` and `-5` differ). A question is never a fact; a secret is refused unless the user's own `:remember` or
+"remember that" asks (`tell(secret_ok=True)`: it is theirs to keep, in plain text in this private file; a brain keeps one only as the user typed it, the sleep pass never), and what is stored is plain UTF-8 text with no control characters. After each write the layer is encoded and
 decoded again and the fact must answer its own query from those bytes alone (the "Learning by Distilling Context" check).
 forget() erases a fact only on an exact hit: its id (by_id, the user's `:forget ID`), its subject address ("my editor") or its whole
 text. It erases from the file, the rollback slots and the quarantined copies, by address too, so an older value of the same subject goes
@@ -50,7 +50,9 @@ CAPABILITIES = (
     Capability("command", ":memory", ":memory", "lists every fact with its id"),
     Capability("command", "what is my X", "what is my editor?", "answers from the fact whose subject is exactly that; no such fact: a brain is asked"),
 )
-SECRET = "this looks like a secret (a password, key or token): memory keeps no secrets, so it was not stored"
+SECRET = "this looks like a secret (a password, key or token): a brain keeps one only as the user typed it, so it was not stored; the user can type :remember TEXT"
+PLAIN = ("this looks like a secret: it is kept as plain text in memory.tmk on this machine (the file is private to you, not encrypted). A brain is shown it "
+         "only when a request is about it, with what the vault recognises as a secret hidden")
 _COPULA = re.compile(r"\s+(?:is|are)\s+|\s+=\s+", re.IGNORECASE)
 _CONDITIONS = frozenset(["when", "if", "because", "after", "before", "while", "unless"])
 _NOT_SUBJECTS = frozenset(["this", "that", "it", "there", "here", "these", "those", "they", "he", "she", "we", "you", "what", "who", "which", "how", "why"])
@@ -129,9 +131,9 @@ class Memory:
         """Take the fact with this id out of memory only (the layer file is not touched): for a fact whose write to the file failed."""
         self._assoc.erase(i)
 
-    def tell(self, text, pinned=True):
+    def tell(self, text, pinned=True, secret_ok=False):
         """Remember a fact. Returns Told. ValueError (with the reason, never the secret) for a question, an empty or too long text, control
-        characters or something that looks like a secret; LayerFull when every slot is pinned."""
+        characters, or something that looks like a secret unless `secret_ok` (the user's own act); LayerFull when every slot is pinned."""
         text = " ".join(text.split())
         if not text:
             raise ValueError("there is nothing to remember")
@@ -141,7 +143,7 @@ class Memory:
             raise ValueError(f"a fact is at most {MAX_TEXT} characters; this one has {len(text)}")
         if any(ord(c) < 32 or ord(c) == 127 for c in text):
             raise ValueError("a fact cannot hold control characters")
-        if looks_like_secret(text):
+        if looks_like_secret(text) and not secret_ok:
             raise ValueError(SECRET)
         address = address_of(_split(text))
         a = self._assoc

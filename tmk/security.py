@@ -2,7 +2,8 @@
 
 THREAT MODEL. Brains (cloud models), web pages, files, mini-apps and packs are the adversary: they may be wrong, manipulated or written
 by an attacker. They reach the OS only through the action list and the files they leave behind. Two things are defended here:
-  1. Secrets and personal data must not travel to a cloud model, to a URL or into a pack someone else will import (Vault, scan).
+  1. Secrets and personal data must not travel to a cloud model, to a URL or into a pack someone else will import (Vault, scan). The user's own e-mail
+     address and phone number do go to the brain they chose (`scrub(keep=OWN_DATA)`); a pack and a URL still refuse them.
   2. A suggestion that was shaped by untrusted text must not get more power than that text has (Trust, NEEDS, Labels).
 A process that can already write the repo or the state dir as the user is outside the model, as it is for the Base ROM: "read-only"
 means that no action, meta line, UI callback or pack can change it, and that a changed file on disk has no effect on what is enforced
@@ -406,6 +407,9 @@ def _pieces(text: str, stages) -> list:
 
 
 PERSONAL = frozenset({"card", "iban", "ssn", "sin", "labelled-id", "email", "phone"})     # kinds that are no credentials: a line or a reflex may hold them
+OWN_DATA = frozenset({"email", "phone"})     # the user's own address and number: not hidden from the brain they chose (`scrub(keep=OWN_DATA)`), still hidden in a pack
+GUESSED = frozenset({"assignment", "auth", "url-credentials", "query"})     # kinds a label or a shape suggests (`password: x`, `user:pw@host`): a plain fact may look like them
+HARD = tuple(d for d in DETECTORS if d.kind not in PERSONAL | GUESSED)     # a PEM block, a vendor's key prefix, a JWT: no ordinary text looks like these
 
 
 def _weight(kind) -> int:
@@ -465,7 +469,7 @@ class Vault:
                     i = piece.find(v, i + 1)
         return hits
 
-    def _split_known(self, piece, present):
+    def _split_known(self, piece, present, detectors=DETECTORS):
         """The values of the environment and of `present` in `piece`, and what the detectors find in it as it stands: one hole for all that overlaps. A
         known value may be a part of a secret (a text that was cut before it was scrubbed taught the vault the part, and perhaps a word in front of
         it), or of the words that show one (the name in `curl -u NAME:SECRET`): hidden first and alone, it would leave the rest in clear."""
@@ -473,7 +477,7 @@ class Vault:
         if not hits:
             return [piece]
         found, pos = [], 0
-        for h in _pieces(piece, DETECTORS):
+        for h in _pieces(piece, detectors):
             n = len(h if type(h) is str else h.orig)
             if type(h) is not str:
                 found.append((pos, pos + n, h.kind, False))
@@ -492,13 +496,14 @@ class Vault:
             pos = b
         return out + [piece[pos:]]
 
-    def _scan(self, text):
+    def _scan(self, text, keep=frozenset()):
         if not isinstance(text, str):
             raise TypeError("text must be a string")
         with self._lock:
-            present = [v for v in self._known if v in text]
-            known = (lambda piece: self._split_known(piece, present),) if present or self._env else ()
-            return _pieces(text, known + DETECTORS)
+            present = [v for v in self._known if v in text and self._known[v][0] not in keep]
+            detectors = tuple(d for d in DETECTORS if d.kind not in keep) if keep else DETECTORS
+            known = (lambda piece: self._split_known(piece, present, detectors),) if present or self._env else ()
+            return _pieces(text, known + detectors)
 
     def _placeholder(self, kind, value, derived=False):
         hit = self._by_val.get(value)
@@ -516,11 +521,12 @@ class Vault:
                 self._known.setdefault(f, (kind, True))
         return ph
 
-    def scrub(self, text: str) -> str:
-        """`text` with every secret replaced by its placeholder; labels and the rest stay. Idempotent (repeats until nothing is new)."""
+    def scrub(self, text: str, keep=frozenset()) -> str:
+        """`text` with every secret replaced by its placeholder; labels and the rest stay. Idempotent (repeats until nothing is new). `keep`: kinds
+        that stay in the text (the gate keeps the user's own e-mail address and phone number for the brain they chose)."""
         with self._lock:
             for _ in range(MAX_PASSES):
-                pieces = self._scan(text)
+                pieces = self._scan(text, keep)
                 if all(type(p) is str or p.literal for p in pieces):
                     break
                 text = "".join(p if type(p) is str else p.orig if p.literal else self._placeholder(p.kind, p.orig, p.derived) for p in pieces)
@@ -546,6 +552,14 @@ class Vault:
     def leaks(self, text: str) -> list[str]:
         """The kinds of secret in `text`, sorted, [] when clean. A placeholder counts too (kind "placeholder"): it must not be in a URL."""
         return sorted({p.kind for p in self._scan(text) if type(p) is not str})
+
+    def hard_leaks(self, text: str) -> list[str]:
+        """The kinds of secret in `text` that cannot be a plain fact, sorted, [] when clean: an environment value, a value this Vault hid before, a
+        placeholder, a PEM block, a vendor's key prefix (`HARD`). Not what a label or a shape only suggests (`password: x`), and no personal kind."""
+        with self._lock:
+            present = [v for v in self._known if v in text and self._known[v][0] not in PERSONAL]
+            known = [h[2] for h in self._seen(text, present) if h[2] not in PERSONAL]
+        return sorted({*known, *(p.kind for p in _pieces(text, HARD) if type(p) is not str)})
 
     def findings(self, text: str) -> list[tuple[int, str]]:
         """(line, kind) of every secret in `text`, in order. Never the value: this is what an export refuses with."""
@@ -733,7 +747,8 @@ class Labels:
 # ------------------------------------------------------------------------------------------------------------------ security.tmk
 SECURITY_NAME = "security.tmk"
 # newest first; a change to the rules adds a line here, and the rules' body (which holds a digest of the detectors) changes with it
-HISTORY = (("2026-12-13T20:00:00Z", "names a tool chose from web text are marked (name_provenance): ls, ll and pwd that print one are web, a prompt leaves it out"),
+HISTORY = (("2026-12-15T12:00:00Z", "the user's own e-mail address and phone number reach the brain they chose (still hidden in a pack); a brain's app, desk, style or component is refused only for a credential the vault is sure of"),
+           ("2026-12-13T20:00:00Z", "names a tool chose from web text are marked (name_provenance): ls, ll and pwd that print one are web, a prompt leaves it out"),
            ("2026-12-13T18:00:00Z", "a new effect: ui (the apps, the function keys and the look) needs model trust, so a brain that web text shaped is held"),
            ("2026-12-13T12:00:00Z", "a query credential is its own kind (a typed curl may send its own), URL-escaped forms in both cases, curl -uNAME:SECRET"),
            ("2026-12-13T00:00:00Z", "first rules: trust levels, effects, secret detectors, provenance labels, pack isolation"),)
@@ -742,7 +757,7 @@ SUMMARY = ("The rules that keep secrets on this machine and untrusted text from 
 GROUPS = (
     ("trust", "Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of all it had read."),
     ("effects", "Each effect needs a least trust: read, show, fetch web; files, code, notes, reflex, ui model; memory, policy, pack keyboard."),
-    ("secrets", "Keys, tokens, passwords, cards, ids, emails and secret environment values never reach a brain as they are."),
+    ("secrets", "Keys, tokens, passwords, cards, ids and secret environment values never reach a brain as they are (the user's own e-mail address and phone number do)."),
     ("provenance", "Files carry a label (/sys/provenance.json); a file written from the web is web, and its readers are web too. So is a name a tool chose from web text."),
     ("export", "A pack is exported only when no secret is found in it; a hidden source would be a broken tool, so it is refused."),
     ("packs", "An imported pack is read-only data with web trust and no grants. Nothing runs or splices its tools."),

@@ -96,8 +96,9 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
     before it is used.
 11. **Who may write `reflex.tmk` and `memory.tmk`.** A reflex is taught only by a typed line (one line, no attachment, UI callback or mini-app) that the first brain
    answered cleanly with run actions, and never a destructive one (`rm`, `>`, `>>`). Memory is written by the user (`:remember`; in English only "remember that X"
-   with one plain statement) and by a brain's `remember` action only when its text is quoted from the line the user typed in the same turn
-   (`assoc.mentions`; a negation in the line must be in the quote). Text from a file, a page, an attachment or a mini-app never is. A new
+   with one plain statement; a secret-looking text too: `memory.tmk` is private and local, so it is stored and the user is told once a session that it is plain text, never refused and never scrubbed from the history; brains
+   still get it with the vault's placeholders) and by a brain's `remember` action only on a turn with a typed line: its text is quoted from that line (`assoc.mentions`) when the turn has an attachment, read a file, fetched a page
+   or has web text in it, and else may be a paraphrase of it (most of its distinctive words are the line's); a secret-looking text only as typed; a negation in the line must be in the text. Text from a file, a page, an attachment or a mini-app never is. A new
    writer needs the same test as `tests/test_reflex_memory.py` (hostile page, mini-app, secret). Forgetting erases only on an exact hit (id, subject
    or whole text), writes the files first and the in-memory layer last, and must reach the layer files, their rollback slots and quarantined copies
    (and delete the undecodable ones), the history and the cockpit's in-memory turns. A change of the facts puts every reflex on probation.
@@ -136,7 +137,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
    per thing it offers, and a changelog line (`trace.tmk`: `:sleep`; `evo.tmk`: `:evolution` and `:devolve NAME`; `history.tmk`: `:undo` and `:history`; `ui.tmk`: `:app NAME` per app and `:key` per mapped key; `style.tmk`: `:style KEY VALUE` per setting; `skills.tmk`: `:skill NAME` per skill of the user's own and `:skill on NAME` per skill turned off; `components.tmk`: `:component NAME` per element of the user's own and `:component on NAME` per element turned off; a user-code swap says who made it:
    `brain:NAME`, `user` or `host`; the body of `user-code.tmk` holds a digest of the tools' frames, so a tool replaced by another with the same usage still leaves one). No manifest or changelog text holds a line, a fact or a path of the user. Never call `write_layer` on the state dir: a layer that does not describe itself fails `commit`.
 14. **Everything to and from a brain passes `tmk/gate.py`.** `Gate.ask` is the one place that calls a brain (policy, the day's count, scrub,
-   restore); a test counts the `.ask(` calls and names the files that call `gate.ask(` (the cockpit, the evolver and `tmk/brainservice.py`, which asks for the apps' requests; a conversation is asked as a brain is: `.chat(` is called only inside a conversation). `Gate.ask(own=True)` is for a call nobody typed (the idle pass today): it counts against `Policy.self_calls` first. A `Gate` is shared by a turn and the requests beside it: what a call sets for the caller (`withheld`) is per thread. New text in a prompt is scrubbed before it is clipped and brings its trust
+   restore); a test counts the `.ask(` calls and names the files that call `gate.ask(` (the cockpit, the evolver and `tmk/brainservice.py`, which asks for the apps' requests; a conversation is asked as a brain is: `.chat(` is called only inside a conversation). `Gate.ask(own=True)` is for a call nobody typed (the idle pass today): it counts against `Policy.self_calls` first. A `Gate` is shared by a turn and the requests beside it: what a call sets for the caller (`withheld`) is per thread. New text in a prompt is scrubbed before it is clipped (every kind but the user's own e-mail address and phone number, `security.OWN_DATA`: they go to the brain the user chose; a pack export and a URL still refuse them) and brings its trust
    (`Trust.WEB` for anything an outsider wrote). New text shown in the transcript brings its trust too, because the next prompt quotes it. A new
    action or side effect gets a row in `NEEDS`, a rule in `Gate.judge`, and a test that plays the hostile page. When something cannot be
    known (a damaged label file, a line that does not parse), take the lower trust.
@@ -147,7 +148,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 16. **Apps, `ui.tmk` and `style.tmk` are data under the user's hand.**
    - *Who changes them.* A typed line (`:app`, `:rm-app`, `:key`, `:layout`, `:style`, `:undo-ui`), the chrome of a frontend, and a brain on a turn of a typed
      line (actions `app remove_app open_app desk style`, held at MODEL trust). Never a click in an app, a callback or a mini-app: an app's `open` opens
-     an app that is installed (`install=False`) and nothing else. A definition holding a credential is refused. One writer per layer (rule 13), one change at a time through `UILayer`/`StyleLayer`. Every change of a live layer goes through `history.tmk` (written ahead, settled after: #85), and `:undo`, `:undo-ui`, `:component undo` and `:skill undo` take changes back through it; a layer keeps no undo of its own, and a new `LiveLayer` is in the history without more code.
+     an app that is installed (`install=False`) and nothing else. A brain's definition (`app desk style component`) holding a credential the vault is sure of (`Gate.hard_credential`: a vendor key prefix, a PEM block, an environment value, a value the vault hid before) is refused, not one that only a label suggests (`password: x`); a typed `:app DIR` is never refused for that. In a `run` step or button a value with `; | < > & " \\ #` is passed as one quoted word (`ui_schema.resolve_callback`; the slot must be a word of its own, or inside quotes), never as a second command. One writer per layer (rule 13), one change at a time through `UILayer`/`StyleLayer`. Every change of a live layer goes through `history.tmk` (written ahead, settled after: #85), and `:undo`, `:undo-ui`, `:component undo` and `:skill undo` take changes back through it; a layer keeps no undo of its own, and a new `LiveLayer` is in the history without more code.
    - *Quiet lines.* An app reads the kernel only through `Cockpit.peek`: judged by `Gate.judge` at the window's trust, no write, no splice, no unknown effect, no event, history, trace or reflex, the turn
      lock only try-taken (busy = skipped; free while a turn waits for a brain). A visible `run` or `ask` goes through `Cockpit.app_event` and is held like any other line. An `ask` with `into` or `reply`, from any handler or trigger, is a request to the brain service (`tmk/brainservice.py`, ARCHITECTURE.md "The brain service"), not a turn: it runs on a worker thread beside the user's turns and the other requests, the brain gets the app's message as data, no
      recent turns or conversation, may only `fetch` and `say`, and nothing of it enters the transcript, the recent turns, a conversation, the trace, reflexes or memory; its `say` comes back through `Instance.reply` (a failure through `Instance.refused`) at no more than MODEL trust (web after a fetch),
@@ -212,8 +213,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   holds stays until that tool is removed.
 
 - **M4 layers:** a reflex replays fixed commands, so it can be stale when a folder's content changed (`?line` asks a brain again). `reflex.tmk` and
-  `memory.tmk` are not encrypted. Remembered facts go to the brain you configured, in the prompt. A forget cannot reach text a brain already
-  received, pinned UIs, kernel files and notes that hold the fact, or SSD blocks. The secret check catches what looks like a secret; it is not a guarantee.
+  `memory.tmk` are not encrypted (a secret the user remembers is kept there in plain text, and said once). Remembered facts go to the brain you configured, in the prompt. A forget cannot reach text a brain already
+  received, pinned UIs, kernel files and notes that hold the fact, or SSD blocks. The secret check (what hides a secret from a brain) catches what looks like a secret; it is not a guarantee. A user's own e-mail address and phone number are not hidden from the brain they chose.
 
 ## How to
 - **Add a builtin to the base kernel:** write `kernel/builtins/<name>.c` with `static int cmd_<name>(void)`, add the name to
@@ -267,7 +268,8 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 - **Change what a brain may fetch from inside:** only in `tmk/netaccess.py` (state, host names, the layer) and the cockpit's typed lines (`_m_net*`, `_answer_net`); a host is normalised by `clean_host`, the policy by `Gate.host_problem`.
   A test per way in: a hostile page, an app, a button, `:approve`, the policy.
 - **Add a kind of secret:** a row in `DETECTORS` (`tmk/security.py`), with a line it must hide and an ordinary line it must leave alone in
-  `tests/test_security.py`. Build the fake secret at run time: the repo holds nothing that looks like a key.
+  `tests/test_security.py`. Build the fake secret at run time: the repo holds nothing that looks like a key. A kind that is surely a credential (a vendor prefix, a PEM block)
+  also goes in `HARD` (automatic: every kind not in `PERSONAL` or `GUESSED`); a kind that is the user's own data and no credential goes in `PERSONAL`, and in `OWN_DATA` when a brain may see it.
 - **Keep something across restarts:** a document in `DocStore` (`tmk/store.py`), never a new file format.
 
 ## Git

@@ -38,6 +38,7 @@ from .brainlog import CANCELLED, FAILED, OK, BrainLog, action_line
 from .net import on_allowlist
 from .security import (
     NAME_PROVENANCE,
+    OWN_DATA,
     PERSONAL,
     Labels,
     Trust,
@@ -170,10 +171,11 @@ class Gate:
 
     # ---- to a brain ---------------------------------------------------------------------------------------------------
     def scrub(self, text, flag=True) -> str:
-        """The text with every secret behind a placeholder. Fails closed: past the vault's size the text is withheld (and `withheld` says so, unless `flag`
+        """The text with every secret behind a placeholder, except the user's own e-mail address and phone number (`security.OWN_DATA`: the brain
+        is the one they chose; a pack export still hides them). Fails closed: past the vault's size the text is withheld (and `withheld` says so, unless `flag`
         is False: the trace's text is not a text a brain gets, so the user is not told about it)."""
         try:
-            return self.vault.scrub(str(text))
+            return self.vault.scrub(str(text), keep=OWN_DATA)
         except VaultFull:
             self.withheld = self.withheld or flag
             return WITHHELD
@@ -183,6 +185,12 @@ class Gate:
         placeholder): every kind but the personal ones (an e-mail address, a phone number, a card number: `security.PERSONAL`). The files that keep
         what the user typed (trace.tmk, reflex.tmk) are not encrypted, so what holds a credential is not kept in them."""
         return any(k not in PERSONAL for text in texts for k in self.vault.leaks(text))
+
+    def hard_credential(self, *texts) -> bool:
+        """True when a text holds what no ordinary text looks like: a PEM block, a vendor's key prefix, an environment value, a value the vault hid
+        before, a placeholder (`Vault.hard_leaks`). Not what a label only suggests (`password: x`): a brain's app, desk, style or component is
+        refused for this one, because ui.tmk, style.tmk and components.tmk are not encrypted."""
+        return any(self.vault.hard_leaks(text) for text in texts)
 
     def brain_problem(self, brain) -> str:
         """Why this brain may not be asked under the policy, or ''. A brain is remote unless its URL is loopback or its entry says local."""
@@ -234,7 +242,7 @@ class Gate:
             if why := self.brain_problem(brain):
                 raise P.Denied(why)
             try:
-                text = self.vault.scrub(str(prompt))
+                text = self.vault.scrub(str(prompt), keep=OWN_DATA)
             except VaultFull:
                 if whole:
                     raise P.Denied("the secret vault is full: this text is withheld from brains until a restart") from None
@@ -350,8 +358,8 @@ class Gate:
             elif k == "component" and trust < Trust.MODEL:       # an element is code in every face: refused (not held) when web text shaped the answer
                 raise P.Denied("an element of the look runs in every app face, so it is never made from text the web shaped: type the request yourself")
             elif k in UI_KINDS:
-                if k in ("app", "desk", "style", "component") and self.credential(json.dumps(a.get("def", a.get("set", a.get("edit"))))):     # ui.tmk, style.tmk and components.tmk are not private
-                    raise P.Denied("it holds what looks like a credential, and the layer that would keep it is not private; nothing was changed")
+                if k in ("app", "desk", "style", "component") and self.hard_credential(json.dumps(a.get("def", a.get("set", a.get("edit"))))):     # ui.tmk, style.tmk and components.tmk are not private
+                    raise P.Denied("it holds a credential the vault is sure of (a vendor key, a PEM block, a secret it already knows), and the layer that would keep it is not private; nothing was changed")
                 need = ["show" if k == "open_app" else "ui"]      # (an installed app that opens changes nothing)
             elif k == "remember" and trust < Trust.MODEL:       # it cannot be held: the quote rule needs the line of this turn
                 raise P.Denied("a fact cannot be remembered by an answer that text from the web shaped: type :remember TEXT yourself")

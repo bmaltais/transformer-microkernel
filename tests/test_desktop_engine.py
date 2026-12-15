@@ -43,7 +43,7 @@ def test_a_quiet_wc_result_reaches_the_state_of_an_app_and_leaves_the_session_al
         assert frame["blocks"][0]["text"].split()[:3] == ["2", "4", "19"] and "/f" in frame["blocks"][0]["text"] and frame["blocks"][1]["text"] == "out"
         assert (rt.stats()["context_tokens"], list(ck.events()), rt.cwd()) == before            # undone: no token stays, no line in the history
         q = ck.peek("cat /f > /g", Trust.LOCAL)
-        assert q.text is None and "a quiet line only reads" in q.problem and "/g" not in rt.paths("/")
+        assert q.text is None and "an app's line only reads" in q.problem and "/g" not in rt.paths("/")
         too_big = ck.peek("wc /f", Trust.LOCAL)
         assert too_big.text is not None and too_big.trust == Trust.LOCAL
     finally:
