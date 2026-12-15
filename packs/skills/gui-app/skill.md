@@ -8,7 +8,7 @@ TALK TO THE APP
 tmk.on(s => ...) runs now and at each change; s has state and data by name. <button data-call="add" data-id="3"> runs the handler add(id) (the value is text: int(id)); a <form data-call="add"> sends its fields, each name an argument of the handler; tmk.call("add", {id: 3}) does the same, only after a click or key. tmk.set({x: 1}) stores declared state: do in JS what is hard in an expression. tmk.draw("#id", html`<li>${x}</li>`) escapes values, joins lists and changes only what differs. tmk.chart([1,2,3] or several lists, {max, bars}).
 Put a value from state or data into the page only through html`...`, tmk.draw or textContent: never innerHTML, outerHTML or insertAdjacentHTML with a value (text from the web would run as code).
 
-THE LOOK: A MODERN MAC APP IN GLASS
+THE LOOK: GLASSY
 The window is glass already: it blurs the wallpaper, and your page is see-through. Plain tags are styled, light and dark. So write little CSS, and:
 - Never paint the body or a full-width area: a solid background kills the glass. Put lighter glass on it: class card, or background var(--card) or var(--faint). No glass on glass on glass: two layers at most. No backdrop-filter, the window has it.
 - One colour for the app: :root{--hue:150} (258 blue, 150 green, 55 orange, 300 purple, 20 red). It belongs to the one main button, the selected thing and the data. All else is var(--fg) and var(--dim).

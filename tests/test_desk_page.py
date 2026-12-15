@@ -607,6 +607,24 @@ def test_a_face_that_failed_to_load_is_tried_again_by_a_timer_when_no_frame_come
     until(page, "the state in the face", lambda: in_face(page, "document.getElementById('h').textContent") == "n=0")
 
 
+OWN = {"title": "Own", "state": {"items": []}, "face": "<form id=f><input id=txt><button id=add>Add</button></form><p id=p></p>"
+       "<script>tmk.on(s=>{p.textContent=s.items.join(',')});f.addEventListener('submit',e=>{e.preventDefault();if(txt.value){tmk.set({items:[...tmk.state.items,txt.value]});txt.value=''}})</script>"}      # a form with its own submit listener, as a brain writes it
+
+
+def test_a_form_with_its_own_submit_listener_works_in_the_frame_by_enter_and_by_its_button(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("own", OWN, "user")
+    wid = opened(page, w, ui, "own")
+    face_click(page, "#txt")
+    page.type("one\n")
+    until(page, "the first item", lambda: w.win(wid)["frame"]["face"]["state"]["items"] == ["one"])
+    face_click(page, "#txt")
+    page.type("two")
+    face_click(page, "#add")
+    until(page, "the second item", lambda: w.win(wid)["frame"]["face"]["state"]["items"] == ["one", "two"])
+
+
 def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):
     w, ui = live
     w.ui.put_app("keys", KEYS, "user")
