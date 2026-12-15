@@ -1,7 +1,7 @@
 # Working on tmk-os
 
 `tmk-os` is a C microkernel compiled into transformer weights, with a C++ engine that runs it and a Python host around
-it. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing the host side, [ROADMAP.md](ROADMAP.md) for where
+it. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/HOST-BOUNDARY.md](docs/HOST-BOUNDARY.md) before changing the host side, [ROADMAP.md](ROADMAP.md) for where
 it is going, and [docs/RESEARCH.md](docs/RESEARCH.md) for the papers behind it.
 
 ## Main principle: the OS changes itself
@@ -13,13 +13,13 @@ Do not add a rule that stops the OS from changing itself unless one of the five 
 by step in #82, undo first: each stands until its step lands, so do not drop one in passing.
 
 ## Layers first, minimal host
-The host is only the glue that lets the weights and their layers run. Before adding host code, ask in this order:
-1. Can a layer (`*.tmk`) or a grown tool do it? Then it goes there, where tmk can read, change, undo and evolve it.
-2. If not, what is the smallest general primitive the host must offer, so that a layer can do the rest? Prefer facts as files or data that any tool
-   can read over a new action, and leave the judgement (what is wrong, when to act, how often, the wording) to the layer.
-3. Only the five limits above stay in the host. A layer must not be able to loosen them.
+Behaviour goes into the OS (kernel code, grown tools, layers, files). The host is a fixed list of services; the list, the felt
+100 ms limit and what stays host on purpose are in [docs/HOST-BOUNDARY.md](docs/HOST-BOUNDARY.md). Only the five limits above stay in
+the host, and a layer must not be able to loosen them. Before adding host code, ask whether a layer or grown tool can do it; if not,
+offer the smallest general primitive and leave the judgement to the layer.
 
-An issue or PR that adds host code says why a layer could not do it.
+`tests/test_host_budget.py` fails when `tmk/**/*.py` grows past `host-budget.toml` (or sits more than its slack under it). A new
+service or a raise changes the doc and the toml in the same PR, and the PR states its host line delta and the OS route it considered.
 
 ## Build and test
 ```bash
