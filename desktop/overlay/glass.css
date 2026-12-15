@@ -29,6 +29,29 @@
 .tmk-host :is(button, input, select, textarea) { border-radius: 11px; }
 .tmk-host :is(.display, .tablewrap) { border-radius: 14px; }
 .tmk-host .buttons > button { box-shadow: inset 0 1px 0 rgb(255 255 255 / 14%); border-color: transparent; }
+/* The Terminal is a face's glass too: the log sits straight on the window's glass (no strip of its own), what tmk says to you is a lighter card as a card is, and the prompt is a field
+   sunk into the glass (the same recipe as the field element, packs/components/field), with the focus ring last. The colours are the tokens above, so a theme restyles it; text is --fg or --dim,
+   which hold at least 4.5:1 on the glass in both schemes (tests/test_desk_page.py checks it). */
+.tmk-console { --tx-accent: color-mix(in oklab, var(--color-accent) 55%, var(--color-fg)); --tx-err: color-mix(in oklab, var(--color-err) 45%, var(--color-fg)); --card: light-dark(#ffffff73, #ffffff12); --ring: var(--color-accent); --tint: color-mix(in oklab, var(--color-accent) 22%, transparent); }
+:root[data-theme="light"] .tmk-console { color-scheme: light; }
+:root[data-theme="dark"] .tmk-console { color-scheme: dark; }
+.tmk-log { padding: 12px 14px; }
+.tmk-l.in, .tmk-ps, .tmk-l a { color: var(--tx-accent); }      /* (the accent itself is 3:1 on light glass; text is 4.5:1) */
+.tmk-l.err { color: var(--tx-err); }
+.tmk-console .tmk-field .tmk-line { background: none; border: 0; padding: 0; min-height: 0; box-shadow: none; border-radius: 0; outline: 0; }      /* (the field around it is the box, and draws the ring) */
+.tmk-prompt .tmk-attach { align-self: center; }
+.tmk-l.say, .tmk-l.ask { border-left: 0; padding: 8px 12px; border-radius: 14px; background: var(--card); box-shadow: inset 0 1px 0 light-dark(#fffffff2, #ffffff47), inset 0 0 0 .5px var(--line); }
+.tmk-l.ask { box-shadow: inset 3px 0 0 var(--color-warn), inset 0 1px 0 light-dark(#fffffff2, #ffffff47), inset 0 0 0 .5px var(--line); }
+.tmk-prompt { border-top: 0; padding: 4px 12px 12px; align-items: center; }
+.tmk-field { background: light-dark(#0000000d, #0000003d); border-radius: 11px; box-shadow: inset 0 1px 2px light-dark(#00000014, #0005), inset 0 0 0 .5px var(--line); padding: 7px 11px; border: 1px solid transparent; }
+.tmk-field .tmk-ghost { inset: 7px 11px; }      /* (over the text, which the field's padding moved) */
+.tmk-field:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px var(--tint); }
+.tmk-prompt .tmk-stop, .tmk-prompt .tmk-attach { border-radius: 99px; }
+.tmk-chips { padding: 0 12px; }
+.tmk-hints, .tmk-working { padding-left: 14px; padding-right: 14px; }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+	.tmk-console { --card: light-dark(#fff, #2a2b32); }
+}
 /* the Dock: a bar of light glass, each app a full coloured tile with round corners */
 .dock-pill { padding: 8px 9px 2px; border-radius: 24px; gap: 7px; }
 .dock-apps { gap: 7px; }
@@ -45,6 +68,7 @@
 #app.compact .dock-face { border-radius: 11px; }
 /* a person who asks their system for less transparency or more contrast gets solid surfaces */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-	:root { --wm-glass: #1b1c21; --wm-blur: none; --glass-bg: #2a2b32; --glass-blur: none; }
+	:root, :root[data-theme] { --wm-blur: none; --glass-blur: none; }
+	:root { --wm-glass: #1b1c21; --glass-bg: #2a2b32; }
 	:root[data-theme="light"] { --wm-glass: #f4f4f7; --glass-bg: #e6e6ec; }
 }

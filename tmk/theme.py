@@ -368,7 +368,7 @@ def css(theme, extra=None):
 
 
 # The same palette for the desk page (/desk/theme.css): its variables are unkernel's, not style.css's. A name of `props` -> the variables it sets there.
-# What has no counterpart there (density `pad` and `row`, the window tokens but the title's height) is not written.
+# What has no counterpart there (density `pad` and `row`, the window tokens but the title's height) is not written. The glass of the windows is theirs and ours (desktop/overlay/glass.css): only its colour follows the theme.
 DESK_NAMES = {"bg": ("--color-bg",), "panel": ("--color-surface",), "chip": ("--color-hover",), "fg": ("--color-fg", "--color-ink"),
               "dim": ("--color-muted", "--color-faint", "--color-off"), "accent": ("--color-accent",), "err": ("--color-err",), "ok": ("--color-ok",),
               "warn": ("--color-warn",), "mono": ("--font-mono",), "sans": ("--font-sans",), "win-title": ("--wm-title",)}
@@ -385,9 +385,9 @@ def desk_css(theme, extra=None):
     for k, v in props.items():
         for name in DESK_NAMES.get(k, ()):
             out[name] = v.replace("var(--mono)", "var(--font-mono)")      # (the sans that follows the mono)
+    tail = ""
     if theme is not None:
         ink = theme.ink
-        weak = mix(ink["bg"], ink["line"], 0.5)
-        out.update({"--color-line-strong": ink["line"], "--color-line": weak, "--wm-border": weak, "--wm-border-focus": ink["line"],
-                    "--wm-title-bg": ink["surface"], "--wm-title-bg-focus": ink["raised"], "--wm-title-line": weak})
-    return f":root[data-theme] {{ {scheme}{' '.join(f'{k}: {v};' for k, v in out.items())} }}\n"
+        out.update({"--color-line-strong": ink["line"], "--color-line": mix(ink["bg"], ink["line"], 0.5), "--wm-glass": ink["bg"] + ("9e" if theme.dark else "ba")})      # the windows' glass takes the theme's background (62 % or 73 %)
+        tail = f"@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {{ :root[data-theme] {{ --wm-glass: {ink['surface']}; --wm-blur: none; }} }}\n"      # (a solid fill for a person who asks for less)
+    return f":root[data-theme] {{ {scheme}{' '.join(f'{k}: {v};' for k, v in out.items())} }}\n{tail}"

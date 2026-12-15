@@ -549,7 +549,7 @@ def test_desk_theme_css_puts_the_palette_and_font_on_unkernels_variables(ui, hom
     assert st == 200 and r.getheader("Content-Security-Policy") == webui.DESK_CSP and r.getheader("Cross-Origin-Resource-Policy") == "same-origin"
     assert css.startswith(":root[data-theme] {") and "color-scheme: dark;" in css and "--color-bg: #101418;" in css and "--color-accent: #58a6ff;" in css
     assert '--font-mono: "Fira Code"' in css and "--font-sans: var(--font-mono);" in css
-    assert "--bg:" not in css and "--size" not in css and "--wm-title-bg:" in css                  # tmk's own names stay out of it
+    assert "--bg:" not in css and "--size" not in css and "--wm-glass: #1014189e;" in css and "prefers-reduced-transparency: reduce" in css                  # tmk's own names stay out of it
     assert req(ui, "GET", "/desk/theme.css", token=False, headers={"Host": "evil.example"})[0] == 403
 
 

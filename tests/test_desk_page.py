@@ -1047,6 +1047,51 @@ def test_a_function_key_that_ui_maps_to_an_app_opens_it_and_one_that_maps_to_a_p
     page.wait(f"{FOCUSED} === 'Keys'", 10, "its focus")
 
 
+def rgba(page, css):
+    """(r, g, b, a) of a CSS colour in any notation, as the browser itself paints it (a canvas pixel)."""
+    return tuple(page.eval(f"(() => {{ const x = document.createElement('canvas').getContext('2d', {{willReadFrequently: true}}); x.clearRect(0, 0, 1, 1); x.fillStyle = {css!r}; x.fillRect(0, 0, 1, 1); const d = x.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; }})()"))
+
+
+def luminance(c):
+    f = lambda v: (v / 255 / 12.92) if v / 255 <= 0.03928 else (((v / 255) + 0.055) / 1.055) ** 2.4
+    return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+
+
+WALLPAPER_ENDS = [(0x0b, 0x10, 0x30), (0xd9, 0x71, 0x4c)]      # the darkest and the brightest stop of the wallpaper behind the glass (desktop/overlay/vite.config.ts)
+
+
+@pytest.mark.parametrize("scheme", ["", "light", "dark"])
+@pytest.mark.parametrize("a_line_of", ["note", "in", "out", "err"])
+def test_the_terminals_text_holds_4_5_to_1_on_its_glass_over_the_darkest_and_the_brightest_of_the_wallpaper(live, page, scheme, a_line_of):
+    _, ui = live
+    desk_page(page, ui)
+    if scheme:
+        send_line(page, f":style theme {'paper' if scheme == 'light' else 'nord'}")
+        page.wait(f"document.documentElement.dataset.theme === '{scheme}'", 10)
+    page.eval(f"document.querySelector('.tmk-log').append(Object.assign(document.createElement('div'), {{id: 'sample', className: 'tmk-l {a_line_of}', textContent: 'sample'}}))")
+    page.pump(0.3)
+    text = rgba(page, page.eval("getComputedStyle(document.querySelector('#sample')).color"))
+    glass = rgba(page, page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backgroundColor"))
+    light = page.eval("document.documentElement.dataset.theme") == "light"
+    for back in WALLPAPER_ENDS:
+        lit = [min(255, c * (1.12 if light else 0.5)) for c in back]      # (the window's blur filter brightens or darkens what is behind it)
+        under = [glass[i] * glass[3] + lit[i] * (1 - glass[3]) for i in range(3)]
+        lo, hi = sorted((luminance(under), luminance(text)))
+        assert (hi + 0.05) / (lo + 0.05) >= 4.5, (scheme, a_line_of, text, under)
+
+
+def test_a_person_who_asks_for_less_transparency_gets_a_solid_terminal(live, page):
+    _, ui = live
+    page.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-transparency", "value": "reduce"}])
+    desk_page(page, ui)
+    assert rgba(page, page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backgroundColor"))[3] == 1.0
+    assert page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backdropFilter") == "none"
+    send_line(page, ":style theme nord")      # a theme keeps it solid
+    page.wait("document.documentElement.dataset.theme === 'dark'", 10)
+    assert rgba(page, page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backgroundColor"))[3] == 1.0
+    assert page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backdropFilter") == "none"
+
+
 def test_the_pages_own_error_is_shown_in_the_terminal(live, page):
     _, ui = live
     desk_page(page, ui)
