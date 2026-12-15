@@ -1142,11 +1142,11 @@ def test_d2_a_retry_spends_no_try_while_a_turn_runs(world):
 def test_cards_never_fill_the_cap_the_oldest_card_closes_for_a_new_window_and_an_app_is_never_closed(world, monkeypatch):
     monkeypatch.setattr(D, "MAX_WINDOWS", 3)
     w = world()
-    app = lambda name: w.ui.put_app(name, {"title": name, "view": [{"type": "text", "text": "hi"}]}, "user")      # noqa: E731
-    card = lambda n: w.desk.open("ui:" + w.ck._emit_ui({"title": f"C{n}", "blocks": [{"type": "text", "text": "x"}]})["ui"])      # noqa: E731
-    shown = lambda: {x["win"] for x in w.desk.snapshot()["windows"]}      # noqa: E731
+    app = lambda name: w.ui.put_app(name, {"title": name, "view": [{"type": "text", "text": "hi"}]}, "user")
+    card = lambda n: w.desk.open("ui:" + w.ck._emit_ui({"title": f"C{n}", "blocks": [{"type": "text", "text": "x"}]})["ui"])
+    shown = lambda: {x["win"] for x in w.desk.snapshot()["windows"]}
     app("n")
-    n, c0, c1 = w.desk.open("n"), card(0), card(1)
+    n, _c0, c1 = w.desk.open("n"), card(0), card(1)
     c2 = card(2)      # the cap: the oldest card goes
     assert shown() == {n, c1, c2} and w.kinds().count("close") == 1
     app("m")
