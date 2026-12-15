@@ -27,6 +27,8 @@ USER_AGENT = "tmk-os"
 _HEADER_CAP = 64 * 1024
 _LINE_CAP = 1024      # a chunk-size line (hex digits and extensions) never needs more
 # ipaddress.is_global says yes to these (or differs between Python versions); they only ever reach private hosts
+_LOCAL = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/32",
+                                           "::1/128", "::/128", "fc00::/7", "fe80::/10")]
 _REFUSED = [ipaddress.ip_network(n) for n in ("100.64.0.0/10", "::ffff:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16")]
 
 
@@ -40,7 +42,7 @@ class Response:
     type: str  # media type without parameters, lower case ("" when the server sent none)
     body: bytes
     truncated: bool  # the body was cut at the size cap
-    local: bool = False  # every hop of the fetch connected to a private address (this machine or its network), none to the public web
+    local: bool = False  # every hop connected to a local address (`local_addr`: this machine or its network), none to the public web
 
 
 def _resolve(host):
@@ -66,6 +68,16 @@ def public(ip):
     except ValueError:
         return False
     return a.is_global and not a.is_multicast and not any(a in n for n in _REFUSED if n.version == a.version)
+
+
+def local_addr(ip):
+    """True when `ip` (a string) is this machine or its own network: loopback, RFC 1918, ULA, link-local, CGNAT. An IPv4-mapped (`::ffff:a.b.c.d`) or NAT64
+    address is no such address, whatever it maps to: a dual-stack host sends it to a public machine."""
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(a in n for n in _LOCAL if n.version == a.version)
 
 
 def unmovable(host):
@@ -105,7 +117,9 @@ class Net:
         of `url` itself may be a private address (the user typed the URL: `curl http://localhost:8080`); a redirect hop is checked as ever. `lan_extra`:
         host names that may reach a private address in this call only, on top of `lan` (the hosts of the user's own turn: `NetAccess.once_lan`; the
         shared `lan` is the user's standing choice and is read by every other caller too). A name gets that on the first hop only, like `private`: a
-        redirect, or a page, may name a host whose DNS an outsider answers. An address, `localhost` and a `.local` name (`unmovable`) keep it on every hop."""
+        redirect, or a page, may name a host whose DNS an outsider answers. An address, `localhost` and a `.local` name (`unmovable`) keep it on the later hops
+        only while every hop so far connected to a local address (`local_addr`): after a public hop the page chose the target, so it gets the plain allowlist and no
+        LAN of the turn (the user's own `lan` list still holds)."""
         deadline = self._clock() + self.timeout
 
         def left():
@@ -117,7 +131,7 @@ class Net:
         local = True
         for hop in range(self.max_redirects + 1):
             resp, nxt, private_hop = self._get(url, allowlist_only, left, permit, private and hop == 0,
-                                               lan_extra if hop == 0 else tuple(h for h in lan_extra if unmovable(h)))
+                                               lan_extra if hop == 0 else tuple(h for h in lan_extra if local and unmovable(h)))
             local = local and private_hop
             if nxt is None:
                 return replace(resp, local=local)
@@ -140,7 +154,7 @@ class Net:
                 sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
             sock.settimeout(left())
             sock.sendall(self._request(host, port, tls, target))
-            return (*self._read(sock, url, left), not public(ip))
+            return (*self._read(sock, url, left), local_addr(ip))
         except NetError:
             raise
         except TimeoutError:

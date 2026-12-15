@@ -7,7 +7,7 @@ The state, `NetAccess`: whether the network is on, the hosts a brain may fetch w
 this session, or one turn's hosts, for that turn), which of them may reach a private address (`lan`: the hosts of the flag and those the user typed `--lan`
 for), and a log of the changes. It pushes `allow` and `lan` into the one `Net` object at every change, which checks them again at every redirect hop. The hosts a brain fetches on the user's own turn that no web text shaped may
 reach a private address too, for that turn (localhost and the LAN are as open to tmk as they are to a Claude Code that is asked to curl them), but not through `lan`:
-that is shared with the apps' requests. The cockpit's own fetch asks `once_lan` and passes it to `Net.fetch(lan_extra=)`. A name has it on the first hop only and until web text shapes the turn (`narrow_lan_once`); an address, `localhost` and a `.local` name keep it (`net.unmovable`). A host a question allowed, or the user
+that is shared with the apps' requests. The cockpit's own fetch asks `once_lan` and passes it to `Net.fetch(lan_extra=)`. It lasts until web text shapes the turn (`narrow_lan_once` takes all of it back: no LAN after a public page or hop without `--lan`); a name has it on the first hop only, an address, `localhost` and a `.local` name on the next hops too while every hop was local (`net.unmovable`). A host a question allowed, or the user
 approved when it was held, reaches public addresses only. `closed` = the user typed `:net off`: nothing is allowed for a brain on its own. The lists change under a lock, because a request of the brain service reads them from a thread of its own
 (`standing_listed`: what the user allowed for good or for the session, never a turn's `once` host, which belongs to the turn running beside it).
 
@@ -431,9 +431,9 @@ class NetAccess:
 
     @_locked
     def narrow_lan_once(self):
-        """The turn is not clean any more (web text shaped it): of the hosts that may reach a private address for it, only those no outside DNS can move
-        keep that (an address, `localhost`, a `.local` name). A name that was freed before the page was read may have been chosen by the page."""
-        self._once_lan = {h for h in self._once_lan if unmovable(h)}
+        """The turn is not clean any more (web text shaped it): nothing of it reaches this machine's network any more, whatever DNS the host has. The names
+        stay allowed (public addresses only); only `--lan` of the user's opens a private address now."""
+        self._once_lan = set()
 
     @_locked
     def end_once(self):

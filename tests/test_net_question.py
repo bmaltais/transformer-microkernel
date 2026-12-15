@@ -598,13 +598,46 @@ def test_a_redirect_to_the_same_name_does_not_reach_the_lan_but_the_first_hop_of
     assert w.ck.submit("get it")["ok"] and connected == ["192.168.1.5"] and "not a public address" in w.brains[0].calls[1][1]
 
 
-def test_localhost_and_an_address_keep_the_lan_after_web_text_and_across_a_redirect_when_the_user_s_turn_freed_them(world, page):
+def split_net(page):
+    """The real Net: `blog.example` and `news.example` are public, every other name is this machine; every connection goes to the local page server."""
+    return Net(resolve=lambda h: ["93.184.216.34"] if h.endswith(".example") else ["127.0.0.1"],
+               connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", page.server_port), t))
+
+
+def test_localhost_keeps_the_lan_across_a_local_redirect_but_not_after_a_public_page(world, page):
     local = f"http://localhost:{page.server_port}"
-    net = Net(resolve=lambda h: ["127.0.0.1"] if h == "localhost" else ["93.184.216.34"], connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", page.server_port), t))
-    first = json.dumps({"say": "", "actions": [fetch(f"http://good.example:{page.server_port}/p"), fetch(local + "/lo")], "more": True})      # both are freed with the answer
-    w = world(FakeBrain("b", [first, reply(fetch(local + "/w"), say="ok")]), net=net)
-    assert w.ck.submit("get both")["ok"] and texts(w.ck, "say")[-1] == "ok"      # localhost: a redirect to itself, then the next round
-    assert texts(w.ck, "error") == [] and len([t for t in texts(w.ck) if t == "22 degrees"]) == 3      # both fetches of round 1 and the one of round 2
+    both = json.dumps({"say": "", "actions": [fetch(local + "/lo"), fetch(f"http://blog.example:{page.server_port}/p")], "more": True})      # "compare localhost:3000 with the guide"
+    brain = FakeBrain("b", [both, reply(fetch(local + "/x")), reply(say="ok")])      # round 2: localhost again (the Redis port, say)
+    w = world(brain, net=split_net(page))
+    assert w.ck.submit("compare localhost:3000 with blog.example/guide")["ok"] and texts(w.ck, "say")[-1] == "ok"
+    assert len([t for t in texts(w.ck) if t == "22 degrees"]) == 2 and w.ck._causes == ["a page was fetched in this turn"]      # a redirect to itself, and the page
+    assert "localhost is not a public address" in brain.calls[2][1] and "--lan" in brain.calls[2][1] and not w.ck._held      # round 2: the page was read, no LAN without --lan
+    assert w.access.once_lan() == () and len([t for t in texts(w.ck) if t == "22 degrees"]) == 2
+
+
+def test_a_public_page_that_redirects_to_localhost_is_refused_even_when_the_users_turn_freed_localhost(world, page):
+    local = f"http://localhost:{page.server_port}"
+    both = json.dumps({"say": "", "actions": [fetch(local + "/w"), fetch(f"http://blog.example:{page.server_port}/lo")]})      # both freed with the answer; the page sends the fetch to localhost
+    brain = FakeBrain("b", [both, reply(say="ok")])
+    w = world(brain, net=split_net(page))
+    assert w.ck.submit("get both")["ok"] and "localhost is not a public address" in brain.calls[1][1]
+    assert len([t for t in texts(w.ck) if t == "22 degrees"]) == 1      # only the user's own localhost fetch was answered
+
+
+def test_an_own_clean_turn_reads_one_dev_server_after_another_as_in_claude_code(world, page):
+    local = f"http://localhost:{page.server_port}"
+    w = world(FakeBrain("b", [more_fetch(local + "/w"), reply(fetch(local + "/w?port=5173"), say="ok")]), net=split_net(page))      # localhost:3000, then localhost:5173
+    assert w.ck.submit("check my dev servers")["ok"] and texts(w.ck, "say")[-1] == "ok" and not w.ck._held and w.ck._causes == [] and texts(w.ck, "error") == []
+    assert len([t for t in texts(w.ck) if t == "22 degrees"]) == 2
+
+
+def test_a_name_that_maps_to_a_public_ipv4_address_is_web_text_on_a_brains_fetch_and_a_typed_curl(world, page):
+    net = Net(resolve=lambda h: ["::ffff:93.184.216.34"], connect=lambda ip, port, t: socket.create_connection(("127.0.0.1", page.server_port), t))
+    mapped = f"http://nas.example:{page.server_port}/w"
+    w = world(FakeBrain("b", [reply(fetch(mapped), say="ok")]), net=net)      # the user's own turn frees it with the LAN; the address it reaches is public
+    assert w.ck.submit("get it")["ok"] and w.ck._causes == ["a page was fetched in this turn"]
+    w = world(FakeBrain("b", []), net=net)
+    assert w.ck.submit(f"curl http://[::ffff:93.184.216.34]:{page.server_port}/w")["ok"] and w.ck._causes == ["a page was fetched in this turn"]
 
 
 def test_a_local_dev_servers_reply_is_no_web_text_and_a_page_of_the_web_still_is(world, page):
