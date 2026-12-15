@@ -23,7 +23,8 @@ export function scene() {
 }
 
 /** Said SCENE_MS after the last change of the windows (or of what asks for it: `tell`), and only when it differs from what was said last. `tell(true)` says it again whatever it was (a page
- * that comes back, or meets a server again: the server keeps only what it was told, the newest page's). */
+ * that comes back, or meets a server again: the server keeps only what it was told, the newest page's). A page that is hidden never says it, forced or not (the server reads the newest page's:
+ * a tab in the background must not become the desktop that a brain sees); the force waits, and the page's return says it (`visibilitychange`, bridge.ts). */
 export function watchScene(post: Post, fail: (e: Error) => void) {
 	let timer: number | undefined, said = "", force = false, busy = false, next = "";
 	const send = async () => {
@@ -35,7 +36,7 @@ export function watchScene(post: Post, fail: (e: Error) => void) {
 		force ||= again;
 		clearTimeout(timer);
 		timer = window.setTimeout(() => {
-			if (document.hidden && !force) return;
+			if (document.hidden) return;      // (`force` stays: the page says it when it is seen again)
 			const body = JSON.stringify(scene());
 			if (body === said && !force) return;
 			said = body; force = false; next = body;
