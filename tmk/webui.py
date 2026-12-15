@@ -125,7 +125,8 @@ class _BarAnswers:
 
     def _said(self, o):
         if isinstance(o, str):      # it turned itself off
-            self.bar = False
+            with self.lock:
+                self.bar = False
             self.cockpit._emit("output", record=False, text=o, cmd=":bar", tokens=0, seconds=0)
             return
         with self.lock:
@@ -141,10 +142,13 @@ class _BarAnswers:
                 self.bar = None
             if on and self.bar is None:
                 self.bar = bar.Bar(self.cockpit, self._said)
-            if not self.bar:
+            b = self.bar
+            if not b:
                 return {}
+            if self.want:
+                self.want[1].set()      # the older waiter's text is stale: it answers {} now instead of holding a connection for WAIT
             self.want = want = [text, threading.Event(), None]
-        self.bar.offer(text)
+        b.offer(text)
         want[1].wait(self.WAIT)
         o = want[2]
         return {"ghost": o.ghost, "hint": o.hint} if o else {}

@@ -542,3 +542,59 @@ def test_the_input_bar_answers_the_page_with_the_ghost_and_the_hint_of_the_text_
     fake.bar_on = True
     assert req(ui, "GET", "/api/bar?text=boom")[2] == {} and ui.bar.bar is False      # gone for the session
     assert req(ui, "GET", "/api/bar?text=cat")[2] == {}
+
+
+class _Cockpit:
+    bar_on = True
+
+    def _emit(self, *a, **k):
+        pass
+
+
+class _HeldBar:      # takes every text and answers none
+    def __init__(self, cockpit, deliver):
+        self.offered = []
+
+    def offer(self, text):
+        self.offered.append(text)
+
+    def stop(self):
+        pass
+
+
+def test_a_newer_ask_of_the_input_bar_frees_the_older_one_at_once_so_it_holds_no_connection(monkeypatch):
+    from tmk import bar
+    monkeypatch.setattr(bar, "Bar", _HeldBar)
+    answers = webui._BarAnswers(_Cockpit())
+    answers.WAIT = 20
+    got, t0 = [], time.monotonic()
+    first = threading.Thread(target=lambda: got.append(answers.ask("a")))
+    first.start()
+    while not answers.want:
+        time.sleep(0.005)
+    answers.WAIT = 0.2
+    assert answers.ask("ab") == {}
+    first.join(5)
+    assert got == [{}] and time.monotonic() - t0 < 5      # the first did not wait its 20 s
+
+
+def test_the_input_bar_going_off_between_the_lock_and_the_offer_is_an_empty_answer_not_an_error(monkeypatch):
+    from tmk import bar
+    monkeypatch.setattr(bar, "Bar", _HeldBar)
+    answers = webui._BarAnswers(_Cockpit())
+    answers.WAIT = 0.05
+
+    class Gone:      # the lock of the ask is let go, and then `:bar off` (or the bar's own "off") sets the bar to False before the offer
+        def __init__(self, lock):
+            self.lock = lock
+
+        def __enter__(self):
+            self.lock.acquire()
+
+        def __exit__(self, *a):
+            self.lock.release()
+            if answers.bar:
+                answers.bar = False
+    answers.lock = Gone(threading.Lock())
+    assert answers.ask("cat") == {}
+    assert answers.bar is False
