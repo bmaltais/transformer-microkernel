@@ -48,7 +48,7 @@ def texts(ck, type_="output"):
 
 def files_world(w):
     """The look and the keys as the mounted folders of the engine have them (tests/test_os_files.py runs those for real): a fake line `echo VALUE > /etc/style/KEY` puts what the node would write into the box."""
-    w.ck._files = osfiles.folders(w.desk)
+    w.ck._os_folders = osfiles.folders(w.desk, None)
 
     def on_run(cmd):
         if m := re.fullmatch(r"echo (\S+) > (/etc/(?:style|keys)/\S+)", cmd):

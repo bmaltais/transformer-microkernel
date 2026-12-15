@@ -56,13 +56,13 @@ def test_the_accent_is_one_more_style_after_every_element_that_beats_a_face_that
     layer = K.ComponentLayer(U.StateDir(str(tmp_path)), H)
     plain = layer.bundle()
     assert not any(n == K.ACCENT_PART for n, _, _ in plain.parts) and layer.accent() is None
-    assert layer.set_accent(150, "user") == "the accent of every face is hue 150"
+    assert layer.set_accent(150, "user") is True
     bundle = layer.bundle()
     assert bundle.parts[-1] == (K.ACCENT_PART, ":root{--hue:150!important}", None) and bundle.digest != plain.digest      # every face is loaded again with it
     html = face.document("<!doctype html>", PIN, bundle.parts)
     assert html.index('data-element="tokens"') < html.index('data-element="_accent"') < html.index(PIN)      # (the face's own pin comes later, and `!important` wins over it)
-    assert layer.set_accent(150, "user") == "the accent is already hue 150" and layer.bundle().digest == bundle.digest
-    assert layer.set_accent(None, "user") == "every face has its own accent again" and layer.bundle().digest == plain.digest and "accent" not in layer.doc
+    assert layer.set_accent(150, "user") is False and layer.bundle().digest == bundle.digest
+    assert layer.set_accent(None, "user") is True and layer.bundle().digest == plain.digest and "accent" not in layer.doc
 
 
 def test_the_accent_is_kept_in_the_file_and_only_a_hue_goes_in(tmp_path):

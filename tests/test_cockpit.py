@@ -27,7 +27,7 @@ class FakeRuntime:
         self.cmds = {"ls", "cat", "echo", "pwd", "cd", "wc", "grep", "tc"}
         self.outputs, self.block, self.started, self.cancelled = {}, None, threading.Event(), threading.Event()
         self.build_result = {"ok": True, "stage": "done", "error": "", "post": True}
-        self.closed, self.grown, self.writes, self.limit = False, set(), set(), 511     # writes: the grown tools that may change files
+        self.closed, self.grown, self.writes, self.limit, self.unmounted = False, set(), set(), 511, set()     # writes: the grown tools that may change files; unmounted: the roots a folder of the user hides
         self.watch = None                                              # the gate.Watch the line in flight runs with (on_run may call its write and move)
         self.build_tags = {}                                           # name -> (the tag, the source) of the last build
         self.run_tags = []                                             # the tag each line was run with (a frame it splices gets it)

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from dataclasses import replace
 from typing import NamedTuple
 
 from . import components as complib
@@ -108,9 +107,8 @@ def folders(desk, skills) -> dict[str, Folder]:
     def elements():
         return desk.components.elements()
 
-    def parse_skill(name, files):
-        skill = skilllib.parse(name, files)
-        return replace(skill, text=complib.unfill(skill.text, elements()))
+    def parse_skill(name, files):      # (a skill that a brain read has the list of the elements where its marker was: the marker comes back before the checks)
+        return skilllib.parse(name, {**files, "skill.md": complib.unfill(files.get("skill.md", ""), elements())})
     return {"/etc/style": _style(desk), "/etc/keys": _keys(desk), "/sys/ui": _apps(desk),
             "/components": _named(lambda: desk.components.elements(only_on=False), desk.components, "elements", "component", complib.parse),
             "/skills": _named(lambda: skills.skills(only_on=False), skills, "skills", "skill", parse_skill, lambda s: complib.fill_skill(s, elements()))}

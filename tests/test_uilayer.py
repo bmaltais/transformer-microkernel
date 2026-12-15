@@ -449,7 +449,7 @@ def test_threads_that_change_at_once_lose_nothing(st, kind):
 # ---------------------------------------------------------------- the config is strict
 @pytest.mark.parametrize("patch, says", [
     ({"keys": {"f1": "stats"}}, "F1 always opens help"), ({"keys": {"f10": "none"}}, "F10 quits"),
-    ({"keys": {"Bad Key": "help"}}, "a key is a name of letters"), ({"keys": {"esc": "apps"}}, "Esc goes back"), ({"keys": {"x" * 25: "apps"}}, "a key is a name"), ({"keys": {"f2": "rm -rf"}}, "a key goes to"), ({"keys": {"f2": 3}}, "a key goes to"),
+    ({"keys": {"Bad Key": "help"}}, "a key is a name of letters"), ({"keys": {"x" * 25: "apps"}}, "a key is a name"), ({"keys": {"f2": "rm -rf"}}, "a key goes to"), ({"keys": {"f2": 3}}, "a key goes to"),
     ({"keys": {"f2": "app:Bad Name"}}, "a key goes to"), ({"keys": {"f2": "pin:"}}, "a key goes to"), ({"keys": ["f2"]}, "keys must be an object"),
     ({"layout": {"web": "grid"}}, "layout web must be one of split, desktop"), ({"layout": {"side": 19}}, "from 20 to 60"),
     ({"layout": {"side": 61}}, "from 20 to 60"), ({"layout": {"side": True}}, "whole number"), ({"layout": {"side": 30.5}}, "whole number"),

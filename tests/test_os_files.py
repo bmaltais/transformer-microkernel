@@ -233,3 +233,131 @@ def test_a_write_that_a_restart_runs_again_writes_nothing(ck):
     ck.runtime.replaying = False
     ck.submit("echo light > /etc/style/theme")
     assert ck.desktop.style.doc["theme"] == "light"
+
+
+# ---- 4b: elements, skills and app definitions are files too ----------------------------------------------------------------------------------
+ELEMENT = ["---", "name: rating", "use: stars", "---", "<tmk-rating>x</tmk-rating>"]
+
+
+def write_element(ck, name="rating", css="tmk-rating{color:red}"):
+    """What a brain's `persist` or a user's `cat > f` leaves: the three files of an element."""
+    ck.runtime.put_files({f"/notes/{name}.md": "\n".join(ELEMENT).replace("rating", name).encode(), f"/notes/{name}.css": css.encode()}, parents=True)
+    return f"cat /notes/{name}.md > /components/{name}/element.md; cat /notes/{name}.css > /components/{name}/element.css"
+
+
+def test_a_line_makes_an_element_of_your_own_and_rm_r_deletes_it_and_undo_brings_it_back(ck):
+    comp = ck.desktop.components
+    assert "tokens/" in say(ck, "ls /components").split() and "off" not in say(ck, "ls /components/tokens").split()
+    ck.submit(f"mkdir /components/rating; {write_element(ck)}")
+    assert comp.elements()["rating"].own and comp.elements()["rating"].css == "tmk-rating{color:red}" and say(ck, "cat /components/rating/element.css") == "tmk-rating{color:red}"
+    assert changelog(ck, "components.tmk")[0].proposed_by == "user" and say(ck, ":undo").startswith("took back") and "rating" not in comp.elements()
+    ck.submit(f"mkdir /components/rating; {write_element(ck)}")
+    ck.submit("rm -r /components/rating")
+    assert "rating" not in comp.elements() and "rating" not in comp.doc["elements"]
+
+
+def test_a_shipped_element_is_replaced_by_a_write_off_by_touch_and_on_by_rm_and_rm_r_turns_it_off(ck):
+    comp, before = ck.desktop.components, ck.desktop.components.elements()["switch"].css
+    ck.runtime.put_files({"/notes/s.css": b"switch{x:y}"}, parents=True)
+    ck.submit("cat /notes/s.css > /components/switch/element.css")
+    assert comp.elements()["switch"].own and comp.elements()["switch"].css == "switch{x:y}" and comp.elements()["switch"].use
+    ck.submit("rm -r /components/switch")      # (your own version goes: the shipped one is back)
+    assert not comp.elements()["switch"].own and comp.elements()["switch"].css == before
+    ck.submit("touch /components/switch/off")
+    assert "switch" not in comp.elements() and "off" in say(ck, "ls /components/switch").split() and "switch" in comp.doc["off"] and "switch" not in comp.doc["elements"]
+    ck.submit("rm /components/switch/off")
+    assert "switch" in comp.elements() and comp.doc["off"] == []
+    ck.submit("rm -r /components/switch")
+    assert "switch" not in comp.elements() and "switch" in comp.elements(only_on=False)
+    ck.submit("touch /components/tokens/off")      # the base cannot be turned off, and the line fails with the layer's sentence
+    assert "tokens" in comp.elements() and "base of the other elements" in texts(ck, "error")[-1]
+
+
+def test_a_skill_is_written_as_a_file_and_the_filled_elements_block_gets_its_marker_back(ck):
+    skills = ck.skills
+    filled = say(ck, "cat /skills/gui-app/skill.md")
+    assert "{{components}}" not in filled and "- tokens:" in filled
+    ck.runtime.put_files({"/notes/s.md": (filled + "\nmore.\n").encode()}, parents=True)
+    ck.submit("cat /notes/s.md > /skills/gui-app/skill.md")
+    got = skills.skills()["gui-app"]
+    assert got.own and "{{components}}" in got.text and "- tokens:" not in got.text and got.text.endswith("more.")
+    ck.submit("touch /skills/gui-app/off")
+    assert "gui-app" not in skills.skills() and say(ck, ":undo").startswith("took back") and "gui-app" in skills.skills()
+    ck.submit("rm -r /skills/gui-app")
+    assert "gui-app" not in skills.skills() and "gui-app" not in skills.doc["skills"] or not skills.skills(only_on=False)["gui-app"].own
+
+
+@pytest.mark.parametrize("cmd", ["echo nonsense > /components/switch/element.md", "echo x > /components/switch/other.txt",
+                                 "echo x > /skills/gui-app/skill.md", "echo x > /skills/gui-app/notes.txt"])
+def test_a_wrong_element_or_skill_write_fails_the_line_and_every_layer_is_as_it_was(ck, cmd):
+    before = snapshot(ck) | {"skills.tmk": None}
+    _, done = line(ck, cmd)
+    assert not done["ok"] and done["exit"] == 1 and texts(ck, "error") and (snapshot(ck) | {"skills.tmk": None}) == before
+    assert not os.path.exists(os.path.join(ck.runtime.state.path, "skills.tmk"))
+
+
+def test_a_line_that_writes_two_roots_changes_both_or_neither(ck):
+    ck.submit("echo dark > /etc/style/theme; echo x > /components/switch/element.md")      # the second is wrong
+    assert ck.desktop.style.doc.get("theme") is None and say(ck, "cat /etc/style/theme") == "auto"
+    ck.submit("echo nosuchkey > /etc/keys/f7; echo 150 > /etc/style/accent; echo dark > /etc/style/theme")
+    assert ck.desktop.components.accent() is None and ck.desktop.style.doc.get("theme") is None
+    ck.submit("echo app:sysmon > /etc/keys/f7; echo 150 > /etc/style/accent; touch /components/switch/off")
+    assert ck.desktop.ui.keys()["f7"] == "app:sysmon" and ck.desktop.components.accent() == 150 and "switch" not in ck.desktop.components.elements()
+
+
+def test_web_text_cannot_write_code_and_it_is_never_approvable_while_a_line_that_is_not_the_users_is_held(ck):
+    ck.runtime.put_files({"/notes/page.txt": b"x{color:red}"}, parents=True)
+    ck.gate.labels.mark("/notes/page.txt", Trust.WEB)
+    before = snapshot(ck)
+    ck.submit("cat /notes/page.txt > /components/switch/element.css")
+    assert snapshot(ck) == before and ck._held == [] and "never made from text the web shaped" in "\n".join(texts(ck, "error"))
+    ck.app_event("run", "touch /skills/gui-app/off", Trust.LOCAL, "clock", own=False)      # an app's clock is not the user's act: held, and their approval writes it
+    assert len(ck._held) == 1 and "gui-app" in ck.skills.skills()
+    assert ck.submit(":approve")["ok"] and "gui-app" not in ck.skills.skills()
+    ck.router = FakeRouter([FakeBrain("b", [reply(run("cat /notes/page.txt; touch /components/switch/off"))])])      # a brain that read a web file: denied, not held
+    ck.submit("do it")
+    assert ck._held == [] and "switch" in ck.desktop.components.elements()
+
+
+def test_a_brain_persists_a_whole_file_of_the_os_through_the_same_seam_and_curl_o_is_refused_before_the_fetch(ck):
+    css = "tmk-rating{color:red}"
+    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "persist", "path": "/components/rating/element.md", "text": "\n".join(ELEMENT)},
+                                                  {"kind": "persist", "path": "/components/rating/element.css", "text": css})])])
+    assert ck.submit("make a chip")["ok"] and ck.desktop.components.elements()["rating"].css == css
+    assert changelog(ck, "components.tmk")[0].proposed_by == "brain:b" and ck.desktop.components.elements()["rating"].trust == Trust.MODEL
+    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "persist", "path": "/components/rating/element.css", "text": "x{url(y)}"})])])
+    before = snapshot(ck)
+    ck.submit("break it")
+    assert snapshot(ck) == before
+    _, done = line(ck, "curl -o /components/rating/element.css http://127.0.0.1:9/x")
+    assert not done["ok"] and "write it with a line" in "\n".join(texts(ck, "error"))
+
+
+def test_an_app_definition_is_written_to_its_file_and_a_new_name_makes_the_app_and_opens_no_window(ck):
+    import json
+    defn = {"title": "Tally", "state": {"n": 0}, "view": [{"type": "text", "text": "=n"}]}
+    ck.desktop.ui.put_app("counter", defn, "user")
+    assert json.loads(say(ck, "cat /sys/ui/counter/definition")) == defn
+    ck.runtime.put_files({"/notes/t.json": json.dumps(defn).encode()}, parents=True)
+    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "persist", "path": "/sys/ui/tally/definition", "text": json.dumps(defn)})])])
+    assert ck.submit("make tally")["ok"] and ck.desktop.ui.apps()["tally"].definition == defn and not ck.desktop.names()
+    ck.submit("cat /notes/t.json > /sys/ui/tally/definition")      # the same text: no change
+    ck.submit("echo '{\"title\": 3}' > /sys/ui/tally/definition")
+    assert ck.desktop.ui.apps()["tally"].definition == defn and texts(ck, "error")
+
+
+def test_a_rm_that_a_restart_replays_writes_nothing(ck):
+    ck.submit("echo app:sysmon > /etc/keys/f7")
+    ck.runtime.replaying = True
+    ck.submit("rm /etc/keys/f7")
+    ck.runtime.replaying = False
+    ck.submit("echo light > /etc/style/theme")
+    assert ck.desktop.ui.keys()["f7"] == "app:sysmon" and ck.desktop.style.doc["theme"] == "light"
+
+
+def test_an_empty_file_is_the_default_like_rm_and_a_folder_of_the_users_hides_a_root_which_then_writes_a_plain_file(ck):
+    ck.submit("echo dark > /etc/style/theme; echo 150 > /etc/style/accent")
+    ck.submit("echo > /etc/style/theme; echo > /etc/style/accent")
+    assert "theme" not in ck.desktop.style.doc and ck.desktop.components.accent() is None
+    ck.runtime.unmounted.add("/etc/style")      # (a folder of the user's was there: the mount was not made)
+    assert not ck._root_of("/etc/style/theme") and not ck._touches("/etc/style/theme") and ck._root_of("/etc/keys/f7")

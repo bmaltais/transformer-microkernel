@@ -2877,13 +2877,13 @@ class Cockpit:
 
     def _fetch(self, url, outfile, allowlist_only=False):
         access = self.access
+        if outfile and self._root_of(P.norm(outfile, self.runtime.cwd())):      # a line writes these, and the cockpit applies the write after it (`_apply_files`): this is no line
+            raise _Fail(f"cannot save {outfile}: write it with a line (echo ... > {outfile})")
         if self.net is None:
             raise _Fail("the network is off: start with --net (and --net-allow HOST for a brain's fetches)" if access is None
                         else f"the network is off: {self.gate.net_problem() or 'there is none in this session'}")
         if access is not None and access.closed:
             raise _Fail("the network is off for this session: only the user can turn it on again, with :net on")
-        if outfile and self._root_of(P.norm(outfile, self.runtime.cwd())):      # a line writes these, and the cockpit applies the write after it (`_apply_files`): this is no line
-            raise _Fail(f"cannot save {outfile}: write it with a line (echo ... > {outfile})")
         if why := self.gate.url_problem(url, self._cur < Trust.MODEL):      # only the hosts the policy allows, and no hard credential when web text shaped the turn (a typed curl is the user's own send)
             raise _Fail(f"fetch refused: {why}")
         if access is not None and not allowlist_only and not access.active:      # a typed curl that passed the checks is the user's own send: it turns the network on (for the session)

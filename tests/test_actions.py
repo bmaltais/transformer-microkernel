@@ -358,7 +358,6 @@ def test_a_key_the_kind_does_not_take_is_refused_not_dropped():
                    {"kind": "persist", "path": "a.txt", "text": "x"}, {"kind": "fetch", "url": "https://example.com"}, {"kind": "remember", "text": "x"},
                    {"kind": "remove_app", "name": "tally"}, {"kind": "open_app", "name": "tally"}, {"kind": "desk", "set": {"autostart": ["tally"]}},
                    {"kind": "use", "name": "tally", "do": ["[Pause]"]},
-                   {"kind": "component", "name": "rating", "set": {"css": "x"}}, {"kind": "component", "name": "rating", "edit": {"css": [["a", "b"]]}},
                    {"kind": "app", "name": "tally", "set": {"window.h": 700}}]
     for action in one_of_each:
         with pytest.raises(ActionError, match=f"{action['kind']}: unknown key 'pad'.*nothing was changed"):
@@ -370,6 +369,5 @@ def test_a_key_the_kind_does_not_take_is_refused_not_dropped():
 def test_every_key_a_kind_takes_today_is_still_accepted():
     ok = [{"kind": "build", "name": "roll", "source": "int x() {}", "usage": "roll [n]"}, {"kind": "use", "name": "tally", "do": "[Pause]"},
           {"kind": "use", "name": "tally"}, {"kind": "app", "name": "tally", "def": {"title": "T", "view": [{"type": "text", "text": "x"}]}},
-          {"kind": "app", "name": "tally", "set": {"window.h": 700}}, {"kind": "component", "name": "rating", "set": {"css": "x"}},
-          {"kind": "component", "name": "rating", "edit": {"css": [["a", "b"]]}}]
+          {"kind": "app", "name": "tally", "set": {"window.h": 700}}]
     assert [a.kind for a in parse_reply(act(*ok)).actions] == [a["kind"] for a in ok]

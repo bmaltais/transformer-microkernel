@@ -161,13 +161,13 @@ def _capabilities(doc):
 # ---- the elements that ship --------------------------------------------------------------------------------------------------------
 def parse(name, files):
     """The Element that `files` ({"element.md": ..., "element.css": ..., "element.js": ...}, the text of each) make: a shipped folder, or what a line wrote to /components/NAME
-    (`osfiles.py`). ValueError when they are not one."""
+    (`osfiles.py`). ValueError when they are not one. Without element.css the CSS is empty: one write makes the element (element.md first), the next gives it its CSS."""
     keys_in("the files of an element", files, ("element.md", "element.css", "element.js"))
     keys, example = front(files.get("element.md", ""), "element.md")
     keys_in("the front matter", keys, ("name", "use"))
     if keys.get("name") != name:
         raise ValueError(f"the front matter names {keys.get('name')}, the folder {name}")
-    entry = {"use": keys.get("use"), "css": files.get("element.css"), "by": "host", **({"example": example} if example else {}), **({"js": files["element.js"]} if "element.js" in files else {})}
+    entry = {"use": keys.get("use"), "css": files.get("element.css", "/**/"), "by": "host", **({"example": example} if example else {}), **({"js": files["element.js"]} if "element.js" in files else {})}
     _element(name, entry)
     return Element(name, entry["use"], entry["css"], entry.get("js"), entry.get("example"), False, True, "host")
 
