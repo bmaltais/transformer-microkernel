@@ -1157,6 +1157,18 @@ def test_scrub_can_keep_kinds_in_the_text_and_every_other_kind_is_still_hidden()
     assert S.OWN_DATA <= S.PERSONAL
 
 
+def test_a_kept_value_is_still_learned_so_every_form_of_it_is_found_where_it_must_not_go():
+    """L11: scrub(keep=OWN_DATA) leaves the e-mail and the phone in the text, but the vault learns them, so a URL that carries one URL-escaped is found."""
+    v = Vault(env={})
+    assert v.leaks("https://h/?u=bob%40example.com") == []      # nothing known yet
+    text = "mail bob@example.com call 514-555-1234"
+    assert v.scrub(text, keep=S.OWN_DATA) == text                                    # no placeholder: the brain gets them as they are
+    assert v.leaks("https://h/?u=bob%40example.com") == ["email"] and v.leaks("https://h/?u=bob%40example.com".lower()) == ["email"]
+    assert v.leaks("https://h/?u=bob@example.com") == ["email"] and v.leaks("https://h/?p=514-555-1234") == ["phone"]
+    assert v.leaks('{"a": "bob@example.com"}') == ["email"] and v.restore(text) == text
+    assert v.scrub("write to bob@example.com now", keep=S.OWN_DATA) == "write to bob@example.com now"      # still kept in the next text
+
+
 def test_hard_leaks_find_only_what_no_plain_text_looks_like():
     """L12: vendor prefixes, a PEM block, an environment value, a value this vault hid before, a placeholder; not a label, a URL password, an email or a card."""
     env = {"MY_TOKEN": "Zq7Rk2" + "Lm9Xv4Tb8Wc3"}

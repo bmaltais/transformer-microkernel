@@ -447,6 +447,7 @@ class Vault:
         self._by_val: dict[str, tuple[str, str]] = {}
         self._by_ph: dict[str, str] = {}
         self._known: dict[str, tuple[str, bool]] = {}       # text -> (kind, is it only a spelling of a value): what a scan looks for
+        self._kept = 0                                      # values of a kind a scrub keeps that were learned (no placeholder): at most MAX_SECRETS
         vals = {v for k, v in env.items() if isinstance(v, str) and len(v) >= ENV_MIN and _ENV_NAME.search(str(k).upper())}
         vals = sorted(vals | {f for v in vals for f in _forms(v)}, key=len, reverse=True)
         self._env = (Detector("env", re.compile("|".join(map(re.escape, vals)))),) if vals else ()
@@ -523,14 +524,26 @@ class Vault:
 
     def scrub(self, text: str, keep=frozenset()) -> str:
         """`text` with every secret replaced by its placeholder; labels and the rest stay. Idempotent (repeats until nothing is new). `keep`: kinds
-        that stay in the text (the gate keeps the user's own e-mail address and phone number for the brain they chose)."""
+        that stay in the text (the gate keeps the user's own e-mail address and phone number for the brain they chose). A kept value is still learned (no
+        placeholder), so `leaks` finds it, and each of its spellings, where it must not go (a URL)."""
         with self._lock:
+            if keep:
+                self._learn(text, keep)
             for _ in range(MAX_PASSES):
                 pieces = self._scan(text, keep)
                 if all(type(p) is str or p.literal for p in pieces):
                     break
                 text = "".join(p if type(p) is str else p.orig if p.literal else self._placeholder(p.kind, p.orig, p.derived) for p in pieces)
             return text
+
+    def _learn(self, text, keep):
+        """Remember the values of the kept kinds in `text` and their spellings, without a placeholder (`_known` only: `restore` has nothing to put back)."""
+        for h in _pieces(text, tuple(d for d in DETECTORS if d.kind in keep)):
+            if type(h) is not str and h.kind in keep and h.orig not in self._known and self._kept < MAX_SECRETS:
+                self._kept += 1
+                self._known[h.orig] = (h.kind, False)
+                for f in _forms(h.orig):
+                    self._known.setdefault(f, (h.kind, True))
 
     def restore(self, text: str) -> str:
         """Puts back the secrets of the placeholders this Vault issued; any other placeholder-looking text is left as it is."""

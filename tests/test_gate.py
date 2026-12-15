@@ -1556,6 +1556,7 @@ def test_the_users_own_email_and_phone_reach_the_brain_they_chose_while_cards_an
     assert "email" in g.vault.leaks("bob@example.com") and "phone" in g.vault.leaks("514-555-1234")      # still found where it matters
     assert "bob@example.com" not in Vault().scrub("bob@example.com") and "514-555-1234" not in Vault().scrub("514-555-1234")      # a pack export hides every kind
     assert "email" in g.url_problem("http://example.com/?m=bob@example.com")      # and a brain's fetch URL never carries them out
+    assert "email" in g.url_problem("http://example.com/?m=bob%40example.com")      # in any spelling
     assert not g.credential("bob@example.com 514-555-1234") and g.credential(KEY)
 
 
