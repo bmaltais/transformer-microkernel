@@ -106,10 +106,9 @@ RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were droppe
 FAILS_MAX = 5               # failures whose `failed` handler asked again (by itself): the next one only shows the error, so that no retry loop spins; only a reply or the user's own event starts the count again
 READS_MAX = 32              # quiet reads that one event, tick or answer may lead to, with those their answers ask for
 STOPPED = "stopped by the user"
-SETTLE = 0.3                # seconds that several open frontends have at the end of a `use` to tell their sizes
-UNASKED = "not asked: a brain was testing this window"
 PRESS_WAIT = 2.0            # seconds the page has to carry out one press of a brain's `use` (the face's calls and sets with it must be there by then)
 PRESS_CALLS = 8             # calls and sets one press lets through
+TEST_TITLE = " (test)"      # what a test window's title says after the app's own, so the person can tell it from their window
 FLUSH_WAIT = 30             # seconds `shutdown` gives the state writer to write what is queued (a run or a build can hold the runtime for minutes)
 
 
@@ -154,6 +153,7 @@ class _Win:
         self.touched = 0                               # when the user last used it: opened, raised or focused (`Desktop.touch`, from a frontend), or clicked
         self.report = None                             # how the terminal says it drew the window (`Desktop.drew`), in memory only
         self.using = None                              # while a brain's `use` works the window: its `_Using` (`named` is the list of what the app asks, `_apply`), else None
+        self.test = False                              # a brain's `use` works this window (`Desktop.using`): a copy of an app's state beside the person's own window of it, never saved, closed when the use ends
         self.lines, self.held = [], []                 # visible lines whose steps wait for them (`Effect.then`), from the click to the end of their turn; the one that the cockpit holds for :approve (both under Desktop._rlock)
         self.kept, self.failed = {}, None              # the text of each state file as last read or written (the state writer's); the state a refused save could not write (told once, not tried again until it changes)
         self.loading = False                           # opened while the state writer or a run had the files: its `Load` has not taken them yet; it saves nothing, takes no input and runs no clock before
@@ -191,12 +191,10 @@ class _Using:
         self.named, self.left, self.cut, self.sized = [], WAIT_MAX, False, None      # the effects named; seconds of waiting left; whether a wait was cut; the size it set
         self._old, self._low = w.inst.size, Trust.KEYBOARD
         self.asked, self.hit, self.got = None, None, None      # the room asked of the frontends (`_room`), the newest report of a window of that size, the newest report of any size since
-        self.ending, self.newest = False, None      # at the end the host tells the app its size, and a size that a frontend tells then (the user changed it meanwhile) is kept here (`Desktop.resize`)
         self.heard = False      # the app was told the size `asked`
         self.blind = False      # a size was told to the app as data only: no frontend drew the window at it, so how it looks is not known
         self.cant = None      # the most a refused size could be ((0, 0): no report came)
         self._plock, self._press = threading.Lock(), None      # the press that is open (`press`), under its lock: the page's calls come on threads of the web server
-        self._over, self._refused = False, set()      # the use has ended (`end`); the named requests that were refused already (by `id`: they stay in `named`)
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
         return getattr(self._inst, name)
@@ -212,7 +210,7 @@ class _Using:
         return min(self._low, self._inst.trust)
 
     def alive(self):
-        return self._desk._named(self._w.name) is self._w and self._w.inst is self._inst
+        return self._desk._open(self._w) and self._w.inst is self._inst
 
     def step(self):
         """Before each event and after a wait: a cancel ends it, the window must be the one it began with, and the turn's trust lowers it."""
@@ -228,22 +226,19 @@ class _Using:
 
     def resized(self, cols, rows):
         self.step()
-        if self._old is None:
-            self._until(lambda: self._inst.size, self._pause)      # (a window opened a moment ago: its frontend tells its size as it draws it)
-        if self.sized is None:
-            self._old = self._inst.size      # (the user may have changed it since the action began)
-        if not self._desk._draws or self._old is None:      # no frontend draws, or none has told a size: the app is told it as data, the window stays, and nothing is put back
-            self.sized = cols, rows
+        if not self.blind and self._inst.size is None:
+            self._until(lambda: self._inst.size, self._pause)      # (the test window opened a moment ago: its frontend tells its size as it draws it)
+        if self.blind or not self._desk._draws or self._inst.size is None:      # no frontend draws, or none has told a size: the app is told it as data (and from then on, as its size is no frontend's)
             self.blind = True
             return self._made(self._inst.resized(cols, rows))
         if self.cant and (cols > self.cant[0] or rows > self.cant[1]):      # (a size that is not smaller than the one refused costs no wait)
             raise Cant(self._why(cols, rows, self.cant))
-        self.sized, n = (cols, rows), len(self.named)
-        self._room([cols, rows], self.sized)      # the frontends make it; the app hears it from their own report of it (`Desktop.resize`)
+        n = len(self.named)
+        self._room([cols, rows], (cols, rows))      # the frontends make it; the app hears it from their own report of it (`Desktop.resize`)
         if not self._until(self._reported, self._pause):
             at = (self.got["cols"], self.got["rows"]) if self.got else (0, 0)
-            self.sized = self._inst.size      # what the app really got: the end takes that back
-            self.hit = self.got      # and the page is as that report says: what the next press or `fits` reads (`Desktop.seen`), not a report of the room asked that never came
+            with self._desk._drawn:
+                self.asked = None      # the page is as it reports itself now, whatever its size: what the next press or `fits` reads (`Desktop.seen`)
             self.cant = at if at[0] <= cols and at[1] <= rows else None
             raise Cant(self._why(cols, rows, at))
         return self.named[n:]
@@ -263,7 +258,7 @@ class _Using:
         self._desk._send({"type": "room", "win": self._w.id, "size": temp})
 
     def _reported(self):
-        return self.hit is not None and not self._w.sizing and (self.ending or self.heard)      # (the drawing may be told before the size)
+        return self.hit is not None and not self._w.sizing and self.heard      # (the drawing may be told before the size)
 
     def _until(self, get, pause):
         """`get()` once it is true: waits up to DRAW_WAIT seconds while a frontend that draws is open, `pause` by 0.05 (a cancel ends it)."""
@@ -283,46 +278,15 @@ class _Using:
         self.step()
         return []
 
-    def end(self):
-        """The size the user had comes back unless they changed it meanwhile (the frontends take their room back; the app is told here, as the report of it comes later and changes nothing). A report of a
-        room that is still out (a refused size, a cancel) is waited for first, and with several frontends open each gets a moment to tell its own: none of them changes the app any more. A request that was only named
-        and has a `failed` handler is refused (the handler runs: no window waits for ever for an answer nobody asked for; with none it would show an error that stops the next `use`), what that asks for dropped as for `:requests stop`."""
-        many, self.ending = False, True
-        if self.alive():
-            if self.sized and self._desk._draws and not self.blind:
-                late, many = self.hit is None and self.got is None, self._desk._draws > 1
-                self._room(None, self._old)
-                if late or many:
-                    self._until(self._reported, time.sleep)
-                    time.sleep(SETTLE * many)
-            if (back := self.newest or self._old) and (self.newest or self.sized and (self._inst.size == self.sized or many)):      # (the newest size of the app may be that of a smaller page)
-                self._made(self._inst.resized(*back))
-        with self._plock:
-            self._over = True
-        self._refuse()
-
-    def _refuse(self):
-        """The requests named so far that have a `failed` handler and were not refused yet: refused once each (what the handler asks for is named too, never made). Also for a request
-        that a tagged call names after the use ended (`late`): the call had been let in while its press was open, and no one else would answer it."""
-        with self._plock:
-            todo = [fx for fx in list(self.named) if fx.kind == "request" and fx.failed and id(fx) not in self._refused]
-            self._refused.update(id(fx) for fx in todo)
-        self._desk._after(self._w, [e for fx in todo for e in self._inst.refused(fx, UNASKED, fx.trust) if e.kind not in ("request", "read")], named=self.named)
-
-    def late(self):
-        """After a tagged call has run (`Desktop.call`, `Desktop.store`): when the use ended while it ran, what it named is refused now, as `end` did for the rest."""
-        if self._over:
-            self._refuse()
-
     # ---- a face pressed: `[Label]` and `(field=value)` on the page of a face (tmk/web/face/bridge.js `pressNow`) ---------------------------------------------------------
     def screen(self):
         """What the window shows now as a brain reads it (`uifiles.screen`): a face is the text its page reports, as it was measured at the frame that is shown."""
         frame = self.frame()
-        return uifiles.screen(frame, report=self._desk.seen(self._w.name, 0, frame["rev"])[0] if frame.get("face") else None)
+        return uifiles.screen(frame, report=self._desk.seen(self._w, 0, frame["rev"])[0] if frame.get("face") else None)
 
     def face_shown(self):
         """The texts a person reads in the face now (what `~ text` looks for): its page's text and the label of each control. Waits for the measure of the frame shown."""
-        report = self._until(lambda: self._desk.seen(self._w.name, 0, self.frame()["rev"])[0], self._pause)
+        report = self._until(lambda: self._desk.seen(self._w, 0, self.frame()["rev"])[0], self._pause)
         face = (report or {}).get("face") or {}
         return [face["text"], *(c["l"] for c in face["controls"] if c["l"])] if face else []
 
@@ -335,7 +299,7 @@ class _Using:
         press it follows: one that was in flight before the press is not it, and a press that changes nothing the app holds is measured too), so that what comes next is read as it is after."""
         self.step()
         frame = self.frame()
-        report = self._until(lambda: self._desk.seen(self._w.name, 0, frame["rev"])[0], self._pause)
+        report = self._until(lambda: self._desk.seen(self._w, 0, frame["rev"])[0], self._pause)
         face, page = (report or {}).get("face"), (report or {}).get("page")
         if not face or not isinstance(page, str):
             return [], "cannot be known here: no page reports how the face is drawn"
@@ -345,7 +309,7 @@ class _Using:
         n, c = found
         token = secrets.token_urlsafe(16)
         with self._plock:
-            self._press = p = {"token": token, "page": page, "epoch": frame["face"]["epoch"], "left": PRESS_CALLS, "answer": None, "effects": [], "named": self.named, "use": self,
+            self._press = p = {"token": token, "page": page, "epoch": frame["face"]["epoch"], "left": PRESS_CALLS, "answer": None, "effects": [], "named": self.named,
                                "until": time.monotonic() + PRESS_WAIT, "seen": None}
         try:
             self._desk._send({"type": "press", "win": self._w.id, "page": p["page"], "wait": PRESS_WAIT, "token": token, "id": n, "k": c["k"], "l": c["l"], **({"value": value} if what == "field" else {})})
@@ -397,7 +361,7 @@ class _Using:
         if self.blind:
             return "cannot be known here: {size} told the app a size, and no terminal or page drew the window at it"
         rev = self.frame()["rev"]      # (not how it was before the click)
-        report = self._until(lambda: self._desk.seen(self._w.name, 0, rev)[0], self._pause)
+        report = self._until(lambda: self._desk.seen(self._w, 0, rev)[0], self._pause)
         return "; ".join(uifiles.problems(report)) if report else "cannot be known here: no terminal or page reports how the window is drawn"
 
 
@@ -552,7 +516,7 @@ class Desktop:
         return safe(self._apps(self._windows()))
 
     def _apps(self, wins):
-        entries, shipped, open_ = self.ui.apps(), A.bundled(), {w.name for w in wins if w.kind == "app"}
+        entries, shipped, open_ = self.ui.apps(), A.bundled(), {w.name for w in wins if w.kind == "app" and not w.test}
         mapped = {t: k for k, t in sorted(self.ui.keys().items(), reverse=True)}      # app:NAME -> the key that opens it (the lowest when two do)
         out = []
         for n in sorted({*entries, *shipped}):
@@ -567,7 +531,7 @@ class Desktop:
         frame, trust, d = self._view(w) if w.kind == "app" else (self._card_frame(w), w.trust, {})
         size = d.get("window") or {"w": 420, "h": 480}
         return {"win": w.id, "kind": w.kind, "name": w.name, "title": frame["title"], "icon": d.get("icon", ""), "w": size["w"], "h": size["h"],
-                "trust": _mark(trust), "frame": frame}
+                "trust": _mark(trust), "frame": frame, **({"test": True} if w.test else {})}
 
     # ---- windows ----------------------------------------------------------------------------------------------------------------
     def open(self, name, install=True, focus=False, own=False):
@@ -628,8 +592,13 @@ class Desktop:
             self._close(min(cards, key=lambda w: int(w.id[1:])))
 
     def _named(self, name):
+        """The person's window of `name`: a test window (`using`) is never it."""
         with self._lock:
-            return next((w for w in self._wins.values() if w.name == name), None)
+            return next((w for w in self._wins.values() if w.name == name and not w.test), None)
+
+    def _open(self, w):
+        with self._lock:
+            return self._wins.get(w.id) is w
 
     def _announce(self, w, focus=False):
         """The `open` message of a window (a new one, or an open one asked for again: the frontend raises it). Made and sent under the sync lock, with the
@@ -670,17 +639,21 @@ class Desktop:
         self._arm(win)
         return win, effects
 
-    def _resumed(self, inst, saved, late=False):
+    def _resumed(self, inst, saved, late=False, test=False):
         """What the app asks when it starts from `saved` ({variable: (text, label)}: the files of its state): the variables it declares that read as their type are
         taken (`Instance.restore`), under the lowest label of those files. `late`: a window that opened before its files could be read; it starts again only if
-        there was state to take."""
+        there was state to take. `test`: a test window (`using`) copies a state that was started already."""
         files = {k: t for k, (t, _) in saved.items() if k in inst.defn.get("state", {})}
         low = min((saved[k][1] for k in files), default=Trust.KEYBOARD)
         back = inst.restore(files, low if low < Trust.LOCAL else None)
         if late and not back:
             return []
         epoch, data = self._readings(inst)
-        effects = self._started(inst, data, epoch)
+        if test and back:      # a copy of a state that was started already: the app is given what it binds and its size, and runs no `start` or open trigger over it
+            inst.feed(data, epoch)
+            effects = inst.sized(epoch)
+        else:
+            effects = self._started(inst, data, epoch)
         if back and inst.undrawable():      # the state the files gave cannot be drawn: the app starts anew
             inst.reset()
             epoch, data = self._readings(inst)
@@ -716,7 +689,7 @@ class Desktop:
             closed = [self._close(w) for w in self._windows()]
             return any(closed)
         with self._lock:
-            hit = self._wins.get(which) or next((w for w in self._wins.values() if w.name == which), None)
+            hit = self._wins.get(which) or next((w for w in self._wins.values() if w.name == which and not w.test), None)
         return hit is not None and self._close(hit)
 
     def shutdown(self):
@@ -772,9 +745,9 @@ class Desktop:
                 w = self._wins.get(win)
             if w is None or (w.kind == "app" and isinstance(rev, int) and not isinstance(rev, bool) and rev < w.inst.since):
                 return
-            self._note(f"{w.name}: this window could not be drawn ({why})")
+            self._note(f"{w.name}{TEST_TITLE * w.test}: this window could not be drawn ({why})")
             todo = []
-            if w.kind == "app" and self._send_back(w.name):
+            if w.kind == "app" and not w.test and self._send_back(w.name):
                 self._note(f"{w.name} went back to its previous definition")
                 todo = self._sync()
             else:
@@ -800,6 +773,7 @@ class Desktop:
         """(frame, trust, definition) of an app window, as `Instance.shown` has them; the frame of a face carries the stamp of what the page loads (the face and the
         elements of components.tmk, the `bundle` given or the one now), so that a change of either is a new frame."""
         frame, trust, d = w.inst.shown()
+        frame["title"] += TEST_TITLE * w.test
         if "face" in frame:
             frame["face"]["stamp"] = face.stamp(d["face"], (bundle or self.components.bundle()).digest, frame["face"]["epoch"])
         return frame, trust, d
@@ -818,19 +792,22 @@ class Desktop:
         return {"stamp": frame["face"]["stamp"], "epoch": frame["face"]["epoch"], "face": d["face"], "elements": bundle.parts,
                 "state": safe({**frame["face"]["data"], **frame["face"]["state"]}), "keys": frame["keys"]}
 
-    def _face_window(self, win):
+    def _face_window(self, win, press=None):
         with self._lock:
             w = self._wins.get(win)
         if w is None or w.kind != "app" or "face" not in w.defn:
             raise ValueError("that window is not open, or it is not an app with a face")
-        self._ready(w)
+        self._ready(w, press)
         return w
 
     @staticmethod
-    def _ready(w):
-        """ValueError for a window that is still loading its saved state: a click, key, form or call now would be overwritten by the load, so none is taken (the window says so)."""
+    def _ready(w, press=None):
+        """ValueError for a window that is still loading its saved state (a click, key, form or call now would be overwritten by the load, so none is taken: the window says so) and for a test window
+        (`using`), which takes no input but a press of the brain's `use` (`press`)."""
         if w.loading:
             raise ValueError(f"{w.name} is loading its saved state: try again in a moment")
+        if w.test and press is None:
+            raise ValueError(f"{w.name} (test) is a brain's: it takes no input but its own")
 
     def _pressing(self, w, press, page, epoch):
         """The press of a brain's `use` that a call or set of the page `page` tagged with `press` belongs to (`_Using.hold`: it lowers the app to the turn's trust), None for an ordinary one
@@ -846,7 +823,7 @@ class Desktop:
         """A face's call of one handler of its app by name (`Instance.call` checks the name against the definition, the values and the epoch the face was made
         in): as a click, the user's own hand; with a `press` token, a call made while a brain's `use` presses the face (`_Using.press`): at that turn's trust, and what it asks for is named,
         not made, as for a click by a brain, whenever it lands: the press names where, so a `use` that ended meanwhile does not turn it into a click. ValueError says why not."""
-        w = self._face_window(win)
+        w = self._face_window(win, press)
         held = self._pressing(w, press, page, epoch)
         effects = w.inst.call(name, values, epoch)
         if held is None:
@@ -854,20 +831,16 @@ class Desktop:
         else:
             held["effects"] += effects
         self._after(w, effects, hand=held is None, named=None if held is None else held["named"], own=held is None)
-        if held is not None:
-            held["use"].late()
 
     def store(self, win, values, epoch, press=None, page=None):
         """A face's store of declared state (`Instance.set`): no handler runs. The rev of the frame that has it (the page waits for that frame before it tells the
         face its state again). The face saw the state through `safe`: what it sends back unchanged is put back as it was (`restored`). With a `press` token, made while a brain's `use`
         presses the face: the state is lowered to that turn's trust first (a field a brain typed into). ValueError says why not."""
-        w = self._face_window(win)
+        w = self._face_window(win, press)
         held = self._pressing(w, press, page, epoch)
         shown = w.inst.shown()[0]["face"]["state"]
         w.inst.set({k: restored(v, shown.get(k)) for k, v in values.items()} if isinstance(values, dict) else values, epoch)
         self._after(w, [], hand=held is None, named=None if held is None else held["named"])
-        if held is not None:
-            held["use"].late()
         return w.inst.shown()[0]["rev"]
 
     def pressed(self, win, token, page, ok, why):
@@ -980,7 +953,7 @@ class Desktop:
         for w in wins:
             if titles:
                 frame, trust, _ = w.inst.shown() if w.kind == "app" else (self._card_frame(w), w.trust, None)
-                title = defang(str(frame["title"]))
+                title = defang(str(frame["title"]) + TEST_TITLE * w.test)
             else:
                 trust, title = w.inst.trust if w.kind == "app" else w.trust, ""
             known[w.id] = {"name": w.name, "kind": w.kind, "title": title, "trust": trust}
@@ -989,18 +962,20 @@ class Desktop:
     def last_used(self):
         """The name of the open app window that was opened, raised or clicked last, or ''."""
         with self._lock:
-            return max((w for w in self._wins.values() if w.kind == "app"), key=lambda w: w.touched, default=_Win("app", "")).name
+            return max((w for w in self._wins.values() if w.kind == "app" and not w.test), key=lambda w: w.touched, default=_Win("app", "")).name
 
     def names(self):
         """The names of the apps that have a window open."""
         with self._lock:
-            return frozenset(w.name for w in self._wins.values() if w.kind == "app")
+            return frozenset(w.name for w in self._wins.values() if w.kind == "app" and not w.test)
 
-    def seen(self, name, wait=0.0, rev=0):
-        """(how the open window `name` was drawn, its frame, its trust), each None when there is none. Waits up to `wait` seconds for the drawing of its current
-        definition, or of frame `rev` or newer, when a frontend reports them (real time: the desktop's own clock may be a fake one)."""
+    def seen(self, which, wait=0.0, rev=0):
+        """(how the open window `which` was drawn, its frame, its trust), each None when there is none. `which` is the name of an app (the person's window) or a window (`_Win`: a test one too). Waits up to
+        `wait` seconds for the drawing of its current definition, or of frame `rev` or newer, when a frontend reports them (real time: the desktop's own clock may be a fake one)."""
         def win():
-            return next((x for x in self._wins.values() if x.kind == "app" and x.name == name), None)
+            if isinstance(which, _Win):
+                return which if self._wins.get(which.id) is which else None
+            return next((x for x in self._wins.values() if x.kind == "app" and x.name == which and not x.test), None)
 
         def drawn(w):
             r = w.using.hit if w.using is not None and w.using.asked else w.report
@@ -1017,19 +992,48 @@ class Desktop:
 
     @contextlib.contextmanager
     def using(self, name, trust, pause):
-        """The open window of `name` for a brain's `use` (`_Using`): until the block ends all it asks beyond a quiet read is named, not made; `_Using.end` settles it after."""
-        with self._lock:
-            w = next((x for x in self._wins.values() if x.kind == "app" and x.name == name), None)
-        if w is None or w.using is not None:
-            raise ValueError(f"the window of {name} is not open" if w is None else f"the window of {name} is in use already")
-        w.using = use = _Using(self, w, trust, pause)
+        """A test window of the app `name` for a brain's `use` (`_Using`): a second instance of it, with a copy of the state of the person's window (of its saved files when that is closed or still loading),
+        drawn by the pages like any window and titled "NAME (test)". Until the block ends all it asks beyond a quiet read is named, not made; nothing of it is saved, the person's window is not touched and takes
+        its input as ever, and the window closes at the end whatever came of the use. ValueError says why there is none (no such app, one made already, no room, files that cannot be read now)."""
+        with self._sync_lock:
+            if (entry := self.ui.apps().get(name)) is None:
+                raise ValueError(f"there is no installed app called {name}")
+            with self._lock:
+                if any(x.test and x.name == name for x in self._wins.values()):
+                    raise ValueError(f"{name} is being tested already")
+                if len(self._wins) >= MAX_WINDOWS:
+                    raise ValueError(f"{MAX_WINDOWS} windows are open: close one first")
+                live = next((x for x in self._wins.values() if x.name == name and not x.test and not x.loading), None)
+            if live is not None:
+                files, low = live.inst.keep()
+                saved = {k: (t, low) for k, t in files.items()}
+            else:
+                end = time.monotonic() + DRAW_WAIT
+                while (saved := self._saved(name)) is None:      # (the state writer has the files, or a run or a build does: a moment, then it is said)
+                    if time.monotonic() > end:
+                        raise ValueError(f"the saved state of {name} cannot be read now (a run or a build has the files): try again in a moment")
+                    pause(0.05)
+            w = _Win("app", name, A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL))
+            w.test = True
+            w.using = use = _Using(self, w, trust, pause)
+            effects = self._resumed(w.inst, saved, test=True)
+            w.due = self._mono() + (w.tick or 0) / 1000
+            self._arm(w)
+            with self._lock:
+                if self._closed:
+                    raise ValueError("the desktop is closed")
+                self._n += 1
+                w.id = f"w{self._n}"
+                self._wins[w.id] = w
         try:
+            self._apply(w, effects, True, named=use.named)      # the app's first reads, with the sync lock let go
+            frame, low, _ = self._view(w)
+            w.sent, w.mark = (frame["rev"], frame.get("face", {}).get("stamp", "")), _mark(low)
+            self._wake.set()
+            self._announce(w)
             yield use
         finally:
-            try:
-                use.end()
-            finally:
-                w.using = None
+            self._close(w)
 
     def _send_back(self, name):
         """The layer takes an app back to its previous definition, once for each change of it made in this session (the definition it goes back to is
@@ -1068,10 +1072,7 @@ class Desktop:
         call that applies takes it when it is done. `temp`: the room is one that a brain's `use` asked for, so it counts only while that works (a late one is nobody's size). An app with no `resized`, a card, a window that is gone and a size that is not a size are ignored."""
         with self._lock:
             w = self._wins.get(win)
-            if w is None or w.kind != "app" or temp and (w.using is None or w.using.ending):
-                return
-            if w.using and w.using.ending:
-                w.using.newest = cols, rows
+            if w is None or w.kind != "app" or temp and w.using is None:
                 return
             w.want = (cols, rows)
             if w.sizing:
@@ -1085,7 +1086,7 @@ class Desktop:
                         w.sizing = False
                         return
                 use = w.using
-                self._after(w, w.inst.resized(*size), hand=not (use and use.asked))      # (a brain's `use` has asked for a size: what the handler asks is named)
+                self._after(w, w.inst.resized(*size), hand=use is None)      # (a test window's own: what the handler asks is named)
                 if use and use.asked == size:
                     use.heard = True
         except BaseException:
@@ -1418,7 +1419,7 @@ class Desktop:
     def _save(self, w, final=False):
         """Queue the state of a window for the state writer, which writes what changed: nothing here waits. `final`: the window is closing, so its last state goes with the job
         (a window that is loading has none of its own yet, and writes nothing)."""
-        if self.runtime is not None and w.kind == "app" and not w.loading:
+        if self.runtime is not None and w.kind == "app" and not w.loading and not w.test:      # (a test window's state is a copy: it is never saved)
             try:
                 keep = w.inst.keep() if final else None
             except Exception as e:   # noqa: BLE001 - a state that cannot be read must not keep its window open
@@ -1650,7 +1651,7 @@ class Desktop:
         except (ValueError, TypeError, KeyError) as e:      # AppError is one
             bad = str(e)
         if bad:
-            back = self._send_back(w.name)
+            back = not w.test and self._send_back(w.name)      # (the person's window takes it back: a test window only closes)
             self._note(f"{w.name}: its new definition could not be drawn ({bad}); " + ("it went back to the previous one" if back else "its window closed"))
             w.gone = gone      # the definition it goes back to is told (the next `_reload`)
             if not back:

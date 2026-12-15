@@ -57,18 +57,21 @@ def test_a_use_takes_the_steps_behind_a_visible_line_once_when_a_button_is_click
     _, inst = open_app(w, app(*RM_THEN))
     with w.desk.using("a", Trust.MODEL, time.sleep) as win:
         got = appspec.play_lines(win, ["[Go] | ~ done", "[Go] | ! run rm x", "[Go]"], win.wait)
-    assert got == (2, 2, []) and inst.state["n"] == 3      # one click, one `+ 1`
+        assert win.state["n"] == 3      # one click, one `+ 1` (on the test window's copy)
+    assert got == (2, 2, []) and inst.state["n"] == 0
 
 
 def test_a_use_takes_the_steps_behind_a_line_once_when_a_face_press_calls_the_handler(world):  # noqa: F811
     w = world()
-    wid, inst = open_app(w, {"title": "F", "state": {"n": 0}, "face": "<p>x", "on": {"del": {"args": ["f"], "do": [{"run": "rm {f}"}, {"set": {"n": "=n + 1"}}]}}})
+    _, inst = open_app(w, {"title": "F", "state": {"n": 0}, "face": "<p>x", "on": {"del": {"args": ["f"], "do": [{"run": "rm {f}"}, {"set": {"n": "=n + 1"}}]}}})
     with w.desk.using("a", Trust.MODEL, time.sleep) as win:
+        test = next(x.id for x in w.desk._wins.values() if x.test)
         epoch = win.frame()["face"]["epoch"]
-        win._press = p = {"token": "tok", "page": "pg", "epoch": epoch, "left": 5, "answer": None, "effects": [], "named": win.named, "use": win, "until": time.monotonic() + 30, "seen": None}
-        w.desk.call(wid, "del", {"f": "x"}, epoch, press="tok", page="pg")
+        win._press = p = {"token": "tok", "page": "pg", "epoch": epoch, "left": 5, "answer": None, "effects": [], "named": win.named, "until": time.monotonic() + 30, "seen": None}
+        w.desk.call(test, "del", {"f": "x"}, epoch, press="tok", page="pg")
         taken = appspec.ran(win, p["effects"])      # what `_play` does with the effects of a press
-    assert inst.state["n"] == 1 and [e.text for e in taken] == ["rm x"]
+        assert win.state["n"] == 1
+    assert inst.state["n"] == 0 and [e.text for e in taken] == ["rm x"]
 
 
 # ---- `failed` hears why ------------------------------------------------------------------------------------------------------------------------------------------------

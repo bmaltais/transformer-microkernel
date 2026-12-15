@@ -2744,18 +2744,12 @@ class Cockpit:
         return f"; {at}, it fits" if report else ""
 
     def _do_use(self, name, do):
-        """The words of tests.spec worked on the window of an app this turn may see (`appspec.play_lines`). All expected lines right: one short line, no new round; a wrong
-        line asks for a round by itself. A line with no expected side is setup, unless none has one: then it shows what changed (400 characters) and asks for a round. State,
-        size and quiet reads are for real; a visible line, a question, an app to open or a close is named ("would: ..."), never made, also from the clock during a `wait`."""
+        """The words of tests.spec worked on a test window of an app (`appspec.play_lines`): a copy of the state of the person's own window (of its saved files when it is closed), drawn beside
+        it and closed at the end (`Desktop.using`), so a test never changes their habits. All expected lines right: one short line, no new round; a wrong
+        line asks for a round by itself. A line with no expected side is setup, unless none has one: then it shows what changed (400 characters) and asks for a round. Size and quiet reads are for real; a visible line, a question, an app to open or a close is named ("would: ..."), never made, also from the clock during a `wait`."""
         if not (isinstance(do, list) and 0 < len(do) <= USE_LINES and all(isinstance(x, str) and x.strip() and len(x) <= USE_CHARS for x in do)):      # (here, not in `validate`: the app made beside it stays)
             raise _Fail(f"use: 'do' is a line or a list of 1 to {USE_LINES} lines, each of at most {USE_CHARS} characters: `input` or `input | expected`")
-        opened = []
         try:
-            if name not in self._seeing():      # an installed app that is closed is opened: the user asked for the test
-                if name not in self._desk().ui.apps():
-                    raise ValueError(f"no window of {name} to use, and no installed app of that name")
-                self._desk().open(name, False)
-                opened = ["opened it"]
             with self._desk().using(name, self._cur, self._pause) as win:
                 before = win.screen().split("\n")
                 right, of, wrong = appspec.play_lines(win, do, win.wait)
@@ -2763,7 +2757,7 @@ class Cockpit:
         except ValueError as e:
             raise _Fail(f"use: {e}") from None
         named, free = list(dict.fromkeys(appspec.did(win.named))), not of
-        parts = [*opened, *[f"{right} of {of} as expected"] * bool(of), *wrong, *[f"now: {' / '.join(now)[:400] or 'nothing changed'}"] * free,
+        parts = [*[f"{right} of {of} as expected"] * bool(of), *wrong, *[f"now: {' / '.join(now)[:400] or 'nothing changed'}"] * free,
                  *[f"would: {', '.join(named)}"] * bool(named), *[f"waited {appspec.WAIT_MAX} s at most"] * win.cut]
         if wrong or free or named:      # the answer quotes the window
             self._read_window(win.trust, name)

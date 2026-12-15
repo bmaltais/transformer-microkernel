@@ -1,6 +1,6 @@
 # Testing a face as a person does: `use`
 
-One `use` tests a face's buttons and fields at different sizes, and puts the window back as the user had it:
+One `use` tests a face's buttons and fields at different sizes, on a copy of the window (titled "NAME (test)", closed after), so the person's own window and habits are never changed:
 
     {"kind":"use","name":"shop","do":["{size 70x25} | fits", "[Add] | ~ 1 item", "(Item=milk) | [Save] | ~ milk", "{size 30x12} | fits"]}
 

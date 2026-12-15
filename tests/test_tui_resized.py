@@ -129,7 +129,7 @@ class Using:
             await pilot.pause(0.05)
 
 
-def test_a_size_in_a_use_makes_the_room_in_the_pane_and_the_users_own_comes_back_with_nothing_saved(world):
+def test_a_size_in_a_use_makes_the_room_in_the_test_pane_and_the_users_own_pane_is_never_touched(world):
     w = world()
     w.desk.put_app("s", sized(), "user")
     w.desk.open("s")
@@ -141,17 +141,17 @@ def test_a_size_in_a_use_makes_the_room_in_the_pane_and_the_users_own_comes_back
             first, geo = told(w)[:2], tui_windows.replace(app.desk.geo[p.wid])
             use = Using(w, "{size 30x8} | ~ 30x8", "{size 30x8} | fits")
             await until(pilot, use.mid.is_set, "the use")
-            assert use.got == (2, 2, []) and inner(p) == (30, 8) and told(w)[:2] == (30, 8)      # the window really is that size, and the app heard it from the screen
-            assert app.desk.geo[p.wid] == geo                                                        # the user's own place and size are not touched
+            assert use.got == (2, 2, []) and len(app.desk.panes) == 2      # the test has a pane of its own, and the app heard its size from the screen
+            assert inner(p) == first and told(w) == (*first, 1) and app.desk.geo[p.wid] == geo      # the user's own place, size and app are not touched
             await use.release(pilot)
-            await until(pilot, lambda: told(w)[:2] == first, "the user's size back")
+            await until(pilot, lambda: len(app.desk.panes) == 1, "the test pane gone")
             await settle(pilot, 0.1)
-            assert inner(p) == first and app.desk.geo[p.wid] == geo and not app.desk.temp
+            assert inner(p) == first and told(w) == (*first, 1) and app.desk.geo[p.wid] == geo and not app.desk.temp
     run(go())
 
 
 @pytest.mark.parametrize("others", [0, 1])      # alone, and with a page open beside the terminal
-def test_a_room_the_screen_cannot_give_fails_the_line_and_a_move_by_the_user_ends_it(world, others):
+def test_a_room_the_screen_cannot_give_fails_the_line_and_the_users_own_drag_is_theirs(world, others):
     w = world()
     w.desk.put_app("s", sized(), "user")
     w.desk.open("s")
@@ -161,16 +161,17 @@ def test_a_room_the_screen_cannot_give_fails_the_line_and_a_move_by_the_user_end
             p = pane(app, "s")
             await until(pilot, lambda: told(w)[2] == 1, "the first size")
             w.desk.drawers(others)
+            big = told(w)[0] + 4, told(w)[1] + 2
             use = Using(w, "{size 300x80} | fits", "{size 30x8} | ~ 30x8")
             await until(pilot, use.mid.is_set, "the use")
             assert use.got[:2] == (1, 2) and re.fullmatch(r"line 1: \{size 300x80\}: cannot be 300x80 here: the window gets \d+x\d+(, at most [\d a-z]+)?", use.got[2][0])
             x, y, bw, bh = app.desk.shown(p.wid)
             app.desk.place(p, (x + 1, y + 1, bw + 4, bh + 2))      # the user drags a corner: this is their size now
             await settle(pilot, 0.3)
-            assert inner(p) == (34, 10) and told(w)[:2] == (34, 10)      # while the use still holds the window: the room it asked for is gone
+            assert inner(p) == big and told(w)[:2] == big      # while the use still works: their window takes the drag as ever
             await use.release(pilot)
             await settle(pilot, 0.2)
-            assert inner(p) == (34, 10) and told(w)[:2] == (34, 10) and not app.desk.temp
+            assert inner(p) == big and told(w)[:2] == big and not app.desk.temp
     run(go())
 
 
