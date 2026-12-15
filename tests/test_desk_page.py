@@ -182,12 +182,13 @@ def test_a_line_beside_a_waiting_turn_runs_and_one_that_may_not_is_queued_and_dr
     send("ls")      # needs no brain: its answer comes, the page stays busy (what is typed next is not wiped when the answer of this one returns)
     page.wait(f"{log}.includes('ran ls')", what="the listing of the line beside")
     assert page.eval("!document.querySelector('.tmk-stop').hidden")
-    send("cd /tmp")      # may change the folder the waiting turn goes on in: queued behind it, and the transcript says so
-    page.wait(f"{log}.includes('queued: cd /tmp')", what="the note that it is queued")
-    assert page.eval("document.querySelector('.tmk-line').value") == "" and page.eval("!document.querySelector('.tmk-stop').hidden")
+    send("cd /tmp")      # may change the folder the waiting turn goes on in: waits behind it, and the transcript says so
+    page.wait(f"{log}.includes('waiting: cd /tmp')", what="the note that it waits")
+    page.wait("document.querySelector('.tmk-line').value === ''", what="the box emptied: the request answers once the grace of the server is over")
+    assert page.eval("!document.querySelector('.tmk-stop').hidden")
     page.eval("document.querySelector('.tmk-stop').click()")
     page.wait("document.querySelector('.tmk-stop').hidden", what="the end of the turn after Stop")
-    assert "Cancelled." in page.eval(log) and "dropped 1 queued line" in page.eval(log) and w.ck.telemetry()["busy"] is False
+    assert "Cancelled." in page.eval(log) and "dropped 1 waiting line" in page.eval(log) and w.ck.telemetry()["busy"] is False
 
 
 def _picture():

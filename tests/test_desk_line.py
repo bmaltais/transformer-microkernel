@@ -34,6 +34,12 @@ def bar(wid):
     return f"#win-tmk-{wid} .tmk-bar .tmk-line"
 
 
+def focus_bar(page, wid):
+    """A click on the bar, then the focus on it: the frame above it may still be loading and shift the layout, and a key typed before the bar has the focus goes nowhere."""
+    page.click_on(bar(wid))
+    page.eval(f"document.querySelector({bar(wid)!r}).focus()")
+
+
 def out_of(w, wid):
     return w.win(wid)["frame"]["face"]["state"]["out"]
 
@@ -48,7 +54,7 @@ def test_the_bar_sits_below_the_frame_outside_it_and_a_typed_line_runs_into_the_
     assert b["y"] >= f["y"] + f["h"] - 1 and page.eval(f"document.querySelector({bar(wid)!r}).placeholder") == "a line to run"      # below the page, outside it, with the hint
     assert page.eval(f"!document.querySelector('#win-tmk-{wid} iframe.face').contains(document.querySelector({bar(wid)!r}))") and page.eval(f"!!document.querySelector('#win-tmk-{wid} .tmk-bar .tmk-ps')")
     assert page.eval(f"document.querySelectorAll('#win-tmk-{wid} .tmk-attach, #win-tmk-{wid} .tmk-chips').length") == 0      # no files here
-    page.click_on(bar(wid))
+    focus_bar(page, wid)
     page.type("ls\n")
     until(page, "the output in the app's state", lambda: "ran ls" in out_of(w, wid))
     assert out_of(w, wid) == "$ ls\nran ls\n\n" and w.rt.calls == ["ls"] and w.ck.history == ["ls"]
@@ -64,13 +70,13 @@ def test_a_line_that_writes_goes_through_the_bar_as_through_the_prompt(live, fac
     w.ui.put_app("term", TERM, "user")
     wid = opened(page, w, ui, "term", front=True)
     page.wait(f"document.querySelector({bar(wid)!r})", what="the window's bar")
-    page.click_on(bar(wid))
+    focus_bar(page, wid)
     page.type("echo hi > out.txt\n")
     until(page, "the writing line to run", lambda: w.rt.calls == ["echo hi > out.txt"])
     until(page, "its echo in the app", lambda: "$ echo hi > out.txt" in out_of(w, wid))
 
 
-def test_a_line_typed_in_the_bar_while_a_turn_waits_for_a_brain_is_queued_and_the_app_says_so(waiting_site, face_page):
+def test_a_line_typed_in_the_bar_while_a_turn_waits_for_a_brain_waits_for_it_and_stop_drops_it(waiting_site, face_page):
     page = face_page
     w, ui, brain = waiting_site
     w.ui.put_app("term", TERM, "user")
@@ -79,12 +85,15 @@ def test_a_line_typed_in_the_bar_while_a_turn_waits_for_a_brain_is_queued_and_th
     t = threading.Thread(target=w.ck.submit, args=("think about it",), daemon=True)
     t.start()
     assert brain.asked.wait(5)
-    page.click_on(bar(wid))
+    focus_bar(page, wid)
     page.type("hello there\n")
-    until(page, "the note that the line is queued", lambda: "queued: hello there" in out_of(w, wid))
-    assert page.eval(f"document.querySelector({bar(wid)!r}).value") == "" and w.ck.history == ["think about it"]      # taken, not run yet
-    w.ck.cancel()
+    until(page, "the line to wait for the turn", lambda: len(w.ck._lines) == 1)
+    page.wait(f"document.querySelector({bar(wid)!r}).value === ''", what="the bar emptied: the request answers once the grace of the server is over")
+    assert w.ck.history == ["think about it"]      # taken, not run yet
+    w.ck.cancel()      # the turn ends and the line that waited is dropped: the app shows what it was
     t.join(5)
+    until(page, "the dropped line in the app", lambda: "$ hello there" in out_of(w, wid) and not w.ck._lines)
+    assert w.ck.history == ["think about it"]
 
 
 def test_no_message_of_a_face_makes_a_line_and_the_bar_still_does_once_a_person_types(live, face_page):
@@ -95,12 +104,12 @@ def test_no_message_of_a_face_makes_a_line_and_the_bar_still_does_once_a_person_
     page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
     page.eval("window.__posts = []; const f = window.fetch; window.fetch = (u, ...a) => { window.__posts.push(String(u)); return f(u, ...a); }")
     page.pump(1.5)      # the face sends all of its messages, about thirty times each
-    assert until(page, "the face's messages", lambda: in_face(page, "window.n")) > 10      # (it did send them)
+    until(page, "the face's messages", lambda: in_face(page, "window.n") > 10)      # (it did send them)
     page.click_on(f"#win-tmk-{wid} .wm-name")      # a person's click on the window gives the page an activation too
     page.pump(1.0)
     assert not any("desk_line" in p for p in page.eval("window.__posts")) and w.rt.calls == [] and w.ck.history == [] and out_of(w, wid) == ""
     assert not [e for e in w.ck.events() if e["type"] == "input"]      # nothing was typed, so nothing reached the cockpit
-    page.click_on(bar(wid))
+    focus_bar(page, wid)
     page.type("ls\n")      # what a person types in the bar does
     until(page, "the typed line", lambda: "ran ls" in out_of(w, wid))
     page.pump(0.5)
@@ -114,7 +123,7 @@ def test_a_line_typed_in_the_bar_is_in_the_terminals_up_arrow_and_the_other_way_
     w.ui.put_app("term", TERM, "user")
     wid = opened(page, w, ui, "term", front=True)
     page.wait(f"document.querySelector({bar(wid)!r})", what="the window's bar")
-    page.click_on(bar(wid))
+    focus_bar(page, wid)
     page.type("ls\n")
     until(page, "the line to run", lambda: "ran ls" in out_of(w, wid))
     page.eval("document.querySelector('.tmk-console .tmk-line').focus()")
@@ -123,6 +132,6 @@ def test_a_line_typed_in_the_bar_is_in_the_terminals_up_arrow_and_the_other_way_
     page.key("ArrowDown")      # back to the empty draft
     page.type("pwd\n")
     until(page, "the Terminal's line to run", lambda: w.ck.history == ["ls", "pwd"])
-    page.click_on(bar(wid))
+    focus_bar(page, wid)
     page.key("ArrowUp")
     assert page.eval(f"document.querySelector({bar(wid)!r}).value") == "pwd"      # and the bar's Up gives the Terminal's

@@ -15,7 +15,7 @@ base of all the others and may be replaced but never turned off: `tokens` (the `
 own (so one that does not parse cannot swallow another), then the bridge, then the JS of each element that has some, each in a script of its own (so one that
 throws leaves the others), then the page itself (`document`, tmk/face.py).
 
-An element is code that runs in every face, so it comes from tmk, the user or a brain on a line the user typed, never from the web (the cockpit refuses a change
+An element is code that runs in every face, so it comes from tmk, the user or a brain on the user's own act (a typed line, or a click in a window of tmk), never from the web (the cockpit refuses a change
 made in a turn that web text shaped). The CSS may not load anything or leave its tag (`css_fault`), the JS may not leave its script (`js_fault`), and the sizes are
 capped. The manifest offers one rule per element of the user's, with the `:component` line that shows it, never its text."""
 

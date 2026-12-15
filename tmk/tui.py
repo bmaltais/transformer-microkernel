@@ -856,7 +856,7 @@ class Tui(App):
     # -- turns
 
     def start(self, fn, *args, status="", line=None):
-        """A turn on a thread of its own; while one waits (`self.turn`) the cockpit has said that this one may run beside it (`refused`): it takes none of the bar.
+        """A turn on a thread of its own; while one is on (`self.turn`) the cockpit has said that this one may run beside it or wait its turn on this thread (`refused`): it takes none of the bar.
         `line`: what to put back in the prompt if the cockpit refuses it after all (the turn went on meanwhile)."""
         beside = bool(self.turn)
         t = threading.Thread(target=self.work, args=(fn, args, line, beside), daemon=True)
@@ -897,7 +897,7 @@ class Tui(App):
         self.note(f"busy: {why}." + (" The line is kept: Up recalls it." if line else ""), "warn")
 
     def refused(self, why: str) -> bool:
-        """While a turn runs, `why` is the cockpit's answer to "may this line run beside it?" ("" = yes): a line it refuses stays where it is, with the reason."""
+        """While a turn runs, `why` is the cockpit's answer to "may this line go on?" ("" = yes: it runs beside the turn or waits its turn): a line it refuses (an undo line) stays where it is, with the reason."""
         if why:
             self.note(f"busy: {why}. The line is kept; Ctrl+C cancels the turn.", "warn")
         return bool(why)

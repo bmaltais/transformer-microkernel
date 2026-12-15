@@ -54,10 +54,10 @@ goes up again only when the state is fresh (the window reset by `:forget`, a hot
 app makes carries the epoch and the trust of that moment and is judged by them; what the desktop asks of the world for an app (readings, a quiet line) is
 handed back with the epoch it was asked for. The epoch grows at every replace, reset, `:forget` and close, and anything of an older one is dropped: nothing an
 app made or was told before is applied to what it is now. Host data (`host.*`) is in no prompt of its own accord: an app that binds it, or has a `line`, cannot ask or run a
-visible line (a brain sees it only by reading that window on a line the user typed); a reload that drops such a binding starts the state anew, so the data cannot move into an app that can.
+visible line (a brain sees it only by reading that window on the user's own act); a reload that drops such a binding starts the state anew, so the data cannot move into an app that can.
 
-Who changes the layers: the user (a typed `:line`, and the chrome of the frontend: launcher, dock, settings) and a brain on a turn of a typed line
-(tmk/cockpit.py checks that). A click in an app, a callback or a mini-app never installs, changes or removes an app, a key or the look: an app's
+Who changes the layers: the user (a typed `:line`, and the chrome of the frontend: launcher, dock, settings) and a brain on a turn of the user's own act (a typed line, or a click, key or form
+of a window of tmk that web text did not shape; tmk/cockpit.py checks that). A mini-app, a page's button, an app's clock or an app that web text shaped never installs, changes or removes an app, a key or the look: an app's
 `open` only opens an app that is installed (`install=False`).
 
 What reaches a frame: every string of every frame and message is cleaned by `safe()` (tmk/gate.defang): an escape sequence, a CR, a C1 or a direction
@@ -493,7 +493,7 @@ class Desktop:
         it; only the user's own lines and the chrome do that (`install=False` for an app, a brain on a line the user did not type, a callback).
         The entry is read, the window made and put in the table in one step under the sync lock: a change of ui.tmk that syncs meanwhile comes
         before it (the window is made from it) or after (it is carried into the window), and two opens of one app make one window. `focus`: the user's own
-        typed line asks for it, so the `open` message says the window comes to the front and takes the keys (as one opened from the launcher does); a brain, a
+        act (a typed line, or a click in a window) asks for it, so the `open` message says the window comes to the front and takes the keys (as one opened from the launcher does); a brain, a
         trigger or a callback never says it; `Cockpit._open_app` says it for a window that is open already, and the page says its desktop again after it raised one (`Desktop.front`)."""
         if not isinstance(name, str):
             raise ValueError("open needs the name of an app")  # noqa: TRY004 - a ValueError is the sentence for the user
@@ -1157,7 +1157,9 @@ class Desktop:
         """What an app asked for after a call of its own (an event, a tick, a reload that started it anew, a reset), then its new frame. One window's
         failure is a note, never the end of the others' ticks. While a brain's `use` works the window, what comes of its clock and its answers is named (`using`);
         the user's own `hand` is made. `named`: the list a brain's press named for these effects (`_Using.hold`), which holds whether or not the `use` is still there.
-        `own`: these effects are the user's own click, key or form (never a chain, a clock or an answer): what they ask of a brain is the user's own act (`Cockpit.app_event`)."""
+        `own`: these effects are the user's own click, key or form (never a chain, a clock or an answer): what they ask of a brain is the user's own act (`Cockpit.app_event`).
+        `hand` and `own` differ on purpose: `hand` says the effects are made whatever a brain's `use` is testing (the user's own chain too: a reply, a stop, a `line`), and decides nothing about
+        authority; `own` is authority, given only to the click, key or form itself, so a reply, a clock tick or a chain that follows one can never arm an own turn."""
         try:
             self._apply(w, effects, first, named=named if named is not None else None if hand or w.using is None else w.using.named, own=own)
         except Exception as e:   # noqa: BLE001 - one window must not stop the clock of the others

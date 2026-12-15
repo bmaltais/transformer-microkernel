@@ -348,8 +348,9 @@ class WebUI:
         return fid
 
     def start_turn(self, fn, *args):
-        """Runs a turn in a thread. Waits `grace` seconds so a refusal (Busy, UIError) can still be answered as 409/400 (the cockpit says why: a line that
-        needs a brain waits for the turn that waits for one, and the page keeps its text); a turn still running after that is simply 202 and its outcome arrives as events."""
+        """Runs a turn in a thread. Waits `grace` seconds so a refusal (Busy, UIError) can still be answered as 409/400 (the cockpit says why: a click that may not run
+        beside the waiting turn, or an undo line while a turn runs; the page keeps its text); a typed line that meets a turn waits on this thread (`Cockpit.submit`) and is simply 202, and so is a turn still
+        running after that: its outcome arrives as events."""
         box = {}
 
         def run():
