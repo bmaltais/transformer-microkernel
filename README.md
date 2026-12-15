@@ -468,9 +468,9 @@ built dice (dice)
   you saved from the web (`rm` ends it too). A brain's `remember` of such an answer is refused: type `:remember TEXT` yourself.
 - **Profiles:** `run.py --policy strict` limits where brains write, what they fetch and how often they are called; `offline` keeps everything on
   this machine; `dev` is the default. `:policy` shows the one in use. It applies from the next start.
-- **Network.** Off until you turn it on: `--net`, `:net on`, `:net-allow HOST` or a typed `curl URL` (public hosts, 256 KB, 15 s; a `curl` that the policy refuses changes nothing). A brain fetches from the hosts you allow (`--net-allow HOST` at the start, or `:net-allow HOST [--save] [--lan]` while you work, `:net-deny HOST` takes one out, `--save` keeps
-  it in `net.tmk`), and from any public host on a request you made yourself (a line you typed, a click in one of your own windows) when no web text shaped it: nobody asks, and the host goes with the turn.
-  In a paste (several lines) or with an attachment, only a host your text names counts as yours. `:net off` closes it for the session, even to a typed `curl`. The policy limits all of it. An app that asks a brain can fetch only from the hosts it names itself *and* you have allowed
+- **Network.** Off until you turn it on: `--net`, `:net on`, `:net-allow HOST` or a typed `curl URL` (any host, `localhost` and your network too, 256 KB, 15 s; a `curl` that the policy refuses changes nothing). A brain fetches from the hosts you allow (`--net-allow HOST` at the start, or `:net-allow HOST [--save] [--lan]` while you work, `:net-deny HOST` takes one out, `--save` keeps
+  it in `net.tmk`), and from any host on a request you made yourself (a line you typed, a click in one of your own windows) when no web text shaped it, `localhost` and your network included: nobody asks, and the host goes with the turn.
+  After web text, or in a paste (several lines) or with an attachment that does not name the host, a new host is not refused: the whole answer waits in the orange window and `:approve` runs it, for that run only (your network after web text still needs `:net-allow HOST --lan`). `:net off` closes it for the session, even to a typed `curl`. The policy limits all of it. An app that asks a brain can fetch only from the hosts it names itself *and* you have allowed
   (`:app DIR` asks you about the ones it names).
 
 Limits today: with a state dir your files live on the host, with no limit on their number, size (2 GiB) or the length of a name (255 bytes); the policy may
