@@ -460,9 +460,9 @@ built dice (dice)
   replaced by a placeholder in the brain trace and in what an app reads (`tmk.stats`), and a line that holds one is not recorded in the trace and reflex files; a pack export refuses it. It is a filter, not a guarantee.
 - **What runs without a question, and what asks.** A line you type runs: a command, an app opened by its name (`aitop`, `open life`, `the calc app`),
   or a request to a brain. Web text from an earlier turn is dropped and the request asked again, when only reads were done so far (else it asks). What asks is what web text read *in the same request*
-  (or a tool, app or note that web text made) wants to change, build or save, and a host a brain wants to fetch that you have not allowed. It opens
+  (or a tool, app or note that web text made) wants to change, build, save or fetch from a host you have not allowed. It opens
   a security window (orange title bar "Security: tmk-os asks", in the terminal and in the browser, drawn by the screen itself, never by an app or a
-  brain) with one line of what it would do, one line of why, a Details part with the whole text, and two buttons, "Run it" and "Don't" (for a host: "Once", "Always", "No").
+  brain) with one line of what it would do, one line of why, a Details part with the whole text, and two buttons, "Run it" and "Don't".
   The focus starts on the refusal, nothing answers in the first half second, Esc refuses. Without a window (a plain terminal, ssh) type `:approve`
   to run exactly what is shown, or the word of the question; any other line drops it, and `:no` drops it without asking a brain. Only what is *in* a file counts: its name, and `ls` or `ll`, do not. `:trust PATH` clears the label of a file
   you saved from the web (`rm` ends it too). A brain's `remember` of such an answer is refused: type `:remember TEXT` yourself.
