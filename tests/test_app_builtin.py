@@ -15,17 +15,16 @@ from test_vfs_kernel import reference_host
 from vfs_host import TinyHost
 
 from tmk.kernel import (
-    LANE,
-    LANE_BIN,
-    LANE_TXT,
-    LANE_WASM,
+    KERNEL_BIN,
     ksyms_path,
     session_input,
     wasmtime_stdout,
 )
 from tmk.runner import ENGINE
 
-LANE_ENGINE = os.path.join(LANE, os.path.basename(ENGINE))      # the lane kernel has a circuit and an engine of its own
+# the lane kernel (build-out/lane: the base plus builtins-lane.txt) has its weights, circuit and engine of its own
+LANE = os.path.join(os.path.dirname(KERNEL_BIN), "lane")
+LANE_WASM, LANE_TXT, LANE_BIN, LANE_ENGINE = (os.path.join(LANE, n) for n in ("microkernel.wasm", "microkernel.txt", "microkernel.bin", os.path.basename(ENGINE)))
 pytestmark = pytest.mark.skipif(not (os.path.exists(LANE_WASM) and os.path.exists(LANE_BIN) and os.path.exists(LANE_ENGINE)), reason="run ./build.sh first")
 
 

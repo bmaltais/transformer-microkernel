@@ -7,9 +7,9 @@ mkdir -p build-out
 uv sync -q
 echo "[1/3] compiling kernel/microkernel.c -> wasm32 -> lowered transformer-vm program (the base, and the lane kernel: the base plus builtins-lane.txt)"
 uv run python -c "
-from tmk.kernel import KERNEL_C, LANE_TXT, LANE_WASM, compile_kernel
+from tmk.kernel import KERNEL_C, compile_kernel
 n, ib = compile_kernel(); print(f'  {n} lowered WASM instructions, input_base={ib}')
-n, ib = compile_kernel(KERNEL_C, LANE_WASM, LANE_TXT, lane=True); print(f'  lane: {n} lowered WASM instructions')" 2>&1 | grep -v INFO
+n, ib = compile_kernel(KERNEL_C, 'build-out/lane/microkernel.wasm', 'build-out/lane/microkernel.txt', lane=True); print(f'  lane: {n} lowered WASM instructions')" 2>&1 | grep -v INFO
 echo "[2/3] baking the program into transformer weights (First Futamura Projection)"
 root=$PWD
 bake() {   # bake DIR: DIR/microkernel.txt -> DIR/microkernel.bin, skipped when what it is made from is unchanged
