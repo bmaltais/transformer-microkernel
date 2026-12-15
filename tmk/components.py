@@ -5,7 +5,11 @@ change, undo, the quarantine of a damaged file, poll).
 
   {"subtype": "components", "version": 1,
    "elements": {NAME: {"use": LINE, "css": CSS, "js": JS?, "example": HTML?, "by": "user"|"host"|"brain:X"}},
-   "off": [NAME ...]}
+   "off": [NAME ...], "accent": HUE}
+
+`accent` (a whole hue, 0 to 360) is the person's accent colour: one more style that comes after every element and holds `--hue` as `!important`, so it
+beats a face that pins its own `:root{--hue:258}` (what a brain wrote by habit) and every face follows it. Without it, nothing changes: the `--hue` of the
+tokens is the default and a face may set its own.
 
 The elements that ship are folders of the repo, `packs/components/NAME/` (`element.md`: front matter `name` and `use`, then the example HTML; `element.css`;
 `element.js` when it has behaviour), and are read from there: nothing is copied into the layer until the user changes something. An entry of `elements` is the
@@ -37,6 +41,7 @@ RESERVED = ("on", "off", "undo")       # words of `:component`: no element is ca
 CORE = ("tokens", "base")              # first in every face, replaced but never turned off
 USE_MAX, TEXT_MAX, ELEMENT_MAX, ALL_MAX, MAX_ELEMENTS = 200, 16 * 1024, 16 * 1024, 96 * 1024, 48
 FIELDS = ("use", "css", "js", "example")
+ACCENT_PART = "_accent"      # the name of that style in a frame (an element is never called this: ELEMENT_NAME has no underscore)
 SHIPPED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "components")
 MARKER = "{{components}}"      # where a skill wants the list of the elements that are on (`fill`)
 SUMMARY = ("The named elements of the look that every face gets: CSS and a small JS each. The ones tmk ships are read from its folder; yours replace them by name. "
@@ -139,7 +144,9 @@ def _element(name, e):
 
 
 def _check(doc):
-    keys_in("the document", doc, ("subtype", "version", "elements", "off"))
+    keys_in("the document", doc, ("subtype", "version", "elements", "off", "accent"))
+    if "accent" in doc and not (type(doc["accent"]) is int and 0 <= doc["accent"] <= 360):
+        raise ValueError("accent is a whole hue from 0 to 360")
     elements, off = doc.get("elements"), doc.get("off")
     if not isinstance(elements, dict) or len(elements) > MAX_ELEMENTS or not isinstance(off, list) or len(off) > 2 * MAX_ELEMENTS:
         raise ValueError(f"the document needs elements (an object of at most {MAX_ELEMENTS}) and off (a list of names)")
@@ -152,7 +159,8 @@ def _check(doc):
 
 
 def _capabilities(doc):
-    caps = [Capability("rule", f"element {n}", f":component {n}", "an element of your own") for n in sorted(doc["elements"])]
+    caps = [Capability("rule", "accent", f":component accent {doc['accent']}", f"the accent colour of every face: hue {doc['accent']}")] if "accent" in doc else []
+    caps += [Capability("rule", f"element {n}", f":component {n}", "an element of your own") for n in sorted(doc["elements"])]
     return (*caps, *(Capability("rule", f"element {n} off", f":component on {n}", "turned off") for n in sorted(doc["off"])))
 
 
@@ -240,7 +248,12 @@ class ComponentLayer(LiveLayer):
 
     def bundle(self):
         """The Bundle of the elements that are on."""
-        parts = tuple((e.name, e.css, e.js) for e in self.elements().values())
+        self.poll()
+        with self._lock:      # (the elements and the accent of one state of the document)
+            parts = tuple((e.name, e.css, e.js) for e in self._all.values() if e.on)
+            accent = self._doc.get("accent")
+        if accent is not None:
+            parts += ((ACCENT_PART, f":root{{--hue:{accent}!important}}", None),)
         digest = hashlib.sha256("\0".join(f"{n}\1{c}\1{j or ''}" for n, c, j in parts).encode()).hexdigest()[:12]
         return Bundle(parts, digest)
 
@@ -255,6 +268,25 @@ class ComponentLayer(LiveLayer):
         if not self.change(edit, by, f"component {name} {verb}"):
             return f"{name} is already {verb}"
         return f"{name} is {verb}"
+
+    def accent(self):
+        """The person's accent hue (0 to 360), or None: the faces' own."""
+        self.poll()
+        with self._lock:
+            return self._doc.get("accent")
+
+    def set_accent(self, hue, by):
+        """The accent colour of every face (a whole hue 0 to 360), or None to give it back to the faces. The sentence that says what happened; Error for anything else."""
+        if hue is not None and not (type(hue) is int and 0 <= hue <= 360):
+            raise self.Error("the accent is a hue: a whole number from 0 to 360 (258 blue, 150 green, 55 orange, 300 purple, 20 red), or default")
+        def edit(doc):
+            if hue is None:
+                doc.pop("accent", None)
+            else:
+                doc["accent"] = hue
+        if not self.change(edit, by, "component accent " + ("default" if hue is None else str(hue))):
+            return "the accent is already " + ("each face's own" if hue is None else f"hue {hue}")
+        return "every face has its own accent again" if hue is None else f"the accent of every face is hue {hue}"
 
     def put(self, name, by, values=None, edits=None):
         """Make or change the element `name`: `values` ({use, css, js, example}: a value replaces the field, null takes js or example out) and/or `edits` ({field:

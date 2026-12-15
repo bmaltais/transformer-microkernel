@@ -127,7 +127,7 @@ _META = (":approve", ":no", ":trust PATH", ":layers", ":explain NAME", ":policy"
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
          ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]", ":history",
          ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":key F7 app:NAME", ":layout desktop", ":style [KEY VALUE]", ":undo-ui",
-         ":skill [NAME]", ":skill on NAME", ":skill off NAME", ":skill undo", ":component [NAME]", ":component on NAME", ":component off NAME", ":component undo",
+         ":skill [NAME]", ":skill on NAME", ":skill off NAME", ":skill undo", ":component [NAME]", ":component on NAME", ":component off NAME", ":component accent HUE", ":component undo",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST",
          ":requests [stop [APP]]", ":bar [on|off]")
 _MEMORY_KINDS = ("remember", "recall", "forget")
@@ -214,7 +214,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :rm-app NAME   remove an app and its keys        :key F7 app:NAME|pin:NAME|none|default   what a function key (F2 to F9) opens
 :layout desktop|split   how the page lays out the windows    :style [KEY VALUE]   the look (alone: what is set)    :undo-ui   take back the last change of ui.tmk, style.tmk or components.tmk
 :skill         the skills a brain gets when a request needs them (alone: the list)    :skill NAME   show one    :skill on|off NAME   turn one on or off    :skill undo   go back one change
-:component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME   turn one on or off    :component undo   go back one change
+:component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME   turn one on or off    :component accent HUE|default   the accent colour of every face    :component undo   go back one change
 :pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
 :net [on|off]  the network, the hosts a brain may fetch and where each came from; on or off for this session
@@ -306,7 +306,7 @@ APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  mak
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
  {"kind":"desk","set":{"keys":{"f6":"app:tally"}}}           change the function keys (f2 to f9: app:NAME, pin:NAME, none; null puts one back), the layout or what opens at start
- {"kind":"style","set":{"density":"compact"}}                change the look (theme, font, density, window): a patch of style.tmk
+ {"kind":"style","set":{"density":"compact"}}                change the look (theme auto|light|dark|NAME, font, density, window): a patch of style.tmk
  {"kind":"component","name":"switch","edit":{"css":[["--sw:25px","--sw:34px"]]}}   change an element every app face uses (the gui-app skill lists them; cat /components/NAME/element.css): "edit" = small edits of css, js, use; "set":{"use","css","js"} makes or replaces one. Not from a mini-app or a web page's button
 """
 
@@ -566,7 +566,8 @@ class Cockpit:
                            "bar": self._m_bar})
         self._raw = {"evolve": self._m_evolve, "compile": self._m_compile, "pack": self._m_pack}   # these take the rest of the line as typed
         self._ui_verbs = {"open": self._open_entry, ":open": self._m_open_arg, ":explain": lambda name: self._m_explain([name]),
-                          ":app": lambda name: self._desk().open(name, install=False)}   # the only local verbs a payload may call
+                          ":app": lambda name: self._desk().open(name, install=False),
+                          ":style": lambda rest: self._look_click(":style", rest), ":component": lambda rest: self._look_click(":component", rest)}   # the only local verbs a payload may call
 
     # ---- events ---------------------------------------------------------------------------------------------------------
     def subscribe(self, fn):
@@ -1236,6 +1237,16 @@ class Cockpit:
             return False
         return self._guard(Action("run", {"cmd": cmd}))
 
+    def _look_click(self, verb, rest):
+        """`:style KEY VALUE` and `:component accent HUE` from a button of an app, with no brain: the look is changed by a line of the OS (an app's `run` step), not by
+        a turn that asks a brain to find the name of a theme. Only the user's own click, key or form (`_own`); never a window that web text shaped, a clock or an answer."""
+        if not self._own:
+            raise ValueError(f"{verb} changes the look: only your own click or line does (not a window that web text shaped, a clock or an answer)")
+        args = rest.split()
+        if verb == ":component" and args[:1] != ["accent"]:
+            raise ValueError("a button changes one thing of the elements: the accent (:component accent HUE)")
+        (self._m_style if verb == ":style" else self._m_component)(args)
+
     def _guard(self, action):
         return self._guard_fn(lambda: self._perform(action))
 
@@ -1510,6 +1521,8 @@ class Cockpit:
             return self._beside_why_run(f"cat {rest.strip()}", trust)
         if verb == ":explain":
             return ""
+        if verb in (":style", ":component"):
+            return "it changes the look, which a turn that waits for a brain does not allow beside it"
         if verb in self._ui_verbs:
             return f"{verb} opens a window or a pin"
         cmd = text.strip()
@@ -3234,14 +3247,19 @@ class Cockpit:
                           min((s.trust for s in every.values() if s.trust < Trust.KEYBOARD), default=None))
 
     def _m_component(self, args):
-        """`:component` lists the elements, `:component NAME` shows one, `:component on|off NAME` and `:component undo` change components.tmk."""
+        """`:component` lists the elements, `:component NAME` shows one, `:component on|off NAME`, `:component accent HUE|default` and `:component undo` change components.tmk."""
         desk = self._desk()
         if args[:1] in (["on"], ["off"]):
             self._say_out(desk.switch_element(self._one(args[1:], f":component {args[0]} NAME"), args[0] == "on", "user"), ":component")
         elif args == ["undo"]:
             self._say_out(desk.undo("user", only="components"), ":component")
+        elif len(args) == 2 and args[0] == "accent":      # (`:component accent` alone shows an element of that name, if the user has one)
+            word = args[1].lower()
+            said = desk.components.set_accent(None if word == "default" else int(word) if word.isascii() and word.isdigit() else word, "user")
+            desk.sync()      # (every face is loaded again with it)
+            self._say_out(said, ":component")
         elif args and args[0] in ("on", "off", "undo"):
-            raise ValueError("usage: :component [NAME]; :component on NAME; :component off NAME; :component undo")
+            raise ValueError("usage: :component [NAME]; :component on NAME; :component off NAME; :component undo; :component accent HUE")
         else:
             every = desk.components.elements(only_on=False)
             if args:

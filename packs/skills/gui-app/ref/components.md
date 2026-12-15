@@ -6,6 +6,7 @@ Read the element first: cat /components/NAME/element.css (element.js and element
   edit has css, js, use or example; each is a list of ["old text","new text"], and each old text must be in that field exactly once (copy it from what you read). It changes the shipped element into the user's own version; every face is drawn again with it. Prefer the one number that carries the size (a --variable) to many.
 - Make or replace whole: {"kind":"component","name":"rating","set":{"use":"one line of at most 200 characters: what it is and how to write it","css":"...","js":"...","example":"<tmk-rating bind=\"stars\"></tmk-rating>"}}
   A new element needs use and css. js is for behaviour and is optional. It starts at the shipped one of that name when there is one, so set only what changes.
+- The accent colour of every app is not an element edit: it is one hue, {"run": ":component accent 150"} in a button's handler or the person's line (default gives it back). It wins over an app that pins its own --hue; an edit of --hue in tokens does not.
 - Size: 16 KB an element, 96 KB all together. To undo: the user types :component undo (or :undo-ui).
 - Then use it by name in the app that asked (an app action with small face edits) and do not copy its CSS into the app.
 

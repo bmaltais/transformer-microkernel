@@ -247,7 +247,10 @@ class LiveShell:
         boot = dma.dump(self)
         if boot is None:
             raise RuntimeError("the kernel's boot files cannot be read")
-        from .brains import DEFAULT_MODEL, MODEL_FILE      # the setting of the claude brains: a file the person sees in `ls /etc` and changes with `echo`
+        from .brains import (  # the setting of the claude brains: a file the person sees in `ls /etc` and changes with `echo`
+            DEFAULT_MODEL,
+            MODEL_FILE,
+        )
         boot.set_dir(MODEL_FILE.rpartition("/")[0])
         boot.set_file(MODEL_FILE, DEFAULT_MODEL.encode() + b"\n")
         merged = merge_boot(boot, self.userfs)

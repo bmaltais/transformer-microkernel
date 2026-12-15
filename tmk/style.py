@@ -2,7 +2,7 @@
 0600, one canonical JSON document (tmk/livelayer.py holds what it shares with ui.tmk: the change, the rollback slot per change, undo, the
 quarantine of a damaged file, poll). Every key is optional.
 
-  {"subtype": "style", "version": 1, "theme": "auto"|NAME, "themes": {NAME: {"dark": bool, "colors": {the keys of an Omarchy colors.toml}}},
+  {"subtype": "style", "version": 1, "theme": "auto"|"light"|"dark"|NAME, "themes": {NAME: {"dark": bool, "colors": {the keys of an Omarchy colors.toml}}},
    "font": {"mono": FAMILY, "sans": FAMILY}, "density": "compact"|"normal"|"roomy",
    "window": {"radius": 0..24, "title": 24..48, "gap": 0..32, "shadow": 0..3, "opacity": 0.6..1, "buttons": "right"|"left",
               "wallpaper": "plain"|"gradient"|"dots"}}
@@ -17,7 +17,8 @@ in a stylesheet. `auto` is the Omarchy theme when there is one, else today's loo
 palette. Look is what a frontend holds: it follows the Omarchy theme (tmk.theme.Watcher) and this layer, and gives the Theme (colours),
 the stylesheet of the desk page (`desk_css()`), and the tokens (`tokens`, with defaults) of the window. With no style.tmk its stylesheet is
 `theme.desk_css(...)` byte for byte. A few palettes ship in packs/themes/*.json (bundled_themes()); `:style theme NAME` copies one into the document, which stays complete in
-itself. The manifest offers one rule per thing that is set (theme, density, font, window) with the `:style ...` line that sets it."""
+itself. `light` and `dark` are two of them, so that "make it light" is a name and not a guess: `auto` follows the Omarchy theme (or the system), `light` and
+`dark` are the plain palettes of the Glassy look (a name is read in lower case). The manifest offers one rule per thing that is set (theme, density, font, window) with the `:style ...` line that sets it."""
 
 from __future__ import annotations
 
@@ -183,7 +184,7 @@ def _number(key):
 
 
 # typed key -> (where in the document, how its text is read, what it takes)
-SETTINGS = {"theme": (("theme",), _text, "auto, or the name of a theme"),
+SETTINGS = {"theme": (("theme",), lambda v: _text(v).lower(), "auto, light, dark, or the name of a theme"),
             "density": (("density",), _text, " | ".join(DENSITY)),
             "font-mono": (("font", "mono"), _text, "a font name"),
             "font-sans": (("font", "sans"), _text, "a font name"),
@@ -222,7 +223,7 @@ def describe(doc):
     lines += ["", "Set one with :style KEY VALUE (VALUE `default` takes it out):"]
     width = max(map(len, SETTINGS))
     lines += [f"  {k:<{width}}  {what}" for k, (_, _, what) in SETTINGS.items()]
-    lines.append("The look of the app faces is in the elements: :component lists them.")
+    lines.append("The look of the app faces is in the elements (:component lists them); their accent colour is :component accent HUE (0 to 360).")
     names = sorted({*themes, *_bundled()})
     lines += ["", "Themes: auto" + "".join(f", {n}" for n in names)]
     return "\n".join(lines)

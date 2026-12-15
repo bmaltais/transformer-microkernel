@@ -401,6 +401,7 @@ An app you install is yours and has the trust of your own files. **Read a folder
 - Colours, fonts and spacing are the user's (`:style`), never the app's.
 - TOML wants `{ ... }` on one line; a list `[ ... ]` inside it may go over several, as in the `handlers.toml` files here.
 - `run` is for commands of the kernel. The cockpit's own lines (`open FILE`, `:open PIN`) are not for an app written as a folder.
+  The look is the one exception, since a button of a Settings app needs no brain: a visible `run = ":style theme dark"` (`auto`, `light`, `dark` or a theme's name; `:style` lists the settings) or `run = ":component accent 150"` (a hue 0 to 360, or `default`) changes it at once, on the user's own click only. It is refused in a window that web text shaped, and beside a turn that waits for a brain the window says so.
 - Key names in `[keys]` are lowercase: one printable character, `ctrl+x`, or `enter` `backspace` `delete` `tab` `space` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` (`Enter` or `Return` is refused).
 - The language of the expressions: the top of [`tmk/uiexpr.py`](../../tmk/uiexpr.py). Steps, keys and the limits of an app: the top of [`tmk/apps.py`](../../tmk/apps.py).
 

@@ -478,6 +478,32 @@ def test_a_face_app_opens_in_the_desk_shows_its_state_a_click_calls_its_handler_
     until(page, "the form's text in the face", lambda: shows() == "n=2 note=hello")
 
 
+PINNED = {"title": "Pinned", "state": {"n": 0}, "face": "<style>:root{--hue:258}</style><h1 id=h>pinned</h1><button class=primary>Add</button><script>tmk.on(s=>{h.textContent='n='+s.n})</script>"}
+FACE_HUE = "getComputedStyle(document.documentElement).getPropertyValue('--hue')"
+
+
+def test_light_dark_and_the_accent_reach_a_face_that_pins_its_own_hue(live, face_page):
+    """The Settings app of the real-Claude trial: `:style theme dark|light` turns the faces' scheme (no theme name to guess) and `:component accent HUE` their colour, which a face's own
+    `:root{--hue:258}` no longer hides. The typed lines are the lines an app's `run` step makes (tests/test_look_buttons.py)."""
+    page = face_page
+    w, ui = live
+    w.ui.put_app("pinned", PINNED, "user")
+    desk_page(page, ui)
+    opened(page, w, ui, "pinned")
+    page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
+    until(page, "the face", lambda: in_face(page, "document.getElementById('h') && document.getElementById('h').textContent") == "n=0")
+    assert in_face(page, FACE_HUE) == "258"
+    for word in ("dark", "light", "dark"):
+        send_line(page, f":style theme {word}")
+        page.wait(f"document.documentElement.dataset.theme === '{word}'", 10, f"the {word} page")
+        until(page, f"the {word} face", lambda word=word: in_face(page, "document.documentElement.dataset.look") == word)
+    send_line(page, ":component accent 150")
+    until(page, "the accent in the face", lambda: in_face(page, FACE_HUE) == "150")      # (the face was loaded again with the accent)
+    assert in_face(page, "document.documentElement.dataset.look") == "dark"
+    send_line(page, ":component accent default")
+    until(page, "the face's own hue back", lambda: in_face(page, FACE_HUE) == "258")
+
+
 BUZZ = {"title": "Buzz", "state": {"n": 0, "x": 0}, "keys": {"x": ["inc"]}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}, "xs": {"do": [{"set": {"x": "=x + 1"}}]}},
         "face": "<h1 id=h></h1><button id=twice>Twice</button><script>tmk.on(s=>{h.textContent='n='+s.n});twice.onclick=()=>{tmk.call('inc');tmk.call('inc')};"
                 "setInterval(()=>{tmk.call('inc');parent.postMessage({tmk:'key',key:'x'},'*');parent.postMessage({tmk:'up',key:'F6'},'*');parent.postMessage({tmk:'up',key:'F7',alt:true},'*')},100)</script>"}
