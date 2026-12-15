@@ -27,7 +27,7 @@ class ScriptedBar:
         self.deliver, self.asked, self.closed, self.stopped = deliver, [], False, False
         ScriptedBar.made.append(self)
 
-    def ask(self, text):
+    def offer(self, text):
         self.asked.append(text)
 
     def stop(self):
