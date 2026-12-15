@@ -1,6 +1,7 @@
-"""tmk/composer.py, what the prompts of both frontends do with a big paste (#41): pure, no terminal, no files. The page (tmk/web/app.js) holds the
+"""tmk/composer.py, what the prompts of both frontends do with a big paste (#41): pure, no terminal, no files. The page (desktop/overlay/prompt.ts) holds the
 same numbers and the same token; the last tests read them out of it."""
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ import pytest
 
 from tmk import composer as C
 
-APP = (Path(__file__).parent.parent / "tmk" / "web" / "app.js").read_text()
+APP = (Path(__file__).parent.parent / "desktop" / "overlay" / "prompt.ts").read_text()
 
 
 def test_line_ends_become_one_kind():
@@ -56,6 +57,13 @@ def test_a_picture_token_is_not_expanded_as_text():
 def test_the_limits_of_the_page_are_the_limits_of_the_composer():
     got = {k: int(v.replace("_", "")) for k, v in re.findall(r"\b(MAX_TEXT|FOLD_AT_LINES|FOLD_AT_CHARS) = ([\d_]+)", APP)}
     assert got == {"MAX_TEXT": C.MAX_TEXT, "FOLD_AT_LINES": C.FOLD_AT_LINES, "FOLD_AT_CHARS": C.FOLD_AT_CHARS}
+
+
+def test_the_most_the_page_attaches_is_what_the_composer_and_the_web_servers_body_cap_allow():
+    from tmk import webui
+    settings = (Path(__file__).parent.parent / "desktop" / "overlay" / "settings.ts").read_text()
+    assert math.prod(int(n) for n in re.search(r"ATTACH_BYTES = ([\d* ]+);", settings)[1].split("*")) == C.MAX_ATTACH_TOTAL
+    assert webui.MAX_BODY >= (C.MAX_ATTACH_TOTAL + 2) // 3 * 4 + C.MAX_TEXT * 6      # the files in base64, and the longest line with every character escaped
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")

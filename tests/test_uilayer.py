@@ -673,3 +673,10 @@ def test_d4_a_definition_that_differs_only_in_the_type_of_a_value_is_checked_and
     assert True in seen and ui.apps()["a1"].definition["state"]["n"] == 1
     assert make_ui(st).put_app("a1", {**APP, "state": {"n": 1.0}}, "user") is True
     assert repr(make_ui(st).apps()["a1"].definition["state"]["n"]) == "1.0"
+
+
+def test_a_pin_name_is_one_definition_for_the_layer_the_cockpit_and_the_web_server():
+    from tmk import cockpit, webui
+    assert cockpit._PIN is U.PIN_NAME
+    for name, ok in (("todo", True), ("a-b_9", True), ("x" * 40, True), ("x" * 41, False), ("Todo", False), ("a.b", False), ("", False), ("a\n", False)):
+        assert bool(U.PIN_NAME.fullmatch(name)) is ok and bool(webui._APP.fullmatch(f"pin:{name}")) is ok, name

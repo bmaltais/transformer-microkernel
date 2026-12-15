@@ -681,7 +681,7 @@ def test_a_field_dropped_from_the_list_is_found_by_the_check_above(monkeypatch):
 
 def test_the_terminal_and_the_page_and_the_metrics_do_not_copy_the_rules_of_the_decision():
     root = os.path.join(os.path.dirname(__file__), "..", "tmk")
-    for name in ("tui.py", "webui.py", "web/app.js", "metrics.py", "desktop.py"):
+    for name in ("tui.py", "webui.py", "../desktop/overlay/bridge.ts", "../desktop/overlay/prompt.ts", "metrics.py", "desktop.py"):
         src = Path(root, name).read_text()
         assert not re.search(r"_BESIDE|_beside_why", src), name
 

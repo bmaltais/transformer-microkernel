@@ -1,5 +1,5 @@
-// The block renderer: what a window or a card of tmk draws from a frame's blocks. One copy, shared by the page of today (app.js, through
-// blocks-page.js) and the new desktop (desktop/, built in tmk/web/desk/). Everything a brain or the kernel wrote goes in with textContent.
+// The block renderer: what a window or a card of tmk draws from a frame's blocks. The desktop (desktop/, built in tmk/web/desk/) imports
+// this one file from the server (`/blocks.js`), so a change here reaches it without a build. Everything a brain or the kernel wrote goes in with textContent.
 // The page gives it what it cannot own: `setHost({api, note})`, the way to the server and to the page's note line.
 "use strict";
 
@@ -171,7 +171,6 @@ function cell(v, num) {
   return h("td", { class: num ? "num" : text.length > 40 && text.includes(" ") ? "long" : "", text });
 }
 
-// opt.num: the right-aligned columns when their cells are text (units); never read from a payload.
 // onRow(values, index, extra) runs a row when the block has an `on_row` (a frame may add or drop it); `_patch(b)` keeps the table, its scroll and its rows,
 // and changes only the cells that differ. What a click does is decided from the block as it is when the person acts:
 // the first click of a chain runs the one-click callback (on_select, or on_row when activate is "click"), the second the double-click one (on_open, or on_row
@@ -182,7 +181,7 @@ function table(b, onRow, opt = {}) {
   const head = h("thead"), body = h("tbody"), wrap = h("div", { class: "tablewrap" }, h("table", { class: "data" }, head, body));
   let cols = null, seen = null;
   const hold = roving(body, () => [...body.children].filter((tr) => tr.classList.contains("click"))).hold;
-  const isNum = (k) => (opt.num ? opt.num.includes(k) : typeof b.rows[0]?.[k] === "number");
+  const isNum = (k) => typeof b.rows[0]?.[k] === "number";
   const live = () => !!onRow && !!(b.on_row || b.on_select || b.on_open);
   const hint = () => b.activate === "click" ? "Click or press Enter to run" : b.on_row ? "Double-click or press Enter to run"
     : b.on_select && b.on_open ? "Click to select, double-click or press Enter to open" : b.on_select ? "Click or press Enter to select" : "Double-click or press Enter to open";
@@ -652,8 +651,8 @@ function paintFrame(w, f, ctx) {
   return true;
 }
 
-// A table or tree with "height": "fill" (class `fill`, from app.js) is given the height that its column has left, and scrolls by itself in it. Each such list is first set to its
-// least, the header and two rows (`--fh`, read by desktop.css); then every row of the window's grid that holds one (a list, or a column with one) takes an equal part of what the
+// A table or tree with "height": "fill" (class `fill`) is given the height that its column has left, and scrolls by itself in it. Each such list is first set to its
+// least, the header and two rows (`--fh`, read by style.css); then every row of the window's grid that holds one (a list, or a column with one) takes an equal part of what the
 // body has left, a column shares its part between its rows of lists and may grow into the room a taller column beside it leaves. As the terminal does (`Pane.refit`).
 function fillLists(w) {
   const lists = (el) => [...el.children].filter((k) => k.matches(".tablewrap.fill, .tree.fill")), top = (el) => Math.round(el.getBoundingClientRect().top);
@@ -712,8 +711,7 @@ function ticksFor(lo, hi, count = 5) {
   return out.filter((v, k) => k === 0 || out[k - 1] < hi);
 }
 
-// opt (set by this page, never by a payload): h = svg height, stacked bars, tips = tooltip and data-table row names, name = prefix of the aria-label,
-// fit = draw at the width the chart has (a window's chart, which is small and resizes) instead of scaling a 640 wide picture.
+// opt (set by this page, never by a payload): fit = draw at the width the chart has (a window's chart, which is small and resizes) instead of scaling a 640 wide picture.
 // A payload's own `height` (s m l) and `max` (the axis reaches at least it) are read here. `_patch(b)` redraws only when the data changed.
 const CHART_H = { s: 130, m: 220, l: 380 };
 const DOTS = 20;                                   // a line chart marks each point only up to this many points
@@ -726,9 +724,9 @@ function chart(b, opt = {}) {
     const open = wrap.querySelector("details")?.open, at0 = document.activeElement, focused = wrap.contains(at0), onTable = focused && at0.tagName === "SUMMARY";
     const n = b.labels.length, ser = b.series;
     if (!n) { wrap.replaceChildren(h("p", { class: "textblock", text: "No data." })); return; }
-    const H = opt.h || CHART_H[b.height] || 300, bar = b.kind === "bar", stacked = bar && opt.stacked === true, tips = opt.tips || b.labels;
+    const H = CHART_H[b.height] || 300, bar = b.kind === "bar";
     const fz = parseFloat(getComputedStyle(document.documentElement).fontSize) / 14 || 1;   // the svg text follows the page size: so do its margins
-    const all = stacked ? b.labels.map((_, k) => ser.reduce((a, x) => a + Math.max(0, x.values[k]), 0)) : ser.flatMap((x) => x.values);
+    const all = ser.flatMap((x) => x.values);
     let lo = Math.min(...all), hi2 = Math.max(...all);
     if (bar) { lo = Math.min(lo, 0); hi2 = Math.max(hi2, 0); }
     if (b.max != null) { hi2 = Math.max(hi2, b.max); if (lo >= 0) lo = 0; }
@@ -739,7 +737,7 @@ function chart(b, opt = {}) {
     const cx = (k) => px0 + bw * (k + 0.5);
     const py = (v) => top + (1 - (v - y0) / (y1 - y0 || 1)) * (H - top - bottom);
     const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, role: "group", tabindex: "0", "aria-roledescription": "chart",
-      "aria-label": `${opt.name ? opt.name + ": " : ""}${b.kind} chart, ${ser.length} series, ${n} points. Use the arrow keys to read values.` });
+      "aria-label": `${b.kind} chart, ${ser.length} series, ${n} points. Use the arrow keys to read values.` });
     for (const t of ticks) {
       svg.append(s("line", { class: "grid", x1: px0, x2: px1, y1: py(t), y2: py(t) }), s("text", { x: px0 - 6, y: py(t) + 4, "text-anchor": "end" }, tick(t)));
     }
@@ -752,16 +750,13 @@ function chart(b, opt = {}) {
     b.labels.forEach((l, k) => {
       if (k % every === 0) svg.append(s("text", { x: cx(k), y: H - bottom + 16 * fz, "text-anchor": "middle" }, l.length > 12 ? l.slice(0, 11) + "…" : l));
     });
-    const acc = b.labels.map(() => 0);
     ser.forEach((x, si) => {
       const cls = "s" + (si % 8);
       if (bar) {
-        const gw = bw * 0.8, w = stacked ? gw : gw / ser.length;
+        const w = bw * 0.8 / ser.length;
         x.values.forEach((v, k) => {
-          const v0 = stacked ? Math.max(0, v) : v, from = stacked ? acc[k] : Math.min(v0, 0), to = stacked ? acc[k] + v0 : Math.max(v0, 0);
-          acc[k] += stacked ? v0 : 0;
-          const a = py(to), c = py(from);
-          svg.append(s("rect", { class: cls, x: px0 + bw * k + bw * 0.1 + (stacked ? 0 : si * w), y: a, width: Math.max(1, w - 1), height: Math.max(v0 ? 1 : 0, c - a) }));
+          const a = py(Math.max(v, 0)), c = py(Math.min(v, 0));
+          svg.append(s("rect", { class: cls, x: px0 + bw * k + bw * 0.1 + si * w, y: a, width: Math.max(1, w - 1), height: Math.max(v ? 1 : 0, c - a) }));
         });
       } else {
         const pts = x.values.map((v, k) => `${k ? "L" : "M"}${cx(k).toFixed(1)} ${py(v).toFixed(1)}`).join("");
@@ -775,10 +770,10 @@ function chart(b, opt = {}) {
       if (k < 0) { hl.setAttribute("visibility", "hidden"); tip.hidden = true; return; }
       hl.setAttribute("x", px0 + bw * k);
       hl.setAttribute("visibility", "visible");
-      const lines = [tips[k], ...ser.map((x) => `${x.name}: ${fullFmt.format(x.values[k])}`)], said = lines.join("\n");
+      const lines = [b.labels[k], ...ser.map((x) => `${x.name}: ${fullFmt.format(x.values[k])}`)], said = lines.join("\n");
       if (tip.dataset.said !== said) {
         tip.dataset.said = said;
-        tip.replaceChildren(h("b", { text: tips[k] }), ...ser.map((x, si) => h("div", {}, h("i", { class: "s" + (si % 8) }), lines[si + 1])));
+        tip.replaceChildren(h("b", { text: b.labels[k] }), ...ser.map((x, si) => h("div", {}, h("i", { class: "s" + (si % 8) }), lines[si + 1])));
       }
       tip.hidden = false;
       const r = svg.getBoundingClientRect(), x = (cx(k) / W) * r.width, tw = tip.offsetWidth;
@@ -807,7 +802,7 @@ function chart(b, opt = {}) {
     if (ser.length > 1) {
       wrap.append(h("ul", { class: "legend", "aria-label": "Legend" }, ser.map((x, si) => h("li", {}, h("i", { class: "s" + (si % 8) }), x.name))));
     }
-    const rows = tips.map((l, k) => [l, ...ser.map((x) => x.values[k])]);
+    const rows = b.labels.map((l, k) => [l, ...ser.map((x) => x.values[k])]);
     if (!small) wrap.append(h("details", { open: open || null }, h("summary", { text: "Data table" }), table({ columns: ["", ...ser.map((x) => x.name)], rows }, null)));
     if (onTable) wrap.querySelector("summary")?.focus({ preventScroll: true });
     else if (focused) svg.focus({ preventScroll: true });

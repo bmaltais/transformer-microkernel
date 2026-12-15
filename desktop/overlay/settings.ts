@@ -14,8 +14,11 @@ export const appId = (name: string) => `tmk-${name}`;
 export const WEB_LABEL = "[web]";
 
 export const LOG_MAX = 1000;        // lines the Terminal keeps
-export const ASK_ARM_MS = 500;      // how long a question is on the Terminal before it counts as shown (the old page's window waits as long: `armTimer` in app.js; the terminal's `ARM`)
-export const SYNC_MS = 10000;       // the longest a snapshot may take (as the old page)
+export const ASK_ARM_MS = 500;      // how long a question is on the Terminal before it counts as shown (the terminal's `ARM` waits as long)
+export const SYNC_MS = 10000;       // the longest a snapshot may take
+export const ATTACH_MAX = 8;        // pictures and files that go with one line
+export const ATTACH_BYTES = 15 * 1024 * 1024;      // and the most they weigh together (tmk/composer.py MAX_ATTACH_TOTAL: the server's body cap holds them in base64 and a full line; tests/test_composer.py)
+export const BAR_MS = 120;          // how long a typed text rests before the input bar is asked for a ghost
 
 export const WORDS = {
 	greeting: "tmk's desktop. ",
@@ -27,9 +30,20 @@ export const WORDS = {
 	askOver: "That question is over.",
 	nothingAsked: "Nothing is asked on this page, so there is nothing to approve here. A held list is shown in the Terminal when it comes.",
 	answer: (label: string, text: string) => `${label}: type ${text}`,
-	card: (title: string) => `A card "${title}" is drawn on the old page, not here yet: open / in this tab instead of /desk/ to see it.`,
 	pageError: "This page had a problem: ",
 	cancelled: "Cancelled.",
 	unclean: "The turn did not finish cleanly.",
+	attach: "Attach a picture or a file",
+	removeFile: (name: string) => `Remove ${name}`,
+	tooLong: (max: number, n: number) => `A text can be at most ${max.toLocaleString("en-US")} characters; this one has ${n.toLocaleString("en-US")}. Nothing was sent.`,
+	tooMany: (max: number) => `At most ${max} attachments.`,
+	tooBig: (name: string, max: number) => `${name} would take the attachments over ${max / 1024 / 1024} MB.`,
+	unreadable: (name: string) => `Could not read ${name}.`,
+	undo: "Undo last change",
+	removeApp: (title: string) => `Remove ${title}`,
+	removed: (title: string) => `Removed ${title}. Undo last change brings it back.`,
+	working: "working…",
+	fetched: (cmd: string, lines: number, chars: number) => `${cmd} · ${lines} lines · ${chars} characters (click to show)`,
+	workingPlaceholder: "working… (Stop or Ctrl+C cancels)",
 	badApp: "An app with a name that tmk does not make was left out of the list.",
 };

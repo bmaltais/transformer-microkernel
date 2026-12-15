@@ -1,4 +1,4 @@
-"""A headless chromium driven over the DevTools protocol, standard library only: what tests/test_web_page.py needs to run the real page.
+"""A headless chromium driven over the DevTools protocol, standard library only: what the tests of /desk/ (tests/test_desk_*.py) need to run the real page.
 
 Never on anybody's screen (no DISPLAY, WAYLAND_DISPLAY or XAUTHORITY), a throwaway profile, and no address but loopback can be reached.
 Every wait is on a condition (`Page.wait`), never a sleep."""
@@ -134,7 +134,7 @@ class Page:
             while raw is not None:
                 self._note(json.loads(raw))
                 raw = self.ws.recv(0.001)
-        except ConnectionError:         # the page closed itself (a pop-out whose window is gone does)
+        except ConnectionError:         # the page closed itself
             pass
 
     def eval(self, js, timeout=10):
@@ -251,10 +251,6 @@ class Browser:
             if msg.get("id") == self.n:
                 return msg.get("result", {})
 
-    def targets(self):
-        """The ids of the open tabs."""
-        return {t["targetId"] for t in self._call("Target.getTargets")["targetInfos"] if t["type"] == "page"}
-
     def _open(self, target, width, height):
         p = Page(WS(f"ws://127.0.0.1:{self.port}/devtools/page/{target}"))
         p.target = target
@@ -265,16 +261,6 @@ class Browser:
 
     def page(self, width=1100, height=700):
         return self._open(self._call("Target.createTarget", url="about:blank")["targetId"], width, height)
-
-    def attach(self, before, timeout=10):
-        """The tab that a page opened since `before` (a pop-out): as a Page, at the size it has."""
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            new = self.targets() - before
-            if new:
-                return self._open(new.pop(), 0, 0)
-            time.sleep(0.02)
-        raise AssertionError("no new tab opened")
 
     def drop(self, page):
         self.pages.remove(page)

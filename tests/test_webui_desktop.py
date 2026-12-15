@@ -1,12 +1,6 @@
 """The windows of the web frontend (#27 D): the endpoints of tmk/webui.py that carry the Desktop (a real Desktop over a real Cockpit with fakes, as in
-tests/test_desktop.py), what they refuse, the named SSE event, the pop-out slot, and the rules of the page's files (CSP, no inline code). The
-geometry of tmk/web/geometry.js is run in node (skipped without it)."""
-import http.client
-import json
-import os
+tests/test_desktop.py), what they refuse, the named SSE event, and the rules of the page's files (CSP, no inline code)."""
 import re
-import shutil
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -17,12 +11,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 from test_desktop import World, world  # noqa: F401 - the fixture
 from test_webui import SSE, FakeCockpit, home, post, req  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
-from tmk import policy as P
+from tmk import style as styles
 from tmk import webui
 
 WEB = Path(webui.__file__).parent / "web"
-NODE = shutil.which("node")
-REAL_HOME = os.environ.get("HOME", "")          # the tests' `home` fixture moves $HOME; a version-manager shim of node needs the real one
 
 
 @pytest.fixture
@@ -30,7 +22,7 @@ def site(world):  # noqa: F811
     """A WebUI over a real Cockpit with a real Desktop (no ticking thread: tests call tick_once)."""
     w = world()
     ui = webui.WebUI(w.ck, port=0)
-    ui.grace, ui.heartbeat, ui.popout_grace, ui.popout_wait = 0.05, 0.2, 0.2, 5.0
+    ui.grace, ui.heartbeat = 0.05, 0.2
     ui.start()
     yield w, ui
     ui.stop()
@@ -66,11 +58,11 @@ def test_without_a_desktop_the_page_has_no_windows_and_the_desk_endpoints_say_so
     ui = webui.WebUI(fake, port=0).start()
     try:
         assert get(ui, "/api/desk")[2] == {"desktop": False}
-        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_focus", "desk_drew", "desk_layout", "desk_undo"):
-            assert post(ui, name, {"name": "calc", "win": "w1", "rev": 1, "block": 0, "web": "split"})[0] == 404
+        for name in ("desk_open", "desk_close", "desk_event", "desk_size", "desk_focus", "desk_drew", "desk_remove", "desk_undo"):
+            assert post(ui, name, {"name": "calc", "win": "w1", "rev": 1, "block": 0})[0] == 404
         st = get(ui, "/api/state")[2]
         assert st["theme"] == "" and st["look"] == {"stamp": ""}
-        assert get(ui, "/theme.css", token=False)[2] == b""
+        assert get(ui, "/desk/theme.css", token=False)[2] == b""
         assert fake._subs and ui._desk_unsub is None
     finally:
         ui.stop()
@@ -84,7 +76,7 @@ def test_open_event_and_close_go_through_the_desktop(site):
     snap = get(ui, "/api/desk")[2]
     assert snap["desktop"] is True and [x["win"] for x in snap["windows"]] == [d["win"]] and {a["name"] for a in snap["apps"]} >= {"calc", "sysmon"}
     win = snap["windows"][0]
-    assert snap["look"]["tokens"]["radius"] == 10 and snap["config"]["layout"]["web"] == "split"
+    assert re.fullmatch(r"[0-9a-f]{10}", snap["look"]["stamp"]) and set(snap["look"]) <= {"stamp", "dark"} and "pins" not in snap and snap["config"]["layout"]["web"] == "split"
     block, item = block_of(win, "7")
     assert post(ui, "desk_event", {"win": d["win"], "rev": win["frame"]["rev"], "block": block, "item": item})[0] == 200
     assert w.text(d["win"]).startswith("7")
@@ -206,12 +198,8 @@ BAD = [
     ("desk_size", {"win": "w1"}), ("desk_size", {"win": "w1", "cols": 0, "rows": 5}), ("desk_size", {"win": "w1", "cols": 5, "rows": 1001}), ("desk_size", {"win": "w1", "cols": "5", "rows": 5}),
     ("desk_size", {"win": "w1", "cols": 5.5, "rows": 5}), ("desk_size", {"win": "w1", "cols": True, "rows": 5}), ("desk_size", {"cols": 5, "rows": 5}),
     ("desk_focus", {}), ("desk_focus", {"win": "calc"}), ("desk_focus", {"win": 3}),
-    ("desk_popout", {}), ("desk_popout", {"win": 3}), ("desk_fault", {"win": "w1"}), ("desk_fault", {"win": "w1", "why": 5}), ("desk_fault", {"win": "w1", "why": "x", "rev": "1"}), ("desk_fault", {"win": "w1", "why": "x", "rev": True}),
+    ("desk_fault", {"win": "w1"}), ("desk_fault", {"win": "w1", "why": 5}), ("desk_fault", {"win": "w1", "why": "x", "rev": "1"}), ("desk_fault", {"win": "w1", "why": "x", "rev": True}),
     ("desk_fault", {"win": "w1", "why": "x", "rev": -1}), ("desk_fault", {"win": "w1", "why": "x", "rev": 1.5}), ("desk_fault", {"win": "w1", "why": "x", "rev": [1]}),
-    ("desk_layout", {}), ("desk_layout", {"web": "tiled"}), ("desk_layout", {"web": ["desktop"]}),
-    ("desk_style", {}), ("desk_style", {"key": "theme"}), ("desk_style", {"key": "theme", "value": True}), ("desk_style", {"key": "theme", "value": "x" * 101}),
-    ("desk_style", {"key": "colour", "value": "red"}), ("desk_style", {"key": "radius", "value": "99"}), ("desk_style", {"key": "theme", "value": "nope"}),
-    ("desk_key", {}), ("desk_key", {"key": "f1", "target": "none"}), ("desk_key", {"key": "f7", "target": "app:calc; x"}), ("desk_key", {"key": "f7", "target": "rm -rf"}),
     ("desk_remove", {}), ("desk_remove", {"name": "../calc"}), ("desk_remove", {"name": "Calc"}),
 ]
 
@@ -228,7 +216,7 @@ def test_a_malformed_request_is_a_400_and_changes_nothing(site, name, body):
 
 def test_the_desk_endpoints_need_the_token_and_the_origin(site):
     _, ui = site
-    for name in ("desk_open", "desk_event", "desk_layout", "desk_style", "desk_key", "desk_remove", "desk_undo", "desk_popout", "desk_fault", "desk_close", "desk_size", "desk_drew"):
+    for name in ("desk_open", "desk_event", "desk_remove", "desk_undo", "desk_fault", "desk_close", "desk_size", "desk_drew"):
         assert post(ui, name, {}, token=False)[0] == 401
         assert post(ui, name, {}, token="wrong")[0] == 401
         assert post(ui, name, {}, headers={"Origin": "http://evil.example"})[0] == 403
@@ -277,7 +265,7 @@ def test_desktop_messages_are_a_named_event_without_an_id_and_replay_is_the_cock
 
 
 def test_the_requests_an_app_has_out_reach_the_page_as_busy_messages_and_in_the_snapshot(site):
-    """#68: the mark of a window is made from `busy` messages, which every page gets, a pop-out too, and from the snapshot of a page that comes later."""
+    """#68: the mark of a window is made from `busy` messages, which every page gets, and from the snapshot of a page that comes later."""
     w, ui = site
     assert get(ui, "/api/desk")[2]["busy"] == {"seq": 0, "apps": {}}
     s = SSE(ui)
@@ -303,36 +291,28 @@ def test_a_slow_ticking_app_reaches_the_page_as_frames(site):
     s.close()
 
 
-def test_the_layer_endpoints_change_the_files_and_tell_every_page(site):
+def test_a_change_of_the_layers_tells_every_page(site):
     w, ui = site
     s = SSE(ui)
     while s.next()[0] != "ready":
         pass
     stamp0 = get(ui, "/api/state")[2]["look"]["stamp"]
-    assert post(ui, "desk_layout", {"web": "desktop"})[0] == 200
-    assert w.ui.config["layout"]["web"] == "desktop"
+    w.desk.configure({"layout": {"web": "desktop"}}, "user")
     cfg = [m[2] for m in desk_events(s, 1, kind="config")]
     assert cfg and cfg[0]["config"]["layout"]["web"] == "desktop"
-    assert post(ui, "desk_style", {"key": "theme", "value": "mocha"})[0] == 200
-    assert post(ui, "desk_style", {"key": "wallpaper", "value": "dots"})[0] == 200
-    assert post(ui, "desk_style", {"key": "radius", "value": 4})[0] == 200
-    assert post(ui, "desk_style", {"key": "buttons", "value": "left"})[0] == 200
+    for key, value in (("theme", "mocha"), ("wallpaper", "dots"), ("radius", 4), ("buttons", "left")):      # what `:style` does
+        w.desk.restyle(styles.parse_setting(key, value), "user")
     looks = [m[2] for m in desk_events(s, 4, timeout=1, kind="look")]
-    assert looks and looks[-1]["stamp"] != stamp0 and looks[-1]["tokens"]["wallpaper"] == "dots" and looks[-1]["tokens"]["radius"] == 4
-    assert looks[-1]["theme"] == "mocha" and "nord" in looks[-1]["themes"] and looks[-1]["tokens"]["buttons"] == "left"
-    css = get(ui, "/theme.css", token=False)[2].decode()
-    assert "--win-radius: 4px" in css and "color-scheme: dark" in css                  # mocha is a dark palette, painted over whatever Omarchy had
+    assert looks and looks[-1]["stamp"] != stamp0 and looks[-1]["dark"] is True and set(looks[-1]) <= {"type", "gen", "stamp", "dark"}      # (the stamp follows the tokens: wallpaper, radius, buttons; the page reads nothing else)
+    css = get(ui, "/desk/theme.css", token=False)[2].decode()
+    assert "color-scheme: dark" in css                                                  # mocha is a dark palette, painted over whatever Omarchy had
     assert get(ui, "/api/desk")[2]["look"]["stamp"] == looks[-1]["stamp"]
-    assert post(ui, "desk_style", {"key": "font-size", "value": "default"})[0] == 200
     s.close()
 
 
-def test_key_remove_and_undo_are_the_chromes_own_controls(site):
+def test_remove_and_undo_are_the_chromes_own_controls(site):
     w, ui = site
     w.desk.open("calc")
-    assert post(ui, "desk_key", {"key": "f7", "target": "app:calc"})[0] == 200
-    assert w.ui.keys()["f7"] == "app:calc" and get(ui, "/api/desk")[2]["config"]["keys"]["f7"] == "app:calc"
-    assert post(ui, "desk_key", {"key": "f7", "target": "default"})[0] == 200 and w.ui.keys()["f7"] == "none"
     assert post(ui, "desk_remove", {"name": "calc"})[0] == 200
     snap = get(ui, "/api/desk")[2]
     assert snap["windows"] == [] and next(a for a in snap["apps"] if a["name"] == "calc")["installed"] is False
@@ -367,230 +347,38 @@ def test_a_fault_carries_the_frame_it_failed_on_to_the_desktop(site):
     assert seen == [(wid, "boom", 7), (wid, "boom", None)]
 
 
-# ---- pop-outs: the slot is the event stream's ------------------------------------------------------------------------------------------------
-def test_a_popout_holds_its_slot_for_the_life_of_its_stream_and_frees_it_after_a_grace(site):
-    w, ui = site
-    a, b = w.desk.open("calc"), w.desk.open("sysmon")
-    assert post(ui, "desk_popout", {"win": a})[2] == {"ok": False}                      # opt-in: the policy's popouts is 0
-    w.ck.gate.policy = P.effective(P.replace(P.DEV, popouts=1))
-    assert post(ui, "desk_popout", {"win": a})[2] == {"ok": True} and post(ui, "desk_popout", {"win": b})[2] == {"ok": False}
-    s = SSE(ui)                                                                          # a plain page's stream is not a pop-out's
-    c = http.client.HTTPConnection("127.0.0.1", ui.port, timeout=3)
-    c.request("GET", f"/api/events?since=0&popout={a}", headers={"X-TMK-Token": ui.token})
-    r = c.getresponse()
-    assert r.status == 200
-    assert r.readline().startswith(b"event: ready")                                      # no cockpit events are replayed to a pop-out
-    r.readline()
-    r.readline()
-    w.ck._emit_ui({"title": "x", "blocks": [{"type": "text", "text": "x"}]})
-    w.desk.event(b, w.win(b)["frame"]["rev"], key="p")
-    w.desk.event(a, w.win(a)["frame"]["rev"], key="5")
-    seen = []
-    while len(seen) < 8:                                                                 # only desk messages, and only about its own window or the whole page
-        assert r.readline() == b"event: desk\n"                                          # never a cockpit event
-        seen.append(json.loads(r.readline()[6:]))
-        r.readline()
-        if seen[-1].get("win") == a and seen[-1]["type"] == "frame":
-            break
-    assert seen[-1]["win"] == a and all(m.get("win") in (None, a) for m in seen)
-    assert not post(ui, "desk_popout", {"win": b})[2]["ok"]
-    s.close()
-    r.close()
-    c.close()                                                                              # the pop-out's page went away
-    deadline = time.time() + 3
-    while not post(ui, "desk_popout", {"win": b})[2]["ok"] and time.time() < deadline:
-        time.sleep(0.05)
-    assert post(ui, "desk_popout", {"win": b})[2]["ok"], "the slot was never freed"
-
-
-def test_a_popout_stream_needs_a_slot_and_a_valid_window(site):
-    w, ui = site
-    wid = w.desk.open("calc")
-    for q, code in ((f"popout={wid}", 409), ("popout=calc", 400), ("popout=w1;x", 400), ("popout=w999", 409)):
-        c = http.client.HTTPConnection("127.0.0.1", ui.port, timeout=3)
-        c.request("GET", f"/api/events?{q}", headers={"X-TMK-Token": ui.token})
-        assert c.getresponse().status == code, q
-        c.close()
-
-
-def test_a_slot_asked_for_but_never_used_is_freed(site):
-    w, ui = site
-    ui.popout_wait = 0.2
-    a, b = w.desk.open("calc"), w.desk.open("sysmon")
-    w.ck.gate.policy = P.effective(P.replace(P.DEV, popouts=1))
-    assert post(ui, "desk_popout", {"win": a})[2]["ok"]
-    time.sleep(0.5)
-    assert post(ui, "desk_popout", {"win": b})[2]["ok"]
-
-
 # ---- the files the page is made of ---------------------------------------------------------------------------------------------------------
-def test_the_new_files_are_served_with_the_pages_headers(site):
-    _, ui = site
-    for path, ctype in (("/desktop.js", "text/javascript"), ("/geometry.js", "text/javascript"), ("/desktop.css", "text/css")):
-        st, r, body = get(ui, path, token=False)
-        assert st == 200 and r.getheader("Content-Type").startswith(ctype) and body
-        assert r.getheader("Content-Security-Policy") == webui.PAGE_CSP and r.getheader("X-Frame-Options") == "DENY"
-    html = get(ui, "/", token=False)[2].decode()
-    assert html.index('href="/style.css"') < html.index('href="/desktop.css"') < html.index('href="/theme.css"')
-    assert html.index('src="/geometry.js"') < html.index('src="/desktop.js"') < html.index('src="/app.js"')
-    for path in ("/desktop.js/../app.js", "/%2e%2e/desktop.js", "/web/desktop.js"):
-        assert get(ui, path, token=False)[0] == 404
-
-
 def test_no_script_builds_markup_runs_strings_or_sets_a_style_attribute():
-    for name in ("app.js", "desktop.js", "geometry.js", "blocks.js"):
+    for name in ("blocks.js", "../../desktop/overlay/bridge.ts", "../../desktop/overlay/prompt.ts", "../../desktop/overlay/reports.ts"):
         js = (WEB / name).read_text()
         for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "setTimeout(\"", "setAttribute(\"style\"", "cssText", "srcdoc"):
             assert bad not in js, (name, bad)
         assert not re.search(r"setAttribute\(\s*['\"]on", js) and not re.search(r"\.on[a-z]+\s*=\s*['\"]", js), name
-    html = (WEB / "index.html").read_text()
-    assert "style=" not in html and not re.search(r"\son[a-z]+\s*=", html) and not re.search(r"<script(?![^>]*\bsrc=)", html)
-    for name in ("style.css", "desktop.css"):
-        css = (WEB / name).read_text()
-        assert "@import" not in css and "url(" not in css and "expression(" not in css, name
+    for html in (webui.DESK / "index.html", Path(webui.__file__).parents[1] / "desktop" / "overlay" / "index.html"):
+        if html.is_file():
+            text = html.read_text()
+            assert "style=" not in text and not re.search(r"\son[a-z]+\s*=", text) and not re.search(r"<script(?![^>]*\bsrc=)", text), html
+    css = (WEB / "style.css").read_text()
+    assert "@import" not in css and "url(" not in css and "expression(" not in css
 
 
 def test_the_page_names_windows_and_never_a_command():
-    js = (WEB / "desktop.js").read_text() + (WEB / "blocks.js").read_text()      # a window's event and fault are sent by blocks.js, for both pages
-    for needle in ("/api/desk_open", "/api/desk_event", "/api/desk_close", "/api/desk_fault", "/api/desk_popout", "/api/desk_layout", "/api/desk_style", "/api/desk_key",
-                   "/api/desk_remove", "/api/desk_undo", "/api/desk"):
-        assert needle in js
-    assert "/api/submit" not in js and "/api/ui_event" not in js                           # a window sends ids, never a line or a command
+    blocks = (WEB / "blocks.js").read_text()      # a window's event and fault are sent by blocks.js
+    own = "".join((Path(webui.__file__).parents[1] / "desktop" / "overlay" / n).read_text() for n in ("bridge.ts", "reports.ts"))
+    for needle in ("/api/desk_open", "/api/desk_close", "/api/desk_remove", "/api/desk_undo", "/api/desk_focus", "/api/desk_size", "/api/desk_drew", "/api/desk"):
+        assert needle in own, needle
+    for needle in ("/api/desk_event", "/api/desk_fault"):
+        assert needle in blocks, needle
+    assert "/api/submit" not in blocks and "/api/ui_event" not in blocks                   # a window sends ids, never a line or a command
 
 
 def test_the_theme_stamp_follows_the_tokens_not_only_the_colours(site):
-    _, ui = site
+    w, ui = site
     first = get(ui, "/api/state")[2]["theme"]
     assert first != ""                                                                      # a desktop always has tokens
     ui.theme_poll = 0
-    post(ui, "desk_style", {"key": "wallpaper", "value": "plain"})
+    w.desk.restyle(styles.parse_setting("wallpaper", "plain"), "user")
     assert get(ui, "/api/state")[2]["theme"] != first
-
-
-# ---- the geometry, run in node ---------------------------------------------------------------------------------------------------------------
-GEOMETRY_CHECKS = r"""
-const g = require(process.argv[1]);
-const out = {};
-const A = { w: 1000, h: 600 };
-out.clamp_in = g.clampRect({ x: 10, y: 10, w: 300, h: 200 }, A);
-out.clamp_out = g.clampRect({ x: 900, y: 590, w: 300, h: 200 }, A);
-out.clamp_neg = g.clampRect({ x: -50, y: -9, w: 300, h: 200 }, A);
-out.clamp_big = g.clampRect({ x: 0, y: 0, w: 4000, h: 4000 }, A);
-out.clamp_small = g.clampRect({ x: 0, y: 0, w: 10, h: 10 }, A);
-out.clamp_tiny_area = g.clampRect({ x: 5, y: 5, w: 400, h: 300 }, { w: 200, h: 100 });
-out.zones = Object.fromEntries([[500, 3], [3, 300], [997, 300], [3, 3], [500, 0], [997, 3], [3, 597], [997, 597], [500, 300], [500, 597], [30, 3]].map(([x, y]) => [`${x},${y}`, g.snapZone({ x, y }, A)]));
-out.rects = Object.fromEntries(["left", "right", "tl", "tr", "bl", "br", "max", "nope"].map((z) => [z, g.zoneRect(z, A, 10)]));
-out.rect_nogap = g.zoneRect("left", A);
-out.resize_se = g.resizeRect({ x: 100, y: 100, w: 300, h: 200 }, "se", 50, 40, A);
-out.resize_nw = g.resizeRect({ x: 100, y: 100, w: 300, h: 200 }, "nw", -30, -20, A);
-out.resize_min = g.resizeRect({ x: 100, y: 100, w: 300, h: 200 }, "e", -500, 0, A);
-out.resize_minw = g.resizeRect({ x: 100, y: 100, w: 300, h: 200 }, "w", 500, 0, A);
-out.resize_wall = g.resizeRect({ x: 100, y: 100, w: 300, h: 200 }, "se", 5000, 5000, A);
-out.resize_wallnw = g.resizeRect({ x: 100, y: 100, w: 300, h: 200 }, "nw", -5000, -5000, A);
-out.tile = Object.fromEntries([1, 2, 3, 4, 5, 7].map((n) => [n, g.tileRects(n, A, 8)]));
-out.tile0 = g.tileRects(0, A, 8);
-out.cascade = [0, 1, 2, 50].map((n) => g.cascade(n, { w: 400, h: 300 }, A));
-const half = { x: 500, y: 0, w: 500, h: 600 }, one = { x: 508, y: 8, w: 300, h: 400 };
-out.free_first = g.freeSpot({ w: 300, h: 400 }, half, []);
-out.free_beside = g.freeSpot({ w: 170, h: 400 }, half, [one]);
-out.free_below = g.freeSpot({ w: 300, h: 150 }, half, [one]);
-out.free_none = g.freeSpot({ w: 300, h: 400 }, half, [one]);
-out.place_canvas = g.placeNew(0, { w: 300, h: 400 }, A, [], half);
-out.place_beside_in_area = g.placeNew(1, { w: 400, h: 300 }, A, [one], half);
-out.place_clear_of_prompt = g.placeNew(1, { w: 400, h: 300 }, A, [one, { x: 0, y: 450, w: 500, h: 150 }], half);
-out.place_cascade = g.placeNew(2, { w: 400, h: 580 }, A, [{ x: 0, y: 0, w: 1000, h: 600 }], half);
-out.place_shrunk = g.placeNew(1, { w: 300, h: 580 }, A, [{ x: 500, y: 0, w: 500, h: 600 }, { x: 0, y: 470, w: 500, h: 130 }], half);
-out.grabbed = g.grabbed({ x: 0, y: 0, w: 300, h: 200 }, { x: 800, y: 3 }, { x: 0, y: 0, w: 1000, h: 600 });
-out.narrow = g.NARROW;
-console.log(JSON.stringify(out));
-"""
-
-
-@pytest.fixture(scope="module")
-def geo():
-    if NODE is None:
-        pytest.skip("node is not installed")
-    r = subprocess.run([NODE, "-e", GEOMETRY_CHECKS, str(WEB / "geometry.js")], capture_output=True, text=True, timeout=30, check=False, env={**os.environ, "HOME": REAL_HOME})
-    assert r.returncode == 0, r.stderr
-    return json.loads(r.stdout)
-
-
-def inside(r, area=(1000, 600)):
-    return r["x"] >= 0 and r["y"] >= 0 and r["x"] + r["w"] <= area[0] and r["y"] + r["h"] <= area[1]
-
-
-def test_clamping_keeps_a_window_inside_and_at_least_the_minimum(geo):
-    assert geo["clamp_in"] == {"x": 10, "y": 10, "w": 300, "h": 200}
-    assert geo["clamp_out"] == {"x": 700, "y": 400, "w": 300, "h": 200}
-    assert geo["clamp_neg"]["x"] == 0 and geo["clamp_neg"]["y"] == 0
-    assert geo["clamp_big"] == {"x": 0, "y": 0, "w": 1000, "h": 600}
-    assert (geo["clamp_small"]["w"], geo["clamp_small"]["h"]) == (240, 150)
-    t = geo["clamp_tiny_area"]
-    assert (t["w"], t["h"]) == (200, 100) and inside(t, (200, 100))                      # an area under the minimum: the area wins
-
-
-def test_the_snap_zones_are_edges_and_corners(geo):
-    z = geo["zones"]
-    assert z["500,3"] == "max" and z["3,300"] == "left" and z["997,300"] == "right" and z["500,300"] == "" and z["500,597"] == ""
-    assert z["3,3"] == "tl" and z["997,3"] == "tr" and z["3,597"] == "bl" and z["997,597"] == "br" and z["30,3"] == "tl" and z["500,0"] == "max"
-    r = geo["rects"]
-    assert r["max"] == {"x": 0, "y": 0, "w": 1000, "h": 600} and r["nope"] is None
-    assert r["left"] == {"x": 10, "y": 10, "w": 485, "h": 580} and r["right"]["x"] == 505 and r["right"]["w"] == 485
-    assert r["tl"] == {"x": 10, "y": 10, "w": 485, "h": 285} and r["br"] == {"x": 505, "y": 305, "w": 485, "h": 285}
-    assert r["left"]["x"] + r["left"]["w"] + 10 == r["right"]["x"]                       # one gap between the halves, one at each edge
-    assert all(inside(v) for k, v in r.items() if v)
-    assert geo["rect_nogap"] == {"x": 0, "y": 0, "w": 500, "h": 600}
-
-
-def test_resizing_moves_the_dragged_side_only_and_stops_at_the_minimum_and_the_walls(geo):
-    assert geo["resize_se"] == {"x": 100, "y": 100, "w": 350, "h": 240}
-    assert geo["resize_nw"] == {"x": 70, "y": 80, "w": 330, "h": 220}
-    assert geo["resize_min"] == {"x": 100, "y": 100, "w": 240, "h": 200}
-    assert geo["resize_minw"] == {"x": 160, "y": 100, "w": 240, "h": 200}                 # the right side stays at 400
-    assert geo["resize_wall"] == {"x": 100, "y": 100, "w": 900, "h": 500}
-    assert geo["resize_wallnw"] == {"x": 0, "y": 0, "w": 400, "h": 300}
-
-
-def test_tiling_fills_the_area_without_overlap_or_leaving_it(geo):
-    for n, rects in geo["tile"].items():
-        assert len(rects) == int(n) and all(inside(r) for r in rects)
-        for i, a in enumerate(rects):
-            for b in rects[i + 1:]:
-                assert a["x"] + a["w"] <= b["x"] or b["x"] + b["w"] <= a["x"] or a["y"] + a["h"] <= b["y"] or b["y"] + b["h"] <= a["y"]
-    assert geo["tile"]["1"] == [{"x": 8, "y": 8, "w": 984, "h": 584}] and geo["tile0"] == []
-    assert len({r["y"] for r in geo["tile"]["4"]}) == 2 and len({r["x"] for r in geo["tile"]["4"]}) == 2
-
-
-def test_new_windows_cascade_inside_the_area_and_a_grabbed_window_follows_the_pointer(geo):
-    assert all(inside(r) for r in geo["cascade"])
-    assert geo["cascade"][0] != geo["cascade"][1] and geo["cascade"][1]["x"] > geo["cascade"][0]["x"]
-    g = geo["grabbed"]
-    assert g["w"] == 300 and g["x"] == 800 - 240 and g["y"] == 3 - 14                      # the pointer keeps its relative place on the title bar (0.8 of the width)
-    assert geo["narrow"] == 700
-
-
-def test_a_new_window_takes_free_room_over_the_canvas_half_beside_the_open_ones_before_it_cascades(geo):
-    def inside_half(r):
-        return r["x"] >= 500 and inside(r)
-    assert geo["free_first"] == {"x": 508, "y": 8, "w": 300, "h": 400}
-    assert geo["place_canvas"] == geo["free_first"]                                    # the first one goes over the canvas half, not the console
-    assert geo["free_beside"]["x"] == 8 + 300 + 8 + 500 and geo["free_beside"]["y"] == 8      # beside the open one, top aligned
-    assert geo["free_below"] == {"x": 508, "y": 416, "w": 300, "h": 150}
-    assert geo["free_none"] is None
-    r = geo["place_beside_in_area"]                                                    # no room in the canvas half: free room elsewhere, never on the open window
-    assert not (r["x"] < 808 and r["x"] + r["w"] > 508 and r["y"] < 408 and r["y"] + r["h"] > 8) and inside(r)
-    r = geo["place_clear_of_prompt"]                                                   # the prompt (a taken box in the split layout) is not covered
-    assert not (r["x"] < 500 and r["y"] + r["h"] > 450) and inside(r)
-    r = geo["place_shrunk"]                                                            # a big window takes the free room a little smaller rather than cascade over the rest
-    assert 240 <= r["w"] < 300 and r["h"] < 580 and r["y"] + r["h"] <= 470 and r["x"] + r["w"] <= 500
-    assert inside_half(geo["place_cascade"])                                           # nothing is free: a cascade, still over the canvas half
-
-
-@pytest.mark.skipif(NODE is None, reason="node is not installed")
-@pytest.mark.parametrize("name", ["app.js", "desktop.js", "geometry.js"])
-def test_the_scripts_parse(name):
-    r = subprocess.run([NODE, "--check", str(WEB / name)], capture_output=True, text=True, timeout=30, check=False, env={**os.environ, "HOME": REAL_HOME})
-    assert r.returncode == 0, r.stderr
 
 
 def test_desk_focus_stamps_the_window_as_the_one_used_last(site):

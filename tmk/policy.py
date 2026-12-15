@@ -52,7 +52,6 @@ POLICY_FILE = "policy.tmk"
 VERSION = 1
 MAX_BODY = 64 * 1024
 NETS = ("off", "allowlist", "public")     # narrowest first
-POPOUTS_MAX = 8
 SELF_CALLS_MAX = 1000         # calls a UTC day that `self_calls` may be (and the ceiling of this build): more is a typing mistake
 
 _K = kernel_defines()
@@ -155,7 +154,6 @@ class Policy:
     brain_cost: float | None    # per UTC day, in the `cost` unit of the brain registry
     fs_bytes: int | None = None     # bytes the session's files may hold (None = no limit; absent from policy.tmk then, so older files stay as they are)
     fs_files: int | None = None     # files and folders the session may hold (the same)
-    popouts: int = 0            # windows of the desktop that may be open in a browser window of their own at once (0 = none)
     self_calls: int = 0         # calls per UTC day to a remote brain that nobody typed (the idle pass of sleep); 0 = none; absent from policy.tmk then
 
     def __post_init__(self):
@@ -183,8 +181,6 @@ class Policy:
         put("brain_cost", _limit("brain_cost", self.brain_cost, 0, False))
         put("fs_bytes", _limit("fs_bytes", self.fs_bytes, 0, True))
         put("fs_files", _limit("fs_files", self.fs_files, 0, True))
-        if type(self.popouts) is not int or not 0 <= self.popouts <= POPOUTS_MAX:
-            raise PolicyError(f"popouts must be a whole number from 0 to {POPOUTS_MAX}")
         put("self_calls", _limit("self_calls", 0 if self.self_calls is None else self.self_calls, 0, True))
         if self.self_calls > SELF_CALLS_MAX:
             raise PolicyError(f"self_calls must be at most {SELF_CALLS_MAX} a day")
@@ -205,7 +201,7 @@ class Policy:
             build=self.build and other.build, turn_tokens=_low(self.turn_tokens, other.turn_tokens),
             brain_calls=_low(self.brain_calls, other.brain_calls), brain_cost=_low(self.brain_cost, other.brain_cost),
             fs_bytes=_low(self.fs_bytes, other.fs_bytes), fs_files=_low(self.fs_files, other.fs_files),
-            popouts=min(self.popouts, other.popouts), self_calls=min(self.self_calls, other.self_calls))
+            self_calls=min(self.self_calls, other.self_calls))
 
     def to_dict(self) -> dict:
         d = {f.name: getattr(self, f.name) for f in fields(self)
@@ -219,8 +215,7 @@ class Policy:
         want = {f.name for f in fields(cls) if f.name not in OPTIONAL} | {"version"}
         if not isinstance(d, dict):
             raise PolicyError("not a policy")
-        if "popouts" not in d:       # a policy.tmk written before the field existed: no pop-outs
-            d = {**d, "popouts": 0}
+        d = {k: v for k, v in d.items() if k != "popouts"}      # a policy.tmk of an older build says how many pop-out windows (the desktop has none now): it still loads
         if set(d) - set(OPTIONAL) != want:      # the quotas and the self budget may be there or not
             extra, miss = sorted(set(d) - want - set(OPTIONAL)), sorted(want - set(d))
             raise PolicyError("; ".join(([f"unknown: {', '.join(extra)}"] if extra else [])
@@ -262,15 +257,14 @@ def _low(a, b):
 
 
 _ALL = ("/",)
-CEILING = Policy("ceiling", "the most this build allows: no limits", _ALL, _ALL, "public", None, True, True, True, None, None, None, popouts=POPOUTS_MAX,
-                 self_calls=SELF_CALLS_MAX)
-DEV = replace(CEILING, name="dev", summary="what tmk-os does today: everything on, nothing counted", popouts=0, self_calls=0)
+CEILING = Policy("ceiling", "the most this build allows: no limits", _ALL, _ALL, "public", None, True, True, True, None, None, None, self_calls=SELF_CALLS_MAX)
+DEV = replace(CEILING, name="dev", summary="what tmk-os does today: everything on, nothing counted", self_calls=0)
 STRICT = replace(
     CEILING, name="strict", summary="writes only /tmp /home /notes /memory, fetches only from the hosts of --net-allow, no building or offload",
     write=("/tmp", "/home", "/notes", "/memory"), net="allowlist", hosts=None, offload=False, build=False,
-    turn_tokens=10_000_000, brain_calls=200, popouts=0, self_calls=0)
+    turn_tokens=10_000_000, brain_calls=200, self_calls=0)
 OFFLINE = replace(CEILING, name="offline", summary="nothing leaves this machine: no fetches, no remote brain, no offload",
-                  net="off", remote_brains=False, offload=False, popouts=0, self_calls=0)
+                  net="off", remote_brains=False, offload=False, self_calls=0)
 PROFILES = {p.name: p for p in (DEV, STRICT, OFFLINE)}
 
 
@@ -286,8 +280,7 @@ _ABOUT = {
     "net": "which hosts a brain may fetch: public, allowlist or off", "hosts": "the hosts of an allowlist",
     "remote_brains": "brains that send the prompt off this machine", "offload": "batches on another machine",
     "build": "growing tools: tas, persist and the evolver", "turn_tokens": "kernel tokens one turn may use",
-    "brain_calls": "brain calls a UTC day", "brain_cost": "brain cost a UTC day, in the registry's unit",
-    "popouts": "windows of the desktop that may open in a browser window of their own at once"}
+    "brain_calls": "brain calls a UTC day", "brain_cost": "brain cost a UTC day, in the registry's unit"}
 _ABOUT_QUOTA = {"fs_bytes": "bytes the session's files may hold", "fs_files": "files and folders the session may hold",
                 "self_calls": "calls a UTC day to a remote brain that the OS starts by itself (:budget)"}
 

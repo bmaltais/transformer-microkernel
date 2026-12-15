@@ -1,9 +1,12 @@
 // The only glue between unkernel's desktop and a running tmk: the token, /api/*, the event stream, the windows.
 // tmk's server decides what a window shows (frames); unkernel's window manager draws the window; tmk's own block renderer (tmk/web/blocks.js,
-// the one the page of today uses) draws the blocks. Nothing here builds a command: a click is {win, rev, block, item, values}.
+// which the server gives this page as /blocks.js) draws the blocks. Nothing here builds a command: a click is {win, rev, block, item, values}.
 import { wm, wm$ } from "@unk/wm.ts";
+import type { MenuEntry } from "@unk/components/Menu.tsx";
 import { fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
-import icons from "virtual:tmk-icons";
+import icons from "@own/icons.ts";
+import { atRest, reportSize, room, type Drawn } from "@own/reports.ts";
+import { makePrompt, folded } from "@own/prompt.ts";
 import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean; web?: boolean }
@@ -13,12 +16,12 @@ interface Rec { win: string; name: string; title: string; icon: string; w: numbe
 export const tmk = { apps: [] as TmkApp[], onApps: (_: TmkApp[]) => {} };
 export const CONSOLE = TERMINAL.window;
 
-// ---- token and api (as tmk/web/app.js: the fragment is taken at load and at every change of it, kept per tab, stripped from the address bar) ----
+// ---- token and api (the fragment is taken at load and at every change of it, kept per tab, stripped from the address bar) ----
 let token = sessionStorage.getItem("tmk-token") || "";
-export async function api(path: string, body?: unknown, ms?: number): Promise<any> {
+export async function api(path: string, body?: unknown, until?: number | AbortSignal): Promise<any> {      // until: a time limit (ms) or a signal that cancels it
 	let r: Response;
 	try {
-		r = await fetch(path, { headers: { "X-TMK-Token": token, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) }, ...(ms ? { signal: AbortSignal.timeout(ms) } : {}), ...(body !== undefined ? { method: "POST", body: JSON.stringify(body) } : {}) });
+		r = await fetch(path, { headers: { "X-TMK-Token": token, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) }, ...(until ? { signal: typeof until === "number" ? AbortSignal.timeout(until) : until } : {}), ...(body !== undefined ? { method: "POST", body: JSON.stringify(body) } : {}) });
 	} catch { throw new Error(WORDS.unreachable); }
 	const d = await r.json().catch(() => ({}));
 	if (!r.ok) throw Object.assign(new Error(d.error || `The request failed (${r.status}).`), { status: r.status });
@@ -56,13 +59,16 @@ export const glyph = (name: string, own = false, title = "") => {
 };
 
 // ---- the windows of the apps ----
-// A window is what blocks.js `paintFrame` needs ({id, el, body, err, grid, views, sent, faulted, sees}), so a frame is drawn there in place, as on the page of today; a frame with
+// A window is what blocks.js `paintFrame` needs ({id, el, body, err, grid, views, sent, faulted, sees}), so a frame is drawn there in place; a frame with
 // a `face` is a page in an iframe of the body (blocks.js `faceFrame`), which the same function draws.
-interface View { id: string; el: HTMLElement; body: HTMLElement; err: HTMLElement; grid: HTMLElement; views: Map<number, unknown>; sent: unknown; faulted: number; sees: ResizeObserver;
-	rev: number; title: string; name: string; web: boolean; frame?: Frame }
+interface View extends Drawn { el: HTMLElement; err: HTMLElement; sent: unknown; faulted: number; sees: ResizeObserver;
+	title: string; name: string; web: boolean; frame?: Frame }
 const views = new Map<string, View>();
 const shownTitle = (v: View) => titleOf(v.title, v.name, v.web);
 const wid = (win: string) => `tmk-${win}`;
+const fail = (e: Error) => say("err", e.message);      // (say is below: it is called later)
+const tell = (v: View) => reportSize(v, api, fail);
+const rest = (v: View) => atRest(v, api, fail);
 
 function paint(v: View, frame: Frame) {
 	if (v.frame && (frame.rev < v.rev || frame.rev === v.rev && frame.face?.stamp === v.frame.face?.stamp)) return;      // an older frame than the one held (a face's new stamp, a change of the components CSS, is news at the same rev)
@@ -71,6 +77,7 @@ function paint(v: View, frame: Frame) {
 		fire: (block: number, item: unknown, values: unknown, extra: object) => sendEvent(v, { block, item: item ?? null, values: values || {}, ...extra }) };
 	if (!paintFrame(v, frame, ctx)) return;
 	fillLast(v);
+	rest(v);
 	for (const l of v.grid.querySelectorAll("label")) if (skeleton(l.textContent || "") === PROMPT_LOOK) l.textContent = v.name;      // a field that calls itself the prompt
 	if (frame.title && frame.title !== v.title) { v.title = frame.title; wm.update(wid(v.id), { title: shownTitle(v) }); }
 }
@@ -95,9 +102,12 @@ function follow(force = false) {
 	const id = wm.focused(), root = id === CONSOLE ? consoleEl : id ? views.get(id.slice(4))?.el : undefined, at = document.activeElement;
 	if (!root || root.contains(at)) return;
 	if (!force && ((at && at !== document.body && !at.closest(".tmk-host, #dock, .wm-win")) || getSelection()?.toString())) return;
-	(id === CONSOLE ? input : root).focus({ preventScroll: true });      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
+	following = true;
+	(id === CONSOLE ? input : root).focus({ preventScroll: true });
+	following = false;      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
 }
 document.addEventListener("pointerup", () => setTimeout(() => follow(), 0), true);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) views.forEach(rest); });      // a page seen again says how its windows are drawn (it said nothing in the background)
 
 let want = "";      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
 function openRec(rec: Rec, take = false) {
@@ -107,7 +117,8 @@ function openRec(rec: Rec, take = false) {
 	const err = h("p", { class: "werr", role: "alert", hidden: true }), grid = h("div", { class: "blocks" }), body = h("div", { class: "wbody" }, err, grid);
 	const el = h("div", { class: "tmk-host tmk-app", tabindex: "-1" }, body);
 	const view: View = v = { id: rec.win, el, body, err, grid, views: new Map(), sent: null, faulted: -1, rev: -1, title: rec.title, name: rec.name, web,
-		sees: new ResizeObserver(() => { if (view.frame) fillLast(view); }) };      // a window sized again: the lists that fill take the room
+		shown: () => !!wm.get(id) && !wm.get(id)!.minimized && el.getClientRects().length > 0,
+		sees: new ResizeObserver(() => { if (view.frame) fillLast(view); tell(view); rest(view); }) };      // a window sized again: the lists that fill take the room, and the app is told it
 	view.sees.observe(body);
 	views.set(rec.win, v);
 	const app = tmk.apps.find((a) => a.name === rec.name);
@@ -117,9 +128,25 @@ function openRec(rec: Rec, take = false) {
 	wm.open({ id, appId: meta.id, title: shownTitle(v), meta: meta as never, content: el, w, h: hgt, ...place(w, hgt), minW: 220, minH: 160,
 		onFocus: () => follow(true), onClose: () => { api("/api/desk_close", { win: rec.win }).catch(() => {}); return false; } }, { focus: take });
 	paint(view, rec.frame);
+	paintBusy(view);
+	tell(view);
 }
 
-function closeRec(win: string) { views.get(win)?.sees.disconnect(); views.delete(win); wm.remove(wid(win)); }
+// "The app" for a brain is the window a person last used: a click or a focus in it, its title bar and its Dock tile included. The manager's own focus (a window that closes gives it
+// to the next, `follow` moves the keys to it) is not a person's act, so it says nothing.
+let following = false;
+const touched = (win: string | undefined) => { if (win && views.has(win)) api("/api/desk_focus", { win }).catch(() => {}); };
+const inWindow = (t: EventTarget | null) => (t as Element | null)?.closest?.(".wm-win")?.id.replace(/^win-tmk-/, "");
+document.addEventListener("pointerdown", (e) => touched(inWindow(e.target)), true);
+// A face's frame is not heard: a script in it can take the focus for itself (a browser that fires `focusin` on the iframe for it, or after a press in it), and that is no person's act. Only a press on the window is.
+document.addEventListener("focusin", (e) => { if (!following && !(e.target as Element | null)?.closest?.("iframe.face")) touched(inWindow(e.target)); });
+document.addEventListener("click", (e) => touched(((e.target as Element | null)?.closest?.("#dock [data-win]") as HTMLElement | null)?.dataset.win?.replace(/^tmk-/, "")), true);      // a Dock tile, by mouse or key
+
+function closeRec(win: string) {
+	const v = views.get(win);
+	if (v) { v.sees.disconnect(); v.gone = true; clearTimeout(v.rest); }
+	views.delete(win); wm.remove(wid(win));
+}
 
 // A page that shrinks takes its windows' size and place with it (the manager fits them); when it grows again they go back to what they were: `given` is what the person (or
 // this page) last gave a window, `shrunk` the windows that the manager fitted to a smaller page and that wait for room. In compact mode (a narrow page) nothing is drawn, so nothing is done.
@@ -140,7 +167,12 @@ wm$.subscribe(() => {
 		if (!before) given.set(o.id, now);
 		else if (!same(now, before)) {
 			if (fitted) { shrunk.add(o.id); asked.delete(o.id); }
-			else if (!(mine && same(now, mine))) { given.set(o.id, now); shrunk.delete(o.id); }      // the person's own move or resize
+			else if (!(mine && same(now, mine))) {      // the person's own move or resize
+				const v = views.get(o.id.slice(4)), kept = given.get(o.id);
+				if (v?.temp && kept && now.w === before.w && now.h === before.h) given.set(o.id, { ...now, w: kept.w, h: kept.h });      // a move in a room that a brain asked for: the place is theirs, the size is what it was
+				else { given.set(o.id, now); if (v?.temp) v.temp = false; }      // their own resize ends the room (`own` stays: the size the app had before it, which a take-back is told again if it is not the window's now)
+				shrunk.delete(o.id);
+			}
 		}
 		const g = given.get(o.id);
 		if (!g || !shrunk.has(o.id)) continue;
@@ -152,7 +184,7 @@ wm$.subscribe(() => {
 	for (const id of [...given.keys()]) if (!s.windows.some((o) => o.id === id)) for (const m of [given, prev, asked]) m.delete(id), shrunk.delete(id);
 });
 
-/** The keys of the focused app's frame go to the app: the same as the page of today (tmk/web/desktop.js appKey). */
+/** The keys of the focused app's frame go to the app. */
 document.addEventListener("keydown", (e) => {
 	if (e.defaultPrevented || e.isComposing) return;
 	const focus = document.activeElement as HTMLElement | null;
@@ -163,7 +195,24 @@ document.addEventListener("keydown", (e) => {
 	void sendEvent(win[1], { key: name });
 });
 
-// ---- the desktop's messages and its snapshot (as the page of today, tmk/web/desktop.js) ----
+/** Esc in an app's window hands the keys back to the prompt: the Terminal comes to the front if it was behind or minimized. */
+document.addEventListener("keydown", (e) => {
+	if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || ![...views.values()].some((v) => v.el.contains(document.activeElement))) return;
+	e.preventDefault();
+	openConsole();
+});
+
+/** A function key that ui.tmk maps to an app or a pin (`keys`: {"f7": "app:NAME"}) opens or raises it. The terminal's panels (stats, brains, trace, canvas) are not here. */
+let fkeys: Record<string, string> = {};
+document.addEventListener("keydown", (e) => {
+	if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !/^F(2|4|7|8|9)$/.test(e.key)) return;      // (F1, F3, F5, F6 and F10 to F12 are the browser's)
+	const t = fkeys[e.key.toLowerCase()] ?? "";
+	if (!/^(app|pin):/.test(t)) return;
+	e.preventDefault();
+	if (!e.repeat) void openApp(t.startsWith("app:") ? t.slice(4) : t);      // (a held key acts once)
+});
+
+// ---- the desktop's messages and its snapshot ----
 // A message that carries a `gen` counts only when it is newer than what this page knows (the snapshot's gen, or the last message applied); while a snapshot is on its way
 // the messages wait and are applied after it, so a window that opened or closed meanwhile is neither lost nor left behind.
 let gen = 0, syncing = false, again = false, queue: any[] = [];
@@ -177,9 +226,71 @@ function onDesk(msg: any) {
 	switch (msg.type) {
 		case "open": { const take = want === msg.win.win || msg.focus === true; if (want === msg.win.win) want = ""; openRec(msg.win, take); break; }
 		case "frame": { const v = views.get(msg.win); if (v) { v.web = msg.trust === "web"; wm.update(wid(msg.win), { title: shownTitle(v) }); paint(v, msg.frame); } break; }
+		case "room": { const v = views.get(msg.win); if (v) setRoom(v, msg.size); break; }
 		case "close": closeRec(msg.win); break;
-		case "config": tmk.apps = msg.apps ?? tmk.apps; tmk.onApps(tmk.apps); break;
+		case "busy": busyIn(msg, false); break;
+		case "note": say("note", String(msg.text)); break;
+		case "look": look(msg); break;
+		case "config": fkeys = msg.config?.keys ?? fkeys; tmk.apps = msg.apps ?? tmk.apps; tmk.onApps(tmk.apps); break;
 	}
+}
+
+// A brain's `use` asks for a room of `size` (columns, rows) in the body of a window, or takes it back (null): a temporary size beside `given`, which stays the person's. A drag or resize by the
+// person ends it (see the subscription above); a window that cannot take it (maximized, snapped, minimized) is left as it is. Taken back, the desktop is told a size only when it is not the one
+// from before (the person changed it meanwhile): `own` is what the app was told before the room.
+function setRoom(v: View, size: number[] | null) {
+	const id = wid(v.id), o = wm.get(id);
+	v.temp = false;
+	if (size) v.own = v.own || v.told;
+	else if (v.own) [v.told, v.own] = [v.own, null];
+	const to: Geom | undefined = size ? (() => { const m = room(v); return o && { x: o.x, y: o.y, w: Math.ceil(size[0] * m.ch + o.w - m.width) + 1, h: Math.ceil(size[1] * m.line + o.h - m.height) + 1 }; })() : given.get(id);
+	if (o && to && !o.minimized && !o.maximized && !o.snap && !wm$.get().compact) {
+		v.temp = !!size;
+		const area = wm$.get().area, w = Math.min(to.w, area.w), h = Math.min(to.h, area.h);
+		const g = { x: clamp(to.x, 0, area.w - w), y: clamp(to.y, 0, area.h - h), w, h };      // (a window that grows is moved back into the page, so its corner can be taken; the user's own place comes back with their size)
+		asked.set(id, g);
+		wm.resize(id, g);
+	}
+	tell(v);
+}
+
+// The requests an app has out to a brain (what it asked by itself, a click or a timer): a mark on the window, and a text for a screen reader. A message carries a `seq`: only a newer one counts.
+let busySeq = 0, busyApps: Record<string, number> = {};
+function paintBusy(v: View) {
+	const n = busyApps[v.name] || 0;
+	wm.update(wid(v.id), { status: n ? "busy" : undefined });
+	v.body.setAttribute("aria-description", n ? `Waiting for a brain: ${n} request${n === 1 ? "" : "s"} out` : "");
+}
+function busyIn(b: any, snapshot: boolean) {
+	if (!b || !(snapshot ? b.seq >= busySeq : b.seq > busySeq)) return;
+	busySeq = b.seq; busyApps = b.apps || {};
+	views.forEach(paintBusy);
+}
+
+// ---- what a window's menu (its Dock tile's, the top bar's) adds: undo of the last change, and remove an app (both undone by the first) ----
+async function undoLast() {
+	try { say("note", (await api("/api/desk_undo", {})).said); } catch (e) { warn(e as Error); }
+}
+async function removeApp(name: string, title: string) {
+	try { await api("/api/desk_remove", { name }); say("note", WORDS.removed(title)); } catch (e) { warn(e as Error); }
+}
+/** Added by build (vite.config.ts) to unkernel's window items, before Close Window: for every window, Undo; for an app's, Remove. */
+export function windowActions(id: string): MenuEntry[] {
+	const v = views.get(id.replace(/^tmk-/, "")), app = v && tmk.apps.find((a) => a.name === v.name && a.installed);
+	return [{ label: WORDS.undo, run: () => void undoLast() }, ...(app ? [{ label: WORDS.removeApp(app.title), run: () => void removeApp(app.name, app.title) }] : [])];
+}
+
+// ---- the look: tmk's theme and fonts on unkernel's variables ----
+// The server makes the sheet (tmk/theme.py `desk_css`) from the Omarchy theme and `:style`. It is a <link> at the end of the head (the content policy allows no inline style, and a rule of the
+// same weight as theirs wins by coming after it), asked for again with the server's stamp when the look changes. The page's scheme follows the theme's (light or dark), else the system's.
+const sheet = document.createElement("link");
+let seenStamp: string | null = null;
+function look(l: { stamp?: unknown; dark?: unknown } | undefined) {
+	if (!l || typeof l.stamp !== "string" || l.stamp === seenStamp) return;
+	seenStamp = l.stamp;
+	sheet.rel = "stylesheet"; sheet.href = `/desk/theme.css?v=${encodeURIComponent(l.stamp)}`;
+	if (!sheet.isConnected) document.head.append(sheet);
+	(window as any).KW?.ui?.setTheme(typeof l.dark === "boolean" ? (l.dark ? "dark" : "light") : "auto");
 }
 
 /** What the server has now, as a snapshot: the apps, and the windows (the ones it lost are closed, the new ones opened). It changes neither the focus nor what is minimized. */
@@ -190,9 +301,12 @@ export async function sync(): Promise<void> {
 		const d = await api("/api/desk", undefined, SYNC_MS);
 		gen = typeof d.gen === "number" ? d.gen : gen;
 		tmk.apps = d.apps ?? [];
+		fkeys = d.config?.keys ?? {};
+		busyIn(d.busy, true);
+		look(d.look);
 		try { tmk.onApps(tmk.apps); } catch (e) { warn(e as Error); }      // the windows below do not wait for a list that went wrong
 		const live = new Set<string>();
-		for (const rec of d.windows ?? []) { live.add(rec.win); openRec(rec); }
+		for (const rec of d.windows ?? []) { live.add(rec.win); openRec(rec); const v = views.get(rec.win); if (v?.temp) setRoom(v, null); }      // (a snapshot says nothing of a room: the person's size shows)
 		for (const win of [...views.keys()]) if (!live.has(win)) closeRec(win);
 	} catch (e) {
 		if (![401, 403].includes((e as any).status)) warn(e as Error);      // a wrong token is said once, by the stream
@@ -211,13 +325,29 @@ export async function openApp(name: string) {
 	} catch (e) { warn(e as Error); }
 }
 
+// A drawn UI (a card) is an ordinary window of the desktop (`ui:ID`, or `pin:NAME`), which follows its UI; its blocks fire through desk_event as an app's do. It does not take the focus (a person may be
+// typing). A drawing that repeats what was printed (`view`) keeps one window per view: the one before it is closed.
+const cardOf = new Map<string, string>();
+async function card(ev: { ui: unknown; view?: unknown }) {
+	const id = String(ev.ui), view = typeof ev.view === "string" ? ev.view : "";
+	try {
+		const { win } = await api("/api/desk_open", { name: id.startsWith("pin:") ? id : `ui:${id}` });
+		const old = view ? cardOf.get(view) : undefined;
+		if (view) cardOf.set(view, win);
+		if (old && old !== win) await api("/api/desk_close", { win: old });
+	} catch (e) { warn(e as Error); }
+}
+
 // ---- the console: tmk's prompt and transcript as one window ----
+const TITLE = document.title;
 const log = h("div", { class: "tmk-log", role: "log" });
-const input = h("input", { class: "tmk-line", type: "text", spellcheck: "false", autocomplete: "off", "aria-label": "Prompt" }) as HTMLInputElement;
+const prompt = makePrompt({ api, say: (cls, text) => say(cls, text), busy: () => busy, stop: () => { api("/api/cancel", {}).catch(warn); }, q: () => shownQ,
+	refuse: (line) => (line === ":approve" && !asking ? WORDS.nothingAsked : null) });      // (what it would run must be on the page first)
+const input = prompt.input;
 const stopBtn = h("button", { type: "button", class: "tmk-stop", text: "Stop", hidden: true, onclick: () => api("/api/cancel", {}).catch(warn) }) as HTMLButtonElement;
-const working = h("div", { class: "tmk-working", hidden: true });
+const working = h("div", { class: "tmk-working", role: "status", hidden: true }, h("span", { class: "tmk-working-text" }), h("span", { class: "tmk-working-time" }));
 let ready = false;      // the replay of what was said is over: before it a line does not scroll the log, after it one does when the reader is at the end
-export const say = (cls: string, text: string, ...more: Node[]) => {
+export const say = (cls: string, text: string, ...more: (string | Node)[]) => {
 	const stick = ready && log.scrollTop + log.clientHeight >= log.scrollHeight - 40;      // (reading the size makes the page lay out: not while the replay comes)
 	const row = h("div", { class: `tmk-l ${cls}` }, text, ...more);
 	log.append(row);
@@ -225,51 +355,28 @@ export const say = (cls: string, text: string, ...more: Node[]) => {
 	if (stick) log.scrollTop = log.scrollHeight;
 	return row;
 };
-let hist: string[] = [], hi = -1, draft = "", busy = false, asking: any = null, held: any = null;
+let busy = false, asking: any = null, held: any = null;
 let shownQ = 0, armTimer: ReturnType<typeof setTimeout> | undefined;      // the number of the question that counts as shown: the one before it, until the new one has been on screen ASK_ARM_MS (a person typing `:approve` when it comes is not answering it)
+// While a turn runs (a brain's several rounds, a fetch, a build) what it is doing now and a clock stay above the prompt, in the placeholder and in the title; they go with the `done` event.
+let busySince = 0, workText: string = WORDS.working, workTimer: ReturnType<typeof setInterval> | undefined;
+function paintWorking() {
+	const secs = Math.max(0, Math.floor((Date.now() - busySince) / 1000));
+	working.firstElementChild!.textContent = workText;
+	working.lastElementChild!.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+}
 function setBusy(on: boolean) {
+	if (on && !busy) { busySince = Date.now(); workText = WORDS.working; }
 	busy = on;
 	stopBtn.hidden = working.hidden = !on;
-	if (!on) working.textContent = "";
+	input.placeholder = on ? WORDS.workingPlaceholder : "";
+	document.title = (on ? "⏳ " : "") + TITLE;
+	clearInterval(workTimer);
+	workTimer = on ? setInterval(paintWorking, 1000) : undefined;
+	if (on) paintWorking();
 	wm.update(CONSOLE, { status: on ? "busy" : undefined });
 }
-async function send() {
-	const typed = input.value, line = typed.trim();
-	if (!line) return;
-	if (line === ":approve" && !asking) { say("err", WORDS.nothingAsked); return; }      // what it would run must be on the page first
-	const q = shownQ;      // the question this page shows goes with every line; the server alone reads which lines decide one, and refuses such a line for another question
-	try {
-		await api("/api/submit", { line, q });
-		if (hist[hist.length - 1] !== line) hist.push(line);
-		if (input.value.startsWith(typed)) input.value = input.value.slice(typed.length);      // only what was sent goes: what was typed while the answer was on its way stays (as the old page)
-		hi = -1;
-	} catch (e) { say("err", (e as Error).message); }
-}
-const lcp = (a: string[]) => a.reduce((p, c) => { let k = 0; while (k < p.length && p[k] === c[k]) k++; return p.slice(0, k); });
-/** Tab completes the word before the caret (the old page's `complete`, tmk/web/app.js): one candidate, or what they share, fills in; several are listed in the log. */
-async function complete() {
-	const v = input.value, at = input.selectionStart ?? v.length, cut = v.slice(0, at), text = cut.length > 1000 ? "x " + cut.slice(-1000) : cut;      // a very long line: its last words complete
-	let c: string[] = [];
-	try { c = (await api("/api/complete?text=" + encodeURIComponent(text))).candidates || []; } catch (e) { say("err", (e as Error).message); return; }
-	if (input.value !== v || input.selectionStart !== at || !c.length) return;      // typed meanwhile, or nothing to offer
-	if (c.length > 1) say("note", c.slice(0, 40).join("  ") + (c.length > 40 ? "  …" : ""));
-	const word = /\S*$/.exec(text)![0], pre = lcp(c);
-	if (pre.length >= word.length) input.setRangeText(pre + (c.length === 1 && !pre.endsWith("/") ? " " : ""), at - word.length, at, "end");
-}
-input.addEventListener("keydown", (e) => {
-	if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); void complete(); return; }      // the focus stays in the prompt
-	if (e.key === "Enter") { e.preventDefault(); void send(); }
-	else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.ctrlKey && !e.altKey && hist.length) {
-		e.preventDefault();
-		if (hi < 0) { draft = input.value; hi = hist.length; }
-		hi = Math.max(0, Math.min(hist.length, hi + (e.key === "ArrowUp" ? -1 : 1)));
-		input.value = hi >= hist.length ? draft : hist[hi];
-		if (hi >= hist.length) hi = -1;
-	}
-});
 say("note", WORDS.greeting, h("a", { href: "/desk/licenses.md", target: "_blank", rel: "noopener" }, WORDS.licences), WORDS.licencesAfter);
-const consoleEl = h("div", { class: "tmk-host tmk-console" }, log, working,
-	h("div", { class: "tmk-prompt" }, h("label", { class: "tmk-ps", text: TERMINAL.prompt }), input, stopBtn));
+const consoleEl = h("div", { class: "tmk-host tmk-console" }, log, working, prompt.hints, prompt.chips, prompt.build(h("label", { class: "tmk-ps", text: TERMINAL.prompt }), stopBtn));
 consoleEl.addEventListener("click", (e) => { if (!getSelection()?.toString() && e.target === log) input.focus(); });
 
 export function openConsole() {
@@ -284,7 +391,7 @@ const KW = (window as any).KW;
 const problem = (e: { message: string }) => { try { say("err", WORDS.pageError + e.message); } catch { /* the log itself is the problem */ } };
 if (KW) { KW.errors.forEach(problem); KW.onError = problem; }
 
-/** A question of tmk's (a held list, a host): all that the old page's window shows, in the Terminal, with the words that answer it. */
+/** A question of tmk's (a held list, a host): all that a question's window shows, in the Terminal, with the words that answer it. */
 function ask(ev: any) {
 	if (!ev.q) { if (asking) say("note", WORDS.askOver); asking = null; shownQ = 0; clearTimeout(armTimer); return; }
 	asking = ev;
@@ -294,20 +401,30 @@ function ask(ev: any) {
 		h("div", {}, (ev.answers || []).map(([label, text]: string[]) => WORDS.answer(label, text)).join("    ")));
 }
 
+/** The output of a command, with its cmd, tokens and seconds under it. A page that a brain fetched is its raw material, not the answer: a closed summary of one line, the text one click away. */
+function output(ev: any) {
+	const text = String(ev.text);
+	const meta = [ev.cmd, ev.tokens != null ? `${ev.tokens} tokens` : null, typeof ev.seconds === "number" ? `${ev.seconds.toFixed(2)} s` : null].filter(Boolean).join(" · ");
+	const tail = meta ? h("div", { class: "tmk-meta", text: meta }) : null;
+	if (ev.fold || (/^curl /.test(ev.cmd || "") && text.length > 1500))
+		say("out", "", h("details", { class: "fold" }, h("summary", { text: WORDS.fetched(ev.cmd, text.split("\n").length, ev.chars || text.length) }), h("pre", { text })), tail);
+	else say("out", text, tail);
+}
+
 function onEvent(ev: any) {
 	switch (ev.type) {
-		case "input": say("in", `${TERMINAL.prompt} ${ev.text}`); if (!ev.beside) setBusy(true); break;
-		case "output": if (!ev.q) say("out", String(ev.text)); break;
+		case "input": { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest, ev.attachments?.length ? h("span", { class: "tmk-att", text: `  [${ev.attachments.join(", ")}]` }) : null); } if (!ev.beside) setBusy(true); break;
+		case "output": if (!ev.q) output(ev); break;      // (the question window has the rest of a held answer's text; the log keeps its `ask`)
 		case "say": say("say", `${ev.brain || "brain"}: ${ev.text}`); break;
-		case "ui": say("note", WORDS.card(String(ev.payload?.title ?? ""))); break;
-		case "status": working.textContent = ev.text; if (!busy || ev.beside) say("note", ev.text); break;
+		case "ui": if (ready) void card(ev); break;      // (not the replay of what was drawn before this page came)
+		case "status": workText = String(ev.text); paintWorking(); if (!busy || ev.beside) say("note", ev.text); break;
 		case "error": say("err", ev.text); break;
 		case "ask": if (ready) ask(ev); else held = ev.q ? ev : null; break;      // a question that is over by the end of the replay is not shown
 		case "done": if (!ev.beside) setBusy(false); if (ev.cancelled) say("note", WORDS.cancelled); else if (ev.ok === false) say("note", WORDS.unclean); break;
 	}
 }
 
-// ---- the event stream: fetch, not EventSource, because the token is a header (as in app.js) ----
+// ---- the event stream: fetch, not EventSource, because the token is a header ----
 // The desktop's messages are not replayed, so a snapshot follows each connect. A new token means a new server: what this page knows of the old one goes.
 let last = 0, streaming = false;
 function takeToken(changed: boolean) {
@@ -359,7 +476,7 @@ async function streamLoop() {
 							log.scrollTop = log.scrollHeight;
 						}
 						void sync();
-						api("/api/state").then((s) => { hist = s.history || hist; }).catch(() => {});
+						api("/api/state").then((s) => { prompt.setHistory(s.history || []); }).catch(() => {});
 					} else if (data) { try { const j = JSON.parse(data); if (name === "desk") onDesk(j); else if (name === "message") onEvent(j); } catch (e) { console.error("tmk message", e); } }
 				}
 			}

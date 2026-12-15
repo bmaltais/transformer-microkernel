@@ -1,5 +1,5 @@
 """What the prompt of both frontends does with text that is too big to show: a big paste stands in the prompt as one token,
-`[Pasted text #1 +12 lines]`, and is sent in full. A pasted picture is `[Image #1]`. Pure: no terminal, no files. `tmk/web/app.js` holds
+`[Pasted text #1 +12 lines]`, and is sent in full. A pasted picture is `[Image #1]`. Pure: no terminal, no files. `desktop/overlay/prompt.ts` holds
 the same rules for the browser (tests/test_composer.py compares the numbers)."""
 
 from __future__ import annotations
@@ -8,6 +8,7 @@ import re
 
 MAX_TEXT = 200_000        # characters of one submitted text, pastes included
 MAX_ATTACH = 10 * 1024 * 1024    # bytes of one attached file or picture (`@path`, a pasted picture, an app's `attach`)
+MAX_ATTACH_TOTAL = 15 * 1024 * 1024      # bytes of the files and pictures that go with one line, together (the page's ATTACH_BYTES and the web server's body cap follow it)
 FOLD_AT_LINES = 8         # a paste of more lines than this becomes a token
 FOLD_AT_CHARS = 2000      # and one of more characters than this
 LAST_SEEN = 10**8         # a token of the history with a higher number is no token of ours (a hostile paste): it does not move the count

@@ -64,40 +64,40 @@ def test_with_no_file_the_look_is_todays_theme_and_css_byte_for_byte(home, tmp_p
     assert not os.path.exists(os.path.join(layer._file.state.path, "style.tmk"))
     for fonts in (False, True):
         look, bare = S.Look(layer, fonts=fonts), S.Look(fonts=fonts)
-        assert look.theme is None and look.css() == "" == T.css(None) and bare.css() == ""
+        assert look.theme is None and look.desk_css() == "" == T.desk_css(None) and bare.desk_css() == ""
         omarchy(home)
         fc_match(home, "DejaVu Sans Mono")
         assert look.poll() and bare.poll()
         want = T.Watcher(fonts=fonts).theme
-        assert look.theme == bare.theme == want and look.css() == bare.css() == T.css(want) and want is not None
-        assert ("--mono" in look.css()) == fonts
+        assert look.theme == bare.theme == want and look.desk_css() == bare.desk_css() == T.desk_css(want) and want is not None
+        assert ("--font-mono" in look.desk_css()) == fonts
         assert look.tokens == {"density": "normal", **S.WINDOW_DEFAULTS} == bare.tokens
         assert not look.poll() and not bare.poll()
         shutil.rmtree(home / ".local/state/omarchy")
-        assert look.poll() and look.css() == ""
+        assert look.poll() and look.desk_css() == ""
 
 
 def test_an_omarchy_theme_that_changes_is_followed(home, layer):
     omarchy(home)
     look = S.Look(layer)
-    first = look.css()
+    first = look.desk_css()
     omarchy(home, OTHER, "latte")
-    assert look.poll() and look.css() != first and look.theme.name == "latte" and not look.theme.dark and not look.poll()
+    assert look.poll() and look.desk_css() != first and look.theme.name == "latte" and not look.theme.dark and not look.poll()
 
 
 # ---------------------------------------------------------------- themes
 def test_a_named_theme_replaces_omarchys_and_auto_brings_it_back(home, layer):
     omarchy(home)
     look = S.Look(layer)
-    omarchy_css = look.css()
+    omarchy_css = look.desk_css()
     setting(layer, "theme", "nord")
     assert look.poll() and look.theme.name == "nord" and look.theme.dark and look.theme.colors["background"] == "#2e3440"
-    assert props(look.css())["bg"] == "#2e3440" and "color-scheme: dark" in look.css()
+    assert props(look.desk_css())["color-bg"] == "#2e3440" and "color-scheme: dark" in look.desk_css()
     assert layer.doc["themes"]["nord"]["colors"]["background"] == "#2e3440"            # the document is complete in itself
     setting(layer, "theme", "latte")
-    assert look.poll() and not look.theme.dark and "color-scheme: light" in look.css()
+    assert look.poll() and not look.theme.dark and "color-scheme: light" in look.desk_css()
     setting(layer, "theme", "auto")
-    assert look.poll() and look.css() == omarchy_css and look.theme.name == "retro"
+    assert look.poll() and look.desk_css() == omarchy_css and look.theme.name == "retro"
     setting(layer, "theme", "default")
     assert "theme" not in layer.doc and layer.doc["themes"].keys() == {"nord", "latte"}
 
@@ -142,40 +142,37 @@ def test_a_theme_of_the_document_that_is_not_valid_is_refused(layer):
 
 
 # ---------------------------------------------------------------- fonts, density, window
-def test_font_size_density_and_window_tokens_reach_the_page_and_nothing_else(home, layer):
+def test_the_fonts_and_the_title_height_reach_the_desk_and_density_and_the_other_window_tokens_stay_tokens(home, layer):
     look = S.Look(layer)
     setting(layer, "font-mono", '"JetBrains Mono"')
-    setting(layer, "font-size", "16")
     assert look.poll() and look.theme is None                                           # no palette: only what is set
-    p = props(look.css())
-    assert p["mono"].startswith('"JetBrains Mono", ui-monospace') and p["size"] == "16pt" and p["sans"] == "var(--mono)" and "bg" not in p
-    assert "color-scheme" not in look.css()
+    p = props(look.desk_css())
+    assert p["font-mono"].startswith('"JetBrains Mono", ui-monospace') and p["font-sans"] == "var(--font-mono)" and "color-bg" not in p
+    assert "color-scheme" not in look.desk_css()
     setting(layer, "font-sans", "Inter")
     setting(layer, "density", "roomy")
     for k, v in (("radius", "12"), ("title", "40"), ("gap", "6"), ("shadow", "3"), ("opacity", "0.9"), ("buttons", "left"), ("wallpaper", "dots")):
         setting(layer, k, v)
     assert look.poll()
-    p = props(look.css())
-    assert p["sans"].startswith('"Inter", system-ui') and (p["pad"], p["row"]) == ("12px", "1.65")
-    assert [p[k] for k in ("win-radius", "win-title", "win-gap", "win-shadow", "win-opacity")] == ["12px", "40px", "6px", "3", "0.9"]
+    p = props(look.desk_css())
+    assert p["font-sans"].startswith('"Inter", system-ui') and p["wm-title"] == "40px"
     assert look.tokens == {"density": "roomy", "radius": 12, "title": 40, "gap": 6, "shadow": 3, "opacity": 0.9, "buttons": "left", "wallpaper": "dots"}
-    assert set(p) == {"mono", "sans", "size", "pad", "row", "win-radius", "win-title", "win-gap", "win-shadow", "win-opacity"}   # only what is set
-    setting(layer, "density", "default")
+    assert set(p) == {"font-mono", "font-sans", "wm-title"}   # only what is set, and has a counterpart there
+    setting(layer, "title", "default")
     setting(layer, "radius", "default")
-    assert look.poll() and "pad" not in props(look.css()) and "win-radius" not in props(look.css()) and look.tokens["radius"] == 10
+    assert look.poll() and "wm-title" not in props(look.desk_css()) and look.tokens["radius"] == 10 and look.tokens["title"] == 34
 
 
-def test_the_users_font_and_size_win_over_the_detected_ones(home, layer):
+def test_the_users_font_wins_over_the_detected_one(home, layer):
     omarchy(home)
     fc_match(home, "DejaVu Sans Mono")
     look = S.Look(layer, fonts=True)
-    assert props(look.css())["mono"].startswith('"DejaVu Sans Mono"') and look.theme.font == "DejaVu Sans Mono"
+    assert props(look.desk_css())["font-mono"].startswith('"DejaVu Sans Mono"') and look.theme.font == "DejaVu Sans Mono"
     setting(layer, "font-mono", "Fira Code")
-    setting(layer, "font-size", "13.5")
-    assert look.poll() and look.theme.font == "Fira Code" and props(look.css())["mono"].startswith('"Fira Code"') and props(look.css())["size"] == "13.5pt"
+    assert look.poll() and look.theme.font == "Fira Code" and props(look.desk_css())["font-mono"].startswith('"Fira Code"')
     setting(layer, "theme", "nord")                                                     # a named theme keeps the detected font where the user set none
     setting(layer, "font-mono", "default")
-    assert look.poll() and look.theme.name == "nord" and look.theme.font == "DejaVu Sans Mono" and look.theme.size == 13.5
+    assert look.poll() and look.theme.name == "nord" and look.theme.font == "DejaVu Sans Mono"
 
 
 def test_look_polls_the_layer_it_was_given_even_when_another_process_changed_it(home, tmp_path):
@@ -206,13 +203,13 @@ HOSTILE = [
 
 @pytest.mark.parametrize("patch", HOSTILE, ids=lambda p: json.dumps(p, default=str)[:60])
 def test_a_hostile_value_is_refused_and_never_reaches_css(home, layer, patch):
-    setting(layer, "density", "compact")
+    setting(layer, "title", "40")      # (a setting that the desk has a counterpart for: its sheet is not empty)
     before = layer.doc
     look = S.Look(layer)
     with pytest.raises(S.StyleError):
         layer.configure(patch, "user")
     assert layer.doc == before and not look.poll()
-    css = look.css()
+    css = look.desk_css()
     assert "body" not in css and "url" not in css and css.count("{") == 1 and css.count("}") == 1 and all(
         re.fullmatch(r'[#\w .,"()-]*', v) for v in props(css).values())
 
@@ -223,7 +220,7 @@ def test_a_hand_edited_file_with_a_hostile_value_is_damaged_and_never_reaches_cs
         with open(os.path.join(st.path, "style.tmk"), "wb") as f:
             f.write(L.encode_layer(L.LayerType.PACK, json.dumps({"subtype": "style", "version": 1, **doc}).encode(), H))
         look = S.Look(S.StyleLayer(st, H))
-        assert look.css() == "" and "rejected" in look.layer.note
+        assert look.desk_css() == "" and "rejected" in look.layer.note
         assert look.tokens == {"density": "normal", **S.WINDOW_DEFAULTS}
 
 
@@ -239,7 +236,7 @@ def test_a_value_that_is_not_json_never_gets_as_far_as_the_file(layer):
 
 # ---------------------------------------------------------------- the typed line
 @pytest.mark.parametrize("key, value, patch", [
-    ("density", "roomy", {"density": "roomy"}), ("font-size", "16", {"font": {"size": 16.0}}),
+    ("density", "roomy", {"density": "roomy"}),
     ("font-mono", '"JetBrains Mono"', {"font": {"mono": "JetBrains Mono"}}), ("font-mono", "Fira Code", {"font": {"mono": "Fira Code"}}),
     ("font-sans", "'Inter'", {"font": {"sans": "Inter"}}), ("radius", "12", {"window": {"radius": 12}}), ("TITLE", " 40 ", {"window": {"title": 40}}),
     ("gap", "0", {"window": {"gap": 0}}), ("shadow", "1", {"window": {"shadow": 1}}), ("opacity", "0.9", {"window": {"opacity": 0.9}}),
@@ -266,7 +263,7 @@ def test_parse_setting_names_the_known_keys_for_an_unknown_one():
         S.parse_setting("colour", "red")
     for k in S.SETTINGS:
         assert k in str(e.value)
-    for key, value in (("radius", "big"), ("radius", "1.5"), ("font-size", "x"), ("radius", "")):
+    for key, value in (("radius", "big"), ("radius", "1.5"), ("opacity", "x"), ("radius", "")):
         with pytest.raises(S.StyleError):
             S.parse_setting(key, value)
 
@@ -277,10 +274,10 @@ def test_describe_says_what_is_set_what_is_not_and_what_each_setting_takes(layer
     for k in S.SETTINGS:
         assert k in text
     setting(layer, "theme", "nord")
-    setting(layer, "font-size", "15")
+    setting(layer, "font-mono", "Fira Code")
     setting(layer, "wallpaper", "plain")
     text = S.describe(layer.doc)
-    assert "theme    nord" in text and "size 15.0pt" in text and "wallpaper plain" in text
+    assert "theme    nord" in text and "mono Fira Code" in text and "wallpaper plain" in text
 
 
 # ---------------------------------------------------------------- the file
@@ -315,12 +312,12 @@ def test_undo_goes_back_through_the_settings_and_the_look_follows(home, layer):
     assert look.poll()
     layer.undo("user")
     layer.undo("user")
-    assert look.poll() and look.tokens["density"] == "roomy" and look.tokens["radius"] == 10 and "win-radius" not in look.css()
+    assert look.poll() and look.tokens["density"] == "roomy" and look.tokens["radius"] == 10 and "win-radius" not in look.desk_css()
 
 
 def test_two_threads_that_change_the_style_at_once_lose_nothing(layer):
     keys = [("radius", "5"), ("title", "30"), ("gap", "4"), ("shadow", "1"), ("buttons", "left"), ("wallpaper", "dots"), ("density", "roomy"),
-            ("font-size", "12")]
+            ("font-mono", "Fira")]
     errors = []
 
     def work(chunk):
@@ -334,13 +331,19 @@ def test_two_threads_that_change_the_style_at_once_lose_nothing(layer):
     [t.join(30) for t in ts]
     assert not errors
     assert layer.doc["window"] == {"radius": 5, "title": 30, "gap": 4, "shadow": 1, "buttons": "left", "wallpaper": "dots"}
-    assert layer.doc["density"] == "roomy" and layer.doc["font"] == {"size": 12.0}
+    assert layer.doc["density"] == "roomy" and layer.doc["font"] == {"mono": "Fira"}
 
 
 def test_nan_and_huge_numbers_cannot_be_typed_into_the_line(layer):
     for v in ("nan", "inf", "-inf", "1e999", "1e308"):
         with pytest.raises(S.StyleError):
             setting(layer, "opacity", v)
-        with pytest.raises(S.StyleError):
-            setting(layer, "font-size", v)
     assert layer.doc == {"subtype": "style", "version": 1}
+
+
+def test_font_size_is_no_setting_any_more_but_a_file_that_holds_one_still_loads(layer):
+    assert "font-size" not in S.SETTINGS and "font-size" not in S.describe(layer.doc)
+    with pytest.raises(S.StyleError, match="no style setting"):
+        S.parse_setting("font-size", "14")
+    layer.configure({"font": {"size": 14.0, "mono": "Fira Code"}}, "user")      # the old key: valid, kept, read by nothing
+    assert S.Look(layer).theme.font == "Fira Code" and "size" not in S.describe(layer.doc).split("Set one with")[0]

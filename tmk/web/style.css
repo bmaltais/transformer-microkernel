@@ -1,7 +1,7 @@
-/* tmk-os cockpit. One accent colour; the series colours only appear inside charts. No inline styles anywhere (CSP). */
+/* The blocks of tmk-os (blocks.js), drawn in a window of /desk/ (the build puts all of this under .tmk-host). One accent colour; the series colours only appear inside charts. No inline styles anywhere (CSP). */
 :root {
   color-scheme: light dark;
-  /* The desktop theme (/theme.css) may set --size, --mono and --sans. Sizes below follow --size; with 14px they are today's 11/12/13/14. */
+  /* --size is the base of the text sizes below (11, 12, 13 and 20 of 14); the desk's own sheet (desktop/overlay/tmk.css) sets it. */
   --size: 14px;
   --fs-xs: max(calc(11rem / 14), 10px); --fs-s: max(calc(12rem / 14), 10.5px); --fs-m: calc(13rem / 14); --fs-big: calc(20rem / 14);
   --bg: #f7f8f9; --panel: #ffffff; --fg: #1b1f24; --dim: #5d6670; --line: #d3d8de; --accent: #0b64c0; --on-accent: #ffffff;
@@ -18,107 +18,19 @@
   }
 }
 * { box-sizing: border-box; }
-html { font-size: var(--size); }
-html, body { height: 100%; margin: 0; }
-body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 1rem/1.45 var(--sans); }
 code, pre, input, textarea, select, button, table { font-family: inherit; }
 code, pre, .mono { font-family: var(--mono); }
-code, pre, input, textarea, #status { font-variant-ligatures: none; }
+code, pre, input, textarea { font-variant-ligatures: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 3px 10px; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { color: var(--dim); cursor: default; opacity: 0.6; }
 button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 input, select, textarea { font: inherit; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; }
-h2, #panel h3 { font-size: var(--fs-s); font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--dim); margin: 0; }
-.spacer { flex: 1; }
 
-#stage { flex: 1; min-height: 0; position: relative; display: flex; }
-#app { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, var(--left, 1fr)) minmax(0, var(--right, 1fr)); }   /* --left and --right: layout.side (desktop.js) */
-#term, #canvas-wrap { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
-#canvas-wrap { border-left: 1px solid var(--line); background: var(--panel); }
-
-#transcript { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px; }
-.item { margin: 0 0 8px; }
-.item.in { font-family: var(--mono); color: var(--accent); white-space: pre-wrap; overflow-wrap: anywhere; }
-.item.in::before { content: "> "; }
-.item.out pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-m); }
-.item.say { border-left: 3px solid var(--accent); padding-left: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.item.say .who { color: var(--dim); font-size: var(--fs-s); display: block; }
-.item.err { color: var(--err); white-space: pre-wrap; }
-.item.err::before { content: "Error: "; font-weight: 600; }
-.item.note, .item.ui, .item.meta, .item.live { color: var(--dim); font-size: var(--fs-s); }
-.item.live::before { content: "\2026 "; }
-.item.in .att { color: var(--dim); }
-.item.in details.fold > summary { cursor: pointer; color: var(--dim); font-size: var(--fs-s); }
-.item.in details.fold pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.item.out .meta { color: var(--dim); font-size: var(--fs-s); }
-
-#prompt { border-top: 1px solid var(--line); padding: 8px 12px; background: var(--panel); }
-#row { display: flex; gap: 6px; align-items: center; }
-#ps1 { font-family: var(--mono); color: var(--accent); }
-#line, #probe { font-family: var(--mono); padding: 5px 8px; resize: none; display: block; overflow-y: auto; }
-#line { flex: 1; min-width: 0; }
-#probe { position: absolute; left: 0; top: 0; height: 0; visibility: hidden; pointer-events: none; overflow: hidden; }
-#row.grown { align-items: flex-end; }
-#working { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 4px 8px; border: 1px solid var(--accent); border-radius: 4px;
-  background: var(--chip); color: var(--fg); font-size: var(--fs-m); }
-#working[hidden] { display: none; }
-#working-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-#working-time { color: var(--dim); font-family: var(--mono); font-size: var(--fs-s); }
-#spin { flex: none; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;
-  animation: tmk-spin 0.9s linear infinite; }
-@keyframes tmk-spin { to { transform: rotate(360deg); } }
-.item.out details.fold > summary { cursor: pointer; color: var(--dim); font-size: var(--fs-s); }
-.item.out details.fold[open] > summary { margin-bottom: 4px; }
-#prompt.drop { outline: 2px dashed var(--accent); outline-offset: -4px; }
-#help { margin: 6px 0 0; font-size: var(--fs-xs); color: var(--dim); }
-#hints { font-family: var(--mono); font-size: var(--fs-s); color: var(--dim); min-height: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-#hints:not(:empty) { padding-bottom: 4px; }
-#chips { display: flex; flex-wrap: wrap; gap: 4px; }
-#chips:not(:empty) { padding-bottom: 6px; }
+/* the chips of the prompt (a file or a picture to send) */
 .chip { display: inline-flex; align-items: center; gap: 4px; background: var(--chip); border-radius: 10px; padding: 1px 4px 1px 8px; font-size: var(--fs-s); }
 .chip button { border: 0; background: none; padding: 0 5px; border-radius: 8px; line-height: 1.3; }
-
-#canvas-bar { display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
-#panel { border-bottom: 1px solid var(--line); padding: 8px 12px; max-height: 30%; overflow: auto; font-size: var(--fs-m); }
-#panel ul { list-style: none; margin: 0; padding: 0; }
-#panel li { display: flex; gap: 6px; align-items: center; padding: 2px 0; }
-#panel li .spacer { min-width: 0; }
-#panel table { width: 100%; }
-#canvas { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
-#empty { color: var(--dim); margin: 0; }
-
-/* Stats panel: about two thirds of the canvas column, or all of it while nothing is drawn. */
-#panel.stats { max-height: 65%; padding: 12px 16px 16px; }
-#app:not(.has-ui) #panel.stats:not([hidden]) { max-height: none; flex: 1; }
-#app:not(.has-ui) #panel.stats:not([hidden]) + #canvas { display: none; }
-#panel section + section { margin-top: 18px; }
-#panel h3 { margin-bottom: 8px; }
-#panel .tablewrap { max-height: none; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 8px; margin: 0; }
-.tile { border: 1px solid var(--line); border-radius: 6px; background: var(--bg); padding: 8px 10px; min-width: 0; }
-.tile dt { color: var(--dim); font-size: var(--fs-s); }
-.tile dd { margin: 0; }
-.tile .big { font-size: var(--fs-big); line-height: 1.25; font-family: var(--mono); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.tile .sub { color: var(--dim); font-size: var(--fs-s); min-height: 1.45em; }
-.tile svg.share { display: block; width: 100%; height: 6px; margin-top: 4px; }
-.tile svg.share .track { fill: var(--line); }
-.tile svg.share .fill { fill: var(--accent); }
-.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0 0 12px; }
-.facts dt { color: var(--dim); }
-.facts dd { margin: 0; font-family: var(--mono); font-variant-numeric: tabular-nums; }
-.statnote { color: var(--dim); margin: 0; }
-#panel .chart + .chart { margin-top: 12px; }
-
-.card { border: 1px solid var(--line); border-radius: 6px; background: var(--bg); margin: 0 0 12px; container: blocks / inline-size; }
-.card > header { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--line); }
-.card > header h3 { font-size: 1rem; margin: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.badge { font-size: var(--fs-xs); color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 0 6px; }
-.card .body { padding: 8px; }
-.pinform { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
-.pinform input { width: 12em; }
-.fielderr { color: var(--err); font-size: var(--fs-s); }
 
 /* The blocks of a card or a window: a 12 column grid. `span` (class sp1..sp11) sets a width; in a narrow card or window every block takes the row. */
 .blocks { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 10px; align-content: start; }
@@ -126,7 +38,7 @@ h2, #panel h3 { font-size: var(--fs-s); font-weight: 600; text-transform: upperc
 .sp1 { grid-column: span 1; } .sp2 { grid-column: span 2; } .sp3 { grid-column: span 3; } .sp4 { grid-column: span 4; } .sp5 { grid-column: span 5; } .sp6 { grid-column: span 6; }
 .sp7 { grid-column: span 7; } .sp8 { grid-column: span 8; } .sp9 { grid-column: span 9; } .sp10 { grid-column: span 10; } .sp11 { grid-column: span 11; }
 @container blocks (max-width: 440px) { .blocks > * { grid-column: 1 / -1; } }
-/* A column (an app's pane marker) is a grid of its own in the window's grid, `--sp` columns wide (set by app.js); the first one starts a row of its own (`brk`) below the
+/* A column (an app's pane marker) is a grid of its own in the window's grid, `--sp` columns wide (set by blocks.js); the first one starts a row of its own (`brk`) below the
    blocks that come before it. Rules of the same weight, in this order: the width, then narrow (stack), then the row start. */
 .blocks > .pane { grid-column: auto / span var(--sp, 12); }
 @container blocks (max-width: 440px) { .blocks > .pane { grid-column: 1 / -1; } }
@@ -237,42 +149,12 @@ iframe.app { width: 100%; height: 320px; border: 1px solid var(--line); border-r
 .tip b { display: block; margin-bottom: 2px; }
 .chart details { margin-top: 4px; font-size: var(--fs-s); color: var(--dim); }
 
-#status { display: flex; flex-wrap: wrap; gap: 0 14px; padding: 3px 12px; border-top: 1px solid var(--line); background: var(--panel);
-  color: var(--dim); font: var(--fs-s)/1.6 var(--mono); }
-#status .warn { color: var(--warn); } #status .ok { color: var(--ok); } #status .bad { color: var(--err); }
-#st-note { text-align: right; }
-
-@media (max-width: 800px) {
-  #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
-  #canvas-wrap { order: -1; border-left: 0; border-bottom: 1px solid var(--line); }
-  /* nothing drawn: the canvas goes, its bar (Pins, Brains, Stats) and an open panel stay */
-  #app:not(.has-ui) { grid-template-rows: auto minmax(0, 1fr); }
-  #app:not(.has-ui) #canvas { display: none; }
-  #app:not(.has-ui) #panel, #app:not(.has-ui) #panel.stats:not([hidden]) { max-height: 50vh; flex: none; }
-  #help { display: none; }
-  form.ui { grid-template-columns: minmax(0, 1fr); }
-  form.ui .actions { grid-column: 1; }
-}
+@media (max-width: 800px) { form.ui { grid-template-columns: minmax(0, 1fr); } form.ui .actions { grid-column: 1; } }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
-  #spin { border-top-color: var(--line); background: var(--accent); }   /* no motion: a solid dot, and the clock still ticks */
 }
 
-/* The security window (app.js `ask`): a dialog of the page itself, in the top layer above every window, app and panel, everything else inert and dimmed. One fixed
-   orange bar and border (literals, `!important`: no theme token, theme.css or stylesheet of an app changes them; the dock and the windows never use this orange bar). */
-#ask { padding: 0 !important; width: min(46rem, 92vw); max-height: 85vh; overflow: hidden; color: #eee !important; background: #1e1e1e !important; border: 6px solid #ff9900 !important; border-radius: 0 !important; }
-#ask::backdrop { background: rgb(0 0 0 / 0.65) !important; }
-#ask-bar { display: flex; align-items: center; gap: 0.5rem; margin: 0 !important; padding: 0.4rem 1rem !important; font-size: 1rem !important; font-weight: 700 !important; text-transform: none !important; letter-spacing: 0 !important; color: #000 !important; background: #ff9900 !important; }
-#ask-bar svg { width: 1.1rem; height: 1.1rem; }
-#ask[open] { display: flex; flex-direction: column; }
-#ask-body { padding: 1rem 1rem 0; overflow: auto; min-height: 0; }      /* what does not fit scrolls here; the title bar and the buttons stay in sight */
-#ask-why { font-weight: 600; margin: 0 0 0.6rem; }
-#ask pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-#ask-answers { display: flex; gap: 0.75rem; padding: 0.8rem 1rem 1rem; flex: none; }
-#ask button { color: #fff; background: #333; border: 2px solid #666; }
-#ask button:focus { color: #000; background: #ff9900; border-color: #ff9900; font-weight: 700; }
-
-/* The body of a window (desktop.js, and the new desktop's windows): the blocks of a frame in a scroll area that is a size container, the lists that fill, an error line. */
+/* The body of a window: the blocks of a frame in a scroll area that is a size container, the lists that fill, an error line. */
 .wbody { flex: 1; min-height: 0; overflow: auto; padding: calc(var(--pad, 8px) + 2px); container: blocks / size; color: var(--fg); line-height: var(--row, 1.45); }
 .wbody .blocks { gap: calc(var(--pad, 8px) * 1.25); }
 .wbody .blocks.pane { column-gap: min(calc(var(--pad, 8px) * 1.25), 1.5%); }
@@ -283,7 +165,7 @@ iframe.app { width: 100%; height: 320px; border: 1px solid var(--line); border-r
 .wbody.fill .buttons > button { padding-block: 0.15em; }
 .wbody .tablewrap, .wbody .tree { max-height: none; overflow-x: auto; overflow-y: visible; }      /* the window scrolls; one scrollbar, not two in a short window */
 /* Columns side by side (a wide window; stacked ones and a window without columns are as above): a table and a tree scroll by themselves in the height of the window's body (the
-   body is a size container, so 100cqh is its own height, whatever the window is: resized, maximized, snapped, popped out), and a table's header stays in sight. */
+   body is a size container, so 100cqh is its own height, whatever the window is: resized, maximized, snapped), and a table's header stays in sight. */
 @container blocks (min-width: 441px) {
   .wbody .blocks.pane .tablewrap, .wbody .blocks.pane .tree { max-height: 100cqh; overflow-y: auto; }
   .wbody .blocks.pane table.data th { position: sticky; }

@@ -1,8 +1,8 @@
 """The active Omarchy theme, for the cockpit's frontends: colours (and the terminal's font) as one small, safe, readable set.
 
 Omarchy keeps its theme in ~/.local/state/omarchy/current/ (`theme.name`, `theme/colors.toml`); this module only reads there. A
-user-edited file is untrusted: only `#rgb`/`#rrggbb` colours, a font family of letters, digits and " ._+-", and a size of 5 to 40 survive,
-so nothing in the stylesheet css() writes can come from anywhere else. A palette is not trusted to be readable either: every text role of
+user-edited file is untrusted: only `#rgb`/`#rrggbb` colours, and a font family of letters, digits and " ._+-" survive,
+so nothing in the stylesheet desk_css() writes can come from anywhere else. A palette is not trusted to be readable either: every text role of
 `Theme.ink` is checked (WCAG contrast >= 4.5 against the background and the surface) and mixed toward the foreground until it passes, and
 the chart colours are picked for contrast and distance from each other (OKLab), as Omarchy themes repeat
 colours (retro-82 has magenta == blue).
@@ -26,7 +26,6 @@ TEXT_CONTRAST = 4.5       # WCAG AA for body text
 SERIES_CONTRAST = 3.0     # chart colours against the surface
 SERIES_DISTANCE = 12.0    # OKLab distance x100 between two chart colours
 LINE_CONTRAST = 1.3       # a border is decoration: visible is enough
-SIZE_RANGE = (5.0, 40.0)  # points
 MAX_BYTES = 64 * 1024
 # the fallbacks of tmk/web/style.css, so a page that gets no theme looks the same as one that got a stylesheet without a family
 MONO = 'ui-monospace, "SF Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace'
@@ -40,8 +39,6 @@ PALETTE_KEYS = frozenset({"accent", "muted", "background", "lighter_background",
                           *SERIES_ORDER[1:], *("bright_" + k for k in SERIES_ORDER[1:])})
 FAMILY = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,63}")
 HEX = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})")
-NUM = r"(\d{1,3}(?:\.\d{1,2})?)"
-TERMINALS = ("ghostty", "alacritty", "foot", "kitty")
 
 
 # ---- colour maths ---------------------------------------------------------------------------------------------------------
@@ -156,7 +153,6 @@ class Theme:
     dark: bool
     colors: dict[str, str]          # every valid `#rrggbb` of colors.toml, as written there
     font: str | None = None
-    size: float | None = None       # points
 
     @cached_property
     def ink(self):
@@ -217,57 +213,10 @@ def _family():
     return None
 
 
-def _first(text, pattern):
-    """The last match of pattern (group 1) over the lines of a config that are not comments, as a number."""
-    hits = [m.group(1) for ln in text.splitlines() if not ln.lstrip().startswith(("#", ";")) and (m := re.fullmatch(pattern, ln.strip()))]
-    return float(hits[-1]) if hits else None
-
-
-def _toml_size(text):
-    font = tomllib.loads(text).get("font")
-    v = font.get("size") if isinstance(font, dict) else None
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
-
-
-def _terminal_sizes(home):
-    cfg = home / ".config"
-    return {"ghostty": (cfg / "ghostty" / "config", lambda t: _first(t, r"font-size\s*=\s*\"?" + NUM + r"\"?\s*(?:#.*)?")),
-            "alacritty": (cfg / "alacritty" / "alacritty.toml", _toml_size),
-            "foot": (cfg / "foot" / "foot.ini", lambda t: _first(t, r"font\s*=.*?:size=" + NUM + r"(?:[:\s].*)?")),
-            "kitty": (cfg / "kitty" / "kitty.conf", lambda t: _first(t, r"font_size\s+" + NUM))}
-
-
-def _default_terminal(home):
-    try:
-        lines = [ln.strip().lower() for ln in _read(home / ".config" / "xdg-terminals.list").splitlines()]
-    except OSError:
-        return None
-    first = next((ln for ln in lines if ln and not ln.startswith("#")), "")
-    return next((t for t in TERMINALS if t in first), None)
-
-
-def _size(home):
-    """The font size in points of the user's default terminal, else of the first terminal config that has one."""
-    sizes, default = _terminal_sizes(home), _default_terminal(home)
-    for name in ([default] if default else []) + list(TERMINALS):
-        path, parse = sizes[name]
-        try:
-            v = parse(_read(path))
-        except (OSError, ValueError):
-            continue
-        if v is not None and SIZE_RANGE[0] <= v <= SIZE_RANGE[1]:
-            return v
-    return None
-
-
-def _fonts(home):
-    return _family(), _size(home)
-
-
 def _font_files(home):
-    """Everything _fonts() reads: a change in one is the only reason to run it again."""
-    return [home / ".config" / "xdg-terminals.list", home / ".config" / "fontconfig" / "fonts.conf",
-            *(path for path, _ in _terminal_sizes(home).values())]
+    """Everything _family() depends on: a change in one (Omarchy rewrites the terminals' configs when the font is set) is the only reason to run it again."""
+    cfg = home / ".config"
+    return [cfg / "fontconfig" / "fonts.conf", cfg / "ghostty" / "config", cfg / "alacritty" / "alacritty.toml", cfg / "foot" / "foot.ini", cfg / "kitty" / "kitty.conf"]
 
 
 def load(fonts=False):
@@ -276,7 +225,7 @@ def load(fonts=False):
         home = Path.home()
         theme = _colors(home)
         if theme is not None and fonts:
-            theme = dataclasses.replace(theme, **dict(zip(("font", "size"), _fonts(home), strict=True)))
+            theme = dataclasses.replace(theme, font=_family())
         return theme
     except Exception:   # noqa: BLE001 - a theme is a nicety: whatever went wrong, the caller keeps its own look
         return None
@@ -298,13 +247,13 @@ class Watcher:
     """The theme as it changes: poll() every couple of seconds is a few stat() calls, and reads only what changed."""
 
     def __init__(self, fonts=False):
-        self.fonts, self.theme, self._base, self._colors_stamp, self._fonts_stamp, self._fam = fonts, None, None, None, None, (None, None)
+        self.fonts, self.theme, self._base, self._colors_stamp, self._fonts_stamp, self._fam = fonts, None, None, None, None, None
         self.poll()
 
     @property
     def fonts_found(self):
-        """(family, size) of the terminal, as of the last poll: (None, None) when fonts were not asked for."""
-        return self._fam if self.fonts else (None, None)
+        """The font family of the terminal, as of the last poll: None when fonts were not asked for."""
+        return self._fam if self.fonts else None
 
     def poll(self):
         """True when the theme changed since the last call (the first call included, when there is a theme)."""
@@ -319,43 +268,63 @@ class Watcher:
             if self.fonts:
                 fonts_stamp = _stamp(_font_files(home))
                 if fonts_stamp != self._fonts_stamp:
-                    self._fonts_stamp, self._fam = fonts_stamp, _fonts(home)   # the only place that runs a subprocess
+                    self._fonts_stamp, self._fam = fonts_stamp, _family()   # the only place that runs a subprocess
         except Exception:   # noqa: BLE001 - polling must never raise into a frontend's timer
             return False
         new = self._base
         if new is not None and self.fonts:
-            new = dataclasses.replace(new, font=self._fam[0], size=self._fam[1])
+            new = dataclasses.replace(new, font=self._fam)
         changed, self.theme = new != self.theme, new
         return changed
 
 
 # ---- the stylesheet -------------------------------------------------------------------------------------------------------
-def font_props(mono=None, size=None, sans=None):
-    """The custom properties of a font family (monospace, and the sans that follows it unless one is given) and size in points; what
-    fails the checks is left out."""
+def font_props(mono=None, sans=None):
+    """The custom properties of a font family (monospace, and the sans that follows it unless one is given); what fails the checks is left out."""
     props = {}
     if isinstance(mono, str) and FAMILY.fullmatch(mono):
         props["mono"] = f'"{mono}", {MONO}'
         props["sans"] = "var(--mono)"
     if isinstance(sans, str) and FAMILY.fullmatch(sans):
         props["sans"] = f'"{sans}", {SANS}'
-    if isinstance(size, (int, float)) and not isinstance(size, bool) and SIZE_RANGE[0] <= size <= SIZE_RANGE[1]:
-        props["size"] = f"{size:g}pt"
     return props
 
 
-def css(theme, extra=None):
-    """A `:root` block that overrides the custom properties of tmk/web/style.css; "" for no theme and no extra. Only validated values go in.
-    extra: more custom properties ({name: text}, written after the theme's own) that the caller has validated (tmk/style.py)."""
+def _props(theme, extra):
+    """(custom properties by name, the color-scheme declaration) of a theme and the validated `extra` that goes after it (`desk_css` maps them)."""
     props, scheme = {}, ""
     if theme is not None:
         ink = theme.ink
         props = {"bg": ink["bg"], "panel": ink["surface"], "fg": ink["fg"], "dim": ink["dim"], "line": ink["line"], "accent": ink["accent"],
                  "on-accent": ink["on_accent"], "err": ink["err"], "ok": ink["ok"], "warn": ink["warn"], "chip": ink["raised"],
-                 **{f"s{i}": c for i, c in enumerate(ink["series"])}, **font_props(theme.font, theme.size)}
+                 **{f"s{i}": c for i, c in enumerate(ink["series"])}, **font_props(theme.font)}
         scheme = f"color-scheme: {'dark' if theme.dark else 'light'}; "
     props.update(extra or {})
+    return props, scheme
+
+
+# The same palette for the desk page (/desk/theme.css): its variables are unkernel's, not style.css's. A name of `props` -> the variables it sets there.
+# What has no counterpart there (density `pad` and `row`, the window tokens but the title's height) is not written. The glass of the windows is theirs and ours (desktop/overlay/glass.css): only its colour follows the theme.
+DESK_NAMES = {"bg": ("--color-bg",), "panel": ("--color-surface",), "chip": ("--color-hover",), "fg": ("--color-fg", "--color-ink"),
+              "dim": ("--color-muted", "--color-faint", "--color-off"), "accent": ("--color-accent",), "err": ("--color-err",), "ok": ("--color-ok",),
+              "warn": ("--color-warn",), "mono": ("--font-mono",), "sans": ("--font-sans",), "win-title": ("--wm-title",)}
+
+
+def desk_css(theme, extra=None):
+    """The stylesheet of the desk page: the palette and the fonts of a theme on unkernel's `--color-*`, `--font-*` and `--wm-*`, for both of its
+    schemes (the page sets `data-theme` to the theme's own; a rule on `:root[data-theme]` placed after theirs beats theirs of the same weight).
+    "" for no theme and no extra. Only validated values go in. extra: more custom properties ({name: text}, written after the theme's own) that the
+    caller has validated (tmk/style.py)."""
+    props, scheme = _props(theme, extra)
     if not props and not scheme:
         return ""
-    body = " ".join(f"--{k}: {v};" for k, v in props.items())
-    return f":root {{ {scheme}{body} }}\n"
+    out = {}
+    for k, v in props.items():
+        for name in DESK_NAMES.get(k, ()):
+            out[name] = v.replace("var(--mono)", "var(--font-mono)")      # (the sans that follows the mono)
+    tail = ""
+    if theme is not None:
+        ink = theme.ink
+        out.update({"--color-line-strong": ink["line"], "--color-line": mix(ink["bg"], ink["line"], 0.5), "--wm-glass": ink["bg"] + ("9e" if theme.dark else "ba")})      # the windows' glass takes the theme's background (62 % or 73 %)
+        tail = f"@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {{ :root[data-theme] {{ --wm-glass: {ink['surface']}; --wm-blur: none; }} }}\n"      # (a solid fill for a person who asks for less)
+    return f":root[data-theme] {{ {scheme}{' '.join(f'{k}: {v};' for k, v in out.items())} }}\n{tail}"

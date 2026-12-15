@@ -9,7 +9,8 @@ interface Pkg { name: string; version: string; identifier?: string; text?: strin
 
 export const licenses = (web: string, outDir: string): Plugin => ({
 	name: "tmk:licenses",
-	closeBundle() {
+	closeBundle(failed?: Error) {      // (a build that failed says why itself: this must not hide it)
+		if (failed) return;
 		const file = path.join(outDir, LIST);
 		if (!existsSync(file)) throw new Error("tmk build: Vite wrote no list of packages");
 		const pkgs: Pkg[] = JSON.parse(readFileSync(file, "utf8"));

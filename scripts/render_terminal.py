@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import shutil
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -104,7 +105,7 @@ def render(snap, scale, cursor=True):
     fs = 15 * scale
     font, bold = ImageFont.truetype(FONT, fs), ImageFont.truetype(BOLD, fs)
     cw = font.getlength("M")
-    lh = int(round(fs * 1.42))
+    lh = round(fs * 1.42)
     pad, bar = 18 * scale, 34 * scale
     W, H = int(pad * 2 + cw * COLS), bar + pad * 2 + lh * ROWS
     img = Image.new("RGB", (W, H), BG)
@@ -135,7 +136,7 @@ def main():
     ap.add_argument("--final", default=None, help="also write the completed session as this PNG")
     ap.add_argument("--hold", type=float, default=3.5)
     a = ap.parse_args()
-    ev = json.load(open(a.transcript))
+    ev = json.loads(Path(a.transcript).read_text())
     tl = timeline(ev)
     os.makedirs(a.outdir, exist_ok=True)
     term = Term()

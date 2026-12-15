@@ -3,20 +3,20 @@
 quarantine of a damaged file, poll). Every key is optional.
 
   {"subtype": "style", "version": 1, "theme": "auto"|NAME, "themes": {NAME: {"dark": bool, "colors": {the keys of an Omarchy colors.toml}}},
-   "font": {"mono": FAMILY, "sans": FAMILY, "size": points}, "density": "compact"|"normal"|"roomy",
+   "font": {"mono": FAMILY, "sans": FAMILY}, "density": "compact"|"normal"|"roomy",
    "window": {"radius": 0..24, "title": 24..48, "gap": 0..32, "shadow": 0..3, "opacity": 0.6..1, "buttons": "right"|"left",
               "wallpaper": "plain"|"gradient"|"dots"}}
 
 The look of the app faces is no part of this layer: it is in components.tmk (tmk/components.py), the named elements that every face uses. A style.tmk
 written by the first form of faces, with a `components` CSS key, still loads: the key is ignored (never quarantined) and nothing reads it; a change that
-names it is refused.
+names it is refused. The same holds for `font.size` (points; the old `:style font-size`): a file that holds one loads, nothing reads it, and no line sets it.
 
 Only validated values reach CSS: `#rgb`/`#rrggbb` colours, a font family of tmk.theme.FAMILY, numbers in range (a bool is not a number, nor is
 NaN) and fixed words; the document is checked when it is written and again when it is read, so a file edited by hand cannot put anything else
 in a stylesheet. `auto` is the Omarchy theme when there is one, else today's look; the contrast correction of Theme.ink applies to every
 palette. Look is what a frontend holds: it follows the Omarchy theme (tmk.theme.Watcher) and this layer, and gives the Theme (colours),
-the stylesheet (`css()`), and the tokens (`tokens`, with defaults) of the window. With no style.tmk its stylesheet is `theme.css(...)` byte for
-byte. A few palettes ship in packs/themes/*.json (bundled_themes()); `:style theme NAME` copies one into the document, which stays complete in
+the stylesheet of the desk page (`desk_css()`), and the tokens (`tokens`, with defaults) of the window. With no style.tmk its stylesheet is
+`theme.desk_css(...)` byte for byte. A few palettes ship in packs/themes/*.json (bundled_themes()); `:style theme NAME` copies one into the document, which stays complete in
 itself. The manifest offers one rule per thing that is set (theme, density, font, window) with the `:style ...` line that sets it."""
 
 from __future__ import annotations
@@ -34,11 +34,10 @@ from .manifest import Capability
 NAME = "style.tmk"
 THEME_NAME = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 MAX_THEMES = 16
-DENSITY = {"compact": ("4px", "1.3"), "normal": ("8px", "1.45"), "roomy": ("12px", "1.65")}   # --pad, --row
+DENSITY = ("compact", "normal", "roomy")      # (the desk has no counterpart: the TUI reads the word)
 WINDOW = {"radius": (0, 24), "title": (24, 48), "gap": (0, 32), "shadow": (0, 3), "opacity": (0.6, 1)}   # numbers: whole, bar opacity
 WORDS = {"buttons": ("right", "left"), "wallpaper": ("plain", "gradient", "dots")}
 WINDOW_DEFAULTS = {"radius": 10, "title": 34, "gap": 8, "shadow": 2, "opacity": 1, "buttons": "right", "wallpaper": "gradient"}
-PX = ("radius", "title", "gap")   # written with px
 SUMMARY = "How the cockpit looks: the theme, the fonts, the density and the window tokens. :style KEY VALUE changes one, :undo-ui goes back."
 PACKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "themes")
 
@@ -79,10 +78,10 @@ def _check(doc):
     for k in ("mono", "sans"):
         if k in font:
             _family(f"font {k}", font[k])
-    if "size" in font:
-        real("font size", font["size"], *theme.SIZE_RANGE)
+    if "size" in font:      # the old key of `font-size`: nothing draws it any more (the terminal and /desk/ have their own), a file that holds one still loads
+        real("font size", font["size"], 5.0, 40.0)
     if "density" in doc:
-        word("density", doc["density"], tuple(DENSITY))
+        word("density", doc["density"], DENSITY)
     win = keys_in("window", doc.get("window", {}), WINDOW_DEFAULTS)
     for k, v in win.items():
         if k in WORDS:
@@ -186,12 +185,12 @@ def _number(key):
 # typed key -> (where in the document, how its text is read, what it takes)
 SETTINGS = {"theme": (("theme",), _text, "auto, or the name of a theme"),
             "density": (("density",), _text, " | ".join(DENSITY)),
-            "font-size": (("font", "size"), _number("font-size"), "points, 5 to 40"),
             "font-mono": (("font", "mono"), _text, "a font name"),
             "font-sans": (("font", "sans"), _text, "a font name"),
             **{k: (("window", k), _whole(k), f"{lo} to {hi}") for k, (lo, hi) in WINDOW.items() if k != "opacity"},
             "opacity": (("window", "opacity"), _number("opacity"), "0.6 to 1"),
             **{k: (("window", k), _text, " | ".join(w)) for k, w in WORDS.items()}}
+DESK_USES = ("theme", "font-mono", "font-sans", "title")      # the settings that /desk/ has a counterpart for (tmk/theme.py `desk_css`); the others are the terminal's
 
 
 def parse_setting(key, value):
@@ -217,7 +216,7 @@ def describe(doc):
     lines = [f"theme    {doc.get('theme', 'auto')}" + (" (the Omarchy theme when there is one, else the built-in look)" if doc.get("theme", "auto") == "auto" else ""),
              f"density  {doc.get('density', 'normal')}"]
     font = doc.get("font", {})
-    lines.append("font     " + (", ".join(f"{k} {v}" + ("pt" if k == "size" else "") for k, v in font.items()) or "the terminal's (Omarchy), else built in"))
+    lines.append("font     " + (", ".join(f"{k} {v}" for k, v in font.items() if k != "size") or "the terminal's (Omarchy), else built in"))
     win = {**WINDOW_DEFAULTS, **doc.get("window", {})}
     lines.append("window   " + ", ".join(f"{k} {v}" for k, v in win.items()))
     lines += ["", "Set one with :style KEY VALUE (VALUE `default` takes it out):"]
@@ -236,7 +235,7 @@ class Look:
 
     def __init__(self, layer=None, fonts=False):
         self.layer, self._watch, self._seen = layer, theme.Watcher(fonts=fonts), None
-        self.theme, self.tokens, self._css = None, {}, ""
+        self.theme, self.tokens, self._desk = None, {}, ""
         self._build()
 
     def poll(self):
@@ -246,12 +245,13 @@ class Look:
             moved = self.layer.poll() | moved | (self.layer.generation != self._seen)
         if not moved:
             return False
-        before = (self.theme, self.tokens, self._css)
+        before = (self.theme, self.tokens, self._desk)
         self._build()
-        return (self.theme, self.tokens, self._css) != before
+        return (self.theme, self.tokens, self._desk) != before
 
-    def css(self):
-        return self._css
+    def desk_css(self):
+        """The same look for the desk page (tmk/theme.py `desk_css`)."""
+        return self._desk
 
     def _build(self):
         doc = self.layer.doc if self.layer is not None else {}
@@ -260,18 +260,15 @@ class Look:
         palette = doc.get("themes", {}).get(doc.get("theme", "auto"))
         base = self._watch.theme
         if palette is not None and (named := theme.from_palette(doc["theme"], palette["dark"], palette["colors"])):
-            base = dataclasses.replace(named, font=found[0], size=found[1])
-        if base is not None and ("mono" in font or "size" in font):
-            base = dataclasses.replace(base, font=font.get("mono", base.font), size=font.get("size", base.size))
+            base = dataclasses.replace(named, font=found)
+        if base is not None and "mono" in font:
+            base = dataclasses.replace(base, font=font["mono"])
         self.theme = base
         win = {**WINDOW_DEFAULTS, **doc.get("window", {})}
         self.tokens = {"density": doc.get("density", "normal"), **win}
-        extra = {} if base is not None else theme.font_props(font.get("mono"), font.get("size"))
+        extra = {} if base is not None else theme.font_props(font.get("mono"))
         if "sans" in font:
             extra["sans"] = theme.font_props(sans=font["sans"])["sans"]
-        if "density" in doc:
-            extra["pad"], extra["row"] = DENSITY[doc["density"]]
-        for k, v in doc.get("window", {}).items():
-            if k in WINDOW:
-                extra[f"win-{k}"] = f"{v:g}px" if k in PX else f"{v:g}"
-        self._css = theme.css(base, extra)
+        if "title" in doc.get("window", {}):       # (the one window token that /desk/ has a counterpart for)
+            extra["win-title"] = f"{doc['window']['title']:g}px"
+        self._desk = theme.desk_css(base, extra)

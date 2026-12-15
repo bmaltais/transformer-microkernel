@@ -15,7 +15,7 @@ built = pytest.mark.skipif(not (WEB / "desk").is_dir(), reason="tmk/web/desk is 
 
 
 def test_the_build_is_of_what_there_is():
-    assert BUILT.get("source") == source_hash(), "the overlay, PIN, build.sh, style.css or the icons of desktop.js changed: run desktop/build.sh and commit tmk/web/desk with it"
+    assert BUILT.get("source") == source_hash(), "the overlay, PIN, build.sh or style.css changed: run desktop/build.sh and commit tmk/web/desk with it"
 
 
 @built

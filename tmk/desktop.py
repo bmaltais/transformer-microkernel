@@ -3,7 +3,7 @@ send what the user did. The host knows how to run and draw *an* app, never *whic
 (tmk/uilayer.py), its look is style.tmk (tmk/style.py), its data is tmk/sources.py.
 
 A window is an app (an `apps.Instance`) or a card (a drawn UI1 payload or a pin, whose callbacks go through `Cockpit.ui_event`). At most
-MAX_WINDOWS are open and an app opens once (asking again raises it). Messages go to the subscribers, from whatever thread caused them, and a
+MAX_WINDOWS are open (at the cap the oldest card closes for a new window, never an app) and an app opens once (asking again raises it). Messages go to the subscribers, from whatever thread caused them, and a
 subscriber must not block: open (a window dict, also when an open window is asked for again), frame, close, config, look, note, busy. A frame is sent
 only when its `rev` changed; a client ignores a frame older than the one it holds. `open`, `config` and `look` carry a `gen`, and so does `snapshot()`: a client
 ignores one of these messages whose gen is not above the snapshot's, nor above the newest it has seen.
@@ -38,7 +38,7 @@ callback of the service, ever holds or waits for the turn lock or the sync lock 
   6. Desktop._rlock    guards the requests every window has out and is held for one claim: a request is put in, replaced, delivered or stopped, and the instance is told (`reply`,
      `refused`) in the same step, so that what was replaced never lands after what replaced it. It calls an Instance's lock (8) and the leaf (7). Never held while a ticket is cancelled, a
      request is submitted or an effect is applied: the service calls the frontends' mark, and an effect may take any lock above
-  7. Desktop._lock    a leaf: guards the window table, the subscribers, the pop-out slots and the `gen` counter; nothing is called while it is held (no layer, no
+  7. Desktop._lock    a leaf: guards the window table, the subscribers and the `gen` counter; nothing is called while it is held (no layer, no
      instance, no subscriber, no cockpit), so it can be taken under any of the above and never waits for another lock
   8. an Instance's lock    a leaf of its own: taken with no other lock of this module held except 1, 2, 2b and 6 (the turn lock asks `live` of it before a turn starts)
   9. Desktop._blk    orders the `busy` messages: it holds the sequence number and asks the service who has requests out (the service's own lock is a leaf), and nothing else; the message is sent after it is let go
@@ -79,7 +79,6 @@ from .gate import defang
 from .jsonlayer import same_json
 from .security import Trust
 from .sources import Sources
-from .style import Look
 from .ui_schema import UIError
 from .uiexpr import deadline
 
@@ -290,10 +289,9 @@ class Desktop:
     def __init__(self, cockpit, ui, style, components, sources=None, clock=time.time, monotonic=time.monotonic, thread=True):
         self.cockpit, self.ui, self.style, self.components = cockpit, ui, style, components
         self._clock, self._mono = clock, monotonic
-        self.look = Look(style)
         self._lock, self._sync_lock, self._mlock = threading.Lock(), threading.RLock(), threading.Lock()
         self._rlock, self._blk, self._bseq = threading.Lock(), threading.Lock(), 0      # the requests of the windows; the busy messages and their number
-        self._wins, self._n, self._subs, self._pop, self._closed, self._gen = {}, 0, [], set(), False, 0
+        self._wins, self._n, self._subs, self._closed, self._gen = {}, 0, [], False, 0
         self._metrics = None
         self.sources = sources or Sources({"tmk.telemetry": cockpit.telemetry, "tmk.stats": lambda: self._stats(), "tmk.brains": cockpit.gate.tokens.snapshot}, monotonic)
         self.notes = []
@@ -358,9 +356,7 @@ class Desktop:
             todo = self._sync()
             with self._lock:
                 wins, gen = list(self._wins.values()), self._gen
-            self.look.poll()
-            out = {"gen": gen, "windows": [self._public(w) for w in wins], "config": self.ui.config, "apps": self._apps(wins), "pins": self.cockpit.pins(),
-                   "look": dict(self.look.tokens), "popouts": self.cockpit.gate.policy.popouts, "busy": self._busy()}
+            out = {"gen": gen, "windows": [self._public(w) for w in wins], "config": self.ui.config, "apps": self._apps(wins), "busy": self._busy()}
         self._finish(todo)
         return safe(out)
 
@@ -386,24 +382,6 @@ class Desktop:
         size = d.get("window") or {"w": 420, "h": 480}
         return {"win": w.id, "kind": w.kind, "name": w.name, "title": frame["title"], "icon": d.get("icon", ""), "w": size["w"], "h": size["h"],
                 "trust": _mark(trust), "frame": frame}
-
-    def popout(self, win):
-        """True when this window may open in a browser window of its own: the policy's `popouts` slots are not all taken. Only the window's own
-        title-bar button asks; an app or a brain cannot."""
-        cap = self.cockpit.gate.policy.popouts
-        with self._lock:
-            if win not in self._wins:
-                return False
-            if win in self._pop:
-                return True
-            if len(self._pop) >= cap:
-                return False
-            self._pop.add(win)
-            return True
-
-    def popin(self, win):
-        with self._lock:
-            self._pop.discard(win)
 
     # ---- windows ----------------------------------------------------------------------------------------------------------------
     def open(self, name, install=True, focus=False):
@@ -442,9 +420,19 @@ class Desktop:
             self._announce(win, focus)
         return win.id
 
-    def _room(self, name):
-        if self._named(name) is None and len(self._windows()) >= MAX_WINDOWS:
+    def _room(self, name, evict=True):
+        """Room for a window of `name`, which is there already or is made now. At the cap the oldest card (a drawn UI or a pin: it opens again from its UI or its pin) closes
+        for it, so cards can never fill the cap and keep an app, a launcher or a key from opening; an app is never closed for room. `evict=False` only asks."""
+        if self._named(name) is not None:
+            return
+        wins = self._windows()
+        if len(wins) < MAX_WINDOWS:
+            return
+        cards = [w for w in wins if w.kind == "card"]
+        if not cards:
             raise ValueError(f"{MAX_WINDOWS} windows are open: close one first")
+        if evict:
+            self._close(min(cards, key=lambda w: int(w.id[1:])))
 
     def _named(self, name):
         with self._lock:
@@ -534,7 +522,6 @@ class Desktop:
         with self._sync_lock:      # a close is one step with an `open` and a sync: the window is out of the table, its instance dead and its message sent
             with self._lock:
                 gone = self._wins.pop(win.id, None)
-                self._pop.discard(win.id)
             if gone is not None:
                 if gone.inst is not None:
                     gone.inst.close()
@@ -1062,7 +1049,7 @@ class Desktop:
                     if w.kind == "app":
                         self._reload(w, entries.get(w.name), todo)
                 self._cards()
-                self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows()), "pins": self.cockpit.pins()})
+                self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows())})
             if gen == (self.ui.generation, self.style.generation, self.components.generation):
                 break
         return todo
@@ -1124,7 +1111,7 @@ class Desktop:
     # ---- changing the layers (the user's lines and the brain's actions: tmk/cockpit.py decides who may) -------------------------------
     def put_app(self, name, defn, by, web=False, key=None):
         """Make or replace an app (the layer checks it and runs its trial) and open it. Returns True when the definition changed."""
-        self._room(name)      # before the change: an app that cannot open is not installed
+        self._room(name, evict=False)      # before the change: an app that cannot open is not installed (`open` below makes the room)
         changed = self.ui.put_app(name, defn, by, web, key)
         self._last = "ui"
         self.sync()

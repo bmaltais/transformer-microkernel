@@ -11,14 +11,14 @@ const here = import.meta.dirname;                    // web/tmk
 const web = path.resolve(here, "..");
 const src = path.join(web, "src");
 const own = (f: string) => path.join(here, f);
-const tmkWeb = process.env.TMK_WEB!;                 // the repo's tmk/web: the styles and the icon table, read here (desktop/sources.py hashes them); the block renderer is loaded when the page runs
+const tmkWeb = process.env.TMK_WEB!;                 // the repo's tmk/web: the styles, read here (desktop/sources.py hashes them); the block renderer is loaded when the page runs
 
 // What is swapped: their module -> ours.
 const SWAP: Record<string, string> = {
 	"src/main.tsx": "entry.tsx",                     // boots a kernel; ours starts the same page with tmk behind it
 	"src/apps/index.ts": "apps.ts",                  // 100+ Linux apps; ours are tmk's
 	"src/components/Apps.tsx": "no-apps.tsx",       // the Settings and System windows of a Linux machine
-	"src/themes/index.ts": "themes.ts",              // five themes that imitate other systems; ours is the page's own
+	"src/themes/index.ts": "themes.ts",              // five themes that imitate other systems; ours is tmk's own
 };
 const swapped = new Map(Object.entries(SWAP).map(([k, v]) => [path.join(web, k), own(v)]));
 
@@ -28,7 +28,7 @@ function change(code: string, from: string | RegExp, to: string, why: string): s
 	return code.replace(from, to);
 }
 
-// tmk's style.css (the page of today's) drawn under .tmk-host only, so it styles tmk's blocks and nothing of theirs; its colours are theirs.
+// tmk's style.css drawn under .tmk-host only, so it styles tmk's blocks and nothing of theirs; its colours are theirs.
 function hostCss(css: string): string {
 	if (!css.includes(":root {")) throw new Error("tmk build: style.css has no :root any more");
 	const keyframes: string[] = [];
@@ -70,6 +70,9 @@ const unregister = registry.register(PAGE);      // (the digits, TERMINALS, are 
 		["!hasText(e.target as EventTarget | undefined)", "!isField(e.target as EventTarget | undefined)", "Ctrl+A in a field"],
 		// Their toast for a key that is no shortcut names the key of a list that is gone here: it said "undefined".
 		[' (${desktop.shortcuts.prefix} ${desktop.commands.keyFor("keys")} lists them)', " (the prefix alone lists them)", "the key of a list that is gone"]],
+	// A window's menu (its Dock tile's and the top bar's): tmk adds Undo last change, and Remove for an app's window, before Close Window.
+	"winmenu.tsx": [['import { wm, wm$ } from "./wm.ts";', 'import { wm, wm$ } from "./wm.ts";\nimport { windowActions } from "@own/bridge.ts";', "tmk's window actions"],
+		["return groups(first, terminal, frame, more, close);", "return groups(first, terminal, frame, [...more, ...windowActions(id)], close);", "tmk's window actions"]],
 	// The desktop's menu: the Terminal (ours) and the launcher. Their Settings, System and wallpaper are not here.
 	"components/DesktopMenu.tsx": [
 		['import { newTerminalWindow } from "../terminals.ts";', 'import { openConsole } from "@own/bridge.ts";\nimport { TERMINAL } from "@own/settings.ts";', "the Terminal is ours"],
@@ -100,7 +103,6 @@ const seams = (): Plugin => ({
 		if (id === "virtual:unkernel-kernel") return "\0kernel-stub";
 		if (id.startsWith("\0no-linux:")) return id;
 		if (id.startsWith("wland/")) return "\0no-linux:wland";      // the Wayland compositor (a wasm), imported by some applet's click handler
-		if (id === "virtual:tmk-icons") return "\0tmk-icons";
 		if (id === "/src/main.tsx") return own("entry.tsx");
 		if (id === "@tmk/blocks") return { id: "/blocks.js", external: true };      // tmk's server gives the same file to this page and the old one: a change reaches both
 		if (id === "@tmk/style.css") return "\0tmk-style.css";
@@ -115,11 +117,6 @@ const seams = (): Plugin => ({
 		if (id.startsWith("\0no-linux:")) return stub(id.slice(10));
 		if (id === "\0kernel-stub") return "export const kernelUrl = new URL(\"about:blank\"), kernelSmpUrl = null, glUrl = null, vkShaderUrl = null, distros = [];";
 		if (id === "\0tmk-style.css") return hostCss(readFileSync(path.join(tmkWeb, "style.css"), "utf8"));
-		if (id === "\0tmk-icons") {      // the pictures of the page of today: one list, read from its source
-			const m = /const PATHS = \{([\s\S]*?)\n  \};/.exec(readFileSync(path.join(tmkWeb, "desktop.js"), "utf8"));
-			if (!m) throw new Error("tmk build: desktop.js has no PATHS any more");
-			return `export default ${JSON.stringify(Object.fromEntries([...m[1].matchAll(/(\w+): "([^"]+)"/g)].map((x) => [x[1], x[2]])))};`;
-		}
 		if (id === path.join(web, "index.html")) return readFileSync(own("index.html"), "utf8");   // ours, with no inline script or style
 		return null;
 	},

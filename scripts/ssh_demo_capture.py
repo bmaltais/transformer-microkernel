@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import warnings
+from pathlib import Path
 
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
@@ -52,8 +53,7 @@ async def capture(port, out):
                 ev.append({"t": round(time.time() - t0, 3), "dir": "out", "data": rest})
                 break
             await until(proc, "tmk$ ")
-    with open(out, "w") as f:
-        json.dump(ev, f, indent=0)
+    await asyncio.to_thread(Path(out).write_text, json.dumps(ev, indent=0))
 
 
 def main():

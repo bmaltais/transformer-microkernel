@@ -108,6 +108,7 @@ from .ui_schema import (
     rewrite_runs,
     validate_payload,
 )
+from .uilayer import PIN_NAME
 from .userfs import quote
 
 HISTORY_MAX = 2000
@@ -117,7 +118,7 @@ RETRY_COMPARE_MAX = 2000           # characters: a longer line is never compared
 EVENTS_MAX = 500
 RETRY_SECONDS = 60
 SHOW_MAX = 20_000                  # characters of a fetched page shown as one output event
-_PIN = re.compile(r"^[a-z0-9_-]{1,40}$")
+_PIN = PIN_NAME      # (fullmatch)
 _SAFE_PATH = re.compile(r"^[\w./-]*$")
 _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.IGNORECASE)
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
@@ -211,7 +212,7 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :rm-app NAME   remove an app and its keys        :key F7 app:NAME|pin:NAME|none|default   what a function key (F2 to F9) opens
 :layout desktop|split   how the page lays out the windows    :style [KEY VALUE]   the look (alone: what is set)    :undo-ui   go back one change of ui.tmk, style.tmk or components.tmk
 :skill         the skills a brain gets when a request needs them (alone: the list)    :skill NAME   show one    :skill on|off NAME   turn one on or off    :skill undo   go back one change
-:component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME    :component undo   go back one change
+:component     the elements of the look that every app face uses (alone: the list)    :component NAME   show one    :component on|off NAME   turn one on or off    :component undo   go back one change
 :pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
 :net [on|off]  the network, the hosts a brain may fetch and where each came from; on or off for this session
@@ -767,7 +768,7 @@ class Cockpit:
             if payload is None:
                 raise UIError("unknown or expired ui")
             return name, payload, trust
-        data = self.store.get(f"/ui/{name}.json") if kind == "pin" and _PIN.match(name) else None
+        data = self.store.get(f"/ui/{name}.json") if kind == "pin" and _PIN.fullmatch(name) else None
         if data is None:
             raise UIError(f"no pinned UI named {name!r}")
         try:
@@ -2363,7 +2364,7 @@ class Cockpit:
             self._again = True
             return f"; {at}: " + "; ".join(bad)
         if (frame or {}).get("face"):
-            return "; it has a face, drawn in the desktop at /desk/ (not seen from here yet)"
+            return "; it has a face, drawn in the desktop at /desk/ (a face is a page of its own: its drawing is not measured)"
         return f"; {at}, it fits" if report else ""
 
     def _do_use(self, name, do):
@@ -2638,10 +2639,10 @@ class Cockpit:
         return uid
 
     def pins(self):
-        return sorted(p[len("/ui/"):-len(".json")] for p in self.store.list("/ui/") if p.endswith(".json") and _PIN.match(p[4:-5]))
+        return sorted(p[len("/ui/"):-len(".json")] for p in self.store.list("/ui/") if p.endswith(".json") and _PIN.fullmatch(p[4:-5]))
 
     def pin(self, ui, name):
-        if not _PIN.match(name or ""):
+        if not _PIN.fullmatch(name or ""):
             raise ValueError("a pin name is 1 to 40 characters of a-z, 0-9, _ and -")
         if ui not in self._uis:
             raise UIError("unknown or expired ui")
@@ -2652,7 +2653,7 @@ class Cockpit:
             raise ValueError(str(e)) from None
 
     def open_pin(self, name):
-        data = self.store.get(f"/ui/{name}.json") if _PIN.match(name or "") else None
+        data = self.store.get(f"/ui/{name}.json") if _PIN.fullmatch(name or "") else None
         if data is None:
             raise UIError(f"no pinned UI named {name!r}")
         try:
@@ -2662,7 +2663,7 @@ class Cockpit:
         return self._emit_ui(payload, pinned=name, trust=self.gate.doc_trust(f"/ui/{name}.json"))
 
     def unpin(self, name):
-        gone = bool(_PIN.match(name or "")) and self.store.delete(f"/ui/{name}.json")
+        gone = bool(_PIN.fullmatch(name or "")) and self.store.delete(f"/ui/{name}.json")
         if gone:
             self.gate.drop_doc(f"/ui/{name}.json")
         return gone
@@ -2908,7 +2909,8 @@ class Cockpit:
         if args[0].lower() == "components":
             raise ValueError("the CSS of the faces is in the elements now: :component lists them")
         desk.restyle(style.parse_setting(args[0], " ".join(args[1:])), "user")
-        self._say_out(f"{args[0].lower()} set", ":style")
+        key = args[0].lower()
+        self._say_out(f"{key} set" + ("" if key in style.DESK_USES else " (the page at /desk/ does not use it)"), ":style")
 
     def _skills_layer(self):
         if self.skills is None:
