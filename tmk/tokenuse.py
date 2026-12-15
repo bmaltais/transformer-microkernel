@@ -5,7 +5,7 @@ call, the figures the transport reported (`brains._tell_figures`: input tokens, 
 text: the brain trace (`brainlog`) holds only a display phrase and never feeds this (rule 18), and this holds no text of a call, only a brain's name
 (the one `tmk.telemetry` already shows), the time and numbers.
 
-Memory only, for the session: a restart starts at zero. (An app keeps its own history in its state, which `ui.tmk` saves.) One lock; `snapshot()` is a
+Memory only, for the session: a restart starts at zero, and so does an app's state (`ui.tmk` keeps its definition, not its state). One lock; `snapshot()` is a
 copy, so a reader never sees a call half counted. The totals are exact since the start; `recent` is the last KEEP calls."""
 
 from __future__ import annotations
