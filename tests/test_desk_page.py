@@ -1033,6 +1033,20 @@ def test_a_dock_tile_click_says_the_window_was_used_and_the_manager_moving_the_f
     assert page.eval(FOCUSED) in ("Keys", "Terminal") and page.eval(f"{DESK_FOCUS}.length") == before
 
 
+def test_a_function_key_that_ui_maps_to_an_app_opens_it_and_one_that_maps_to_a_panel_does_nothing(live, page):
+    w, ui = live
+    w.ui.put_app("keys", KEYS, "user")
+    desk_page(page, ui)
+    w.desk.configure({"keys": {"f7": "app:keys", "f2": "stats"}}, "user")
+    page.pump(0.5)
+    page.key("F2")
+    page.pump(0.3)
+    assert page.eval(NAMES) == ["Terminal"]
+    page.key("F7")
+    page.wait(f"{NAMES}.includes('Keys')", 10, "the app that F7 opens")
+    page.wait(f"{FOCUSED} === 'Keys'", 10, "its focus")
+
+
 def test_the_pages_own_error_is_shown_in_the_terminal(live, page):
     _, ui = live
     desk_page(page, ui)

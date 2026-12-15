@@ -201,6 +201,16 @@ document.addEventListener("keydown", (e) => {
 	openConsole();
 });
 
+/** A function key that ui.tmk maps to an app or a pin (`keys`: {"f7": "app:NAME"}) opens or raises it, as the page of today's desktop.js `fkey` does. The terminal's panels (stats, brains, trace, canvas) are not here. */
+let fkeys: Record<string, string> = {};
+document.addEventListener("keydown", (e) => {
+	if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !/^F(2|4|7|8|9)$/.test(e.key)) return;      // (F1, F3, F5, F6 and F10 to F12 are the browser's)
+	const t = fkeys[e.key.toLowerCase()] ?? "";
+	if (!/^(app|pin):/.test(t)) return;
+	e.preventDefault();
+	if (!e.repeat) void openApp(t.startsWith("app:") ? t.slice(4) : t);      // (a held key acts once)
+});
+
 // ---- the desktop's messages and its snapshot (as the page of today, tmk/web/desktop.js) ----
 // A message that carries a `gen` counts only when it is newer than what this page knows (the snapshot's gen, or the last message applied); while a snapshot is on its way
 // the messages wait and are applied after it, so a window that opened or closed meanwhile is neither lost nor left behind.
@@ -220,7 +230,7 @@ function onDesk(msg: any) {
 		case "busy": busyIn(msg, false); break;
 		case "note": say("note", String(msg.text)); break;
 		case "look": look(msg); break;
-		case "config": tmk.apps = msg.apps ?? tmk.apps; tmk.onApps(tmk.apps); break;
+		case "config": fkeys = msg.config?.keys ?? fkeys; tmk.apps = msg.apps ?? tmk.apps; tmk.onApps(tmk.apps); break;
 	}
 }
 
@@ -290,6 +300,7 @@ export async function sync(): Promise<void> {
 		const d = await api("/api/desk", undefined, SYNC_MS);
 		gen = typeof d.gen === "number" ? d.gen : gen;
 		tmk.apps = d.apps ?? [];
+		fkeys = d.config?.keys ?? {};
 		busyIn(d.busy, true);
 		look(d.look);
 		try { tmk.onApps(tmk.apps); } catch (e) { warn(e as Error); }      // the windows below do not wait for a list that went wrong
