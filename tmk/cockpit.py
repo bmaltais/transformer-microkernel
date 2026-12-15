@@ -2908,7 +2908,8 @@ class Cockpit:
         if args[0].lower() == "components":
             raise ValueError("the CSS of the faces is in the elements now: :component lists them")
         desk.restyle(style.parse_setting(args[0], " ".join(args[1:])), "user")
-        self._say_out(f"{args[0].lower()} set", ":style")
+        key = args[0].lower()
+        self._say_out(f"{key} set" + ("" if key in style.DESK_USES else " (the page at /desk/ does not use it)"), ":style")
 
     def _skills_layer(self):
         if self.skills is None:

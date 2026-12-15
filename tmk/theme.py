@@ -344,9 +344,8 @@ def font_props(mono=None, size=None, sans=None):
     return props
 
 
-def css(theme, extra=None):
-    """A `:root` block that overrides the custom properties of tmk/web/style.css; "" for no theme and no extra. Only validated values go in.
-    extra: more custom properties ({name: text}, written after the theme's own) that the caller has validated (tmk/style.py)."""
+def _props(theme, extra):
+    """(custom properties by name, the color-scheme declaration) of a theme and the validated `extra` that goes after it."""
     props, scheme = {}, ""
     if theme is not None:
         ink = theme.ink
@@ -355,7 +354,40 @@ def css(theme, extra=None):
                  **{f"s{i}": c for i, c in enumerate(ink["series"])}, **font_props(theme.font, theme.size)}
         scheme = f"color-scheme: {'dark' if theme.dark else 'light'}; "
     props.update(extra or {})
+    return props, scheme
+
+
+def css(theme, extra=None):
+    """A `:root` block that overrides the custom properties of tmk/web/style.css; "" for no theme and no extra. Only validated values go in.
+    extra: more custom properties ({name: text}, written after the theme's own) that the caller has validated (tmk/style.py)."""
+    props, scheme = _props(theme, extra)
     if not props and not scheme:
         return ""
     body = " ".join(f"--{k}: {v};" for k, v in props.items())
     return f":root {{ {scheme}{body} }}\n"
+
+
+# The same palette for the desk page (/desk/theme.css): its variables are unkernel's, not style.css's. A name of `props` -> the variables it sets there.
+# What has no counterpart there (density `pad` and `row`, the window tokens but the title's height) is not written.
+DESK_NAMES = {"bg": ("--color-bg",), "panel": ("--color-surface",), "chip": ("--color-hover",), "fg": ("--color-fg", "--color-ink"),
+              "dim": ("--color-muted", "--color-faint", "--color-off"), "accent": ("--color-accent",), "err": ("--color-err",), "ok": ("--color-ok",),
+              "warn": ("--color-warn",), "mono": ("--font-mono",), "sans": ("--font-sans",), "win-title": ("--wm-title",)}
+
+
+def desk_css(theme, extra=None):
+    """The stylesheet of the desk page: the palette and the fonts of `css()` on unkernel's `--color-*`, `--font-*` and `--wm-*`, for both of its
+    schemes (the page sets `data-theme` to the theme's own; a rule on `:root[data-theme]` placed after theirs beats theirs of the same weight).
+    "" when `css()` is."""
+    props, scheme = _props(theme, extra)
+    if not props and not scheme:
+        return ""
+    out = {}
+    for k, v in props.items():
+        for name in DESK_NAMES.get(k, ()):
+            out[name] = v.replace("var(--mono)", "var(--font-mono)")      # (the sans that follows the mono)
+    if theme is not None:
+        ink = theme.ink
+        weak = mix(ink["bg"], ink["line"], 0.5)
+        out.update({"--color-line-strong": ink["line"], "--color-line": weak, "--wm-border": weak, "--wm-border-focus": ink["line"],
+                    "--wm-title-bg": ink["surface"], "--wm-title-bg-focus": ink["raised"], "--wm-title-line": weak})
+    return f":root[data-theme] {{ {scheme}{' '.join(f'{k}: {v};' for k, v in out.items())} }}\n"

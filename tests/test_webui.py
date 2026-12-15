@@ -539,6 +539,20 @@ def test_theme_css_carries_palette_font_and_size_of_the_desktop(ui, home, monkey
     assert re.fullmatch(r"[0-9a-f]{10}", stamp)
 
 
+def test_desk_theme_css_puts_the_palette_and_font_on_unkernels_variables(ui, home, monkeypatch):
+    assert req(ui, "GET", "/desk/theme.css", token=False)[2] == b""                      # no theme, no sheet
+    write_theme(home, size=11)
+    ui.theme_poll = 0
+    monkeypatch.setattr(theme, "_family", lambda: "Fira Code")
+    st, r, body = req(ui, "GET", "/desk/theme.css", token=False)
+    css = body.decode()
+    assert st == 200 and r.getheader("Content-Security-Policy") == webui.DESK_CSP and r.getheader("Cross-Origin-Resource-Policy") == "same-origin"
+    assert css.startswith(":root[data-theme] {") and "color-scheme: dark;" in css and "--color-bg: #101418;" in css and "--color-accent: #58a6ff;" in css
+    assert '--font-mono: "Fira Code"' in css and "--font-sans: var(--font-mono);" in css
+    assert "--bg:" not in css and "--size" not in css and "--wm-title-bg:" in css                  # tmk's own names stay out of it
+    assert req(ui, "GET", "/desk/theme.css", token=False, headers={"Host": "evil.example"})[0] == 403
+
+
 def test_the_stamp_follows_a_theme_switch_and_is_polled_at_most_every_two_seconds(ui, home):
     write_theme(home)
     first = req(ui, "GET", "/api/state")[2]["theme"]

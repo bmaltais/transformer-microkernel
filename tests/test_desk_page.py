@@ -906,6 +906,29 @@ def test_what_is_typed_while_a_line_is_on_its_way_stays_in_the_box(live, page):
     page.wait(f"{PROMPT} === 'pw'", 10, "the later text kept in the box, the sent line gone")
 
 
+COLOR = "getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim()"
+SHEET = "document.querySelector('link[href^=\"/desk/theme.css\"]')?.getAttribute('href')"
+
+
+def test_style_theme_changes_the_pages_colours_and_a_look_message_loads_the_sheet_again(live, page):
+    _, ui = live
+    desk_page(page, ui)
+    first = page.eval(COLOR)
+    send_line(page, ":style theme paper")      # a light theme that ships: the page changes its colours, its scheme and its sheet's stamp
+    page.wait(f"{COLOR} === '#f5f3ee'", 10, "the colour of the theme")
+    assert page.eval(COLOR) != first and page.eval("document.documentElement.dataset.theme") == "light"
+    assert page.eval("getComputedStyle(document.querySelector('.wm-title')).backgroundColor") != "rgb(17, 17, 17)"      # (a rule of theirs, not only a variable, took the colour)
+    stamp = page.eval(SHEET)
+    assert stamp and "?v=" in stamp
+    send_line(page, ":style theme nord")
+    page.wait(f"{SHEET} !== {stamp!r}", 10, "the sheet to be asked for again")
+    page.wait("document.documentElement.dataset.theme === 'dark'", 10, "the scheme of the new theme")
+    send_line(page, ":style density roomy")      # a token that /desk/ has no counterpart for: said once, in the Terminal
+    page.wait(f"{LOG}.includes('density set (the page at /desk/ does not use it)')", 10, "the sentence")
+    send_line(page, ":style theme mocha")
+    page.wait(f"{LOG}.includes('theme set') && !{LOG}.includes('theme set (')", 10, "a setting that /desk/ uses says nothing more")
+
+
 def test_a_card_is_said_and_the_pages_own_error_is_shown_in_the_terminal(live, page):
     w, ui = live
     desk_page(page, ui)

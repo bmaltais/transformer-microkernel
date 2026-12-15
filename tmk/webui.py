@@ -308,6 +308,11 @@ class WebUI:
                 self._theme = (css, hashlib.sha256(mark.encode()).hexdigest()[:10] if mark else "")
             return self._theme
 
+    def desk_theme(self):
+        """The stylesheet of /desk/ (`Look.desk_css`): the look of `theme()`, on unkernel's variables."""
+        self.theme()
+        return self._look.desk_css()
+
     def look_info(self, force=False):
         """What the page needs of the look besides the stylesheet: the stamp, the tokens of the windows and what the settings menu offers."""
         stamp = self.theme(force)[1]
@@ -317,7 +322,7 @@ class WebUI:
         doc = desk.style.doc
         names = sorted({*doc.get("themes", {}), *styles.bundled_themes()})
         return {"stamp": stamp, "tokens": dict(self._look.tokens), "theme": doc.get("theme", "auto"), "themes": ["auto", *names],
-                "size": doc.get("font", {}).get("size")}
+                "size": doc.get("font", {}).get("size"), "dark": None if self._look.theme is None else self._look.theme.dark}
 
     def add_frame(self, html):
         fid = secrets.token_urlsafe(16)
@@ -468,6 +473,9 @@ class _Handler(BaseHTTPRequestHandler):
                 name, ctype = STATIC[path]
                 return self._send(200, (WEB / name).read_bytes(), ctype, [("Content-Security-Policy", PAGE_CSP),
                                                                           ("X-Frame-Options", "DENY")])
+            if method == "GET" and path == "/desk/theme.css":     # the look on unkernel's variables (nothing secret; the page asks for it again with the stamp)
+                return self._send(200, self.ui.desk_theme().encode(), "text/css; charset=utf-8", [
+                    ("Content-Security-Policy", DESK_CSP), ("X-Frame-Options", "DENY"), ("Cross-Origin-Resource-Policy", "same-origin")])
             if method == "GET" and path.startswith("/desk/"):
                 return self._static_desk(path[6:] or "index.html")
             if method == "GET" and path == "/theme.css":     # the palette and font of the desktop: nothing secret, but not for other sites

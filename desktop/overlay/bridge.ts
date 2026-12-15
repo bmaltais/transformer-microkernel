@@ -212,6 +212,7 @@ function onDesk(msg: any) {
 		case "close": closeRec(msg.win); break;
 		case "busy": busyIn(msg, false); break;
 		case "note": say("note", String(msg.text)); break;
+		case "look": look(msg); break;
 		case "config": tmk.apps = msg.apps ?? tmk.apps; tmk.onApps(tmk.apps); break;
 	}
 }
@@ -248,6 +249,19 @@ function busyIn(b: any, snapshot: boolean) {
 	views.forEach(paintBusy);
 }
 
+// ---- the look: tmk's theme and fonts on unkernel's variables ----
+// The server makes the sheet (tmk/theme.py `desk_css`) from the Omarchy theme and `:style`. It is a <link> at the end of the head (the content policy allows no inline style, and a rule of the
+// same weight as theirs wins by coming after it), asked for again with the server's stamp when the look changes. The page's scheme follows the theme's (light or dark), else the system's.
+const sheet = document.createElement("link");
+let seenStamp: string | null = null;
+function look(l: { stamp?: unknown; dark?: unknown } | undefined) {
+	if (!l || typeof l.stamp !== "string" || l.stamp === seenStamp) return;
+	seenStamp = l.stamp;
+	sheet.rel = "stylesheet"; sheet.href = `/desk/theme.css?v=${encodeURIComponent(l.stamp)}`;
+	if (!sheet.isConnected) document.head.append(sheet);
+	(window as any).KW?.ui?.setTheme(typeof l.dark === "boolean" ? (l.dark ? "dark" : "light") : "auto");
+}
+
 /** What the server has now, as a snapshot: the apps, and the windows (the ones it lost are closed, the new ones opened). It changes neither the focus nor what is minimized. */
 export async function sync(): Promise<void> {
 	if (syncing) { again = true; return; }      // asked while one is on its way (a reconnect): its answer may be older than the ask, so once more
@@ -257,6 +271,7 @@ export async function sync(): Promise<void> {
 		gen = typeof d.gen === "number" ? d.gen : gen;
 		tmk.apps = d.apps ?? [];
 		busyIn(d.busy, true);
+		look(d.look);
 		try { tmk.onApps(tmk.apps); } catch (e) { warn(e as Error); }      // the windows below do not wait for a list that went wrong
 		const live = new Set<string>();
 		for (const rec of d.windows ?? []) { live.add(rec.win); openRec(rec); const v = views.get(rec.win); if (v?.temp) setRoom(v, null); }      // (a snapshot says nothing of a room: the person's size shows)

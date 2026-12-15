@@ -192,6 +192,7 @@ SETTINGS = {"theme": (("theme",), _text, "auto, or the name of a theme"),
             **{k: (("window", k), _whole(k), f"{lo} to {hi}") for k, (lo, hi) in WINDOW.items() if k != "opacity"},
             "opacity": (("window", "opacity"), _number("opacity"), "0.6 to 1"),
             **{k: (("window", k), _text, " | ".join(w)) for k, w in WORDS.items()}}
+DESK_USES = ("theme", "font-mono", "font-sans", "title")      # the settings that /desk/ has a counterpart for (tmk/theme.py `desk_css`); the others are the terminal's and the old page's
 
 
 def parse_setting(key, value):
@@ -236,7 +237,7 @@ class Look:
 
     def __init__(self, layer=None, fonts=False):
         self.layer, self._watch, self._seen = layer, theme.Watcher(fonts=fonts), None
-        self.theme, self.tokens, self._css = None, {}, ""
+        self.theme, self.tokens, self._css, self._desk = None, {}, "", ""
         self._build()
 
     def poll(self):
@@ -246,12 +247,16 @@ class Look:
             moved = self.layer.poll() | moved | (self.layer.generation != self._seen)
         if not moved:
             return False
-        before = (self.theme, self.tokens, self._css)
+        before = (self.theme, self.tokens, self._css, self._desk)
         self._build()
-        return (self.theme, self.tokens, self._css) != before
+        return (self.theme, self.tokens, self._css, self._desk) != before
 
     def css(self):
         return self._css
+
+    def desk_css(self):
+        """The same look for the desk page (tmk/theme.py `desk_css`)."""
+        return self._desk
 
     def _build(self):
         doc = self.layer.doc if self.layer is not None else {}
@@ -274,4 +279,4 @@ class Look:
         for k, v in doc.get("window", {}).items():
             if k in WINDOW:
                 extra[f"win-{k}"] = f"{v:g}px" if k in PX else f"{v:g}"
-        self._css = theme.css(base, extra)
+        self._css, self._desk = theme.css(base, extra), theme.desk_css(base, extra)
