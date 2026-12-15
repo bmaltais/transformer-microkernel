@@ -31,16 +31,16 @@ SESSION = "mkdir /tmp/lab\necho hello from weights > /tmp/lab/hi\ncat /tmp/lab/h
 
 
 def engine(model, script, extra=(), program=None):
-    tmp = tempfile.mkdtemp(prefix="tmk_t3a_")
-    tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
-    with open(tok, "w") as f:
-        f.write(" ".join(input_tokens(script)))
-    args = [ENGINE, model, *extra] + (["--program", program] if program else []) + [tok, tr]
-    p = subprocess.run(args, capture_output=True, text=True, check=False)
-    assert p.returncode == 0, p.stderr
-    js = [json.loads(ln) for ln in p.stdout.splitlines()]
-    toks = Path(tr).read_text().split()
-    return toks, js[0]["model"], next(j for j in js if "job" in j)
+    with tempfile.TemporaryDirectory(prefix="tmk_t3a_") as tmp:
+        tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
+        with open(tok, "w") as f:
+            f.write(" ".join(input_tokens(script)))
+        args = [ENGINE, model, *extra] + (["--program", program] if program else []) + [tok, tr]
+        p = subprocess.run(args, capture_output=True, text=True, check=False)
+        assert p.returncode == 0, p.stderr
+        js = [json.loads(ln) for ln in p.stdout.splitlines()]
+        toks = Path(tr).read_text().split()
+        return toks, js[0]["model"], next(j for j in js if "job" in j)
 
 
 @pytest.fixture(scope="module")
@@ -65,9 +65,9 @@ def test_guard_and_ext_dispatch_layout():
     assert "foo: command not found" in out
 
 
-def knots_equal_a_fresh_bake(prog, new):
-    """The offline splice of `new` over the kernel, and a fresh MILP bake of it (--no-merge), have the same knots. Returns (the folder with spliced.bin and milp.bin, seconds of the rows, of the bake)."""
-    tmp = tempfile.mkdtemp(prefix="tmk_t3a_")
+def knots_equal_a_fresh_bake(prog, new, tmp):
+    """The offline splice of `new` over the kernel, and a fresh MILP bake of it (--no-merge), have the same knots. Writes spliced.bin and milp.bin in the folder `tmp`. Returns (seconds of the rows, of the bake)."""
+    tmp = str(tmp)
     t0 = time.perf_counter()
     edits = S.splice_rows(prog, new)
     t_rows = time.perf_counter() - t0
@@ -88,17 +88,18 @@ def knots_equal_a_fresh_bake(prog, new):
     assert sorted(ka) == sorted(kb) and all((ka[k] == kb[k]).all() for k in ka)
     assert S.compare_synthesis(os.path.join(tmp, "milp.bin"), os.path.join(tmp, "allocation.yaml"), new)["knots_equal"]
     assert t_rows * 100 < t_bake
-    return tmp, t_rows, t_bake
+    return t_rows, t_bake
 
 
 @pytest.mark.slow
-def test_zero_milp_synthesis_bit_exact_vs_milp_bake(spliced):
+def test_zero_milp_synthesis_bit_exact_vs_milp_bake(spliced, tmp_path):
     """(1) synthesis == MILP-baked layer 2 for the base kernel; (2) offline splice == a fresh MILP bake of the
     spliced program, knot for knot; (3) the spliced weights run bit-exact vs the reference interpreter."""
     prog, new = spliced
     c = S.compare_synthesis(KERNEL_BIN, ALLOC, prog)
     assert c["knots_equal"] and c["base_equal"]
-    tmp, _, _ = knots_equal_a_fresh_bake(prog, new)
+    knots_equal_a_fresh_bake(prog, new, tmp_path)
+    tmp = str(tmp_path)
     script = "hello\nhello > /tmp/h\ncat /tmp/h\nfoo\n"
     _, ref, ref_out = reference_trace(S.to_ref(new), script)
     for model in ("spliced.bin", "milp.bin"):
@@ -119,11 +120,11 @@ def test_shared_knot_merge_halves_layer2():
     assert len(knots) <= len(prog) - 1 and (len(knots) + aux) / (pairs + aux) < 0.52
 
 
-def test_live_splice_zero_replay(spliced):
+def test_live_splice_zero_replay(spliced, tmp_path):
     """ramfs + cwd survive a live splice into the running engine with 0 replay tokens; the spliced builtin
     runs in the same session; the whole session trace is bit-exact vs the reference with a program swap."""
     prog, new = spliced
-    tmp = tempfile.mkdtemp(prefix="tmk_t3a_")
+    tmp = str(tmp_path)
     edits = S.splice_rows(prog, new)
     lay = S.discover(S.TMK1(KERNEL_BIN), ALLOC)
     rec = S.write_record(os.path.join(tmp, "r.splice"), lay, edits, prog, new)
@@ -145,9 +146,9 @@ def test_live_splice_zero_replay(spliced):
     assert fin["tokens"] == ref
 
 
-def test_live_splice_rollback_and_stale(spliced):
+def test_live_splice_rollback_and_stale(spliced, tmp_path):
     prog, new = spliced
-    tmp = tempfile.mkdtemp(prefix="tmk_t3a_")
+    tmp = str(tmp_path)
     lay = S.discover(S.TMK1(KERNEL_BIN), ALLOC)
     rec = S.write_record(os.path.join(tmp, "r.splice"), lay, S.splice_rows(prog, new), prog, new)
     sh = LiveShell()
@@ -177,12 +178,12 @@ def _meta(sh, cmd):
     return sh._meta(cmd)
 
 
-def test_consecutive_live_splices(spliced):
+def test_consecutive_live_splices(spliced, tmp_path):
     prog, new = spliced
     ks = json.loads(Path(ksyms_path()).read_text())
     new2 = S.ext_tool_program(new, ks, "bye", "bye\n")
     S.verify_append(new, new2)
-    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
+    tmp = str(tmp_path)
     lay = S.discover(S.TMK1(KERNEL_BIN), ALLOC)
     r1 = S.write_record(os.path.join(tmp, "1.splice"), lay, S.splice_rows(prog, new), prog, new, gen=1)
     r2 = S.write_record(os.path.join(tmp, "2.splice"), lay, S.splice_rows(new, new2), new, new2, gen=2)
@@ -196,9 +197,9 @@ def test_consecutive_live_splices(spliced):
     assert fin["tokens"] == ref
 
 
-def test_malformed_records_rejected_without_mutation(spliced):
+def test_malformed_records_rejected_without_mutation(spliced, tmp_path):
     prog, new = spliced
-    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
+    tmp = str(tmp_path)
     lay = S.discover(S.TMK1(KERNEL_BIN), ALLOC)
     good = Path(S.write_record(os.path.join(tmp, "g.splice"), lay, S.splice_rows(prog, new), prog, new)).read_text()
     lines = good.splitlines()
@@ -236,9 +237,9 @@ def test_m4_immediate_mutation_outside_stub_rejected():
 
 
 @pytest.mark.slow
-def test_unmerged_bin_splice_leaves_no_stale_duplicates(spliced):
+def test_unmerged_bin_splice_leaves_no_stale_duplicates(spliced, tmp_path):
     prog, new = spliced
-    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
+    tmp = str(tmp_path)
     p = subprocess.run([sys.executable, "-m", "tmk.bake", KERNEL_TXT, "--out", "pairs.bin", "--no-merge"],
                        cwd=tmp, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.path.dirname(BUILD)}, check=False)
     assert p.returncode == 0, p.stderr[-500:]
@@ -349,10 +350,10 @@ def test_a_tool_that_uses_the_new_operations_splices_live_and_equals_the_referen
 
 
 @pytest.mark.slow
-def test_the_new_operations_give_the_knots_of_a_full_bake():
+def test_the_new_operations_give_the_knots_of_a_full_bake(tmp_path):
     """A program with local.addi and the tool stores in its appended region: the zero-MILP synthesis equals a fresh MILP bake, knot for knot."""
     prog, new = ops_program()
-    knots_equal_a_fresh_bake(prog, new)
+    knots_equal_a_fresh_bake(prog, new, tmp_path)
 
 
 def test_splice_rows_equal_the_synthesis_for_random_regions_one_on_another():

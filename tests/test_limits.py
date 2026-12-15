@@ -2,9 +2,7 @@
 compiled tools call. The model-free checks come first."""
 import json
 import os
-import shutil
 import sys
-import tempfile
 
 import pytest
 
@@ -15,8 +13,8 @@ from tmk import dma, kernel
 from tmk import splice as S
 from tmk import tas as T
 from tmk import userfs as U
-from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
-from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT, ksyms_path
+from tmk.evolve import EvolvingShell, make_proposer
+from tmk.kernel import KERNEL_BIN, KERNEL_TXT, ksyms_path
 from tmk.runner import ENGINE
 from tmk.shell import strip_echo
 
@@ -92,24 +90,12 @@ def test_a_splice_past_two_to_the_17_instructions_is_refused_before_anything_is_
 
 
 # ---------------------------------------------------------------- the kernel's own tas, splice and run
-def _session():
-    tmp = tempfile.mkdtemp(prefix="tmk_lim_")
-    out = os.path.join(tmp, "out")
-    os.makedirs(out)
-    for e in ("txt", "bin", "ksyms.json", "wasm"):
-        shutil.copy(os.path.join(BUILD, "microkernel." + e), out)
-    shutil.copy(os.path.join(BUILD, "allocation.yaml"), out)
-    shutil.copytree(os.path.join(os.path.dirname(BUILD), "kernel"), os.path.join(tmp, "kernel"))
-    live = LiveKernel(os.path.join(tmp, "kernel"), out)
-    return EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9), tmp
-
-
 @pytest.fixture(scope="module")
-def sess():
-    sh, tmp = _session()
+def sess(module_kernel_copy):
+    live, tmp = module_kernel_copy
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     yield sh
     sh.close()
-    shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _tas(sh, name, lines, files=None):

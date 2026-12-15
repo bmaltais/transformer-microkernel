@@ -337,7 +337,7 @@ def _serve(mode):
     return srv
 
 
-def test_openai_redirect_never_forwards_the_key(monkeypatch):
+def test_openai_redirect_never_forwards_the_key(monkeypatch, tmp_path):
     """B1: a 302 to another host must not be followed (the Bearer token would go with it)."""
     monkeypatch.setenv("TMK_TEST_KEY", SECRET)
     target = _serve("ok")
@@ -352,7 +352,7 @@ def test_openai_redirect_never_forwards_the_key(monkeypatch):
         assert src.seen and src.seen[0]["auth"] == "Bearer " + SECRET  # sent only to the configured host
         assert target.seen == []  # never reached, so never saw the Authorization header
         # queue webhooks do not follow redirects either
-        qp = QueueProposer(str(_tmpdir()), timeout=0.3, webhook=f"http://127.0.0.1:{src.server_address[1]}/hook", poll=0.05)
+        qp = QueueProposer(str(tmp_path), timeout=0.3, webhook=f"http://127.0.0.1:{src.server_address[1]}/hook", poll=0.05)
         with pytest.raises(ProposerError, match="no answer"):
             qp.propose("grow", "rev")
         assert qp.last_webhook["ok"] is False and target.seen == []
@@ -360,10 +360,6 @@ def test_openai_redirect_never_forwards_the_key(monkeypatch):
         for s_ in (src, target):
             s_.shutdown()
             s_.server_close()
-
-
-def _tmpdir():
-    return tempfile.mkdtemp(prefix="tmk_q_test_")
 
 
 def test_non_http_schemes_rejected(tmp_path):

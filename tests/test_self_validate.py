@@ -10,24 +10,13 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import splice as S
-from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
+from tmk.evolve import EvolvingShell, make_proposer
 from tmk.kernel import BUILD, KERNEL_BIN, ksyms_path
 from tmk.runner import ENGINE
 from tmk.selfcheck import post_expected, post_line, post_ok
 from tmk.shell import LiveShell, strip_echo
 
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
-
-
-def live_copy():
-    tmp = tempfile.mkdtemp(prefix="tmk_t35_")
-    out = os.path.join(tmp, "out")
-    os.makedirs(out)
-    for e in ("txt", "bin", "ksyms.json", "wasm"):
-        shutil.copy(os.path.join(BUILD, "microkernel." + e), out)
-    shutil.copy(os.path.join(BUILD, "allocation.yaml"), out)
-    shutil.copytree(os.path.join(os.path.dirname(BUILD), "kernel"), os.path.join(tmp, "kernel"))
-    return LiveKernel(os.path.join(tmp, "kernel"), out), tmp
 
 
 LOOP = [".tool spin", "top:", "br top"]
@@ -42,9 +31,9 @@ def _splice_raw(sh, live, lines, gen):
     fr = {"name": "spin", "ins": [("br", (1 << 32) - 1, None)]}
     new = frame_program(prog, ks, fr)
     edits = S.splice_rows(prog, new)
-    d = tempfile.mkdtemp(prefix="tmk_t35_sp_")
-    lay = S.apply_offline(live.path("bin"), os.path.join(d, "m.bin"), os.path.join(live.out_dir, "allocation.yaml"), edits)
-    return sh.splice(S.write_record(os.path.join(d, "r.splice"), lay, edits, prog, new, gen=gen))
+    with tempfile.TemporaryDirectory(prefix="tmk_t35_sp_") as d:
+        lay = S.apply_offline(live.path("bin"), os.path.join(d, "m.bin"), os.path.join(live.out_dir, "allocation.yaml"), edits)
+        return sh.splice(S.write_record(os.path.join(d, "r.splice"), lay, edits, prog, new, gen=gen))
 
 
 @pytest.mark.slow
@@ -61,8 +50,8 @@ def test_post_builtin_checksum_matches_python_port():
 
 
 @pytest.mark.slow
-def test_watchdog_aborts_infinite_loop_and_restores_state_exactly():
-    live, _ = live_copy()
+def test_watchdog_aborts_infinite_loop_and_restores_state_exactly(kernel_copy):
+    live, _ = kernel_copy
     slow = ("--no-fused",)   # the compiled circuit runs the whole 50M-token session in under a second: no wall-time budget to hit
     a = LiveShell(live.path("bin"), live.path("txt"), extra_args=slow)
     a.run("mkdir /w")
@@ -85,10 +74,10 @@ def test_watchdog_aborts_infinite_loop_and_restores_state_exactly():
 
 
 @pytest.mark.slow
-def test_post_failure_after_live_splice_rolls_back_atomically(monkeypatch):
+def test_post_failure_after_live_splice_rolls_back_atomically(monkeypatch, kernel_copy):
     import tmk.selfcheck as SC
 
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     sh.run("echo z > /tmp/z")
     ok = sh.splice_tool("hi", "hi\n")
@@ -106,7 +95,7 @@ def test_post_failure_after_live_splice_rolls_back_atomically(monkeypatch):
 
 
 @pytest.mark.slow
-def test_zero_oracle_grow_without_wasmtime(monkeypatch):
+def test_zero_oracle_grow_without_wasmtime(monkeypatch, kernel_copy):
     import glob
 
     import tmk.kernel as K
@@ -116,7 +105,7 @@ def test_zero_oracle_grow_without_wasmtime(monkeypatch):
     monkeypatch.setattr(K, "wasmtime_stdout", boom)
     monkeypatch.setattr(K, "reference_trace", boom)
     monkeypatch.setitem(sys.modules, "wasmtime", None)          # import wasmtime -> ImportError
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     cache = os.path.join(tmp, "milp")
     os.makedirs(cache)
     for f in glob.glob(os.path.join(BUILD, "milp_template-*.pkl")):
@@ -136,10 +125,10 @@ def test_zero_oracle_grow_without_wasmtime(monkeypatch):
     loop.close()
 
 
-def test_empty_session_keeps_preexisting_wfs_files():
+def test_empty_session_keeps_preexisting_wfs_files(kernel_copy):
     from tmk.session import SessionStore
 
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     sh.run("echo w > /tmp/pw")
     assert sh.run("persist /tmp/pw")["persist"][0]["pass"]
@@ -152,11 +141,11 @@ def test_empty_session_keeps_preexisting_wfs_files():
 
 
 @pytest.mark.slow
-def test_post_promotion_post_failure_reverts_atomically(monkeypatch):
+def test_post_promotion_post_failure_reverts_atomically(monkeypatch, kernel_copy):
     import glob
     import hashlib
 
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     cache = os.path.join(tmp, "milp")
     os.makedirs(cache)
     for f in glob.glob(os.path.join(BUILD, "milp_template-*.pkl")):
@@ -187,7 +176,7 @@ def test_post_promotion_post_failure_reverts_atomically(monkeypatch):
 
 
 @pytest.mark.slow
-def test_zero_oracle_splice_gates_run_in_the_engine(monkeypatch):
+def test_zero_oracle_splice_gates_run_in_the_engine(monkeypatch, kernel_copy):
     import transformer_vm.wasm.reference as REF
 
     import tmk.kernel as K
@@ -197,7 +186,7 @@ def test_zero_oracle_splice_gates_run_in_the_engine(monkeypatch):
     monkeypatch.setattr(K, "reference_trace", boom)
     monkeypatch.setattr(REF, "run", boom)
     monkeypatch.setitem(sys.modules, "wasmtime", None)
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     sh.SPLICE_GATE_TOKENS = 300_000
     r = sh.splice_tool("hi", "hi\n")
@@ -219,10 +208,10 @@ def test_zero_oracle_splice_gates_run_in_the_engine(monkeypatch):
     sh.close()
 
 
-def test_b1_post_is_reserved_nonce_and_hash_pinned():
+def test_b1_post_is_reserved_nonce_and_hash_pinned(kernel_copy):
     from tmk.evolve import Ledger
 
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     for action in ("grow", "optimize"):
         rec = sh.ev.attempt(action, "post")
@@ -245,8 +234,8 @@ def test_b1_post_is_reserved_nonce_and_hash_pinned():
     sh.close()
 
 
-def test_m1_passing_post_is_restored_out_of_the_kv_context():
-    live, tmp = live_copy()
+def test_m1_passing_post_is_restored_out_of_the_kv_context(kernel_copy):
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     c0 = sh.run("pwd")["context_tokens"]
     p = sh.run_post()
@@ -256,10 +245,10 @@ def test_m1_passing_post_is_restored_out_of_the_kv_context():
     sh.close()
 
 
-def test_b2_m4_revert_is_generation_keyed_guarded_and_logged(monkeypatch):
+def test_b2_m4_revert_is_generation_keyed_guarded_and_logged(monkeypatch, kernel_copy):
     from tmk.evolve import PostFailure
 
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     ev = sh.ev
     with ev.lock:                                   # two promotions: slots keyed by target generation 1 and 2
@@ -285,8 +274,8 @@ def test_b2_m4_revert_is_generation_keyed_guarded_and_logged(monkeypatch):
 
 
 @pytest.mark.slow
-def test_m3_engine_gate_catches_a_ramfs_corrupting_tas_tool():
-    live, tmp = live_copy()
+def test_m3_engine_gate_catches_a_ramfs_corrupting_tas_tool(kernel_copy):
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     src = [".tool mk", "call tmk_wbuf", "local.set 1", "local.get 1", "i32.const 47", "i32.store8 0", "local.get 1",
            "i32.const 122", "i32.store8 1", "i32.const 2", "i32.const 0", "call tmk_wfs_open", "drop", "i32.const 0", "return"]
@@ -308,10 +297,10 @@ def _tas_tool(sh, name, body):
 
 
 @pytest.mark.slow
-def test_the_engine_gate_still_refuses_a_tool_that_corrupts_kernel_memory_whether_or_not_it_writes_files():
+def test_the_engine_gate_still_refuses_a_tool_that_corrupts_kernel_memory_whether_or_not_it_writes_files(kernel_copy):
     """#42: a tool that opens files runs its dry run on a throwaway VFS, and any other change of kernel state is still refused: the first tool
     renames an inode of the ramfs behind the kernel's back (it calls no file function), the second does that and also opens a file."""
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
 
     from tmk.kernel import ksyms_path
@@ -334,10 +323,10 @@ def _sha_files(live):
     return {k: hashlib.sha256(open(live.path(k), "rb").read()).hexdigest() for k in ("bin", "txt")}
 
 
-def test_b2_wedge_chained_revert_restores_to_the_engine_generation(monkeypatch):
+def test_b2_wedge_chained_revert_restores_to_the_engine_generation(monkeypatch, kernel_copy):
     from tmk.evolve import PostFailure
 
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     ev = sh.ev
     gen0 = _sha_files(live)
@@ -381,10 +370,10 @@ def test_b2_wedge_chained_revert_restores_to_the_engine_generation(monkeypatch):
     sh.close()
 
 
-def test_b2_refused_revert_does_not_reswap_on_every_poll(monkeypatch):
+def test_b2_refused_revert_does_not_reswap_on_every_poll(monkeypatch, kernel_copy):
     from tmk.evolve import PostFailure
 
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     live.generation = 1                              # promoted, but its rollback slot is missing
     calls = []
@@ -405,8 +394,8 @@ def test_b2_refused_revert_does_not_reswap_on_every_poll(monkeypatch):
     sh.close()
 
 
-def test_run_post_with_zero_limits_still_restores():
-    live, tmp = live_copy()
+def test_run_post_with_zero_limits_still_restores(kernel_copy):
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9,
                        post_max_tokens=0, post_timeout_ms=0)
     c0 = sh.run("pwd")["context_tokens"]

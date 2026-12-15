@@ -11,7 +11,6 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dma_mount
-from test_tas import live_copy
 
 from tmk import dma
 from tmk import kernel as K
@@ -76,10 +75,10 @@ _ABSENT = object()
 
 
 @pytest.fixture(scope="module")
-def tc_session():
+def tc_session(module_kernel_copy):
     """Four consecutive sessions on one live kernel (each boots the spliced weights, no replay): keeps every session's
     KV context well below the length where a long session starts misreading tokens."""
-    live, tmp = live_copy()
+    live, tmp = module_kernel_copy
     r = {"live": live, "tmp": tmp}
     with mock.patch.object(K, "compile_kernel", boom), mock.patch("tmk.evolve.compile_kernel", boom), \
             mock.patch.object(K, "reference_trace", boom), mock.patch.object(K, "wasmtime_stdout", boom), \

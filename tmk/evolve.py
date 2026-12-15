@@ -1960,6 +1960,7 @@ class EvolvingShell:
                     return rec
                 rec["gate_s"] = round(time.time() - t1, 3)
             stage = tempfile.mkdtemp(prefix="tmk_splice_")
+            prev_dir = None
             try:
                 t1 = time.time()
                 lay = S.apply_offline(binp, os.path.join(stage, "microkernel.bin"), _alloc_for(self.live), edits)
@@ -2003,6 +2004,10 @@ class EvolvingShell:
                     with open(journal + ".tmp", "w") as f:
                         json.dump(tools, f)
                     os.replace(journal + ".tmp", journal)
+            except BaseException:   # prev_dir outlives this block on the normal path; an error is its only other way out
+                if prev_dir:
+                    shutil.rmtree(prev_dir, ignore_errors=True)
+                raise
             finally:
                 shutil.rmtree(stage, ignore_errors=True)
         if r.get("ok"):

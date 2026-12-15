@@ -15,7 +15,7 @@ import dma_mount
 from tmk import dma
 from tmk import splice as S
 from tmk import userfs as U
-from tmk.evolve import EvolvingShell, LiveKernel, make_proposer
+from tmk.evolve import EvolvingShell, make_proposer
 from tmk.kernel import BUILD, KERNEL_BIN, input_tokens, ksyms_path, reference_trace
 from tmk.runner import ENGINE
 from tmk.shell import LiveShell, strip_echo
@@ -23,34 +23,22 @@ from tmk.shell import LiveShell, strip_echo
 pytestmark = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
 
 
-def live_copy():
-    """Isolated LiveKernel (copy of kernel/ + build-out artifacts): splices rewrite its txt/bin."""
-    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
-    out = os.path.join(tmp, "out")
-    os.makedirs(out)
-    for e in ("txt", "bin", "ksyms.json", "wasm"):
-        shutil.copy(os.path.join(BUILD, "microkernel." + e), out)
-    shutil.copy(os.path.join(BUILD, "allocation.yaml"), out)
-    shutil.copytree(os.path.join(os.path.dirname(BUILD), "kernel"), os.path.join(tmp, "kernel"))
-    return LiveKernel(os.path.join(tmp, "kernel"), out), tmp
-
-
 def batch(model, program, script):
-    tmp = tempfile.mkdtemp(prefix="tmk_t3b_")
-    tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
-    with open(tok, "w") as f:
-        f.write(" ".join(input_tokens(script)))
-    p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True, check=False)
-    assert p.returncode == 0, p.stderr
-    return open(tr).read().split()
+    with tempfile.TemporaryDirectory(prefix="tmk_t3b_") as tmp:
+        tok, tr = os.path.join(tmp, "a.tok"), os.path.join(tmp, "a.trace")
+        with open(tok, "w") as f:
+            f.write(" ".join(input_tokens(script)))
+        p = subprocess.run([ENGINE, model, "--program", program, tok, tr], capture_output=True, text=True, check=False)
+        assert p.returncode == 0, p.stderr
+        return Path(tr).read_text().split()
 
 
 LONG = b"".join(b"row %04d of a persisted file over 512 bytes\n" % i for i in range(60))
 
 
 @pytest.fixture(scope="module")
-def wfs():
-    live, tmp = live_copy()
+def wfs(module_kernel_copy):
+    live, tmp = module_kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     for ln in ("mkdir /home/u", "cd /home/u", "echo baked into weights > notes.txt", "echo second file > /tmp/two",
                "echo v1 > ver"):
@@ -100,10 +88,10 @@ def test_cold_boot_trace_bit_exact_vs_reference(wfs):
 
 
 @pytest.mark.slow
-def test_rebuild_resplices_persisted_files(wfs):
+def test_rebuild_resplices_persisted_files(wfs, tmp_path):
     """Clang-rebuild persistence: re-append the ext_tools.json journal onto a fresh base (what promote() does)."""
     live = wfs["live"]
-    out = tempfile.mkdtemp(prefix="tmk_t3b_rb_")
+    out = str(tmp_path)
     for e in ("txt", "bin", "ksyms.json"):
         shutil.copy(os.path.join(BUILD, "microkernel." + e), out)
     txt, binp = os.path.join(out, "microkernel.txt"), os.path.join(out, "microkernel.bin")
@@ -116,11 +104,11 @@ def test_rebuild_resplices_persisted_files(wfs):
 
 
 @pytest.mark.slow
-def test_b1_persisted_append_not_doubled_on_hot_swap_and_rehydrate():
+def test_b1_persisted_append_not_doubled_on_hot_swap_and_rehydrate(kernel_copy):
     """B1: '>>' + persist + hot_swap / rehydrate: the boot-time materialization is cleared before the replay."""
     from tmk.session import SessionStore
 
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     sdir = os.path.join(tmp, "session")
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9, session=SessionStore(sdir))
     sh.run("echo a >> /tmp/f")
@@ -139,8 +127,8 @@ def test_b1_persisted_append_not_doubled_on_hot_swap_and_rehydrate():
     cold.close()
 
 
-def test_b3_frame_text_in_a_file_is_not_spliced():
-    live, tmp = live_copy()
+def test_b3_frame_text_in_a_file_is_not_spliced(kernel_copy):
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     sh.run("echo hi > /tmp/g")
     sh.run("persist /tmp/g > /tmp/frame")                               # redirected: no frame reaches the host
@@ -161,11 +149,11 @@ def test_persisted_file_over_512_bytes_comes_back_at_cold_boot(wfs):
 
 
 @pytest.mark.slow
-def test_a_128_kib_file_is_persisted_into_a_live_engine_and_present_after_a_cold_boot():
+def test_a_128_kib_file_is_persisted_into_a_live_engine_and_present_after_a_cold_boot(kernel_copy):
     """The size part A set (FCAP = 128 KiB): spliced with no replay, and read back from the weights by a brand-new engine."""
     data = b"".join(b"line %06d of a persisted file of 128 KiB\n" % i for i in range(4000))[:131072]
     assert len(data) == 131072
-    live, tmp = live_copy()
+    live, tmp = kernel_copy
     sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
     fs = U.UserFS()
     fs.set_file("/tmp/big128k", data)
@@ -176,5 +164,4 @@ def test_a_128_kib_file_is_persisted_into_a_live_engine_and_present_after_a_cold
     cold = LiveShell(live.path("bin"), live.path("txt"))
     back = dma.dump(cold)
     cold.close()
-    shutil.rmtree(tmp, ignore_errors=True)
     assert back is not None and back.files()["/tmp/big128k"] == data

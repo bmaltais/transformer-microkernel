@@ -630,14 +630,22 @@ def getc_tool(ram, n):
 WANT_ABI = "0 6 -1 0 0 0 -1 104 101 3 0 6 0 1 b 0 0 0 -1 -1 -2 0 0 -1 hello\n6 "
 
 
+def _shell(kernel_copy):
+    """An EvolvingShell on a private kernel copy (tests/conftest.py `kernel_copy`, removed at teardown)."""
+    from tmk.evolve import EvolvingShell, make_proposer
+
+    live, tmp = kernel_copy
+    return EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+
+
 @pytest.mark.slow
-def test_a_tool_replaces_a_file_by_rename_and_a_byte_copy_asks_the_host_once_per_buffer(monkeypatch):
-    from test_limits import _session, _tas
+def test_a_tool_replaces_a_file_by_rename_and_a_byte_copy_asks_the_host_once_per_buffer(monkeypatch, kernel_copy):
+    from test_limits import _tas
 
     from tmk.shell import LiveShell
 
     monkeypatch.setattr(LiveShell, "_read_until_wait", vfs_host.read_until_wait)
-    sess, tmp = _session()
+    sess = _shell(kernel_copy)
     try:
         for name, body in (("sw", swap_tool), ("cpy", copy_tool)):
             st = _tas(sess, name, body(ram_base()))["tas"]
@@ -661,18 +669,16 @@ def test_a_tool_replaces_a_file_by_rename_and_a_byte_copy_asks_the_host_once_per
         assert h.calls.count(2) <= 2 * (len(body) // 16384 + 2) and h.calls.count(3) <= len(body) // 16384 + 2, h.calls
     finally:
         sess.close()
-        import shutil
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 @pytest.mark.slow
-def test_the_tool_abi_is_the_same_over_the_ramfs_and_over_the_host(monkeypatch):
-    from test_limits import _session, _tas
+def test_the_tool_abi_is_the_same_over_the_ramfs_and_over_the_host(monkeypatch, kernel_copy):
+    from test_limits import _tas
 
     from tmk.shell import LiveShell
 
     monkeypatch.setattr(LiveShell, "_read_until_wait", vfs_host.read_until_wait)
-    sess, tmp = _session()
+    sess = _shell(kernel_copy)
     try:
         st = _tas(sess, "kt", abi_tool())
         assert st["tas"]["pass"], st["tas"]
@@ -702,8 +708,6 @@ def test_the_tool_abi_is_the_same_over_the_ramfs_and_over_the_host(monkeypatch):
         assert h.walk(b"/t", 0) is None
     finally:
         sess.close()
-        import shutil
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_the_time_the_host_takes_is_not_the_turns_time():
