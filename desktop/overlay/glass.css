@@ -1,4 +1,4 @@
-/* The look of tmk's desktop: glass, as a modern Mac (the owner's word, 2026-12-14). Only their colours, sizes and surfaces are changed here; what the Dock and the
+/* The look of tmk's desktop: Glassy (the owner's word, 2026-12-14). Only their colours, sizes and surfaces are changed here; what the Dock and the
    windows do (magnify, dots, menus, hide, fly into a tile) is theirs. A window blurs what is behind it once, and everything in it lays lighter glass on that. */
 :root {
 	--dock-h: 78px; --dock-tile: 52px;

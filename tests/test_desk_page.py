@@ -7,6 +7,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 import types
 import zlib
 from pathlib import Path
@@ -16,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import test_desktop
 import test_web_page
-from cdp_page import CHROMIUM, Browser
+from cdp_page import CHROMIUM, IN_PROCESS, Browser
 from fill_cases import app as fill_app
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
@@ -243,6 +244,8 @@ FOCUSED = "document.querySelector('.wm-win[data-focused] .wm-name')?.textContent
 DOCK = "[...document.querySelectorAll('#dock .dock-tile')].map((e) => e.getAttribute('aria-label'))"
 LOG = "document.querySelector('.tmk-log').innerText"
 PROMPT = "document.querySelector('.tmk-line').value"
+IN_APP = "document.querySelector('.tmk-app').contains(document.activeElement)"      # where the keys go is the browser's focus, which moves a moment after the manager's (`follow`)
+IN_PROMPT = "document.activeElement === document.querySelector('.tmk-line')"
 
 
 def desk_page(page, ui, size=(1100, 700)):
@@ -372,23 +375,254 @@ def test_the_focused_window_gets_the_keys_after_a_launch_a_title_bar_and_a_dock_
     page.wait(tile, what="the launcher")
     r = page.eval(f"(() => {{ const r = {tile}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
     page.click(r["x"], r["y"])
-    page.wait(f"{FOCUSED} === 'Keys'", what="the focus")
+    page.wait(f"{FOCUSED} === 'Keys' && {IN_APP}", what="the focus")
     page.type("4")
     page.wait(f"{dv} === '4'", what="the key to reach the app")
     assert page.eval(PROMPT) == ""
     page.click_on("#win-tmk-console .wm-name")      # the Terminal's title bar, a line; then the app's title bar and its dock tile: the keys follow the window that looks focused
-    page.wait(f"{FOCUSED} === 'Terminal'", what="the Terminal")
+    page.wait(f"{FOCUSED} === 'Terminal' && {IN_PROMPT}", what="the Terminal and its prompt")
     page.type("ab")
     assert page.eval(PROMPT) == "ab"
     page.click_on("#win-tmk-w1 .wm-name")
+    page.wait(f"{FOCUSED} === 'Keys' && {IN_APP}", what="the focus after the title bar")
     page.type("7")
     page.wait(f"{dv} === '47'", what="the key after the title bar")
     page.click_on("#win-tmk-console .wm-name")
+    page.wait(f"{FOCUSED} === 'Terminal' && {IN_PROMPT}", what="the Terminal again")
     page.click_on("#dock [aria-label=Keys]")
+    page.wait(f"{FOCUSED} === 'Keys' && {IN_APP}", what="the focus after the dock tile")
     page.type("4")
     page.wait(f"{dv} === '474'", what="the key after the dock tile")
     page.key("Enter")      # nothing of this goes to the Terminal's line
     assert page.eval(PROMPT) == "ab" and "tmk> ab" not in page.eval(LOG)
+
+
+def test_tab_in_the_terminal_completes_and_the_focus_stays_in_the_prompt(live, page):
+    _, ui = live
+    desk_page(page, ui)
+    page.eval("document.querySelector('.tmk-line').focus()")
+    page.type(":a")
+    page.key("Tab")
+    page.wait(f"{LOG}.includes(':apps')", what="the candidates in the log")      # several: they are listed, what they share is filled in
+    assert page.eval(PROMPT).startswith(":app") and page.eval(IN_PROMPT)
+    page.pump(0.3)
+    assert page.eval(IN_PROMPT)      # (the browser would have moved it to the next control)
+
+
+TALLY = {"title": "Tally", "state": {"n": 0, "note": ""}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}, "say": {"args": ["text"], "do": [{"set": {"note": "=text"}}]}},
+         "face": "<h1 id=h></h1><button id=inc data-call=inc>Add</button><button id=note>Note</button><form data-call=say><input name=text></form>"
+                 "<script>tmk.on(s=>{h.textContent='n='+s.n+' note='+s.note});note.onclick=()=>tmk.set({note:'kept'});tmk.call('inc')</script>"}      # (the call at load has no click behind it)
+
+
+@pytest.fixture
+def face_page():
+    """A page of a browser that keeps a sandboxed frame in the page's process: the debugger can then run a script in a face."""
+    cache = Path.home() / ".cache"
+    root = Path(tempfile.mkdtemp(prefix="tmk-chromium-", dir=cache if cache.is_dir() else Path.home()))
+    browser = Browser(root / "profile", IN_PROCESS)
+    p = browser.page(1100, 700)
+    yield p
+    p.pump()
+    errors = [e for e in p.errors if e and "'webrtc'" not in e]      # (what Chromium logs for the frame's `webrtc 'block'`: it does not know that directive)
+    browser.close()
+    shutil.rmtree(root, ignore_errors=True)
+    assert errors == [], errors
+
+
+def in_face(page, js):
+    """What a script gives in the face's own frame (an opaque origin: the page cannot reach it, the debugger can); None while the frame has no script context yet."""
+    main = page.call("Page.getFrameTree")["frameTree"]["frame"]["id"]
+    page.pump(0.05)
+    live = {}      # the script contexts there are, in the order the debugger said them
+    for e in page.events:
+        if e.get("method") == "Runtime.executionContextCreated":
+            live[e["params"]["context"]["id"]] = e["params"]["context"]
+        elif e.get("method") == "Runtime.executionContextDestroyed":
+            live.pop(e["params"]["executionContextId"], None)
+        elif e.get("method") == "Runtime.executionContextsCleared":
+            live.clear()
+    ctx = [c for c in live.values() if c["auxData"].get("isDefault") and c["auxData"].get("frameId") != main]
+    if not ctx:
+        return None
+    try:
+        return page.call("Runtime.evaluate", expression=js, contextId=ctx[-1]["id"], awaitPromise=True, returnByValue=True)["result"].get("value")
+    except RuntimeError as e:      # the document was replaced between the list and the call
+        if "context" in str(e):
+            return None
+        raise
+
+
+def until(page, what, fn, seconds=8):
+    """The value of `fn()` once it is truthy; the page is read meanwhile."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if got := fn():
+            return got
+        page.pump(0.05)
+    raise AssertionError(f"timed out waiting for {what}; the page said {page.errors[-3:]}")
+
+
+def face_click(page, selector):
+    r = until(page, f"{selector} in the face", lambda: in_face(page, f"(() => {{ const e = document.querySelector({selector!r}); if (!e) return null; const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()"))
+    f = page.rect(".tmk-app iframe.face")
+    page.click(f["x"] + r[0], f["y"] + r[1])
+
+
+def test_a_face_app_opens_in_the_desk_shows_its_state_a_click_calls_its_handler_and_a_set_sticks(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("tally", TALLY, "user")
+    wid = opened(page, w, ui, "tally")
+    shows = lambda: in_face(page, "document.getElementById('h') && document.getElementById('h').textContent")
+    page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
+    assert page.eval("document.querySelector('.tmk-app .blocks').hidden")      # the blocks give way to the page
+    until(page, "the state in the face", lambda: shows() == "n=0 note=")      # its state shows
+    page.pump(0.5)
+    assert w.win(wid)["frame"]["face"]["state"] == {"n": 0, "note": ""}      # (the call the face made at load, with no click behind it, was ignored)
+    face_click(page, "#inc")
+    until(page, "n=1 in the face", lambda: shows() == "n=1 note=")      # a click called the handler, and the new state came back
+    assert w.win(wid)["frame"]["face"]["state"]["n"] == 1
+    face_click(page, "#note")
+    until(page, "the note stored", lambda: w.win(wid)["frame"]["face"]["state"]["note"] == "kept")      # a set with no handler is stored
+    face_click(page, "#inc")
+    until(page, "n=2 and the note in the face", lambda: shows() == "n=2 note=kept")      # and it is still there after the next call
+    face_click(page, "input")      # a form: the frame cannot submit (no allow-forms), so the bridge reads Enter in a field
+    page.type("hello\n")
+    until(page, "the form's text in the face", lambda: shows() == "n=2 note=hello")
+
+
+BUZZ = {"title": "Buzz", "state": {"n": 0, "x": 0}, "keys": {"x": ["inc"]}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}, "xs": {"do": [{"set": {"x": "=x + 1"}}]}},
+        "face": "<h1 id=h></h1><button id=twice>Twice</button><script>tmk.on(s=>{h.textContent='n='+s.n});twice.onclick=()=>{tmk.call('inc');tmk.call('inc')};"
+                "setInterval(()=>{tmk.call('inc');parent.postMessage({tmk:'key',key:'x'},'*');parent.postMessage({tmk:'up',key:'F6'},'*');parent.postMessage({tmk:'up',key:'F7',alt:true},'*')},100)</script>"}
+# (a face with a timer that tries every way to act with nobody there: a call, a key the app maps, a shortcut of the desktop)
+
+
+def test_a_face_with_no_person_cannot_call_press_a_key_or_send_a_shortcut_even_after_a_click_on_the_title_bar(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("buzz", BUZZ, "user")
+    wid = opened(page, w, ui, "buzz")
+    page.eval("window.__keys = 0; document.addEventListener('keydown', () => { window.__keys++; }, true)")
+    n = lambda: w.win(wid)["frame"]["face"]["state"]["n"]
+    page.pump(1.0)
+    assert n() == 0 and page.eval("window.__keys") == 0      # a timer has no activation
+    page.click_on(f"#win-tmk-{wid} .wm-name")      # a click on the title bar gives the page an activation and the window the focus (`follow`), but not the frame: it is not a click in the frame
+    page.wait("document.activeElement && document.activeElement.classList.contains('tmk-app')", what="the focus in the window")
+    in_face(page, "window.forger = setInterval(() => parent.postMessage({tmk: 'gesture'}, '*'), 50)")      # a forged gesture is no use while the frame has not the focus
+    page.pump(1.0)
+    assert n() == 0 and page.eval("window.__keys") == 0 and not page.eval("document.activeElement.matches('iframe.face')")
+    in_face(page, "clearInterval(window.forger)")      # (once a person has the frame focused, a forger can act: AGENTS.md rule 16)
+    face_click(page, "#twice")      # a click in the frame: one call runs, though its handler asks twice
+    until(page, "the call", lambda: n() >= 1)
+    page.pump(0.5)
+    assert n() == 1
+
+
+CLOCK = {"title": "Clock", "state": {"t": 0, "note": ""}, "tick": 250, "on": {"tick": {"do": [{"set": {"t": "=t + 1"}}]}},
+         "face": "<h1 id=h></h1><script>tmk.on(s=>{h.textContent='t='+s.t+' note='+s.note})</script>"}      # (a frame every tick, each one a push of the state to the face)
+
+
+def test_a_set_made_in_a_reloaded_face_is_not_overwritten_by_a_push_while_it_waits_for_its_answer(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("clock", CLOCK, "user")
+    wid = opened(page, w, ui, "clock")
+    state = lambda: in_face(page, "tmk.state.note")
+    until(page, "the face", lambda: state() == "")
+    for i in range(3):      # the first document counts its sets up (its answers move what the page has acked)
+        in_face(page, f"tmk.set({{note: 'a{i}'}})")
+        until(page, "the set to be stored", lambda i=i: w.win(wid)["frame"]["face"]["state"]["note"] == f"a{i}")
+    w.desk.restyle({"components": "h1{color:red}"}, "user")      # a new document: it counts from 0 again
+    until(page, "the new document", lambda: in_face(page, "[...document.querySelectorAll('style')].some((s) => s.textContent === 'h1{color:red}')"))
+    page.eval("{ const f = window.fetch; window.fetch = (u, o) => String(u).includes('desk_set') ? new Promise((r) => setTimeout(() => r(f(u, o)), 900)) : f(u, o); }")      # the answer is slow
+    in_face(page, "window.__seen = []; setInterval(() => __seen.push(tmk.state.note), 40); tmk.set({note: 'b'})")
+    for _ in range(12):      # the clock ticks: each tick is a frame, a push of the state to the face, while the set waits for its answer
+        w.tick()
+        page.pump(0.1)
+    seen = in_face(page, "__seen")
+    assert seen and set(seen) == {"b"}, seen      # a push while the set waits does not bring the old note back
+    until(page, "the set stored", lambda: w.win(wid)["frame"]["face"]["state"]["note"] == "b")
+
+
+def test_a_face_that_failed_to_load_is_loaded_again_with_the_next_frame(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("clock", CLOCK, "user")
+    desk_page(page, ui)
+    page.eval("{ const f = window.fetch; let n = 0; window.fetch = (u, o) => String(u).includes('desk_face') && n++ === 0 ? Promise.resolve(new Response('{}', {status: 500})) : f(u, o); }")
+    w.desk.open("clock")
+    page.wait("document.querySelector('.tmk-app .wbody')", what="the window")
+    page.pump(0.5)
+    assert page.eval("!document.querySelector('.tmk-app iframe.face[src]')")      # the first load failed: no page yet
+    until(page, "the face to load after the first try failed", lambda: w.tick() and page.eval("!!document.querySelector('.tmk-app iframe.face[src]')"))      # (a tick is a new frame)
+    until(page, "the state in the face", lambda: (in_face(page, "document.getElementById('h').textContent") or "").startswith("t="))
+
+
+PRESS = {"title": "Press", "state": {"s": ""}, "keys": {"7": ["add", "7"]}, "on": {"add": {"args": ["c"], "do": [{"set": {"s": "=s + c"}}]}}, "face": "<h1>press</h1>"}
+
+
+def test_a_key_of_a_face_app_reaches_it_with_the_focus_on_the_window_and_a_click_in_the_frame_gives_the_frame_the_focus(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("press", PRESS, "user")
+    wid = opened(page, w, ui, "press")
+    page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
+    page.click_on(f"#win-tmk-{wid} .wm-name")
+    page.wait("document.activeElement && document.activeElement.classList.contains('tmk-app')", what="the focus in the window")
+    page.key("7")      # the page's own handler (the overlay's) sends the keys the app maps
+    until(page, "the key in the app", lambda: w.win(wid)["frame"]["face"]["state"]["s"] == "7")
+    until(page, "the frame", lambda: in_face(page, "document.body.textContent") == "press")
+    face_click(page, "h1")      # a person's click in the frame gives it the focus, and the keys
+    page.wait("document.activeElement.matches('iframe.face')", what="the focus in the frame")
+    page.key("7")
+    until(page, "the key from the frame", lambda: w.win(wid)["frame"]["face"]["state"]["s"] == "77")
+
+
+EARLY = {"title": "Early", "state": {"note": ""}, "face": "<h1 id=h></h1><script>tmk.on(s=>{h.textContent='note='+s.note});tmk.set({note:'early'})</script>"}      # a set at load, before `ready`
+
+
+def test_a_set_made_as_the_face_loads_is_kept(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("early", EARLY, "user")
+    wid = opened(page, w, ui, "early")
+    until(page, "the set stored", lambda: w.win(wid)["frame"]["face"]["state"]["note"] == "early")
+    until(page, "the face to show it", lambda: in_face(page, "document.getElementById('h').textContent") == "note=early")
+
+
+STATIC = {"title": "Static", "state": {"n": 0}, "face": "<h1 id=h></h1><script>tmk.on(s=>{h.textContent='n='+s.n})</script>"}      # no clock: no frame comes by itself
+
+
+def test_a_face_that_failed_to_load_is_tried_again_by_a_timer_when_no_frame_comes(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("static", STATIC, "user")
+    desk_page(page, ui)
+    page.eval("{ const f = window.fetch; let n = 0; window.fetch = (u, o) => String(u).includes('desk_face') && n++ < 2 ? Promise.resolve(new Response('{}', {status: 500})) : f(u, o); }")
+    w.desk.open("static")
+    page.wait("document.querySelector('.tmk-app .wbody')", what="the window")
+    page.pump(0.5)
+    assert page.eval("!document.querySelector('.tmk-app iframe.face[src]')")      # the first load failed, and no frame comes
+    until(page, "the face to load by the timer (after 1 s and 2 s)", lambda: page.eval("!!document.querySelector('.tmk-app iframe.face[src]')"), seconds=8)
+    until(page, "the state in the face", lambda: in_face(page, "document.getElementById('h').textContent") == "n=0")
+
+
+OWN = {"title": "Own", "state": {"items": []}, "face": "<form id=f><input id=txt><button id=add>Add</button></form><p id=p></p>"
+       "<script>tmk.on(s=>{p.textContent=s.items.join(',')});f.addEventListener('submit',e=>{e.preventDefault();if(txt.value){tmk.set({items:[...tmk.state.items,txt.value]});txt.value=''}})</script>"}      # a form with its own submit listener, as a brain writes it
+
+
+def test_a_form_with_its_own_submit_listener_works_in_the_frame_by_enter_and_by_its_button(live, face_page):
+    page = face_page
+    w, ui = live
+    w.ui.put_app("own", OWN, "user")
+    wid = opened(page, w, ui, "own")
+    face_click(page, "#txt")
+    page.type("one\n")
+    until(page, "the first item", lambda: w.win(wid)["frame"]["face"]["state"]["items"] == ["one"])
+    face_click(page, "#txt")
+    page.type("two")
+    face_click(page, "#add")
+    until(page, "the second item", lambda: w.win(wid)["frame"]["face"]["state"]["items"] == ["one", "two"])
 
 
 def test_a_reconnect_changes_neither_focus_nor_minimized(live, page):

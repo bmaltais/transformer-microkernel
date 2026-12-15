@@ -7,7 +7,7 @@ import icons from "virtual:tmk-icons";
 import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean; web?: boolean }
-interface Frame { rev: number; title?: string; blocks: any[]; error?: string | null; keys?: string[] }
+interface Frame { rev: number; title?: string; blocks: any[]; error?: string | null; keys?: string[]; face?: { stamp: string; view: boolean; state: object; data: object } }
 interface Rec { win: string; name: string; title: string; icon: string; w: number; h: number; trust?: string; frame: Frame }
 
 export const tmk = { apps: [] as TmkApp[], onApps: (_: TmkApp[]) => {} };
@@ -56,7 +56,8 @@ export const glyph = (name: string, own = false, title = "") => {
 };
 
 // ---- the windows of the apps ----
-// A window is what blocks.js `paintFrame` needs ({id, el, err, grid, views, sent, faulted, sees}), so a frame is drawn there in place, as on the page of today.
+// A window is what blocks.js `paintFrame` needs ({id, el, body, err, grid, views, sent, faulted, sees}), so a frame is drawn there in place, as on the page of today; a frame with
+// a `face` is a page in an iframe of the body (blocks.js `faceFrame`), which the same function draws.
 interface View { id: string; el: HTMLElement; body: HTMLElement; err: HTMLElement; grid: HTMLElement; views: Map<number, unknown>; sent: unknown; faulted: number; sees: ResizeObserver;
 	rev: number; title: string; name: string; web: boolean; frame?: Frame }
 const views = new Map<string, View>();
@@ -64,7 +65,7 @@ const shownTitle = (v: View) => titleOf(v.title, v.name, v.web);
 const wid = (win: string) => `tmk-${win}`;
 
 function paint(v: View, frame: Frame) {
-	if (v.frame && frame.rev <= v.rev) return;      // an older frame than the one held
+	if (v.frame && (frame.rev < v.rev || frame.rev === v.rev && frame.face?.stamp === v.frame.face?.stamp)) return;      // an older frame than the one held (a face's new stamp, a change of the components CSS, is news at the same rev)
 	v.rev = frame.rev; v.frame = frame;
 	const ctx = { title: v.title, byIndex: true, fit: true, rev: () => v.rev,
 		fire: (block: number, item: unknown, values: unknown, extra: object) => sendEvent(v, { block, item: item ?? null, values: values || {}, ...extra }) };
@@ -94,7 +95,7 @@ function follow(force = false) {
 	const id = wm.focused(), root = id === CONSOLE ? consoleEl : id ? views.get(id.slice(4))?.el : undefined, at = document.activeElement;
 	if (!root || root.contains(at)) return;
 	if (!force && ((at && at !== document.body && !at.closest(".tmk-host, #dock, .wm-win")) || getSelection()?.toString())) return;
-	(id === CONSOLE ? input : root).focus({ preventScroll: true });
+	(id === CONSOLE ? input : root).focus({ preventScroll: true });      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
 }
 document.addEventListener("pointerup", () => setTimeout(() => follow(), 0), true);
 
@@ -244,7 +245,19 @@ async function send() {
 		hi = -1;
 	} catch (e) { say("err", (e as Error).message); }
 }
+const lcp = (a: string[]) => a.reduce((p, c) => { let k = 0; while (k < p.length && p[k] === c[k]) k++; return p.slice(0, k); });
+/** Tab completes the word before the caret (the old page's `complete`, tmk/web/app.js): one candidate, or what they share, fills in; several are listed in the log. */
+async function complete() {
+	const v = input.value, at = input.selectionStart ?? v.length, cut = v.slice(0, at), text = cut.length > 1000 ? "x " + cut.slice(-1000) : cut;      // a very long line: its last words complete
+	let c: string[] = [];
+	try { c = (await api("/api/complete?text=" + encodeURIComponent(text))).candidates || []; } catch (e) { say("err", (e as Error).message); return; }
+	if (input.value !== v || input.selectionStart !== at || !c.length) return;      // typed meanwhile, or nothing to offer
+	if (c.length > 1) say("note", c.slice(0, 40).join("  ") + (c.length > 40 ? "  …" : ""));
+	const word = /\S*$/.exec(text)![0], pre = lcp(c);
+	if (pre.length >= word.length) input.setRangeText(pre + (c.length === 1 && !pre.endsWith("/") ? " " : ""), at - word.length, at, "end");
+}
 input.addEventListener("keydown", (e) => {
+	if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); void complete(); return; }      // the focus stays in the prompt
 	if (e.key === "Enter") { e.preventDefault(); void send(); }
 	else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.ctrlKey && !e.altKey && hist.length) {
 		e.preventDefault();

@@ -71,7 +71,7 @@ import time
 from dataclasses import replace
 
 from . import apps as A
-from . import uifiles
+from . import face, uifiles
 from .appspec import WAIT_MAX, Cant
 from .brainservice import Request
 from .cockpit import DRAW_WAIT, Busy
@@ -106,6 +106,18 @@ def safe(v):
     return v
 
 
+def restored(new, old):
+    """What a face sent back (`new`), with every string that is only the defanged text of the one it was given put back as it was: a value comes back as it
+    went out, though the face saw `safe(old)`. A string, list or dict that the face changed stays as the face made it."""
+    if isinstance(new, str):
+        return old if isinstance(old, str) and new == defang(old) else new
+    if isinstance(new, list):
+        return [restored(n, old[i] if isinstance(old, list) and i < len(old) else None) for i, n in enumerate(new)]
+    if isinstance(new, dict):
+        return {k: restored(v, old.get(k) if isinstance(old, dict) else None) for k, v in new.items()}
+    return new
+
+
 def _mark(trust) -> str:
     """What the clients show of a window's trust: "web" when web content has shaped it, else nothing."""
     return "web" if trust < Trust.MODEL else ""
@@ -114,7 +126,7 @@ def _mark(trust) -> str:
 class _Win:
     def __init__(self, kind, name, inst=None, uid="", payload=None, trust=Trust.LOCAL):
         self.id, self.kind, self.name, self.inst, self.uid, self.payload, self._trust = "", kind, name, inst, uid, payload, trust
-        self.due, self.sent, self.rev = 0.0, 0, 1      # next tick (or retry); last frame sent; a card's frame
+        self.due, self.sent, self.rev = 0.0, (0, ""), 1      # next tick (or retry); last frame sent (its rev, and the stamp of its face); a card's frame
         self.mark = ""                                 # the mark of trust that went out with it: a change of the mark alone is a message too (`_frame`)
         self.order = threading.Lock()                  # one `_frame` of this window at a time, from the read to the send: frames go out in the order they were read
         self.tries, self.redo = RETRIES, None          # retries left; the first read to make up for (an Effect), or None
@@ -370,7 +382,7 @@ class Desktop:
         return out
 
     def _public(self, w):
-        frame, trust, d = w.inst.shown() if w.kind == "app" else (self._card_frame(w), w.trust, {})
+        frame, trust, d = self._view(w) if w.kind == "app" else (self._card_frame(w), w.trust, {})
         size = d.get("window") or {"w": 420, "h": 480}
         return {"win": w.id, "kind": w.kind, "name": w.name, "title": frame["title"], "icon": d.get("icon", ""), "w": size["w"], "h": size["h"],
                 "trust": _mark(trust), "frame": frame}
@@ -424,8 +436,8 @@ class Desktop:
         finally:      # the window is in the table: its `open` goes out whatever its first reads did
             if new:
                 if win.kind == "app":
-                    frame, trust, _ = win.inst.shown()
-                    win.sent, win.mark = frame["rev"], _mark(trust)       # the `open` message carries this frame
+                    frame, trust, _ = self._view(win)
+                    win.sent, win.mark = (frame["rev"], frame.get("face", {}).get("stamp", "")), _mark(trust)       # the `open` message carries this frame
                 self._wake.set()
             self._announce(win, focus)
         return win.id
@@ -562,6 +574,51 @@ class Desktop:
                 use.hit = w.report if (w.report.get("cols"), w.report.get("rows")) == use.asked else use.hit
             self._drawn.notify_all()
 
+    def _view(self, w):
+        """(frame, trust, definition) of an app window, as `Instance.shown` has them; the frame of a face carries the stamp of what the page loads (the face and the
+        components CSS of style.tmk), so that a change of either is a new frame."""
+        frame, trust, d = w.inst.shown()
+        if "face" in frame:
+            frame["face"]["stamp"] = face.stamp(d["face"], self.style.doc.get("components", ""), frame["face"]["epoch"])
+        return frame, trust, d
+
+    def face_of(self, win):
+        """What a page needs to load the face of window `win`: {stamp, epoch, face, components, state, keys} (state: the state and the data by name, as the face sees them),
+        or None for a window that is gone or has none."""
+        with self._lock:
+            w = self._wins.get(win)
+        if w is None or w.kind != "app":
+            return None
+        frame, _, d = self._view(w)
+        if "face" not in frame:
+            return None
+        return {"stamp": frame["face"]["stamp"], "epoch": frame["face"]["epoch"], "face": d["face"], "components": self.style.doc.get("components", ""),
+                "state": safe({**frame["face"]["data"], **frame["face"]["state"]}), "keys": frame["keys"]}
+
+    def _face_window(self, win):
+        with self._lock:
+            w = self._wins.get(win)
+        if w is None or w.kind != "app" or "face" not in w.defn:
+            raise ValueError("that window is not open, or it is not an app with a face")
+        return w
+
+    def call(self, win, name, values, epoch):
+        """A face's call of one handler of its app by name (`Instance.call` checks the name against the definition, the values and the epoch the face was made
+        in): as a click, the user's own hand. ValueError says why not."""
+        w = self._face_window(win)
+        effects = w.inst.call(name, values, epoch)
+        w.fails, w.touched = 0, time.monotonic_ns()
+        self._after(w, effects, hand=True)
+
+    def store(self, win, values, epoch):
+        """A face's store of declared state (`Instance.set`): no handler runs. The rev of the frame that has it (the page waits for that frame before it tells the
+        face its state again). The face saw the state through `safe`: what it sends back unchanged is put back as it was (`restored`). ValueError says why not."""
+        w = self._face_window(win)
+        held = w.inst.shown()[0]["face"]["state"]
+        w.inst.set({k: restored(v, held.get(k)) for k, v in values.items()} if isinstance(values, dict) else values, epoch)
+        self._after(w, [], hand=True)
+        return w.inst.shown()[0]["rev"]
+
     def frame_of(self, win):
         """The frame the open app window `win` shows now, or None."""
         with self._lock:
@@ -594,7 +651,7 @@ class Desktop:
             r = w.using.hit if w.using is not None and w.using.asked else w.report
             return r if r and r["rev"] >= max(w.inst.since, rev) else None
         with self._drawn:
-            self._drawn.wait_for(lambda: (w := win()) is None or drawn(w), wait * bool(self._draws))
+            self._drawn.wait_for(lambda: (w := win()) is None or "face" in w.defn or drawn(w), wait * bool(self._draws))      # (a face reports no drawing: nothing to wait for)
             w = win()
             report = w and drawn(w)
         if w is None:
@@ -897,12 +954,12 @@ class Desktop:
         """Send the window's frame when it, or the mark of its trust, changed since the last one sent: an app that turned web-shaped and draws the same
         must still get its `[web]` (a label that tells the user what to trust)."""
         with w.order:      # read and send in one step: a read made before a change (a tick's) can never be sent after the frame that carried the change
-            frame, trust, _ = w.inst.shown()
-            mark = _mark(trust)
+            frame, trust, _ = self._view(w)
+            mark, sent = _mark(trust), (frame["rev"], frame.get("face", {}).get("stamp", ""))
             with self._lock:
-                if (frame["rev"], mark) == (w.sent, w.mark) or w.id not in self._wins:
+                if (sent, mark) == (w.sent, w.mark) or w.id not in self._wins:
                     return
-                w.sent, w.mark = frame["rev"], mark
+                w.sent, w.mark = sent, mark
             self._send({"type": "frame", "win": w.id, "frame": frame, "title": frame["title"], "trust": mark})
 
     # ---- the clock ---------------------------------------------------------------------------------------------------------------
@@ -992,6 +1049,9 @@ class Desktop:
             before, self._seen = self._seen, gen
             if gen[1] != before[1]:
                 self._send({"type": "look", "gen": self._next_gen()})
+                for w in self._windows():      # the components CSS is in every face: a face that has it changed is loaded again (its stamp)
+                    if w.kind == "app" and "face" in w.defn:
+                        self._frame(w)
             if gen[0] != before[0]:
                 entries = self.ui.apps()
                 self._track(entries)

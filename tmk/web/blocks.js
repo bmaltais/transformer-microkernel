@@ -10,6 +10,7 @@ export function setHost(h) {
 
 let uid = 0;                                                   // numbers the forms of a page, for the ids of their fields
 const frames = new Set();                                      // {iframe, ctx, block, callbacks, title}
+const faces = new Set();                                       // the faces drawn now (see `faceFrame`)
 
 function h(tag, props = {}, ...kids) {
   const el = document.createElement(tag);
@@ -445,6 +446,10 @@ function app(b, i, ctx) {
 }
 
 window.addEventListener("message", (e) => {
+  for (const fc of faces) {
+    if (!fc.iframe.isConnected) { faces.delete(fc); continue; }
+    if (e.source === fc.iframe.contentWindow) { fromFace(fc, e.data); return; }
+  }
   for (const f of frames) {
     if (!f.iframe.isConnected) { frames.delete(f); continue; }
     if (e.source !== f.iframe.contentWindow) continue;           // only the frame's own window, never another origin
@@ -460,6 +465,117 @@ window.addEventListener("message", (e) => {
     return;
   }
 });
+
+// ---- a face: the web page of an app (tmk/face.py) ---------------------------------------------------------------------
+// A frame that holds `face` is drawn as an iframe of the window, sandboxed like an html block, whose document the server makes for the window (`/api/desk_face`, served from
+// /frame/<id>). The state goes into it as messages ({tmk:"state"}), and out of it come only five: `call` (the name of a handler of the app and its values, after a click or
+// a key in that frame, as an html block's callbacks), `set` (declared state, the server checks the names), `key` (a key the app maps) and `up` (a shortcut of the desktop). The
+// server decides what each means: it checks the handler's name and the values against the app's definition.
+const lookOf = () => document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+
+function faceState(fc) {
+  const f = fc.f;      // a state that waits for the answer of a `set` (its frame is not here yet) or for the frame's document is not told: the face holds what it set until the frame that has it
+  if (!fc.ready || !f || fc.iframe.contentWindow == null || f.rev < fc.waitRev) return;
+  fc.iframe.contentWindow.postMessage({ tmk: "state", state: { ...f.face.data, ...f.face.state }, keys: f.keys || [], ack: fc.acked, look: lookOf() }, "*");
+}
+
+// A failed load leaves the stamp as it was, and is tried again with the next frame and by a timer (a static app has no next frame): after 1 s, 2 s, 4 s ... 30 s, six times.
+const LOAD_TRIES = 6;
+
+async function faceLoad(fc) {
+  if (fc.loading) return;
+  fc.loading = true;
+  clearTimeout(fc.retry);
+  try {
+    while (fc.f && fc.f.face.stamp !== fc.loaded) {
+      const r = await host.api("/api/desk_face", { win: fc.w.id });
+      fc.loaded = r.stamp;
+      fc.epoch = -1;      // what a call or a set carries is the epoch of the document that says `ready` (`fromFace`): the old document is still there, and the same window, until the new one loads
+      fc.next = r.epoch;      // (the server refuses an epoch of an app that was reset or replaced since)
+      fc.ready = false;
+      fc.doc++;      // a new document counts its sets from 0 and knows nothing of what the old one asked: nothing of that is waited for
+      fc.acked = fc.waitRev = fc.armed = 0;
+      fc.tries = 0;
+      fc.iframe.setAttribute("src", "/frame/" + r.id);
+    }
+  } catch (err) {
+    host.note(err.message, true);
+    if (faces.has(fc) && (fc.tries = (fc.tries || 0) + 1) <= LOAD_TRIES) fc.retry = setTimeout(() => { if (faces.has(fc)) void faceLoad(fc); }, Math.min(30000, 1000 * 2 ** (fc.tries - 1)));
+  } finally { fc.loading = false; }
+}
+
+function faceFrame(w, f) {
+  let fc = w.face;
+  if (!fc) {
+    const iframe = h("iframe", { class: "face", sandbox: "allow-scripts", title: `${w.title || "app"}: face`, referrerpolicy: "no-referrer" });
+    fc = w.face = { w, iframe, f: null, loaded: "", loading: false, ready: false, acked: 0, waitRev: 0, doc: 0, epoch: -1, next: -1, armed: 0, tries: 0, retry: 0 };
+    w.body.classList.add("face");
+    w.grid.hidden = true;
+    w.body.append(iframe);
+    faces.add(fc);
+  }
+  fc.iframe.style.colorScheme = lookOf();
+  fc.f = f;
+  if (f.face.stamp !== fc.loaded) void faceLoad(fc); else faceState(fc);
+  return true;
+}
+
+function faceGone(w) {
+  const fc = w.face;
+  if (!fc) return;
+  faces.delete(fc);
+  clearTimeout(fc.retry);
+  fc.iframe.remove();
+  w.face = null;
+  w.body.classList.remove("face");
+  w.grid.hidden = false;
+}
+
+// What a face may do needs a person: a click or a key in its own frame. The page cannot see inside the frame, so it asks for two things together. The bridge says
+// {tmk:"gesture"} at a real (trusted) pointer, key, change or input event in the frame; the browser says the page has a user activation (a script's own message has none)
+// and that the frame has the focus (the desktop gives the focus to the window, not to the frame, when a person clicks the title bar or the dock: `follow`).
+// A gesture is spent by what it lets through (one call, one key, one shortcut), and a press that the page itself sees (outside any frame) takes back all that wait.
+// What stays open: a face that forges the gesture message can act as often as it likes while the page has the browser's transient user activation (a few seconds after any
+// press) and the frame has the focus, that is, after a person has pressed something in that frame and has not left it for another focus.
+const GESTURE_MS = 2000;
+const hasFocus = (fc) => !!(navigator.userActivation && navigator.userActivation.isActive) && document.activeElement === fc.iframe;
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { for (const fc of faces) fc.armed = 0; }, true);
+
+function spend(fc) {
+  const ok = fc.armed && performance.now() - fc.armed < GESTURE_MS && hasFocus(fc);
+  fc.armed = 0;
+  if (!ok && !fc.warned) { fc.warned = true; host.note(`"${fc.w.title || "app"}" tried to act without a click and was ignored.`, true); }
+  return !!ok;
+}
+
+function fromFace(fc, d) {
+  const w = fc.w;
+  if (!d || typeof d !== "object") return;
+  if (d.tmk === "ready") { fc.epoch = fc.next; fc.ready = true; faceState(fc); return; }
+  if (d.tmk === "gesture") { if (hasFocus(fc)) fc.armed = performance.now(); return; }
+  if (d.tmk === "set") {      // declared state, with no click (the page does not tell them apart: a face that sets state can do no more than the app lets it)
+    if (!d.values || typeof d.values !== "object" || Array.isArray(d.values) || !Number.isInteger(d.n)) return;
+    if (fc.epoch < 0) { fc.acked = Math.max(fc.acked, d.n); return; }      // (no document has said `ready` yet: this is the old one's, and it is answered as a refused set)
+    const doc = fc.doc, epoch = fc.epoch;
+    inOrder(`win:${w.id}`, () => host.api("/api/desk_set", { win: w.id, values: d.values, epoch }))
+      .then((r) => { if (doc === fc.doc) fc.waitRev = Math.max(fc.waitRev, r.rev || 0); }, (err) => host.note(err.message, true))
+      .finally(() => { if (doc !== fc.doc) return; fc.acked = Math.max(fc.acked, d.n); faceState(fc); });      // (a refused set is answered too: the face goes back to what the app holds)
+  } else if (d.tmk === "call") {
+    if (typeof d.name !== "string" || !d.name || fc.epoch < 0 || !spend(fc)) return;
+    const values = d.values && typeof d.values === "object" && !Array.isArray(d.values) ? d.values : {}, epoch = fc.epoch;
+    inOrder(`win:${w.id}`, () => host.api("/api/desk_call", { win: w.id, name: d.name, values, epoch })).catch((err) => host.note(err.message, true));
+  } else if (d.tmk === "key") {
+    if (typeof d.key === "string" && fc.f && (fc.f.keys || []).includes(d.key) && spend(fc)) void sendEvent(w, { key: d.key });
+  } else if (d.tmk === "up" && typeof d.key === "string") {
+    // A shortcut of the desktop typed in the frame, seen by the page as if it had been typed outside: only a chord (alt, meta, ctrl or an F key), and the focus is the
+    // frame's own (`hasFocus`), so the keys of the app of another window cannot be reached.
+    if (!(d.alt === true || d.meta === true || d.ctrl === true || /^F\d{1,2}$/.test(d.key)) || d.key.length > 12 || !spend(fc)) return;
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: d.key, ctrlKey: d.ctrl === true, altKey: d.alt === true, metaKey: d.meta === true, shiftKey: d.shift === true, code: typeof d.code === "string" ? d.code.slice(0, 16) : "", bubbles: true, cancelable: true }));
+  }
+}
+
+new MutationObserver(() => { for (const fc of faces) { fc.iframe.style.colorScheme = lookOf(); faceState(fc); } })
+  .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
 // Requests that are one person's actions in a row (keys, clicks) go one after the other: each is sent when the one before has been answered.
 const lanes = new Map();
@@ -484,6 +600,8 @@ function paintFrame(w, f, ctx) {
   const err = f.error || "";
   if (w.err.textContent !== err) w.err.textContent = err;
   w.err.hidden = !err;
+  if (f.face) return faceFrame(w, f);      // an app with a face: the desktop draws the page and not the blocks (they are for the terminal)
+  if (w.face) faceGone(w);
   // `kids`: the nodes each parent holds, in order. A frame is flat: a pane marker (a column) comes with the blocks after it up to the next marker, which go in its own
   // element, so a block never changes parent (that would drop its focus, caret and scroll) whatever the spans do; the blocks before the first marker stay in the grid.
   const seen = new Set(), kids = new Map([[w.grid, []]]), had = w.el.contains(document.activeElement);
