@@ -1433,6 +1433,20 @@ def test_the_windows_key_held_for_longer_than_a_tap_is_the_window_managers_chord
     page.wait(LAUNCHER, what="the apps view on a quick press of Meta")
 
 
+def test_a_quick_super_chord_the_window_manager_takes_opens_nothing_when_it_resizes_hides_or_blurs_the_page(live, page):
+    """Super+F on Hyprland is as quick as a tap and the page never sees the F, but the window is resized (or, for a workspace or a new window, the page loses the focus
+    or is hidden) within the moment a lone press waits before it acts."""
+    _, ui = live
+    desk_page(page, ui)
+    for change in ("window.dispatchEvent(new Event('resize'))", "window.dispatchEvent(new Event('blur'))", "document.dispatchEvent(new Event('visibilitychange'))"):
+        meta(page, hold=0.1)
+        page.eval(change)
+        page.pump(0.5)
+        assert page.eval(LAUNCHER) is False, change
+    meta(page, hold=0.1)      # a tap with none of those still opens it
+    page.wait(LAUNCHER, what="the apps view on a quick press of Meta")
+
+
 def test_a_key_that_the_desktops_own_table_takes_ends_a_lone_press_of_the_windows_key(live, page):
     _, ui = live
     desk_page(page, ui)
