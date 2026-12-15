@@ -51,7 +51,7 @@ def files_world(w):
     w.ck._os_folders = osfiles.folders(w.desk, None)
 
     def on_run(cmd):
-        if m := re.fullmatch(r"echo (\S+) > (/etc/(?:style|keys)/\S+)", cmd):
+        if m := re.fullmatch(r"echo (\S+) > (/etc/(?:style|keys|desk)/\S+)", cmd):
             w.ck._outbox[m[2]] = m[1].encode() + b"\n"
     w.rt.on_run = on_run
     return w
@@ -668,7 +668,7 @@ def test_typed_lines_for_the_desktop(world):
     assert ck.submit("echo default > /etc/keys/f6")["ok"] and w.ui.keys()["f6"] == "apps"
     assert ck.submit("echo trace > /etc/keys/f7")["ok"] and w.ui.keys()["f7"] == "trace" and ck.submit("echo default > /etc/keys/f7")["ok"]      # the brain trace (#33) takes a key like a panel
     assert not ck.submit("echo quit > /etc/keys/f1")["ok"] and w.ui.keys()["f1"] == "help"
-    assert ck.submit(":layout desktop")["ok"] and w.ui.config["layout"]["web"] == "desktop"
+    assert ck.submit("echo desktop > /etc/desk/layout")["ok"] and w.ui.config["layout"]["web"] == "desktop"
     assert ck.submit("echo compact > /etc/style/density")["ok"] and ck.submit("echo 0.9 > /etc/style/opacity")["ok"] and w.style.doc["density"] == "compact"
     assert not ck.submit("echo 99 > /etc/style/radius")["ok"] and w.style.doc["density"] == "compact"
     assert ck.submit(":undo-ui")["ok"] and "window" not in w.style.doc and w.style.doc["density"] == "compact"       # the newest change was the style's
@@ -678,8 +678,8 @@ def test_typed_lines_for_the_desktop(world):
     assert ck.submit(":rm-app calc")["ok"] and "calc" not in w.ui.apps() and not ck.submit(":rm-app calc")["ok"]
     assert not ck.submit(":app nothere")["ok"] and "no app called nothere" in texts(ck, "error")[-1]
     assert ck.submit(":undo-ui")["ok"] and "calc" in w.ui.apps()                              # the removal comes back, keys and all
-    assert ck.submit(":help")["ok"] and all(s in texts(ck)[-1] for s in (":apps", ":rm-app NAME", "/etc/keys/KEY", ":undo-ui", ":layout", "/etc/style/KEY"))
-    assert {":apps", ":app", ":rm-app", ":close", ":layout", ":undo-ui"} <= set(ck.complete(":")) and not {":key", ":style"} & set(ck.complete(":"))
+    assert ck.submit(":help")["ok"] and all(s in texts(ck)[-1] for s in (":apps", ":rm-app NAME", "/etc/keys/KEY", ":undo-ui", "/etc/desk/layout", "/etc/style/KEY"))
+    assert {":apps", ":app", ":rm-app", ":close", ":undo-ui"} <= set(ck.complete(":")) and not {":key", ":style", ":layout"} & set(ck.complete(":"))
     assert ck.complete(":app c") == [] or "calc" in ck.complete(":app c")
     assert ck.complete(":close a") == ["all"] and "calc" in ck.complete(":rm-app ")
     assert [m for m in C._META if m.startswith(":rm-app")] and [m for m in C._META if m.startswith(":undo-ui")]

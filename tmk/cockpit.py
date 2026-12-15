@@ -125,12 +125,12 @@ _SAFE_PATH = re.compile(r"^[\w./-]*$")
 _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.IGNORECASE)
 _CODE_RULE = ("an element or a skill is read as code and instructions in every app, so it is never made from text the web shaped, and only a line you typed (or a brain's answer to one) writes it, "
               "not a click, an app's clock or a mini-app")
-_LOOK_ROOTS = ("/etc/style", "/etc/keys")      # the roots of the OS (osfiles.py) where a line that read web text is held, as a write to code is denied
+_LOOK_ROOTS = ("/etc/style", "/etc/keys", "/etc/desk")      # the roots of the OS (osfiles.py) where a line that read web text is held, as a write to code is denied
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _META = (":approve", ":no", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":trace",
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
          ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]", ":history",
-         ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":layout desktop", ":undo-ui",
+         ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":undo-ui",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST",
          ":requests [stop [APP]]", ":bar [on|off]")
 _MEMORY_KINDS = ("remember", "recall", "forget")
@@ -214,8 +214,9 @@ Type a command (ls -al, Get-ChildItem, cat f), plain English, or ! to force the 
 :history       the changes made to the tools and the layers: who, what and why, and which are taken back
 :apps          the apps of the desktop    :app NAME   open one (an app that ships with tmk-os is installed first)    :close NAME|all   close windows
 :app DIR       make or update an app from its spec folder on this computer, after its checks and tests (the guide: examples/apps/README.md)
-:rm-app NAME   remove an app and its keys        :layout desktop|split   how the page lays out the windows    :undo-ui   take back the last change of ui.tmk, style.tmk or components.tmk
+:rm-app NAME   remove an app and its keys        :undo-ui   take back the last change of ui.tmk, style.tmk or components.tmk
 /etc/keys/KEY   what a key opens (echo app:NAME > /etc/keys/f7; rm puts the default back; ls lists them)    /etc/style/KEY   the look (echo dark > /etc/style/theme; ls /etc/style lists the settings, accent included)
+/etc/desk/layout   how the page lays out the windows (echo desktop > /etc/desk/layout, or split)    /etc/desk/autostart   the apps that open at start (echo "clock pin:notes" > /etc/desk/autostart; rm: default)
 /components/NAME, /skills/NAME, /sys/ui/NAME/definition   the elements of the look, the skills and the apps as files (ls, cat; echo > f; rm -r NAME; touch NAME/off turns one off, rm NAME/off on)
 :pack add FILE   install a pack (a .tmk file on this computer) and show its sources; :pack add NAME then builds its tools
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
@@ -307,7 +308,7 @@ APP_ACTIONS = """ {"kind":"app","name":"tally","def":{...}}                  mak
  {"kind":"use","name":"tally","do":["[Pause] wait 1 | ~ paused","{size 40x20} | fits"]}   work an open app window (or open it): [Label] presses a button, (Label=v) fills a field (labels, not HTML names), [Add #2] or (Add #2=v) is the 2nd of that label, {click ID} is for table rows only; key {size WxH} wait S | text, ~ part, ! run CMD, fits. No | shows changes. A wrong line asks again: no "more". What it would run, ask or open is named only
  {"kind":"remove_app","name":"tally"}                        remove an app, with its keys
  {"kind":"open_app","name":"tally"}                          open an app that is installed
- {"kind":"run","cmd":"echo dark > /etc/style/theme"}         look and keys are files (ls /etc/style /etc/keys; a key says app:NAME, pin:NAME or none, rm puts the default back): own request only
+ {"kind":"run","cmd":"echo dark > /etc/style/theme"}         look, keys and desktop are files (ls /etc/style /etc/keys /etc/desk; a key says app:NAME, pin:NAME or none; /etc/desk/layout is desktop or split, /etc/desk/autostart names the apps that open at start; rm puts the default back): own request only
  {"kind":"persist","path":"/components/switch/element.css","text":"..."}   write a whole file of the OS (a line holds 511 bytes): an element /components/NAME/{element.md,element.css,element.js} (every app face uses them), a skill /skills/NAME/skill.md, an app /sys/ui/NAME/definition. cat it first. Not from a mini-app or a web page's button
 """
 
@@ -564,7 +565,7 @@ class Cockpit:
                       "reflexes": self._m_reflexes, "sleep": self._m_sleep, "budget": self._m_budget, "evolution": self._m_evolution, "devolve": self._m_devolve, "undo": self._m_undo, "history": self._m_history,
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
         self._meta.update({"apps": self._m_apps, "app": self._m_app, "rm-app": self._m_rm_app, "close": self._m_close,
-                           "layout": self._m_layout, "undo-ui": self._m_undo_ui})
+                           "undo-ui": self._m_undo_ui})
         self._meta.update({"net": self._m_net, "net-allow": self._m_net_allow, "net-deny": self._m_net_deny, "requests": self._m_requests,
                            "bar": self._m_bar})
         self._raw = {"evolve": self._m_evolve, "compile": self._m_compile, "pack": self._m_pack}   # these take the rest of the line as typed
@@ -3252,12 +3253,6 @@ class Cockpit:
         if not self._desk().close(name):
             raise ValueError(f"no window of {name} is open")
         self._say_out("closed " + ("every window" if name == "all" else name), ":close")
-
-    def _m_layout(self, args):
-        what = self._one(args, ":layout desktop|split")
-        self._desk().ui.configure({"layout": {"web": what}}, "user")
-        self._desk().sync()
-        self._say_out(f"the page lays out as {what} (the terminal always shows the windows over the main area)", ":layout")
 
     def _m_undo_ui(self, args):
         self._say_out(self._desk().undo("user"), ":undo-ui")

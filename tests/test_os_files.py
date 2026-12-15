@@ -212,6 +212,32 @@ def test_a_file_maps_a_key_rm_restores_the_default_and_ls_lists_them_all(ck):
     assert "ctrl+k" in now
 
 
+# ---- the desktop: /etc/desk/layout and /etc/desk/autostart ------------------------------------------------------------------------------------
+def test_the_desktop_is_two_files_typed_or_run_by_a_brain_rm_is_the_default_a_wrong_write_fails_and_undo_takes_it_back(ck):
+    ui = ck.desktop.ui
+    assert say(ck, "ls /etc/desk").split() == ["autostart", "layout"] and say(ck, "cat /etc/desk/layout") == "split" and say(ck, "cat /etc/desk/autostart") == ""
+    assert say(ck, "echo desktop > /etc/desk/layout") == "" and ui.config["layout"]["web"] == "desktop" and say(ck, "cat /etc/desk/layout") == "desktop"
+    ck.submit("echo calc pin:notes > /etc/desk/autostart")
+    assert ui.config["autostart"] == ["calc", "pin:notes"] and say(ck, "cat /etc/desk/autostart").split() == ["calc", "pin:notes"]
+    ck.router = FakeRouter([FakeBrain("b", [reply(run("echo split > /etc/desk/layout"), say="back")])])      # (a brain's run, in a turn the user typed)
+    assert ck.submit("lay the page out as a split")["ok"] and ui.config["layout"]["web"] == "split" and changelog(ck, "ui.tmk")[0].proposed_by == "brain:b"
+    before = snapshot(ck)
+    for bad in ("echo sideways > /etc/desk/layout", "echo 'Bad Name' > /etc/desk/autostart", "echo x > /etc/desk/other"):
+        _, done = line(ck, bad)
+        assert not done["ok"] and done["exit"] == 1 and snapshot(ck) == before and ui.config["autostart"] == ["calc", "pin:notes"], bad
+    ck.submit("rm /etc/desk/autostart; echo > /etc/desk/layout")      # (rm and an empty file are the default)
+    assert ui.config["autostart"] == [] and ui.config["layout"]["web"] == "split"
+    ck.submit("echo desktop > /etc/desk/layout")
+    assert say(ck, ":undo").startswith("took back") and ui.config["layout"]["web"] == "split"
+
+
+def test_a_line_that_read_web_text_is_held_before_it_changes_the_desktop(ck):
+    web_page(ck)
+    ck.submit("cat /notes/page.txt; echo desktop > /etc/desk/layout")
+    assert len(ck._held) == 1 and ck.desktop.ui.config["layout"]["web"] == "split"
+    assert ck.submit(":approve")["ok"] and ck.desktop.ui.config["layout"]["web"] == "desktop"
+
+
 def test_the_model_file_is_a_plain_file_still(ck):
     assert say(ck, "cat /etc/model") == "sonnet" and say(ck, "echo opus > /etc/model; cat /etc/model") == "opus"
 

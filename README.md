@@ -179,7 +179,7 @@ flowchart BT
 | `trace` | The lines you typed lately and what they ran: what `:sleep` learns from | `:sleep` |
 | `evo` | Which better versions of a command were tried, and which won | `:evolve` `:evolution` `:devolve` |
 | `history` | Every change made to a command you grew, an app, a key, the layout, the look, an element or a skill: who made it, what and why | `:undo` `:history` |
-| `ui`, `style` | Apps, function keys, layout, theme | `:app` `:layout` `:undo-ui`; the files `/etc/keys/KEY` and `/etc/style/KEY` |
+| `ui`, `style` | Apps, function keys, layout, theme | `:app` `:undo-ui`; the files `/etc/keys/KEY`, `/etc/style/KEY` and `/etc/desk/{layout,autostart}` |
 | `packs` | Tools from others, as source you can read | `:pack` |
 
 ### Apps
@@ -528,10 +528,10 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   brain, the hosts fetched and how it ended) and `:requests stop [APP]` takes them back; the app is told. An app that asks by itself has an hour's budget of 30 requests (120 for all apps).
 - **Restyle:** the look is a file for each setting in `/etc/style` (`ls /etc/style` lists them, `cat /etc/style/theme` shows one). `echo nord > /etc/style/theme`, `echo roomy > /etc/style/density`, `echo 4 > /etc/style/radius`,
   `echo 0.9 > /etc/style/opacity` and so on; `rm` of a file, or `default` in it, takes the setting out again, and `/etc/style/accent` is the hue (0 to 360) of every app face. A wrong value fails the line and changes nothing. `:undo` takes the change back. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
-  when there is one. In the browser, `:layout desktop` turns the page into a desktop (the console and the canvas become windows over a wallpaper,
-  with a dock); `:layout split` goes back to the prompt on the left and the canvas on the right. In the split page of the browser `layout.side` (20 to 60, in
+  when there is one. In the browser, `echo desktop > /etc/desk/layout` turns the page into a desktop (the console and the canvas become windows over a wallpaper,
+  with a dock); `echo split > /etc/desk/layout` (or `rm` of it) goes back to the prompt on the left and the canvas on the right. In the split page of the browser `layout.side` (20 to 60, in
   `ui.tmk`; not set, the page is half and half) is the share of the canvas column, and the apps listed in `layout.panes` sit in that column above
-  the cards instead of floating over the page. In the desktop layout neither applies: every window floats.
+  the cards instead of floating over the page. In the desktop layout neither applies: every window floats. `/etc/desk/autostart` names the apps that open at start (`echo "clock pin:notes" > /etc/desk/autostart`; `rm` for none).
 - **Undo:** `:undo` takes back the last change, of these or of a command; `:undo-ui` takes back the last change of the apps, the keys, the layout or the look,
   as far back as `:history` goes (200 changes).
 - **Kept in** `ui.tmk` (apps, keys, layout, apps that open at start) and `style.tmk` (the look) in the state directory, mode 0600, each change recorded in `history.tmk`,

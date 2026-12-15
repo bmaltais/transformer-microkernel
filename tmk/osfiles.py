@@ -1,4 +1,4 @@
-"""The look, the keys, the elements, the skills and the apps as files of the OS: /etc/style/KEY, /etc/keys/KEY, /components/NAME/{element.md,element.css,element.js}, /skills/NAME/{skill.md,ref/...}
+"""The look, the keys, the desktop, the elements, the skills and the apps as files of the OS: /etc/style/KEY, /etc/keys/KEY, /etc/desk/{layout,autostart}, /components/NAME/{element.md,element.css,element.js}, /skills/NAME/{skill.md,ref/...}
 (a file `off` in a folder turns the entry off) and /sys/ui/NAME/definition. `echo dark > /etc/style/theme` restyles, `rm` puts the default back, `rm -r /components/NAME` deletes an element of
 your own (a shipped one is turned off). The layers stay the only copy, so `:undo` needs nothing here. A line writes into a box (`uifiles.Place`); after it the cockpit hands what it wrote to
 `Folder.apply`: one change of the layer for each folder (an undo row, validation) or ValueError with the layer's sentence, and the line fails. Every folder is asked with `dry` first: all or nothing."""
@@ -41,6 +41,18 @@ def _keys(desk) -> Folder:
     def apply(writes, by, dry, web):
         desk.ui.configure({"keys": {k: None if style.blank(t) else t.strip() for k, t in writes.items()}}, by, dry)
     return Folder(lambda: sorted(desk.ui.keys()), lambda name: (desk.ui.keys().get(name, "none") + "\n", None), apply)
+
+
+def _desk_config(desk) -> Folder:
+    """/etc/desk/layout (desktop | split: how the page lays out the windows) and /etc/desk/autostart (the apps that open at start, a word each, `pin:NAME` too): `rm` or an empty file is the default."""
+    text = {"layout": lambda: desk.ui.config["layout"]["web"], "autostart": lambda: "\n".join(desk.ui.config["autostart"])}
+
+    def apply(writes, by, dry, web):
+        if set(writes) - set(text):
+            raise ValueError("/etc/desk has the files layout and autostart")
+        patch = {k: None if style.blank(t) else t.split() for k, t in writes.items()}
+        desk.ui.configure({**patch, **({"layout": {"web": " ".join(patch["layout"] or []).lower() or None}} if "layout" in patch else {})}, by, dry)
+    return Folder(lambda: list(text), lambda name: (text[name]() + "\n", None), apply)
 
 
 def _fields(entry):
@@ -102,6 +114,6 @@ def folders(desk, skills) -> dict[str, Folder]:
     """{root: its Folder} for the Desktop `desk` and the SkillLayer `skills`."""
     def parse_skill(name, files):      # (a skill that a brain read has the list of the elements where its marker was: the marker comes back before the checks)
         return skilllib.parse(name, {**files, "skill.md": complib.unfill(files.get("skill.md", ""), desk.components.elements())})
-    return {"/etc/style": _style(desk), "/etc/keys": _keys(desk), "/sys/ui": _apps(desk),
+    return {"/etc/style": _style(desk), "/etc/keys": _keys(desk), "/etc/desk": _desk_config(desk), "/sys/ui": _apps(desk),
             "/components": _named(lambda: desk.components.elements(only_on=False), desk.components, "elements", "component", complib.parse),
             "/skills": _named(lambda: skills.skills(only_on=False), skills, "skills", "skill", parse_skill, lambda s: complib.fill_skill(s, desk.components.elements()))}

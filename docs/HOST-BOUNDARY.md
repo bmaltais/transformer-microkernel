@@ -26,7 +26,7 @@ that is on its way into the OS at planned move N (N orders the moves). It is a d
 
 ## Where things live
 
-- **OS data** is files the person and the OS own: `/etc/model`, the state of the apps (`/apps/NAME/state/VAR`), the look (`/etc/style/KEY`) and the keys (`/etc/keys/KEY`). The look and the keys
+- **OS data** is files the person and the OS own: `/etc/model`, the state of the apps (`/apps/NAME/state/VAR`), the look (`/etc/style/KEY`), the keys (`/etc/keys/KEY`) and the desktop (`/etc/desk/layout`, `/etc/desk/autostart`). The look and the keys
   are mount nodes over their layers (`uifiles.Tree`, `osfiles.py`): a line writes, and the cockpit applies the write to the layer after the line, in one place (`Cockpit._apply_files`).
   The host reads them through a thin seam and does not interpret more than it must.
 - **OS behaviour** is kernel code, grown tools and layers. When one needs a service, it asks the host by

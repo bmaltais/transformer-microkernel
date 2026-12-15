@@ -140,10 +140,10 @@ def _capabilities(doc):
     caps += [Capability("hotkey", k.upper(), f"echo {t} > /etc/keys/{k}", "does nothing" if t == "none" else f"opens {t}")
              for k, t in sorted(cfg.get("keys", {}).items())]
     if layout := cfg.get("layout"):
-        caps.append(Capability("rule", "desk layout", f":layout {layout.get('web', DEFAULT_LAYOUT['web'])}",
+        caps.append(Capability("rule", "desk layout", f"echo {layout.get('web', DEFAULT_LAYOUT['web'])} > /etc/desk/layout",
                                one_line(", ".join(f"{k} {v if not isinstance(v, list) else ' '.join(v)}" for k, v in layout.items()))))
     if cfg.get("autostart"):
-        caps.append(Capability("rule", "desk autostart", ":apps", one_line("opens at start: " + ", ".join(cfg["autostart"]))))
+        caps.append(Capability("rule", "desk autostart", "cat /etc/desk/autostart", one_line("opens at start: " + ", ".join(cfg["autostart"]))))
     return tuple(caps)
 
 
