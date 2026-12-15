@@ -767,6 +767,7 @@ static int lit_at;
 ABI __attribute__((export_name("tmk_ram"))) void tmk_ram(int n) {
     char *q = hi(TMK_RAM), *e;
     if (n > TMK_RAMSZ) n = TMK_RAMSZ;
+    if (n < 0) n = 0;   /* a negative n would wrap e below q, and the unsigned compare of the byte loop would run to the token cap */
     e = q + n;
     while (e - q >= 32) { Z Z Z Z Z Z Z Z }
     while (e - q >= 4) Z

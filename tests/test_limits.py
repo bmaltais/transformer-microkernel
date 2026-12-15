@@ -239,6 +239,31 @@ def test_tmk_ram_zeroes_exactly_the_first_n_bytes_whatever_n_is(sess):
 
 
 @built
+def test_tmk_ram_of_a_negative_n_returns_at_once_and_changes_nothing(sess):
+    """n comes from argv, so the gate's dry run (no arguments: n = 0) cannot see it. A negative n once made the end pointer wrap, and the unsigned compare of the
+    byte loop zeroed memory from tool RAM up to the token cap (the kernel's buffers and the file tables). Now it does nothing, and costs a few tokens."""
+    ks = _ksyms()
+    ram, size = ks["tool_ram"]
+    fdata, itab = ks["data"]["fdata"][0], ks["data"]["itab"][0]
+    src = [".tool zneg"]
+    for i in range(72):
+        src += [f"i32.const {ram + i}", "i32.const 85", "tool.store8 0"]
+    src += ["call tmk_argv", "i32.const 1", "call tmk_ix", "i32.load 0", "call tmk_atoi", "local.tee 0", "call tmk_puti",
+            "local.get 0", "call tmk_ram", "i32.const 0", "return"]
+    assert _tas(sess, "zneg", src)["tas"]["pass"]
+    peeks = [(itab, 1280), (fdata + 32768, 64), (ram - 64, 64), (ram, 72), (ram + 72, 4096), (ram + size, 4096)]
+
+    def snap():
+        return [sess.sh._meta(f"peek {a} {n}")["hex"] for a, n in peeks]
+    base = sess.run("zneg 0")["generated_tokens"]
+    before = snap()
+    for n in (-1, -200000, -2147483648):
+        st = sess.run(f"zneg {n}")
+        assert strip_echo(st["stdout"]) == str(n), (n, st["stdout"])
+        assert st["generated_tokens"] < 100_000, (n, st["generated_tokens"], base)   # the digits of n cost most of it; the fault ran to the token cap
+        assert snap() == before, n
+
+@built
 def test_tmk_div_costs_about_170_tokens_a_bit_of_the_quotient(sess):
     """1,000,000,000 / 7 has a 28 bit quotient: 4,842 tokens measured (173 a bit). The table of doublings with a second table of powers cost 237 a bit (a store, a load and
     an add more in each round), a quotient made as q + q + 1 became an or, 250 tokens, and a select paid for the subtraction in every round."""
