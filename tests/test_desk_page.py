@@ -409,8 +409,8 @@ def test_tab_in_the_terminal_completes_and_the_focus_stays_in_the_prompt(live, p
     assert page.eval(IN_PROMPT)      # (the browser would have moved it to the next control)
 
 
-TALLY = {"title": "Tally", "state": {"n": 0, "note": ""}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}},
-         "face": "<h1 id=h></h1><button id=inc data-call=inc>Add</button><button id=note>Note</button>"
+TALLY = {"title": "Tally", "state": {"n": 0, "note": ""}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}, "say": {"args": ["text"], "do": [{"set": {"note": "=text"}}]}},
+         "face": "<h1 id=h></h1><button id=inc data-call=inc>Add</button><button id=note>Note</button><form data-call=say><input name=text></form>"
                  "<script>tmk.on(s=>{h.textContent='n='+s.n+' note='+s.note});note.onclick=()=>tmk.set({note:'kept'});tmk.call('inc')</script>"}      # (the call at load has no click behind it)
 
 
@@ -465,6 +465,9 @@ def test_a_face_app_opens_in_the_desk_shows_its_state_a_click_calls_its_handler_
     until(page, "the note stored", lambda: w.win(wid)["frame"]["face"]["state"]["note"] == "kept")      # a set with no handler is stored
     face_click(page, "#inc")
     until(page, "n=2 and the note in the face", lambda: shows() == "n=2 note=kept")      # and it is still there after the next call
+    face_click(page, "input")      # a form: the frame cannot submit (no allow-forms), so the bridge reads Enter in a field
+    page.type("hello\n")
+    until(page, "the form's text in the face", lambda: shows() == "n=2 note=hello")
     page.errors[:] = [e for e in page.errors if "'webrtc'" not in e]      # (Chromium logs the frame's `webrtc 'block'`, which it does not know and which other browsers may; test_web_page.py's cards say the same)
 
 

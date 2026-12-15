@@ -50,8 +50,12 @@ addEventListener("message",e=>{if(e.source!==up)return;const m=e.data||{};
 const vals=el=>{const {call,...v}=el.dataset;return v};
 addEventListener("click",e=>{const b=e.target.closest("[data-call]");if(b&&!/^(FORM|INPUT|SELECT|TEXTAREA)$/.test(b.nodeName))call(b.dataset.call,vals(b))});
 addEventListener("change",e=>{const b=e.target;if(b.dataset.call)call(b.dataset.call,{...vals(b),value:b.type==="checkbox"?b.checked:b.value})});
-addEventListener("submit",e=>{e.preventDefault();const f=e.target;if(!f.dataset.call)return;
-  const v={...vals(f)};for(const x of f.elements)if(x.name)v[x.name]=x.type==="checkbox"?x.checked:x.value;call(f.dataset.call,v);f.reset()});
+// A form: the frame is sandboxed without allow-forms, where the browser stops a submit before its event, so Enter in a field and the form's own button are read here.
+const send=f=>{if(!f.dataset.call||!f.reportValidity())return;
+  const v={...vals(f)};for(const x of f.elements)if(x.name)v[x.name]=x.type==="checkbox"?x.checked:x.value;call(f.dataset.call,v);f.reset()};
+addEventListener("keydown",e=>{const f=e.target.form;if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&f&&f.dataset.call&&e.target.nodeName==="INPUT"&&!/^(button|submit|reset|checkbox|radio)$/.test(e.target.type)){e.preventDefault();send(f)}});
+addEventListener("click",e=>{const b=e.target.closest("button,input[type=submit]"),f=b&&b.form;if(f&&f.dataset.call&&b.type==="submit"){e.preventDefault();send(f)}});
+addEventListener("submit",e=>{e.preventDefault();send(e.target)});
 // ---- keys: what the app declares goes to it, the desktop's own shortcuts go up
 const K={Enter:"enter",Backspace:"backspace",Delete:"delete",Tab:"tab"," ":"space",ArrowUp:"up",ArrowDown:"down",ArrowLeft:"left",ArrowRight:"right",Home:"home",End:"end",PageUp:"pageup",PageDown:"pagedown"};
 addEventListener("keydown",e=>{
