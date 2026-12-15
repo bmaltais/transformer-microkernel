@@ -84,7 +84,7 @@ def test_what_the_app_would_do_beyond_a_quiet_read_is_named_and_never_made_also_
     assert w.rt.apart_calls == [("cat /f", 4_000_000)]                                  # the quiet read was made, and its answer went to the app (the question it led to was named)
     assert inst(w).state["note"] == "" and inst(w).state["armed"] is False and the_copy(w) is None      # the test window worked a copy and is gone: the person's state is as it was
     w.press(w.wid, "Save")                                                              # the user's own hand outside the action: made
-    assert wait_for(lambda: w.rt.calls == ["echo 2"]) and "other" in w.desk.names()      # (their window kept its clock during the use: n is 2, the copy's was 1)
+    assert wait_for(lambda: w.rt.calls == ["echo 2"] and "other" in w.desk.names())      # (their window kept its clock during the use: n is 2, the copy's was 1)
 
 
 def test_the_trust_goes_both_ways_the_turn_lowers_the_window_before_the_event_and_the_window_the_turn(world):  # noqa: F811
