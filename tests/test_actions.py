@@ -368,5 +368,12 @@ def test_a_key_the_kind_does_not_take_is_refused_not_dropped():
 def test_every_key_a_kind_takes_today_is_still_accepted():
     ok = [{"kind": "build", "name": "roll", "source": "int x() {}", "usage": "roll [n]"}, {"kind": "use", "name": "tally", "do": "[Pause]"},
           {"kind": "use", "name": "tally"}, {"kind": "app", "name": "tally", "def": {"title": "T", "view": [{"type": "text", "text": "x"}]}},
-          {"kind": "app", "name": "tally", "set": {"window.h": 700}}]
+          {"kind": "app", "name": "tally", "set": {"window.h": 700}}, {"kind": "fetch", "url": "https://x.org/a", "out": "/home/a.json"}]
     assert [a.kind for a in parse_reply(act(*ok)).actions] == [a["kind"] for a in ok]
+    assert parse_reply(act(ok[-1])).actions[0].args == {"url": "https://x.org/a", "out": "/home/a.json"} and "out" not in parse_reply(act({"kind": "fetch", "url": "https://x.org"})).actions[0].args
+
+
+@pytest.mark.parametrize("out", ["", "  ", 3, ["/home/a"]])
+def test_a_fetch_out_that_is_no_file_path_is_refused_not_dropped(out):
+    with pytest.raises(ActionError, match="fetch: 'out' must be a file path"):
+        parse_reply(act({"kind": "fetch", "url": "https://x.org", "out": out}))

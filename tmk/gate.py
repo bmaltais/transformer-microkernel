@@ -314,6 +314,10 @@ class Gate:
                 if (why := self.url_problem(a["url"], trust < Trust.MODEL)):
                     raise P.Denied(why)
                 need = ["fetch"]
+                if a.get("out"):      # the page is written to a file: judged as a `>` is
+                    if not P.in_scope(P.norm(a["out"], cwd), pol.write):
+                        raise P.Denied(f"{pol.name}: it may not write {a['out']!r}, outside {' '.join(pol.write) or 'every folder'}")
+                    need.append("files")
             elif k == "ui":
                 need = ["show"]
             elif k in UI_KINDS:
@@ -539,7 +543,7 @@ class Gate:
         if action.kind == "persist":
             return f"persist {_show(a['path'])}:\n{_show(a['text'], _TEXT)}"
         if action.kind == "fetch":
-            return f"fetch: {_show(a['url'])}"
+            return f"fetch: {_show(a['url'])}" + (f", saved to {_show(a['out'])}" if a.get("out") else "")
         if action.kind == "app":
             return (f"make or replace the app {_show(a['name'])}, whole definition:\n{_show(json.dumps(a['def'], indent=1, ensure_ascii=False), _TEXT)}" if "def" in a else
                     f"change the app {_show(a['name'])}, paths and their new values:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}")

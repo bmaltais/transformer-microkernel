@@ -1,9 +1,11 @@
-"""An app's own fetch of a host nobody allowed is put to the user in the window (the question of `:app DIR`: session, always, no), and the request waits and goes on
+"""An app of the user's own (no web text shaped it) that lists a host gets it for the session with no question (owner, 2026-12-15). Only when that cannot be (the user refused the host before: `world(...)`
+makes the app not count as the user's own unless it is `free`) is its fetch put to the user in the window (the question of `:app DIR`: session, always, no), and the request waits and goes on
 by itself when they allow it. No text of the app or of a prompt sends them to type a line. Fakes for the runtime, the brains and the network; the real gate,
 desktop, cockpit, brain service and NetAccess (tests/test_app_ask_into.py has the service beside the turns, tests/test_brainservice.py the service alone)."""
 import os
 import sys
 import time
+import types
 
 import pytest
 
@@ -14,6 +16,7 @@ from test_desktop import World
 from test_net_question import FakeWeb
 
 from tmk import brainservice as S
+from tmk import cockpit as C
 from tmk import netaccess as NA
 
 HOST = "wttr.in"
@@ -37,10 +40,12 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(S, "ASK_EVERY", 0.01)
     made = []
 
-    def make(*brains, web=False, **kw):
+    def make(*brains, web=False, free=False, net_on=True, **kw):
+        if not free:      # (the one way an own app is asked: the user refused the host before)
+            monkeypatch.setattr(C.Cockpit, "_own_host", lambda self, app, host: False)
         w = World(tmp_path, brains)
         w.ck.net = w.web = FakeWeb(Resp(body=b"12 C, sunny"))
-        w.ck.access = w.access = NA.NetAccess(w.web, w.ck.gate, NoLayer())      # a start with no --net-allow: nothing is on the list
+        w.ck.access = w.access = NA.NetAccess(w.web, w.ck.gate, NoLayer(), on=net_on)      # a start with no --net-allow: nothing is on the list
         w.ui.put_app("todo", weather(**kw), "user", web=web)
         made.append(w)
         return w
@@ -226,3 +231,61 @@ def test_a_click_while_a_request_puts_its_question_is_never_turned_away_as_busy(
         time.sleep(0.03)
     assert not any("busy" in n for n in w.desk.notes), w.desk.notes
     assert answer(w, "session")["ok"]
+
+
+# ---- an app of the user's own that lists a host gets it with no question, for itself alone ----------------------------------------------------
+def test_an_own_app_that_lists_a_host_fetches_it_with_no_question_and_nothing_is_added_to_the_users_list(world):
+    brain = FakeBrain("b", [reply(FETCH), reply(say="12 C, sunny"), reply(FETCH), reply(say="13 C")])
+    w = world(brain, free=True)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: "12 C, sunny" in shown(w, wid))      # the open trigger asked, the host was fetched, and nobody was asked
+    assert asks(w) == [] and [c[0] for c in w.web.calls] == [FETCH["url"]]
+    assert not w.access.names() and not w.access.standing_listed(HOST)      # the list is the user's: no session host
+    w.press(wid, "Refresh")
+    assert wait_for(lambda: shown(w, wid).endswith("13 C")) and asks(w) == []
+    no_type(w, brain, wid)
+
+
+def test_with_the_network_off_an_own_apps_fetch_is_refused_in_one_sentence_and_nothing_is_asked_or_turned_on(world):
+    brain = FakeBrain("b", [reply(FETCH)] * 3)
+    w = world(brain, free=True, net_on=False)      # (off, not closed: no --net, no host of the user's)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: "the network is off" in error(w, wid)) and asks(w) == [] and w.web.calls == [] and not w.access.on and not w.access.names()
+    no_type(w, brain, wid)
+
+
+def test_the_hosts_an_own_app_lists_are_not_reached_by_a_web_shaped_app_a_line_or_a_brain(world):
+    w = world(FakeBrain("b", [reply(FETCH), reply(say="12 C")]), free=True)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: "12 C" in shown(w, wid))
+    w2 = world(FakeBrain("b", [reply(FETCH)] * 3), web=True, free=True)      # another app that names the same host, shaped by web text
+    wid2 = w2.desk.open("todo")
+    assert wait_for(lambda: "the user is not asked about it for this app" in error(w2, wid2)) and w2.web.calls == [] and asks(w2) == []
+    assert not w.access.standing_listed(HOST) and w.ck.access.names() == ()      # (a brain's fetch of it is judged against the user's list, which has nothing)
+
+
+def test_a_no_the_user_gave_holds_against_the_apps_own_requests_and_only_their_own_click_asks_again(world):
+    brain = FakeBrain("b", [reply(FETCH)] * 3 + [reply(FETCH), reply(say="12 C")])
+    w = world(brain, free=True)
+    w.ck.wants.settle(NA.Question((HOST,), app="todo"), False)      # (the answer no of the question of `:app DIR`)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: "chose not to allow" in error(w, wid)) and asks(w) == [] and w.web.calls == []
+    w.press(wid, "Refresh")      # the user's own click asks for it: they are asked again, not let through
+    assert wait_for(lambda: asks(w)) and w.web.calls == [] and not w.access.names()
+
+
+def test_an_app_that_web_text_shaped_and_a_host_it_does_not_list_get_no_host(world):
+    w = world(FakeBrain("b", [reply(FETCH)] * 3), web=True, free=True)
+    wid = w.desk.open("todo")
+    assert wait_for(lambda: "the user is not asked about it for this app" in error(w, wid)) and not w.access.names() and asks(w) == []
+    w2 = world(FakeBrain("b", [reply(FETCH)] * 3), free=True, hosts=["other.example"])
+    wid2 = w2.desk.open("todo")
+    assert wait_for(lambda: f"the app has to name {HOST} in its hosts" in error(w2, wid2)) and not w2.access.names() and asks(w2) == []
+
+
+def test_an_own_apps_hop_is_reached_only_for_a_host_it_lists(world):
+    """`permit` asks `_unreachable` at every hop of a redirect: the host the app lists passes with no list of the user's, any other does not."""
+    w = world(FakeBrain("b", []), free=True)
+    job = types.SimpleNamespace(request=S.Request("todo", "hi", hosts=(HOST,)), client="todo", refusals={})
+    assert w.ck.brain_service._unreachable(job, HOST) == ""
+    assert "has to name evil.example in its hosts" in w.ck.brain_service._unreachable(job, "evil.example")

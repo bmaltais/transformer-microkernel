@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39125
+lines = 39314
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -56,6 +56,13 @@ by = 344
 service = "files"
 why = "app state is OS data, one file per variable under /apps/NAME/state, written with put_files; the host only turns a variable into its file text (apps.py), pairs it with the gate's label, and one state-writer thread (desktop.py) is the only one that waits for the runtime, so no click, tick or open ever does, and a window that opens before its files are read refuses input until they are (runtime.py, userfs.py)"
 
+[[raise]]
+date = "2026-12-15"
+pr = 153
+by = 189
+service = "gate"
+why = "request lines (steps 5 and 6): the OS asks the host in the file /sys/req, and the gate must judge each request, with the trust of the line that wrote it, outside the code that made it (parser 63, write-only node 23, serving and holding in the cockpit 78, the per-app fetch right in the brain service 11, the rest 14)"
+
 # Every tmk/**/*.py maps to one service, or to "moving:N": it goes into the OS at move N of the
 # planned moves (N orders them; see docs/HOST-BOUNDARY.md).
 [files]
@@ -106,6 +113,7 @@ why = "app state is OS data, one file per variable under /apps/NAME/state, writt
 "tmk/policy.py" = "gate"
 "tmk/prompting.py" = "moving:9"
 "tmk/reflex.py" = "moving:9"
+"tmk/requests.py" = "gate"
 "tmk/runner.py" = "engine"
 "tmk/runtime.py" = "engine"
 "tmk/scheduler.py" = "engine"

@@ -288,6 +288,7 @@ REFUSED = [
     (":remember a thing", ":remember"), (":sleep", ":sleep"), (":evolve x", ":evolve"), (":rm-cmd x", ":rm-cmd"), (":app x", ":app"), (":open x", ":open"),
     (":stats now", ":stats"), (":requests start", ":requests"), (":trace", ":trace"), ("remember that my editor is vim", "remembered"), ("forget my editor", "remembered"),
     ("rm /sub; cd /sub", "folder"), ("ls; cd /sub", "folder"),
+    ('echo "@open calc" > /sys/req', "request lines"), ('echo "@run cd /x" >> /sys/req', "request lines"), ("cat notes.txt > /sys/req", "request lines"),      # (they hold, open and run after the line: not beside a turn)
 ]
 
 

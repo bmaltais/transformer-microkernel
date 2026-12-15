@@ -30,8 +30,12 @@ that is on its way into the OS at planned move N (N orders the moves). It is a d
   are mount nodes over their layers (`uifiles.Tree`, `osfiles.py`): a line writes, and the cockpit applies the write to the layer after the line, in one place (`Cockpit._apply_files`).
   The host reads them through a thin seam and does not interpret more than it must.
 - **OS behaviour** is kernel code, grown tools and layers. When one needs a service, it asks the host by
-  printing a request line that the gate judges. The answer comes back as a file and an event. (Planned:
-  `@open`, `@ask`, `@run`, `@fetch`.)
+  writing a request line to the file `/sys/req` (a write-only mount node, `uifiles.Requests`): `echo "@fetch URL /home/x.json" > /sys/req`.
+  After the line the cockpit serves each request as the action it is (`Cockpit._serve_requests`), judged by the gate with the
+  trust of the line (what it read), so a web file piped in makes web requests, held alone for `:approve`. The answer comes back as a file
+  (`json FILE PATH...` reads it) and an event. Grammar (`tmk/requests.py`, the one parser): `@run CMD`, `@fetch URL [FILE]`, `@open APP`, or the same with one JSON object
+  (`@fetch {"url": ..., "out": ...}`); at most 8 lines, 64 KiB each; a batch that does not parse is refused whole; a request's own line may write
+  requests, 2 deep at most; a restart that runs lines again serves none. An own app's host is no reason to turn the network on: with the network off the fetch is refused in one sentence, with no question. An app's own verbs and keys (`@ask`, `then`, `reply`) come with step 7. `@open` from web text opens an app that is installed, at web trust, as a brain's `open_app` does; `@fetch URL FILE` is judged as a `>` to FILE is (held after web text). A line that writes `/sys/req` does not run beside a turn that waits for a brain. A held request joins the turn's held list; an app's clock or answer cannot hold, it fails. The request lines are the one way the OS asks.
 
 ## Stays host on purpose
 

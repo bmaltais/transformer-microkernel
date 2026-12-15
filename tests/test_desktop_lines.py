@@ -147,6 +147,21 @@ def test_the_steps_behind_a_held_line_run_when_the_line_is_approved_and_ran_once
     assert inst.state["n"] == 1
 
 
+def test_a_line_held_earlier_in_a_turn_still_resumes_when_a_second_hold_joins_its_list_and_all_are_approved(world):  # noqa: F811
+    from tmk.actions import Action
+    w = world()
+    wid, inst = open_app(w, app(*RM_THEN))
+    line_of(w, held=True)
+    w.ck._held.append((Action("run", {"cmd": "rm x"}), Trust.WEB, None))      # (what the line's own hold leaves: the fake turn does not)
+    click(w, wid)
+    assert _until(lambda: inst.state["note"] == "held: it needs :approve")
+    held = w.ck._held
+    w.ck._hold([Action("run", {"cmd": "echo two > /home/two"})], Trust.WEB, "web")      # another hold of the same turn: it joins, it does not replace
+    assert w.ck._held is held and len(held) == 2
+    w.desk.approved(held, ["rm x", "echo two > /home/two"])
+    assert _until(lambda: inst.state["note"] == "done") and inst.state["n"] == 1
+
+
 def test_a_held_line_whose_list_the_cockpit_dropped_is_not_run_by_a_later_approval_of_the_same_text(world):  # noqa: F811
     w = world()
     wid, inst = open_app(w, app(*RM_THEN))
@@ -156,6 +171,19 @@ def test_a_held_line_whose_list_the_cockpit_dropped_is_not_run_by_a_later_approv
     w.ck._held = []      # another line dropped what was held; a brain's `rm x` is held later, in a new list, and approved
     w.ck._held = later = [object()]
     w.desk.approved(later, ["rm x"])
+    time.sleep(0.2)
+    assert inst.state["n"] == 0
+
+
+def test_a_line_that_ran_and_only_its_request_lines_are_held_fails_its_steps_with_a_clear_sentence_and_no_approval_runs_them(world):  # noqa: F811
+    from tmk.actions import Action
+    w = world()
+    wid, inst = open_app(w, app(*RM_THEN))
+    line_of(w, held=True)
+    w.ck._held = held = [(Action("run", {"cmd": "echo one > /home/one"}), Trust.WEB, None)]      # what `cat page > /sys/req` held: the line itself ran
+    click(w, wid)
+    assert _until(lambda: inst.state["note"].startswith("its requests wait for :approve"))
+    w.desk.approved(held, ["echo one > /home/one", "rm x"])
     time.sleep(0.2)
     assert inst.state["n"] == 0
 
