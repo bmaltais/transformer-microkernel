@@ -90,6 +90,7 @@ from .evolve import (
 )
 from .gate import Gate, local_brain
 from .hostos import group_kwargs
+from .shell import DEFAULT_MODEL, MODEL_FILE
 
 MAX_TEXT = 20_000                   # chars of one inlined text attachment
 MAX_IMAGE = 10 * 1024 * 1024
@@ -105,8 +106,6 @@ _POLL = 0.05                        # how often a running call looks at `cancel`
 MAX_ANSWER = 20 * 60.0              # seconds: the most one answer may take however much it keeps sending (a brain's `timeout` above it wins)
 MIN_CONTEXT = 8000                  # tokens: the least a `context` key may say (the system text alone is about 3700, a recap up to 2000)
 _EFFORTS = ("low", "medium", "high")
-DEFAULT_MODEL = "sonnet"            # what a claude brain with no `model` of its own runs, when /etc/model says nothing usable
-MODEL_FILE = "/etc/model"           # an OS file: one line with the model name; the person, a brain or an app changes it like any file
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-\[\]]{0,63}")      # starts with a letter or digit, so a line can never pass as a flag of the CLI
 
 

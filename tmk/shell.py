@@ -22,6 +22,11 @@ from .hostos import cancel, engine_kwargs
 from .kernel import KERNEL_BIN, KERNEL_TXT, input_tokens, ksyms_path
 from .runner import ENGINE, RS
 
+# The setting of the claude brains (tmk/brains.py): an OS file the person sees in `ls /etc` and changes with `echo`. Here, not in brains.py, because the
+# engine makes the boot file and must not import the brains (they pull in numpy, which an engine-only check such as scripts/portable_check.py does not have).
+DEFAULT_MODEL = "sonnet"            # what a claude brain with no `model` of its own runs, when /etc/model says nothing usable
+MODEL_FILE = "/etc/model"           # one line with the model name; the person, a brain or an app changes it like any file
+
 DESYNCED = "the engine was interrupted in the middle of a line: close it and start a new one"
 NAK = "\x15"  # kernel prefix of a "command not found" error (structured detection)
 UNSAFE = "\x00\x01\x04\x05\r"  # protocol bytes (0x01 = engine meta command); the kernel also drops every control byte but \t
@@ -247,10 +252,6 @@ class LiveShell:
         boot = dma.dump(self)
         if boot is None:
             raise RuntimeError("the kernel's boot files cannot be read")
-        from .brains import (  # the setting of the claude brains: a file the person sees in `ls /etc` and changes with `echo`
-            DEFAULT_MODEL,
-            MODEL_FILE,
-        )
         boot.set_dir(MODEL_FILE.rpartition("/")[0])
         boot.set_file(MODEL_FILE, DEFAULT_MODEL.encode() + b"\n")
         merged = merge_boot(boot, self.userfs)
