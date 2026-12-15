@@ -4,7 +4,6 @@ import os
 import signal
 import subprocess
 import sys
-import tempfile
 
 import pytest
 
@@ -76,14 +75,13 @@ def test_a_group_is_killed_as_a_tree():
     assert p.wait(10) != 0
 
 
-def test_state_lock_is_exclusive():
-    with tempfile.TemporaryDirectory() as d:
-        st = StateDir(d)
-        fd = lock_state(st)
-        with pytest.raises(StateLocked):
-            lock_state(st)                                    # a second open of the same file, even in this process
-        os.close(fd)
-        os.close(lock_state(st))                              # closing drops the lock
+def test_state_lock_is_exclusive(tmp_path):
+    st = StateDir(str(tmp_path))
+    fd = lock_state(st)
+    with pytest.raises(StateLocked):
+        lock_state(st)                                        # a second open of the same file, even in this process
+    os.close(fd)
+    os.close(lock_state(st))                                  # closing drops the lock
 
 
 def test_userfs_imports_without_fcntl():

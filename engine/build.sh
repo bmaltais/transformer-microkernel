@@ -1,7 +1,7 @@
 #!/bin/sh
 # Compile the engine from the weights' circuit, on this machine or on an offload peer (tmk/offload.py runs the same script there).
 #   sh engine/build.sh OUT [HULL_DIR]     OUT gets tmk_engine and, with nvcc, libtmk_cuda.so; OUT/tmk_circuit.h is used when it exists
-# HULL_DIR holds hull2d_cht.h (default: the vendored copy). CXX, NVCC and TMK_MARCH (default native) override the tools.
+# HULL_DIR holds hull2d_cht.h (default: the vendored copy). CXX, NVCC and TMK_MARCH (default native) override the tools; TMK_NO_CUDA=1 builds no GPU backend.
 # A build from the same sources, circuit, tools and machine as the last one in OUT is skipped (OUT/engine.key; delete it to build anyway).
 # Linux, macOS (clang++; arm64 spells it -mcpu=native) and Windows (MSYS2 or Git bash with MinGW-w64 g++: tmk_engine.exe, runtime linked in).
 set -eu
@@ -25,6 +25,7 @@ if [ -n "$fused" ] && [ -z "$exe" ]; then   # no CUDA backend on Windows
   # shellcheck disable=SC2012
   nvcc=${NVCC:-$(command -v nvcc || ls /opt/cuda/bin/nvcc /usr/local/cuda/bin/nvcc 2>/dev/null | head -n 1 || true)}
 fi
+[ -z "${TMK_NO_CUDA:-}" ] || nvcc=   # TMK_NO_CUDA=1: no GPU backend (the lane kernel runs on the CPU)
 if [ -n "$nvcc" ] && [ -n "${NVCC_CCBIN:-}" ] && ! command -v "$NVCC_CCBIN" >/dev/null; then
   echo "  NVCC_CCBIN is $NVCC_CCBIN, which is not there: nvcc uses its default compiler" >&2
   unset NVCC_CCBIN

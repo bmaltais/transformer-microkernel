@@ -20,6 +20,9 @@ from tmk.brainservice import UNATTENDED_PER_CLIENT, Reply
 from tmk.security import Trust
 
 WEATHER = Path(__file__).resolve().parent.parent / "examples" / "apps" / "weather"
+HOSTS = ("geocoding-api.open-meteo.com", "api.open-meteo.com")
+GEO = '{"results":[{"latitude":48.85,"longitude":2.35}]}'
+FORECAST = '{"current":{"temperature_2m":21,"relative_humidity_2m":40,"weather_code":0,"wind_speed_10m":5},"daily":{"time":["2026-12-15"],"weather_code":[0],"temperature_2m_max":[22],"temperature_2m_min":[9]}}'
 
 
 class Sent:
@@ -183,8 +186,8 @@ def test_the_open_triggers_run_again_when_the_user_allows_the_hosts_the_app_aske
     w.svc = w.ck.brain_service = FakeService()
     w.svc.on_change = w.desk._busy_changed
     assert w.ck.submit(f":app {WEATHER}")["ok"]
-    assert len(w.svc.sent) == 1 and w.svc.sent[0].request.hosts == ("wttr.in",) and w.ck._net_q.app == "weather"      # the first run could not fetch
-    w.svc.sent[0].fail("fetch refused: wttr.in is not allowed")
+    assert len(w.svc.sent) == 1 and w.svc.sent[0].request.hosts == HOSTS and w.ck._net_q.app == "weather"      # the first run could not fetch
+    w.svc.sent[0].fail("fetch refused: geocoding-api.open-meteo.com is not allowed")
     assert w.ck.submit("always")["ok"]
     assert wait_for(lambda: len(w.svc.sent) == 2) and w.svc.sent[1].request.text == w.svc.sent[0].request.text
     w.ck.submit(f":app {WEATHER}")
@@ -580,9 +583,11 @@ def test_the_open_triggers_after_the_hosts_were_allowed_replace_the_request_that
     assert w.ck.submit("always")["ok"]
     assert wait_for(lambda: len(w.svc.sent) == 2) and first.cancelled and not w.svc.sent[1].cancelled
     wid = next(iter(w.desk._wins))
-    first.reply("1;Fog;2;3")      # a worker that was late
-    assert state(w, wid, "temp") == "-"
-    w.svc.sent[1].reply("21;Sunny;5;40")
+    first.reply(GEO)      # a worker that was late
+    assert state(w, wid, "temp") == "-" and len(w.svc.sent) == 2
+    w.svc.sent[1].reply(GEO)
+    assert wait_for(lambda: len(w.svc.sent) == 3)
+    w.svc.sent[2].reply(FORECAST)
     assert state(w, wid, "temp") == "21 °C"
     w.ck.close()
 
@@ -728,9 +733,78 @@ def test_the_weather_app_replaces_the_request_of_the_old_city_when_the_city_chan
     form = next(b["id"] for b in w.win(wid)["frame"]["blocks"] if b["type"] == "form")
     w.desk.event(wid, w.win(wid)["frame"]["rev"], block=form, values={"place": "Rome"})
     paris, rome = w.svc.sent[1], w.svc.sent[2]
-    assert "wttr.in/Rome" in rome.request.text and paris.cancelled and not rome.cancelled      # the open request for Paris was out: Rome replaced it
-    paris.reply("21;Sunny;5;40")      # a late worker
-    assert state(w, wid, "temp") == "-"
-    rome.reply("25;Hot;8;40")
-    assert state(w, wid, "temp") == "25 °C" and state(w, wid, "city") == "Rome"
+    assert "name=Rome" in rome.request.text and paris.cancelled and not rome.cancelled      # the open request for Paris was out: Rome replaced it
+    paris.reply(GEO)      # a late worker
+    assert state(w, wid, "temp") == "-" and len(w.svc.sent) == 3
+    rome.reply(GEO)
+    assert wait_for(lambda: len(w.svc.sent) == 4) and "latitude=48.85" in w.svc.sent[3].request.text
+    w.svc.sent[3].reply(FORECAST)
+    assert state(w, wid, "temp") == "21 °C" and state(w, wid, "city") == "Rome"
     w.ck.close()
+
+
+def fetching(n, **kw):
+    """An app whose click `go` makes `n` fetches in a row (each with an `into` of its own, so none replaces another); a refused one calls `oops` with the reason."""
+    steps = [{"fetch": f"https://a.example/{i}", "into": f"p{i}", "reply": {"on": "got", "with": [i]}, "failed": {"on": "oops"}} for i in range(n)]
+    return {"title": "T", "hosts": ["a.example"], "state": {"note": "", "got": [], **{f"p{i}": "" for i in range(n)}},
+            "on": {"go": {"do": steps}, "got": {"args": ["text", "k"], "do": [{"set": {"got": "=push(got, k, 20)"}}]}, "oops": {"args": ["why"], "do": [{"set": {"note": "=why"}}]}},
+            "view": [{"type": "text", "text": "=note"}, {"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}], **kw}
+
+
+def test_at_most_4_fetches_of_a_window_are_out_at_once_and_a_fifth_is_refused_in_plain_words(world):
+    w = world()
+    w.ui.put_app("a", fetching(5), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    assert [s.request.text for s in w.svc.sent] == [f"https://a.example/{i}" for i in range(4)]      # the fifth was not made
+    assert all(s.request.fetch for s in w.svc.sent) and w.win(wid)["frame"]["error"] == f"at most {D.FETCHES_MAX} fetches of a window are out at once"      # (shown in the window: its `failed` handler is not run, it could fetch again)
+    w.svc.sent[0].reply("one")      # one is answered: a new click may fetch again
+    assert state(w, wid, "got") == [0]
+    w.ui.put_app("b", fetching(1), "user")
+    w.desk.open("b")
+    w.press(w.desk._named("b").id, "Go")
+    assert len(w.svc.sent) == 5 and w.svc.sent[4].request.client == "b"      # the cap is the window's own: another window fetches
+    w.svc.sent[1].reply("two")
+    w.press(wid, "Go")
+    assert [s.request.text for s in w.svc.sent[5:]] == [f"https://a.example/{i}" for i in range(4)]      # two were out, two slots free; a fetch with an `into` that is out replaces it, so it is no more
+    assert w.svc.sent[2].cancelled and w.svc.sent[3].cancelled
+
+
+def refetching(**kw):
+    """An app whose click `go` fetches once and whose `oops` (the failure of every fetch) fetches again."""
+    again = {"fetch": "https://a.example/again", "into": "p", "reply": {"on": "got", "with": [0]}, "failed": {"on": "oops"}}
+    return {"title": "T", "hosts": ["a.example"], "state": {"note": "", "got": [], "p": ""},
+            "on": {"go": {"do": [{**again, "fetch": "https://a.example/first"}]}, "got": {"args": ["text", "k"], "do": [{"set": {"got": "=push(got, k, 20)"}}]},
+                   "oops": {"args": ["why"], "do": [{"set": {"note": "=why"}}, again]}},
+            "view": [{"type": "text", "text": "=note"}, {"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}], **kw}
+
+
+def test_failed_fetches_that_fetch_again_stop_after_a_few_and_the_window_says_why(world):
+    w = world()
+    w.ui.put_app("a", refetching(), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    for n in range(D.FAILS_MAX + 4):
+        if wait_for(lambda: not w.svc.sent[-1].finished):
+            w.svc.sent[-1].fail(f"fail {n}")
+    assert len(w.svc.sent) == 1 + D.FAILS_MAX and w.win(wid)["frame"]["error"].startswith("fail")      # the cap, not the loop
+
+
+def test_requests_stop_ends_a_fetch_that_asked_again_too(world):
+    w = world()
+    w.ui.put_app("a", refetching(), "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")
+    w.svc.sent[0].fail("one")
+    assert len(w.svc.sent) == 2
+    w.desk._stopped("a")
+    assert len(w.svc.sent) == 2 and w.svc.sent[1].cancelled      # what was stopped is not asked again
+
+
+def test_a_fetch_refused_over_the_cap_does_not_run_a_failed_handler_that_fetches_again(world):
+    w = world()
+    w.ui.put_app("a", {**refetching(), "on": {**refetching()["on"], "go": {"do": [{"fetch": f"https://a.example/{i}", "into": f"p{i}", "failed": {"on": "oops"}} for i in range(5)]}},
+                       "state": {"note": "", "got": [], "p": "", **{f"p{i}": "" for i in range(5)}}}, "user")
+    wid = w.desk.open("a")
+    w.press(wid, "Go")      # the fifth is refused: its `oops` would fetch again, and be refused again, in the same stack
+    assert len(w.svc.sent) == D.FETCHES_MAX and w.win(wid)["frame"]["error"] == f"at most {D.FETCHES_MAX} fetches of a window are out at once"

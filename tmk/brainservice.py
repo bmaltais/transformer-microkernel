@@ -59,6 +59,7 @@ UNATTENDED_PER_CLIENT = 30         # requests a client may make by itself in WIN
 UNATTENDED_ALL = 120               # and all clients together
 WINDOW = 3600.0                    # seconds of the sliding budget of requests nobody asked for
 TIMEOUT = 300.0                    # seconds a whole request may take, from the moment it starts to run
+PAGE_MAX = 128 * 1024              # characters of the page an app's fetch (`Request.fetch`) may take
 FILES_MAX = 4                      # files one request may attach
 LOG_KEPT = 50                      # requests the log holds
 LOG_TEXT = 200                     # characters of a message the log shows
@@ -84,6 +85,7 @@ class Request:
     trust: int = Trust.LOCAL            # the client's, at the moment it made the request
     attended: bool = False              # a click, a key or a form of the user made it, directly
     live: Callable[[], bool] = lambda: True      # false = the client is gone or has moved on: stop, deliver nothing
+    fetch: bool = False                 # `text` is a url and the answer its page (no brain)
 
 
 @dataclass(frozen=True)
@@ -403,6 +405,14 @@ class BrainService:
     def _serve(self, job):
         """The reply of one request: the files, then the brains in turn (as a turn of the cockpit does, without a conversation, a record or a scorecard)."""
         job.check()
+        if job.request.fetch:      # the app wants the page itself, no brain: the same rules for the host, the question and the trust
+            try:
+                text = self._page(job, job.message)
+                if len(text) > PAGE_MAX:
+                    raise _Fail(f"the page is over {PAGE_MAX // 1024} KiB")
+                return Reply(text, "", job.trust())
+            except _Fail as f:
+                return Reply(None, self._with_refusals(job, f.text), job.trust())
         try:
             parts, binary = self._files(job)
             brains, why = self._brains("vision" if binary else "command", bool(binary))
@@ -523,7 +533,11 @@ class BrainService:
 
     # ---- a fetch of a request -------------------------------------------------------------------------------------------------------
     def _fetch(self, job, url):
-        """A page for the brain, or _Fail with the sentence the brain reads. No per-turn state of the cockpit is touched: the gate judges it (the policy and
+        """A page for the brain, or _Fail with the sentence the brain reads."""
+        return page_feedback(url, self._page(job, url))
+
+    def _page(self, job, url):
+        """The text of a page, or _Fail with the sentence of why not. No per-turn state of the cockpit is touched: the gate judges it (the policy and
         the URL), the network must be there and open, and the host must pass `_unreachable`, now and at every hop."""
         net, access = self._network()
         if net is None:
@@ -548,7 +562,7 @@ class BrainService:
         text = textual(resp)
         if text is None:
             raise _Fail(f"{url} is {resp.type or 'binary'} ({len(resp.body)} bytes): only text can be shown or saved")
-        return page_feedback(url, text)
+        return text
 
     def _logged(self, job, host):
         """The host of a hop that `_unreachable` let through goes into the log line, a redirect's too ("" for `permit`: nothing is refused)."""

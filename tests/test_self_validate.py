@@ -370,6 +370,25 @@ def test_b2_wedge_chained_revert_restores_to_the_engine_generation(monkeypatch, 
     sh.close()
 
 
+def test_a_splice_whose_fallback_hot_swap_fails_its_post_leaves_no_scratch_dir(monkeypatch, tmp_path, kernel_copy):
+    from tmk.evolve import PostFailure
+
+    live, tmp = kernel_copy
+    shared = tmp_path / "shared-tmp"
+    shared.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(shared))
+    sh = EvolvingShell(live, make_proposer("mock"), os.path.join(tmp, "evo.jsonl"), hot_threshold=10**9)
+    gen0 = _sha_files(live)
+    monkeypatch.setattr(sh.sh, "splice", lambda path: {"ok": False, "error": "forced"})        # the live splice is refused: the fallback hot-swap runs
+    monkeypatch.setattr(EvolvingShell, "hot_swap", lambda self, skip=(), check_post=False: (_ for _ in ()).throw(PostFailure("forced", 1)))
+    sp = sh.splice_tool("hi", "hi\n")
+    assert sp["pass"] is False and "fallback hot-swap POST failed" in sp["reason"], sp
+    assert _sha_files(live) == gen0                                               # the pre-splice files are back
+    assert list(shared.glob("tmk_splice*")) == []                                 # nothing in the shared tmp
+    assert os.listdir(sh.scratch) == []    # and nothing left in the kernel's own folder
+    sh.close()
+
+
 def test_b2_refused_revert_does_not_reswap_on_every_poll(monkeypatch, kernel_copy):
     from tmk.evolve import PostFailure
 

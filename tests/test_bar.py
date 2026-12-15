@@ -6,7 +6,6 @@ import os
 import pathlib
 import queue
 import sys
-import tempfile
 import threading
 import time
 
@@ -219,9 +218,10 @@ class Stub:
 
 
 @pytest.fixture(scope="module")
-def engine():
+def engine(tmp_path_factory):
     """One bar on its own thread and engine for the whole file; the scratch folders go under a folder of the test."""
-    with pytest.MonkeyPatch.context() as mp, tempfile.TemporaryDirectory() as tmp:
+    with pytest.MonkeyPatch.context() as mp:
+        tmp = str(tmp_path_factory.mktemp("bar"))
         mp.setenv("XDG_CACHE_HOME", tmp)
         mp.setattr(bar, "START_WAIT", 0)
         got, stub = queue.Queue(), Stub()

@@ -81,8 +81,8 @@ import time
 from dataclasses import replace
 from typing import NamedTuple
 
+from . import applane, face, uifiles
 from . import apps as A
-from . import face, uifiles
 from .appspec import WAIT_MAX, Cant
 from .brainservice import Request
 from .cockpit import DRAW_WAIT, Busy
@@ -104,6 +104,7 @@ SLOW = 0.2                  # seconds a tick may take before the app is slowed d
 NOTES_KEPT = 20
 RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were dropped is started again at most RETRIES times, the first after RETRY seconds, then twice as late
 FAILS_MAX = 5               # failures whose `failed` handler asked again (by itself): the next one only shows the error, so that no retry loop spins; only a reply or the user's own event starts the count again
+FETCHES_MAX = 4             # fetches of one window that are out at once
 READS_MAX = 32              # quiet reads that one event, tick or answer may lead to, with those their answers ask for
 STOPPED = "stopped by the user"
 PRESS_WAIT = 2.0            # seconds the page has to carry out one press of a brain's `use` (the face's calls and sets with it must be there by then)
@@ -449,9 +450,11 @@ class Desktop:
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
-        self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
+        self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "reread": lambda j: self._reread(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
                                self._note) if runtime is not None else None      # (what each kind of job does, on the writer's thread)
         cockpit.brain_service.on_change = self._busy_changed
+        if A.kernel_engine() or any(A.needs_kernel(e.definition) for e in ui.apps().values()):      # the lane opens now, not at the first click (making it starts its engine)
+            applane.lane()
         if thread:
             self._thread = threading.Thread(target=self._loop, name="tmk-desktop", daemon=True)
             self._thread.start()
@@ -547,6 +550,8 @@ class Desktop:
         if not isinstance(name, str):
             raise ValueError("open needs the name of an app")  # noqa: TRY004 - a ValueError is the sentence for the user
         effects = ()
+        if A.kernel_engine() or (entry := self.ui.apps().get(name)) and A.needs_kernel(entry.definition):      # the first event waits for the engine to open: not under the sync lock
+            applane.lane().up.wait(applane.START_WAIT)
         with self._sync_lock:
             win = self._named(name)
             new = win is None
@@ -626,7 +631,7 @@ class Desktop:
             if name not in entries:
                 raise ValueError(f"there is no app called {name} (:apps lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
         entry = entries[name]
-        inst = A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
+        inst = A.make_instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
         saved = self._saved(name)
         win.loading = saved is None
@@ -643,9 +648,7 @@ class Desktop:
         """What the app asks when it starts from `saved` ({variable: (text, label)}: the files of its state): the variables it declares that read as their type are
         taken (`Instance.restore`), under the lowest label of those files. `late`: a window that opened before its files could be read; it starts again only if
         there was state to take. `test`: a test window (`using`) copies a state that was started already."""
-        files = {k: t for k, (t, _) in saved.items() if k in inst.defn.get("state", {})}
-        low = min((saved[k][1] for k in files), default=Trust.KEYBOARD)
-        back = inst.restore(files, low if low < Trust.LOCAL else None)
+        back = self._take(inst, saved)
         if late and not back:
             return []
         epoch, data = self._readings(inst)
@@ -659,6 +662,13 @@ class Desktop:
             epoch, data = self._readings(inst)
             effects = self._started(inst, data, epoch)
         return effects
+
+    @staticmethod
+    def _take(inst, saved, names=None):
+        """`Instance.restore` of the files in `saved` (all the variables, or only `names`), under the lowest label of the files it takes."""
+        files = {k: t for k, (t, _) in saved.items() if k in inst.defn.get("state", {})}
+        low = min((saved[k][1] for k in (files if names is None else names) if k in saved), default=Trust.KEYBOARD)
+        return inst.restore(files, low if low < Trust.LOCAL else None, names)
 
     @staticmethod
     def _started(inst, data, epoch):
@@ -707,6 +717,7 @@ class Desktop:
             if not self.flush(FLUSH_WAIT):      # a run or a build still has the runtime: what is not written is told, and lost with the session
                 self._note(f"the state of the apps was not all written in {FLUSH_WAIT} s: a run or a build has the files")
             self._writer.stop()
+        applane.stop()
         with self._lock:
             self._subs.clear()
         self.sources.close()
@@ -1012,7 +1023,7 @@ class Desktop:
                 saved = {k: (t, low) for k, t in files.items()}
             elif (saved := self._saved(name)) is None:
                 raise ValueError(f"the saved state of {name} cannot be read now (a run or a build has the files): try again in a moment")
-            w = _Win("app", name, A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL))
+            w = _Win("app", name, A.make_instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL))
             w.test = True
             w.using = use = _Using(self, w, trust, pause)
             effects = self._resumed(w.inst, saved, test=True)
@@ -1114,7 +1125,7 @@ class Desktop:
                 named.append(fx if fx.then is None else replace(fx, then=None))      # (a line's steps are taken here, once: whoever reads `named` does not take them again)
                 if fx.then is not None:
                     queue[:0] = w.inst.resume(fx.then, fx.epoch)
-            elif fx.kind == "request":      # at once: it waits for no turn of the same click, and a close after it ends it with the window
+            elif fx.kind in ("request", "fetch"):      # at once: it waits for no turn of the same click, and a close after it ends it with the window
                 self._request(w, fx)
             elif fx.kind == "open":
                 try:
@@ -1257,13 +1268,17 @@ class Desktop:
             if not fx.attended and any(o.fx == fx for o in live):
                 return
             dropped = [o for o in w.out if o not in live or (fx.into and o.fx.into == fx.into)]
-            for o in dropped:
-                o.state = "gone"
-            w.out = [o for o in w.out if o not in dropped] + [rec]
-            tickets = [o.ticket for o in dropped if o.ticket is not None]
+            full = fx.kind == "fetch" and sum(o.fx.kind == "fetch" and o not in dropped for o in w.out) >= FETCHES_MAX      # (one that replaces another is not one more)
+            if not full:
+                for o in dropped:
+                    o.state = "gone"
+                w.out = [o for o in w.out if o not in dropped] + [rec]
+                tickets = [o.ticket for o in dropped if o.ticket is not None]
+        if full:      # (no `failed`: its handler could fetch again, and be refused again, in this stack)
+            return self._after(w, inst.refused(replace(fx, failed=None), f"at most {FETCHES_MAX} fetches of a window are out at once", fx.trust), hand=True)
         for t in tickets:
             t.cancel()
-        ticket = self.cockpit.brain_service.submit(Request(w.name, fx.text, fx.attach, inst.hosts(), fx.trust, fx.attended, functools.partial(inst.live, fx.epoch)),
+        ticket = self.cockpit.brain_service.submit(Request(w.name, fx.text, fx.attach, inst.hosts(), fx.trust, fx.attended, functools.partial(inst.live, fx.epoch), fx.kind == "fetch"),
                                                    functools.partial(self._delivered, w, rec))
         with self._rlock:      # replaced, stopped or closed while it was being submitted: its ticket was not there to cancel
             rec.ticket, gone = ticket, rec.state != "out"
@@ -1286,7 +1301,7 @@ class Desktop:
                 effects = inst.refused(replace(fx, failed=None), reply.problem, reply.trust)
             else:
                 effects = inst.refused(fx, reply.problem, reply.trust)
-                w.fails += any(e.kind in ("request", "read") for e in effects)      # a read's `ready` may ask again
+                w.fails += any(e.kind in ("request", "read", "fetch") for e in effects)      # a read's `ready` may ask again
         self._after(w, effects, hand=True)      # (the user's own chain, whatever a brain is testing)
 
     def _drop_requests(self, w):
@@ -1325,7 +1340,7 @@ class Desktop:
                 recs, w.out = w.out, []
                 for o in recs:
                     o.state = "stopped"
-                effects = [e for o in recs for e in w.inst.refused(o.fx, STOPPED, o.fx.trust) if e.kind not in ("request", "read")]      # what the user stopped is not asked again, nor by way of a read's `ready`
+                effects = [e for o in recs for e in w.inst.refused(o.fx, STOPPED, o.fx.trust) if e.kind not in ("request", "read", "fetch")]      # what the user stopped is not asked again, nor by way of a read's `ready`
             for o in recs:
                 if o.ticket is not None:
                     o.ticket.cancel()
@@ -1465,6 +1480,26 @@ class Desktop:
             w.kept, w.loading = {k: t for k, (t, _) in saved.items()}, False
         self._wake.set()      # (its clock and timers were left out while it loaded)
         self._after(w, effects, True)
+
+    def reread(self, names):
+        """A line typed in the cockpit wrote, removed or moved state files of these apps: their open windows take them (no handler runs), and the writer's record of the files is theirs."""
+        for w in self._windows():
+            if w.kind == "app" and w.name in names and not w.test and self._writer is not None:
+                self._writer.put(_Job("reread", w))
+
+    def _reread(self, w):
+        """The variables whose files differ from the writer's record of them (what the line changed) are taken, the rest of the state stays: a click or an app's own `run` that came between the line
+        and this job keeps its work. A file the line removed starts its variable anew."""
+        saved = self._read_state(w.name)
+        with self._sync_lock:
+            if self._named(w.name) is not w or w.loading:
+                return
+            now = {k: t for k, (t, _) in saved.items()}
+            changed = [k for k in w.inst.defn.get("state", {}) if now.get(k) != w.kept.get(k)]
+            if changed:
+                self._take(w.inst, saved, changed)
+            w.kept = now
+        self._wake.set()
 
     def _remove(self, drawn):
         """`:forget`: every state file whose text holds a forgotten word (`drawn`, the cockpit's own test of a value: the text and, for JSON, what it holds) is removed (the variable starts anew), whichever

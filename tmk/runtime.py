@@ -37,6 +37,7 @@ from .history import NAME as HISTORY_NAME
 from .history import History, attached, bare, digest, register
 from .kernel import BASE_HELP, BUILD, FCAP, KERNEL_TXT, ROOT, builtin_names, ksyms_path
 from .manifest import TEXT_MAX
+from .runner import ENGINE
 from .selfcheck import RESERVED
 from .session import changes_state
 from .shell import missing_commands, sanitize, strip_echo
@@ -202,7 +203,8 @@ def link_or_copy(src, dst):
 
 
 class Runtime:
-    def __init__(self, state_dir, threads=1, turn_max_tokens=HARD_TOKENS, turn_timeout_ms=0, fall_back=True):
+    def __init__(self, state_dir, threads=1, turn_max_tokens=HARD_TOKENS, turn_timeout_ms=0, fall_back=True, base=BUILD):
+        self.base = base                    # the folder of the Base ROM this engine runs (the lane's is build-out/lane: the base plus the app builtin)
         self.state = StateDir(state_dir)
         self.notes: list[str] = []          # things the user should know (a damaged file, a failed upgrade)
         self.threads = threads
@@ -277,14 +279,14 @@ class Runtime:
         they ran on. Used at start, for a context refresh and for a dead engine."""
         st = self.state
         if not os.path.exists(os.path.join(st.code_dir, "microkernel.bin")):
-            refresh_code_dir(st, BUILD, os.path.join(ROOT, "kernel"))
+            refresh_code_dir(st, self.base, os.path.join(ROOT, "kernel"))
         elif not os.path.exists(st.kernel_dir):
             shutil.copytree(os.path.join(ROOT, "kernel"), st.kernel_dir)
         journal = os.path.join(st.code_dir, "ext_tools.json")
         live = LiveKernel(st.kernel_dir, st.code_dir, generation=len(self._read_journal(journal)))
         self.live = live
         self.shell = EvolvingShell(live, NoProposer(), os.path.join(st.path, "evolution.jsonl"), workers=0, threads=self.threads,
-                                   auto_optimize=False, state_dir=st, base_dir=BUILD,
+                                   auto_optimize=False, state_dir=st, base_dir=self.base, **self._rom(),
                                    turn_max_tokens=self.turn_max or None, turn_timeout_ms=self.turn_ms or None,
                                    max_gen=ENGINE_MAX_GEN, repair=self._repair)
         self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
@@ -333,6 +335,12 @@ class Runtime:
             self._sync()
         self._base_ctx = self._ctx
         self._scan(sh)
+
+    def _rom(self):
+        """What a Base ROM other than the repo's (the lane's) tells the shell: its engine and the fingerprint of its program."""
+        if self.base == BUILD:
+            return {}
+        return {"engine": os.path.join(self.base, os.path.basename(ENGINE)), "base_abi": L.compute_base_abi_hash(os.path.join(self.base, "microkernel.txt"))}
 
     def _open_or_fall_back(self):
         """_open, and when the newest state does not open (#85): the last good one, the tool journal of before the newest tool change that history.tmk
@@ -554,7 +562,7 @@ class Runtime:
         bring the session back). `wait=False`: Held when one is due (a thread that must answer within a moment never runs a sync and a replay)."""
         sh = self.shell.sh
         grown = self._ctx - self._base_ctx
-        dead = sh.dead
+        dead = sh.dead or sh.halted is not None   # a halted engine (its --max-gen ended the session) answers nothing: the pending lines bring the session back
         if not dead and (grown <= 0 or (grown <= REFRESH_TOKENS and self._ctx + extra <= SESSION_TOKENS)):
             return   # nothing grown (a fresh session cannot do better), or there is room for what is coming
         if not wait:
@@ -615,7 +623,7 @@ class Runtime:
         self._scan(self.shell.sh)
 
     def _sync_if_costly(self):
-        if self._pend_tokens > PENDING_SYNC_TOKENS:
+        if self._pend_tokens > PENDING_SYNC_TOKENS and self.shell.sh.halted is None and not self.shell.sh.dead:   # a halted engine answers no peek: the pending lines stay
             self._sync()
 
     def put_files(self, files: dict, parents=False, watch=None):

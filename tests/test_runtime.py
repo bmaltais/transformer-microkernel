@@ -450,10 +450,12 @@ def test_pending_lines_run_again_only_on_the_kernel_they_ran_on(tmp_path, kernel
 
 @pytest.mark.parametrize("tail", ["", "mkdir /d"])      # read-only, and one that changes state (it is recorded and rescanned)
 def test_a_line_that_halts_the_engine_still_gives_its_output(tmp_path, monkeypatch, tail):
-    monkeypatch.setattr(RT, "ENGINE_MAX_GEN", 5_000_000)           # a line of 2M tokens: the third one reaches --max-gen
+    monkeypatch.setattr(RT, "ENGINE_MAX_GEN", 5_000_000)           # a line of 2.4M tokens: the second or third one reaches --max-gen
     with Runtime(str(tmp_path)) as r:
         for i in range(3):
             out = r.run("ls /;" * 100 + (tail + str(i) if tail else ""))
+            if r.shell.sh.halted is not None:
+                break
         assert r.shell.sh.halted is not None and "home/\netc/\n" in out["text"] and out["exit"] == 0
 
 

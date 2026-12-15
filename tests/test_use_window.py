@@ -347,11 +347,9 @@ def test_the_words_added_to_the_prompt_are_few():
 ROWS = "\n".join(f"row {n}" for n in range(60))
 
 
-def test_in_the_real_terminal_the_test_gets_a_pane_of_its_own_that_goes_and_the_persons_pane_is_never_touched():
+def test_in_the_real_terminal_the_test_gets_a_pane_of_its_own_that_goes_and_the_persons_pane_is_never_touched(tmp_path):
     pytest.importorskip("textual")
     import asyncio
-    import tempfile
-    from pathlib import Path
 
     from test_desktop import World
     from test_tui import run, until
@@ -359,29 +357,28 @@ def test_in_the_real_terminal_the_test_gets_a_pane_of_its_own_that_goes_and_the_
     app = {"title": "Go", "state": {"n": 0, "cols": 0, "more": ""}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}, "grow": {"do": [{"set": {"more": ROWS}}]}, "resized": {"args": ["c", "r"], "do": [{"set": {"cols": "=c"}}]}},
            "view": [{"type": "text", "text": "=str(n) + ' ' + str(cols)"}, {"type": "button", "label": "Go", "on_click": {"on": "go"}},
                     {"type": "button", "label": "Grow", "on_click": {"on": "grow"}}, {"type": "text", "text": "=more"}]}
-    with tempfile.TemporaryDirectory() as root:
-        w = World(Path(root), ())
-        try:
-            w.ui.put_app("go", app, "user")
-            w.desk.open("go")
+    w = World(tmp_path, ())
+    try:
+        w.ui.put_app("go", app, "user")
+        w.desk.open("go")
 
-            async def go():
-                async with desktop(w) as (tui, pilot):
-                    p = pane(tui, "go")
-                    cols, rows = p.room()
-                    await until(pilot, lambda: p.told == (cols, rows) and f" {cols}" in p.frame["blocks"][0]["text"], "the size told")
-                    def play(*lines):      # (on a thread of its own: the pane answers a size on the loop's)
-                        with w.desk.using("go", Trust.MODEL, lambda s: None) as win:
-                            return appspec.play_lines(win, list(lines), win.wait)
-                    assert await asyncio.to_thread(play, "{size 30x8} | ~ 0 30", "[Go] | ~ 1 30") == (2, 2, [])
-                    await settle(pilot, 0.2)
-                    assert p.room() == (cols, rows) and p.frame["blocks"][0]["text"] == f"0 {cols}" and len(tui.desk.panes) == 1      # the test pane went, theirs was never touched
-                    assert tui.desk.names() == {"go"}
-                    right, of, wrong = await asyncio.to_thread(play, "[Go] | fits", "[Grow] | fits")      # `fits` is of the window after the click, not of the one before it
-                    assert (right, of) == (1, 2) and "line 2:" in wrong[0] and "out of sight" in wrong[0], wrong
-            run(go())
-        finally:
-            w.ck.close()
+        async def go():
+            async with desktop(w) as (tui, pilot):
+                p = pane(tui, "go")
+                cols, rows = p.room()
+                await until(pilot, lambda: p.told == (cols, rows) and f" {cols}" in p.frame["blocks"][0]["text"], "the size told")
+                def play(*lines):      # (on a thread of its own: the pane answers a size on the loop's)
+                    with w.desk.using("go", Trust.MODEL, lambda s: None) as win:
+                        return appspec.play_lines(win, list(lines), win.wait)
+                assert await asyncio.to_thread(play, "{size 30x8} | ~ 0 30", "[Go] | ~ 1 30") == (2, 2, [])
+                await settle(pilot, 0.2)
+                assert p.room() == (cols, rows) and p.frame["blocks"][0]["text"] == f"0 {cols}" and len(tui.desk.panes) == 1      # the test pane went, theirs was never touched
+                assert tui.desk.names() == {"go"}
+                right, of, wrong = await asyncio.to_thread(play, "[Go] | fits", "[Grow] | fits")      # `fits` is of the window after the click, not of the one before it
+                assert (right, of) == (1, 2) and "line 2:" in wrong[0] and "out of sight" in wrong[0], wrong
+        run(go())
+    finally:
+        w.ck.close()
 
 
 @pytest.mark.parametrize("do", [["[Pause]"] * 21, ["x" * 501], [5], "", {"a": 1}, None, [[1, 2]], []])
