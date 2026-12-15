@@ -48,17 +48,25 @@ def test_a_brain_reads_a_face_and_judges_it_at_a_small_size_and_a_large_one_and_
     seen = {}
 
     def small(use):
-        report = w.desk.seen("pad")[0]
-        seen.update(layout=uifiles.layout(report, w.desk.seen("pad")[1]), box=box(page, wid), cols=(report["cols"], report["rows"]))
+        report, frame, _ = w.desk.seen(use._w)      # (the test window's: a use never resizes the person's)
+        seen.update(layout=uifiles.layout(report, frame), box=box(page, wid), cols=(report["cols"], report["rows"]))
     right, of, wrong = using(w, "{size 70x25} | fits", "{size 30x12} | fits", then=small)
     assert (right, of) == (1, 2), wrong      # it fits at 70x25 and not at 30x12
     assert wrong[0].startswith("line 2: ") and wrong[0].count("face.") >= 2, wrong
     assert 'face.2 button "Reset the whole board"' in wrong[0] and "cut by the window edge (" in wrong[0] and "px past the right" in wrong[0]
     assert 'face.3 button "Save"' in wrong[0] and "covered (by div#box)" in wrong[0]
-    assert seen["cols"] == (30, 12) and seen["box"] != mine      # the window was that size while the brain looked: `layout` names both
+    assert seen["cols"] == (30, 12) and seen["box"] == mine      # the test window was that size while the brain looked, the person's kept its own: `layout` names both
     assert 'face.2 button "Reset the whole board"' in seen["layout"] and "cut by the window edge" in seen["layout"] and "covered (by div#box)" in seen["layout"]
-    back = newer(w, "pad", w.desk.seen("pad")[0])
-    assert box(page, wid) == mine and (back["cols"], back["rows"]) == (first["cols"], first["rows"]) and uifiles.problems(back) == []      # the user's own size, and a face that fits there again
+    back = w.desk.seen("pad")[0]
+    assert box(page, wid) == mine and (back["cols"], back["rows"]) == (first["cols"], first["rows"]) and uifiles.problems(back) == []      # the person's own size never changed, and a face that fits there
+
+
+def test_a_test_window_is_measured_before_the_brain_first_reads_it(live, page):
+    w, ui = live
+    w.ui.put_app("pad", PAD, "user")
+    desk_page(page, ui, (1100, 900))
+    with w.desk.using("pad", Trust.MODEL, time.sleep) as use:
+        assert uifiles.NOT_DRAWN not in use.screen() and "Reset the whole board" in use.screen()      # (the first read of the use already has the page's text, so `now:` is not the whole face)
 
 
 def test_a_face_that_is_not_drawn_has_no_layout_and_one_that_fits_says_so(live, page):

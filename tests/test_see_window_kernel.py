@@ -23,7 +23,7 @@ SEEN = {"pad"}
 
 
 def mounted(rt):
-    rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, lambda: frozenset(SEEN), lambda name: (REPORT, FRAME, Trust.KEYBOARD) if name == "pad" else (None, None, None), lambda low, name: None))
+    rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, lambda: frozenset(SEEN), lambda name: (REPORT, FRAME, Trust.KEYBOARD) if name == "pad" else (None, None, None), lambda low, name: None, frozenset, lambda name: ("", None), None, {}, lambda: True))
     return rt
 
 
@@ -56,7 +56,7 @@ def saved(state):
 
 
 def test_ls_cat_and_grep_read_the_window_and_a_name_that_is_not_there_is_not(rt):
-    assert read(rt, "ls /sys/ui").split() == ["pad/"] and read(rt, "ls /sys/ui/pad").split() == ["layout", "screen", "screen.0", "screen.1"]      # the first look of all
+    assert read(rt, "ls /sys/ui").split() == ["pad/"] and read(rt, "ls /sys/ui/pad").split() == ["layout", "screen", "definition", "screen.0", "screen.1"]      # the first look of all
     assert "40x10 characters; the view needs 3 rows: it fits" in read(rt, "cat /sys/ui/pad/layout")
     assert TEXT in read(rt, "cat /sys/ui/pad/screen") and read(rt, "cat /sys/ui/pad/screen.1").strip().endswith("[Go]")
     assert "view.1 button at 0,1 40x3" in read(rt, "grep button /sys/ui/pad/layout") and TEXT not in read(rt, "grep button /sys/ui/pad/layout")

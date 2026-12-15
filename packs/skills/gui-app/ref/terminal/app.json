@@ -1,1 +1,1 @@
-{"title":"Terminal","icon":"console","window":{"w":640,"h":420},"state":{"out":""},"line":{"into":"out","hint":"type a command, e.g. ls"}}
+{"title":"Shell","window":{"w":640,"h":420},"state":{"out":""},"line":{"into":"out","hint":"type a command, e.g. ls"}}

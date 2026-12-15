@@ -24,6 +24,29 @@ from tmk.runner import run_script, verify
 from tmk.scripts import DEMO
 
 
+def _sigterm(handler):
+    """Set what SIGTERM does, on the main thread only (the signal module refuses elsewhere) and where there is a SIGTERM."""
+    import signal
+    import threading
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, handler)
+
+
+def sigterm_as_ctrl_c():
+    """SIGTERM (a service stop, a plain `kill`) ends the session as Ctrl+C does: the frontends' `finally` closes the cockpit, so the journal is folded and nothing is
+    replayed at the next start. Once only: `closing` ignores a second one."""
+    def stop(signum, frame):
+        closing()
+        raise KeyboardInterrupt
+    _sigterm(stop)
+
+
+def closing():
+    """The session is closing, whatever ended it (Ctrl+C too): a SIGTERM now is ignored, so it cannot interrupt the fold of the journal."""
+    import signal
+    _sigterm(signal.SIG_IGN)
+
+
 def interactive(a):
     """Live persistent shell. Reads lines from a TTY or a pipe; meta commands:
     :stats  :ledger  :optimize NAME  :wait (block until background workers are idle)  :sync (write user-fs.tmk)  :quit"""
@@ -32,6 +55,7 @@ def interactive(a):
     from tmk.userfs import PendingLines, StateLocked
 
     tty = sys.stdin.isatty()
+    sigterm_as_ctrl_c()
     try:
         con = Console(a)
     except (StateLocked, PendingLines, Denied) as e:
@@ -43,8 +67,10 @@ def interactive(a):
     except KeyboardInterrupt:   # at the prompt the engine is idle and is saved; in a line it is only killed
         print("[interrupted]", file=sys.stderr)
     except BaseException:
+        closing()
         con.kill()
         raise
+    closing()
     fin = con.close()
     print(f"[session closed: {fin['generated']} tokens generated in total]" if "generated" in fin else
           "[session closed: the interrupted line was dropped]", file=sys.stderr)
@@ -122,6 +148,7 @@ def cockpit_main(a):
     from tmk.cockpit import open_cockpit
     from tmk.userfs import StateLocked
 
+    sigterm_as_ctrl_c()
     try:
         cockpit = open_cockpit(a)
     except (BrainError, StateLocked) as e:
@@ -159,6 +186,7 @@ def cockpit_main(a):
 
             serve(cockpit, port=a.ui_port, window=a.window)
     finally:
+        closing()
         if not a.tui:
             print("saving...", file=sys.stderr, flush=True)     # closing writes the files and can take seconds
         if web:

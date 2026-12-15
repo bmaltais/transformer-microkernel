@@ -205,7 +205,7 @@ def test_a_room_the_page_cannot_give_fails_the_line_and_a_drag_by_the_user_ends_
         page.pump(0.3)
         held["box"] = box(page, wid)
     right, of, wrong = using(w, "{size 300x30} | fits", "{size 60x24} | fits", then=drag)
-    assert (right, of) == (1, 2) and re.fullmatch(r"line 1: \{size 300x30\}: cannot be 300x30 here: the window gets \d+x\d+", wrong[0])      # (a window as big as the page: the room it has)
+    assert (right, of) == (1, 2) and re.fullmatch(r"line 1: \{size 300x30\}: cannot be 300x30 here: the window gets \d+x\d+(, at most [\d a-z]+)?", wrong[0])      # (a window as big as the page: the room it has)
     page.pump(0.4)
     assert box(page, wid) == held["box"] != mine      # the end of the use did not take it back
 

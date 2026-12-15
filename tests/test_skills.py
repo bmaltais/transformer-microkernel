@@ -1,5 +1,6 @@
 """skills.tmk (tmk/skills.py): the layer, the skills that ship, the match of a request, the files of /skills (the writes are in tests/test_os_files.py), the prompt and the layer lines.
 A scratch state dir per test; the real cockpit only for the files."""
+import json
 import os
 import pathlib
 import sys
@@ -58,8 +59,14 @@ def test_every_skill_that_ships_checks_and_gui_app_is_the_first():
     g = S.shipped()["gui-app"]
     assert not g.own and g.on and g.by == "host" and g.trust == Trust.KEYBOARD
     assert len(g.text) <= S.TEXT_MAX and "/skills/gui-app/ref/reminders" in g.text
-    assert sorted(g.ref) == ["components.md", "reminders/app.json", "reminders/face.html", "talk.md", "terminal/app.json", "terminal/face.html", "testing.md"]
+    assert sorted(g.ref) == ["components.md", "fetch.md", "reminders/app.json", "reminders/face.html", "talk.md", "terminal/app.json", "terminal/face.html", "testing.md"]
     assert g.files()["skill.md"].startswith("---\nname: gui-app\nwhen: ") and g.files()["ref/reminders/app.json"] == g.ref["reminders/app.json"]
+
+
+def test_the_terminal_example_does_not_take_the_name_or_icon_the_desk_keeps_for_tmks_own_terminal():
+    """3e2: a terminal app made from the example was shown as "term (app)": the desk shows no app as "Terminal" (desktop/overlay/bridge.ts `titleOf`, `glyph`)."""
+    d = json.loads(S.shipped()["gui-app"].ref["terminal/app.json"])
+    assert d["title"] != "Terminal" and d.get("icon") != "console"
 
 
 def test_a_folder_is_read_with_its_files_and_a_damaged_one_is_not_offered(tmp_path):
@@ -138,7 +145,7 @@ def test_ls_and_cat_read_the_skills_that_are_on_and_the_off_file_of_one_that_is_
     put(ck.skills, "mine", own("my when", "my text", {"d/f.txt": "ref text"}))
     ls = lambda path: ck.runtime.run(f"ls {path}")["text"].split()
     cat = lambda path: ck.runtime.run(f"cat {path}")["text"]
-    assert {"gui-app/", "mine/"} <= set(ls("/skills")) and ls("/skills/gui-app") == ["ref/", "skill.md"] and ls("/skills/gui-app/ref") == ["components.md", "reminders/", "talk.md", "terminal/", "testing.md"]
+    assert {"gui-app/", "mine/"} <= set(ls("/skills")) and ls("/skills/gui-app") == ["ref/", "skill.md"] and ls("/skills/gui-app/ref") == ["components.md", "fetch.md", "reminders/", "talk.md", "terminal/", "testing.md"]
     assert ls("/skills/gui-app/ref/reminders") == ["app.json", "face.html"]
     assert cat("/skills/gui-app/skill.md").startswith("---\nname: gui-app\nwhen: ") and '"title":"Reminders"' in cat("/skills/gui-app/ref/reminders/app.json")
     assert cat("/skills/mine/ref/d/f.txt") == "ref text" and "my text" in cat("/skills/mine/skill.md")
@@ -241,3 +248,9 @@ def test_skills_are_a_layer_like_the_others_and_explain_names_the_file_that_undo
     assert "skill gui-app off" in texts(w.ck)[-1] and "rm /skills/gui-app/off" in texts(w.ck)[-1]
     layers = prompt_of(w, "what is the weather").split("\n\n")[0]
     assert layers.startswith("Layers of this system") and "skills.tmk" not in layers and "\nskills:" not in layers      # the layer lines leave it out, as they do ui and style
+
+
+def test_the_fetch_recipe_says_the_network_is_off_by_default_and_a_new_host_is_held_for_approval():
+    """3e2: a brain that followed the recipe met a failing fetch with no hint that the network is opt-in or that an unlisted host waits for `:approve`."""
+    text = S.shipped()["gui-app"].ref["fetch.md"]
+    assert "network is off unless" in text and '"hosts"' in text and "held for the person's :approve" in text and "this one too" not in text

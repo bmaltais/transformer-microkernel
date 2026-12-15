@@ -106,6 +106,9 @@ def test_an_app_that_web_text_shaped_may_not_list_or_stat_the_state_of_the_apps_
     for line in ("ls /apps", "ls /apps/notes/state", "stat /apps/notes/state/items", "ls /apps/./notes"):
         quiet = w.ck.peek(line, Trust.WEB)
         assert quiet.text is None and quiet.problem.startswith("denied") and "/apps" in quiet.problem, line
+    for line in ("ls /tmp /apps", "ls / /apps/notes/state", "ls /tmp /apps/notes", "stat /tmp /apps/notes/state/items"):      # (`ls` lists every argument: the second one counts)
+        quiet = w.ck.peek(line, Trust.WEB)
+        assert quiet.text is None and quiet.problem.startswith("denied") and "/apps" in quiet.problem, line
     assert w.ck.peek("ls /", Trust.WEB).problem == ""      # (control: a listing beside /apps runs)
     assert w.ck.peek("ls /apps/notes/state", Trust.MODEL).problem == ""      # (and the user's own app lists it)
 

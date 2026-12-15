@@ -552,8 +552,8 @@ class _Check:
                 _fail(w, f"handler {call[0]!r} takes {len(h.get('args', []))} plain values")
 
 
-def called_by_the_system(defn) -> set:
-    """The handlers that a trigger, a reply or a failed calls (looks only: the definition may not be checked yet)."""
+def called_by_the_system(defn, triggers=True) -> set:
+    """The handlers that a trigger (unless `triggers` is False), a reply or a failed calls (looks only: the definition may not be checked yet)."""
     found = set()
 
     def walk(steps):
@@ -565,15 +565,14 @@ def called_by_the_system(defn) -> set:
     on = defn.get("on")
     for h in on.values() if isinstance(on, dict) else ():
         walk(h.get("do") if isinstance(h, dict) else None)
-    triggers = defn.get("triggers")
-    found |= {t["on"] for t in triggers if isinstance(t, dict) and isinstance(t.get("on"), str)} if isinstance(triggers, list) else set()
+    named = defn.get("triggers")
+    found |= {t["on"] for t in named if isinstance(t, dict) and isinstance(t.get("on"), str)} if triggers and isinstance(named, list) else set()
     return found
 
 
 def system_handlers(defn) -> set:
-    """The handlers that only the app's own machinery calls, never a person or a face: the clock's and the ready handler, and every one a trigger, a reply or a
-    failed names (a face that called a reply's handler could forge the text of an answer that the app takes for a brain's)."""
-    return {*CLOCKED, "ready"} | called_by_the_system(defn)
+    """The handlers that only the app's own machinery calls, never a face: the clock's, ready and every reply's or failed's (a face could forge the text of an answer). A trigger's is a face's too."""
+    return {*CLOCKED, "ready"} | called_by_the_system(defn, False)
 
 
 def _check_line(defn):
@@ -968,7 +967,7 @@ class Instance:
     def call(self, name, values, epoch) -> list:
         """A face's call of a handler of the definition by its name, with `values` by the names of the handler's arguments (extra ones are dropped, a missing one
         or a value that is not plain is refused): as a click is, so its effects are the user's own. AppError says why not: the app has no face, no such
-        handler (the clock's, the reply's and the trigger's are not for a face), the face is of an older epoch than the instance (a reset, a replace), or a value
+        handler (the clock's and the reply's are not for a face), the face is of an older epoch than the instance (a reset, a replace), or a value
         is wrong. A face only asks; what runs is the definition's."""
         with self._lock:
             self._face_epoch(epoch)

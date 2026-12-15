@@ -152,6 +152,13 @@ def test_leaving_while_the_bar_or_a_panel_is_rebuilt_is_not_an_error(world, chan
     run(go())
 
 
+def test_a_test_pane_is_not_a_name_the_bar_calls_hidden_or_open():
+    import types
+    pane = lambda wid, name, test: types.SimpleNamespace(wid=wid, wname=name, docked=False, win={"test": test})
+    desk = types.SimpleNamespace(panes={1: pane(1, "go", False), 2: pane(2, "go", True), 3: pane(3, "other", True)}, geo={i: types.SimpleNamespace(hidden=True) for i in (1, 2, 3)})
+    assert tui_windows.Desk.hidden(desk) == {"go"} and tui_windows.Desk.names(desk) == {"go"}      # (the test windows of a brain's `use` are in neither)
+
+
 def test_a_cockpit_without_a_desktop_keeps_todays_screen():
     async def go():
         app = tui.Tui(FakeCockpit())

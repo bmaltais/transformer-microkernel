@@ -566,13 +566,13 @@ class Desk:
         return next((p for p in self.panes.values() if self.has_focus(p)), None)
 
     def names(self):
-        return {p.wname for p in self.panes.values()}
+        return {p.wname for p in self.panes.values() if not p.win.get("test")}
 
     def hidden(self):
-        return {p.wname for p in self.panes.values() if not p.docked and self.geo[p.wid].hidden}
+        return {p.wname for p in self.panes.values() if not p.docked and not p.win.get("test") and self.geo[p.wid].hidden}
 
     def docks(self, win) -> bool:
-        return not self.compact() and win.get("kind") == "app" and win["name"] in self.app.lay.get("panes", ())
+        return not self.compact() and win.get("kind") == "app" and not win.get("test") and win["name"] in self.app.lay.get("panes", ())
 
     # -- messages of the desktop
     def out(self, name: str) -> int:
@@ -810,8 +810,8 @@ class Desk:
         self.drop(pane.wid)
 
     def show(self, name: str):
-        """Open the window of `name` (an app, `pin:NAME`), or raise and focus it when it is open."""
-        pane = next((p for p in self.panes.values() if p.wname == name), None)
+        """Open the window of `name` (an app, `pin:NAME`), or raise and focus it when it is open (a test window of a brain is not it)."""
+        pane = next((p for p in self.panes.values() if p.wname == name and not p.win.get("test")), None)
         if pane is not None:
             return self.raise_(pane, focus=True)
         self.want.add(name)
@@ -819,7 +819,7 @@ class Desk:
 
     def toggle(self, name: str):
         """A key mapped to an app: open it, focus it when it is open, close it when it has the focus."""
-        pane = next((p for p in self.panes.values() if p.wname == name), None)
+        pane = next((p for p in self.panes.values() if p.wname == name and not p.win.get("test")), None)
         return self.close(pane) if pane is not None and self.has_focus(pane) else self.show(name)
 
     # -- to the desktop

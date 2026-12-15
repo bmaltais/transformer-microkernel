@@ -39,7 +39,7 @@ def state(w, name="shop"):
 def using(w, *lines, name="shop", trust=Trust.MODEL):
     with w.desk.using(name, trust, time.sleep) as use:
         got = appspec.play_lines(use, list(lines), use.wait)
-    return got, use
+    return got, use      # (`use.state` is what the test window held: a use works a copy, and the person's own window is never touched)
 
 
 def shop(w, ui, page, app=SHOP, name="shop", size=(1100, 900)):
@@ -58,9 +58,9 @@ TICKS = {"title": "Ticks", "window": {"w": 420, "h": 260}, "state": {"a": "", "b
 def test_fields_with_the_same_label_are_told_apart_by_their_number_as_buttons_are(live, page):
     w, ui = live
     shop(w, ui, page, app=TICKS, name="ticks")
-    got, _ = using(w, "(Done today #2=on)", "(done today #1=yes) | ~ Done today", name="ticks")
+    got, use = using(w, "(Done today #2=on)", "(done today #1=yes) | ~ Done today", name="ticks")
     assert got[2] == [], got
-    assert state(w, "ticks")["a"] == "yes" and state(w, "ticks")["b"] == "on"      # the first and the second, in the order of the face
+    assert use.state["a"] == "yes" and use.state["b"] == "on" and state(w, "ticks") == {"a": "", "b": ""}      # the first and the second, in the order of the face
     (_, _, wrong), _ = using(w, "(Done today=1)", "(Done today #3=1)", "(New habit #2=1)", "(Nothing #1=1)", name="ticks")
     assert "there are 2 fields with the name 'Done today': write (Done today #1=...) to (Done today #2=...)" in wrong[0]
     assert "there are only 2 fields named 'Done today' in the face: (Done today #1=...) to (Done today #2=...)" in wrong[1]
@@ -82,9 +82,9 @@ def test_a_brain_presses_buttons_and_fills_a_field_of_a_face_at_two_sizes_and_th
     w, ui = live
     wid, first = shop(w, ui, page)
     mine = box(page, wid)
-    (right, of, wrong), _ = using(w, "{size 70x25} | fits", "[Add] | ~ 1 item", "(name=milk) | [Save] | ~ milk", "{size 30x12} | fits")
+    (right, of, wrong), use = using(w, "{size 70x25} | fits", "[Add] | ~ 1 item", "(name=milk) | [Save] | ~ milk", "{size 30x12} | fits")
     assert (right, of, wrong) == (4, 4, []), wrong
-    assert state(w)["n"] == 1 and state(w)["saved"] == "milk" and state(w)["draft"] == "milk"      # the face's own handlers ran, and the field has what it was given
+    assert use.state["n"] == 1 and use.state["saved"] == "milk" and use.state["draft"] == "milk" and state(w)["n"] == 0      # the face's own handlers ran, and the field has what it was given
     assert wait_until(lambda: box(page, wid) == mine, 5)      # the user's size, in pixels
     assert wait_until(lambda: (r := w.desk.seen("shop")[0]) is not None and (r["cols"], r["rows"]) == (first["cols"], first["rows"]), 5)
     assert not [e for e in page.errors if e]
@@ -93,12 +93,12 @@ def test_a_brain_presses_buttons_and_fills_a_field_of_a_face_at_two_sizes_and_th
 def test_a_select_is_picked_by_its_text_or_value_and_what_a_press_changed_is_read_by_the_next_word(live, page):
     w, ui = live
     shop(w, ui, page)
-    (right, of, wrong), _ = using(w, "(color=blue) | ~ in blue", "[Add] [Add] | ~ 2 items")
-    assert (right, of, wrong) == (2, 2, []) and state(w)["color"] == "blue" and state(w)["n"] == 2
-    (_, _, wrong), _ = using(w, "(color=green)")
-    assert "has no option" in wrong[0] and '"red"' in wrong[0] and state(w)["color"] == "blue", wrong
-    (_, _, wrong), _ = using(w, "[Add]")      # it says what changed when no line has an expected side
-    assert wrong == [] and state(w)["n"] == 3
+    (right, of, wrong), use = using(w, "(color=blue) | ~ in blue", "[Add] [Add] | ~ 2 items")
+    assert (right, of, wrong) == (2, 2, []) and use.state["color"] == "blue" and use.state["n"] == 2
+    (_, _, wrong), use = using(w, "(color=green)")      # (each use starts from the person's state, which none of them changed)
+    assert "has no option" in wrong[0] and '"red"' in wrong[0] and use.state["color"] == "", wrong
+    (_, _, wrong), use = using(w, "[Add]")      # it says what changed when no line has an expected side
+    assert wrong == [] and use.state["n"] == 1 and state(w)["n"] == 0
 
 
 def test_a_press_that_cannot_be_made_fails_with_its_reason_and_changes_nothing(live, page):
@@ -119,21 +119,21 @@ def test_a_control_a_window_cuts_or_a_box_covers_is_not_pressed_and_says_why(liv
                    "#box{display:none;position:absolute;left:0;top:70px;width:200px;height:60px;background:#444}@media (max-width:330px){#box{display:block}}</style>"
                    "<h1>Pad</h1><button id=wide data-call=inc>Reset the whole board</button><button id=save data-call=inc>Save</button><div id=box></div>"}
     shop(w, ui, page, pad, "pad")
-    (right, of, wrong), _ = using(w, "[Save] | ~ Pad", "{size 30x12}", "[Reset the whole board]", "[Save]", name="pad")
+    (right, of, wrong), use = using(w, "[Save] | ~ Pad", "{size 30x12}", "[Reset the whole board]", "[Save]", name="pad")
     assert (right, of) == (1, 1) and len(wrong) == 2, wrong
     assert "cut by the window edge" in wrong[0] and "px past the right" in wrong[0] and "face.2" in wrong[0], wrong
     assert "covered (by div#box)" in wrong[1] and "face.3" in wrong[1], wrong
-    assert state(w, "pad")["n"] == 1      # only the first, at the full size, did anything
+    assert use.state["n"] == 1      # only the first, at the full size, did anything
 
 
 def test_a_call_a_handler_makes_later_than_the_press_is_no_press_and_needs_a_real_click(live, page):
     w, ui = live
     app = {**SHOP, "face": SHOP["face"].replace("</script>", "$('add').addEventListener('click',()=>setTimeout(()=>tmk.call('add'),0));</script>")}
     shop(w, ui, page, app)
-    (_, _, wrong), _ = using(w, "[Add]", "[Add]")      # each click calls once at once (data-call) and once from a timer
+    (_, _, wrong), use = using(w, "[Add]", "[Add]")      # each click calls once at once (data-call) and once from a timer
     assert wrong == []
     page.pump(0.6)
-    assert state(w)["n"] == 2      # the timers' calls came after the dispatch: no token, no gesture
+    assert use.state["n"] == 2 and state(w)["n"] == 0      # the timers' calls came after the dispatch: no token, no gesture
 
 
 def test_a_press_runs_at_the_trust_of_the_use_and_what_the_app_asks_for_is_named_never_made_at_the_keyboard(live, page):
@@ -143,9 +143,9 @@ def test_a_press_runs_at_the_trust_of_the_use_and_what_the_app_asks_for_is_named
     assert inst.trust == Trust.LOCAL      # the user's own app: a click of the user's would ask at this trust
     (_, _, wrong), use = using(w, "[Ship]")
     assert wrong == [] and appspec.did(use.named) == ["run echo shipped"] and [e.trust for e in use.named] == [Trust.MODEL]      # the turn's, never the user's own
-    assert inst.trust == Trust.MODEL      # and what it touched stays lowered
+    assert use.trust == Trust.MODEL and inst.trust == Trust.LOCAL      # the test window was lowered with it; the person's was not
     (_, _, wrong), use = using(w, "[Ship]", "(name=text from the web)", trust=Trust.WEB)
-    assert wrong == [] and [e.trust for e in use.named] == [Trust.WEB] and inst.trust == Trust.WEB      # a turn at web trust stays there, field and all
+    assert wrong == [] and [e.trust for e in use.named] == [Trust.WEB] and use.trust == Trust.WEB and inst.trust == Trust.LOCAL      # a turn at web trust stays there, field and all      # a turn at web trust stays there, field and all
 
 
 def test_a_face_cannot_make_a_call_of_its_own_with_a_made_up_old_or_borrowed_token_and_a_real_click_still_calls(face_page, live):
@@ -159,16 +159,17 @@ def test_a_face_cannot_make_a_call_of_its_own_with_a_made_up_old_or_borrowed_tok
     assert forge("'made-up-token'") == 1 and forge("undefined") == 1 and forge("null") == 1
     page.pump(0.5)
     assert page.eval("window.__calls") == 0 and state(w)["n"] == 0      # none of them was sent: the first has no gesture, the others a tag that is not a press of this page
-    (_, _, wrong), _ = using(w, "[Add]")
-    assert wrong == [] and state(w)["n"] == 1
-    old = in_face(page, "window.__press.token")
-    assert isinstance(old, str) and len(old) > 10
+    with w.desk.using("shop", Trust.MODEL, time.sleep) as use:
+        wrong = appspec.play_lines(use, ["[Add]"], use.wait)[2]
+        old = in_face(page, "window.__press.token")      # (the page of the test window got the press; its frame goes with the window)
+    assert wrong == [] and use.state["n"] == 1 and isinstance(old, str) and len(old) > 10
+    until(page, "the test window's frame gone", lambda: page.eval("document.querySelectorAll('iframe.face').length") == 1)
     calls = page.eval("window.__calls")
     assert forge(repr(old)) == 1 and in_face(page, "parent.postMessage({tmk: 'set', values: {draft: 'late'}, n: 99, press: " + repr(old) + ", doc: location.pathname.split('/').pop()}, '*') || 1") == 1
     page.pump(0.5)
-    assert page.eval("window.__calls") == calls and state(w)["n"] == 1      # the press is over: its token is no more to the page than a made-up one (a late set is only an ordinary set, with no lowered trust)
+    assert page.eval("window.__calls") == calls and use.state["n"] == 1 and state(w)["n"] == 0      # the press is over: its token is no more to the page than a made-up one (a late set is only an ordinary set, with no lowered trust)
     face_click(page, "#add")      # a real click is still the user's own hand
-    until(page, "the click's call", lambda: state(w)["n"] == 2)
+    until(page, "the click's call", lambda: state(w)["n"] == 1)
     assert page.eval("window.__calls") == calls + 1
 
 
@@ -198,12 +199,14 @@ def test_with_two_desk_pages_open_a_press_is_carried_out_by_one_of_them_once(liv
         desk_page(other, ui, (700, 600))      # (a narrower window: its measure is not the first one's)
         other.wait(f"document.querySelector('#win-tmk-{wid} iframe.face')", what="the window in the other page")
         assert wait_until(lambda: len(pages - {None}) == 2, 5), pages      # both pages draw the face and report it
+        counts = []
         for _ in range(3):
-            (_, _, wrong), _ = using(w, "[Add] | ~ item")
+            (_, _, wrong), use = using(w, "[Add] | ~ item")
             assert wrong == [], wrong
+            counts.append(use.state["n"])
         page.pump(0.6)
         other.pump(0.6)
-        assert state(w)["n"] == 3, state(w)      # once for each press, not once for each page
+        assert counts == [1, 1, 1] and state(w)["n"] == 0, counts      # once for each press, not once for each page
         assert not [e for e in other.errors if e]
     finally:
         browser.drop(other)
@@ -213,10 +216,10 @@ def test_a_control_in_a_disabled_fieldset_or_a_read_only_field_is_not_pressed_an
     w, ui = live
     app = {**SHOP, "face": SHOP["face"].replace("<button id=off", "<fieldset disabled><button id=nest data-call=add>Nested</button></fieldset><input id=ro readonly aria-label=locked value=fixed><a href='#x' style='margin-left:-9999px'>Skip to content</a><button id=off")}
     shop(w, ui, page, app)
-    (_, _, wrong), _ = using(w, "[Nested]", "(locked=free)", "[Add]")
+    (_, _, wrong), use = using(w, "[Nested]", "(locked=free)", "[Add]")
     reasons = [x.split(": ", 1)[1] for x in wrong]
     assert len(reasons) == 2 and "it is disabled" in reasons[0] and "it is read-only" in reasons[1], reasons
-    assert state(w)["n"] == 1      # the nested one did not count; the plain one did
+    assert use.state["n"] == 1      # the nested one did not count; the plain one did
     got = {c["l"]: c["p"] for c in w.desk.seen("shop")[0]["face"]["controls"]}
     assert got["Skip to content"] == [], got
 

@@ -10,7 +10,7 @@ import icons from "@own/icons.ts";
 import { atRest, reportSize, room, type Drawn } from "@own/reports.ts";
 import { watchScene } from "@own/scene.ts";
 import { makePrompt, folded } from "@own/prompt.ts";
-import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
+import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, TEST_TITLE, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean; web?: boolean }
 interface Frame { rev: number; title?: string; blocks: any[]; error?: string | null; keys?: string[]; line?: { hint: string }; face?: { stamp: string; view: boolean; state: object; data: object; epoch: number } }
@@ -42,7 +42,8 @@ const skeleton = (s: string) => s.normalize("NFKD").toLowerCase().replace(/[^\p{
 const TERMINAL_LOOK = skeleton(TERMINAL.title), PROMPT_LOOK = skeleton(TERMINAL.prompt);
 /** What an app's window, tile or menu says: the web label first (the title bar cuts a long title at its end, never at its start), and never the Terminal's name. */
 export const titleOf = (title: string, name: string, web?: boolean) => {
-	const t = skeleton(title) === TERMINAL_LOOK ? `${name} (app)` : title;
+	const test = title.endsWith(TEST_TITLE), base = test ? title.slice(0, -TEST_TITLE.length) : title;      // (a test window's mark is not part of the look: "Terminal (test)" is the Terminal's name too)
+	const t = (skeleton(base) === TERMINAL_LOOK ? `${name} (app)` : base) + (test ? TEST_TITLE : "");
 	return web ? `${WEB_LABEL} ${t}` : t;
 };
 

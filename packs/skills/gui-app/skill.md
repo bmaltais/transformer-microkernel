@@ -20,13 +20,15 @@ The window is glass already (it blurs the wallpaper, your page is see-through) a
 - No Apple names and no SF fonts anywhere: the font is var(--sans).
 - An empty app says what to do first.
 
-SETTINGS APP: a button that changes the look asks no brain, its handler is one step {"run": "echo dark > /etc/style/theme"} (auto, light, a theme) or {"run": "echo 150 > /etc/style/accent"} (hue 0-360). The person's click runs it at once.
+SETTINGS APP: a button that changes the look asks no brain, its handler is one step {"run": "echo dark > /etc/style/theme"} (auto, light, a theme) or {"run": "echo 150 > /etc/style/accent"} (hue 0-360).
 
-TERMINAL-LIKE OR CHAT APP (what is typed runs as in the Terminal, at the person's own authority: commands, questions, building and changing apps): either "line": {"into": "out"}, a bar the window draws below the page (its output goes to out), or an input of your own in the page, styled as you like, sent with {"ask": "{text}"}. Send the whole text, never a list of allowed commands, never tell the person to use the terminal. Read /skills/gui-app/ref/talk.md first. Example: /skills/gui-app/ref/terminal
+DATA FROM THE NET with no brain (weather, rates): /skills/gui-app/ref/fetch.md
+
+TERMINAL-LIKE OR CHAT APP (what is typed runs as in the Terminal, with the person's own authority): either "line": {"into": "out"}, a bar the window draws below the page (its output goes to out), or an input of your own in the page, styled as you like, sent with {"ask": "{text}"}. Send the whole text, never a list of allowed commands, never tell the person to use the terminal. Read /skills/gui-app/ref/talk.md first. Example: /skills/gui-app/ref/terminal
 
 PARTS: the elements (components.tmk), one place that every app uses by name
 {{components}}
 Read one: cat /components/NAME/element.md (css and js beside it). Use them as their example shows and write no CSS for what an element does: when it changes, every app follows. Ones with behaviour are tags that bind to declared state: <tmk-switch bind="on">, <tmk-slider bind="volume" min="0" max="100">, <tmk-seg bind="view"> of buttons with value; call="handler" calls a handler with {value}. To change an element for every app, or to make a new one (a rating of stars), not just this app: /skills/gui-app/ref/components.md.
 
-BEFORE YOU SAY IT IS DONE: look at it at its size and 300 wide: nothing cut off, one main button, text readable. cat /sys/ui/NAME/layout names each control and what is cut, clipped or covered, and a use of {"kind":"use","name":"NAME","do":["{size 40x20} | fits", "{size 30x14} | fits"]} judges it at those sizes (8x17 px a character) and puts the window back. It presses too: [Add], (Item=milk), see /skills/gui-app/ref/testing.md.
+BEFORE YOU SAY IT IS DONE: look at it at its size and 300 wide: nothing cut off, one main button, text readable. cat /sys/ui/NAME/layout names each control and what is cut, clipped or covered, and a use of {"kind":"use","name":"NAME","do":["{size 40x20} | fits", "{size 30x14} | fits"]} judges it at those sizes (8x17 px a character) on a copy of the window, so theirs is never touched. It presses too: [Add], (Item=milk), see /skills/gui-app/ref/testing.md.
 Example: /skills/gui-app/ref/reminders

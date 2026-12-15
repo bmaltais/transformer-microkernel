@@ -2244,3 +2244,11 @@ def test_a_state_that_would_pass_64_kb_is_not_restored():
     big = "x" * 40000
     i = Instance("s", app)
     assert not i.restore({"a": big + "\n", "b": big + "\n"}) and i.state == {"a": "", "b": ""}
+
+
+def test_a_line_apps_output_is_transient_nothing_of_it_is_kept_and_a_planted_file_is_not_taken_back():
+    """3e2: the output of a `line` may not reach an app that asks a brain (a `line` app may not), so like a terminal's scrollback it is not kept; a file planted under its state is refused too."""
+    inst = apps.Instance("term", {"title": "Shell", "state": {"out": ""}, "line": {"into": "out", "hint": "type"}, "face": "<pre id=o></pre>"})
+    inst.state["out"] = "$ ls\nsecret.txt\n"
+    assert inst.keep()[0] == {}
+    assert inst.restore({"out": '"planted"'}) is False and inst.state["out"] == "$ ls\nsecret.txt\n"

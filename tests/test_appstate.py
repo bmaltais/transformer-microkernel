@@ -13,6 +13,7 @@ from test_cockpit import FakeRouter
 from test_desktop import Clock, Sources
 
 from tmk import apps as A
+from tmk import appspec
 from tmk import cockpit as C
 from tmk import desktop as D
 from tmk import runtime as RT
@@ -607,3 +608,60 @@ def test_a_forget_that_finds_the_runtime_closed_or_held_is_a_note_and_not_the_wr
     b.scrub(["pineapple"])
     assert any(n.startswith("forget:") and "not looked at" in n for n in b.desk.notes)
     assert not any(n.startswith("state:") for n in b.desk.notes)
+
+
+# ---- a brain's `use` works a test window: the person's state and files are never touched (3e2) ------------------------------------------
+def play(b, *lines, inside=None):
+    """The lines worked on a test window of `multi`; `inside(win)` runs while it is open. Its state when the lines were done."""
+    with b.desk.using("multi", Trust.MODEL, lambda s: None) as win:
+        appspec.play_lines(win, list(lines), win.wait)
+        inside and inside(win)
+        return dict(win.state)
+
+
+def test_a_use_of_a_window_that_is_closed_works_a_copy_of_its_saved_files_and_writes_none(box):
+    b = box({"multi": multi()})
+    wid, _ = b.open("multi")
+    b.press(wid, "Go")
+    b.press(wid, "Go")
+    b.desk.close(wid)
+    b.desk.flush()
+    assert play(b, "[Go]", "[Go]")["n"] == 4      # it began at the saved 2
+    b.desk.flush()
+    assert b.cat("/apps/multi/state/n") == "2\n" and b.desk.names() == frozenset() and len(b.desk._wins) == 0
+
+
+def test_a_use_of_a_window_that_is_still_loading_says_so_and_never_writes_its_start_over_the_files(box, monkeypatch):
+    b = box({"multi": multi()})
+    wid, _ = b.open("multi")
+    b.press(wid, "Go")
+    b.press(wid, "Go")
+    b = restart(b, {"multi": multi()})
+    b.desk.subscribe(lambda m: None)
+    monkeypatch.setattr(D, "DRAW_WAIT", 0.2)
+    with held(b):
+        wid = holding(b, b.desk.open, "multi")      # the window opens while a run has the files: it is loading
+        def enter():
+            try:
+                return b.desk.using("multi", Trust.MODEL, time.sleep).__enter__()
+            except ValueError as e:
+                return str(e)
+        assert "cannot be read now" in holding(b, enter)
+        assert b.desk._named("multi").loading and len(b.desk._wins) == 1      # no test window was left
+    b.desk.flush()
+    assert b.inst("multi").state["n"] == 2 and b.cat("/apps/multi/state/n") == "2\n"      # the load took the files as they were
+    assert play(b, "[Go]")["n"] == 3 and b.inst("multi").state["n"] == 2
+
+
+def test_a_hot_reload_during_a_use_reaches_the_test_window_only_and_its_state_is_never_saved(box):
+    b = box({"multi": multi()})
+    wid, _ = b.open("multi")
+    b.press(wid, "Go")
+    new = {**multi(), "title": "Multi2"}
+
+    def reload(win):
+        b.desk.put_app("multi", new, "user")      # the app is changed while the use works
+        assert win.state["n"] == 2 and win.defn["title"] == "Multi2"
+    assert play(b, "[Go]", inside=reload)["n"] == 2
+    b.desk.flush()
+    assert b.inst("multi").state["n"] == 1 and b.cat("/apps/multi/state/n") == "1\n" and len(b.desk._wins) == 1
