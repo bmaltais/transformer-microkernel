@@ -12,6 +12,8 @@ export const appId = (name: string) => `tmk-${name}`;
 
 /** Said first in the title of what web text shaped: the title bar cuts a long title at its end, so this stays. */
 export const WEB_LABEL = "[web]";
+/** What tmk adds after the title of a test window of a brain's `use` (tmk/desktop.py TEST_TITLE). */
+export const TEST_TITLE = " (test)";
 
 export const LOG_MAX = 1000;        // lines the Terminal keeps
 export const ASK_ARM_MS = 500;      // how long a question is on the Terminal before it counts as shown (the terminal's `ARM` waits as long)

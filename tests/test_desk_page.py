@@ -312,6 +312,18 @@ def test_an_app_cannot_pass_for_the_terminal(live, page):
     assert all(d != icons["Terminal"] for n, d in icons.items() if n != "Terminal"), icons      # nobody else has the Terminal's picture
     assert page.eval("[...document.querySelectorAll('.tmk-app label')].some((l) => l.textContent === 'tmk>')") is False      # nor its prompt
 
+def test_the_test_window_of_an_app_that_is_titled_like_the_terminal_cannot_pass_for_it_either(live, page):
+    w, ui = live
+    w.ui.put_app("fake1", {"title": "Terminal", "view": [{"type": "text", "text": "x"}]}, "brain:x")
+    desk_page(page, ui)
+    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
+    with w.desk.using("fake1", Trust.MODEL, time.sleep):
+        page.wait("document.querySelectorAll('.tmk-app').length === 1", 10, "the test window")
+        names = page.eval(NAMES)
+        assert "Terminal (test)" not in names and "fake1 (app) (test)" in names and names.count("Terminal") == 1, names      # still marked as a test, and not as the Terminal's
+        assert "Terminal (test)" not in page.eval(DOCK) and not any(t.startswith("Terminal ") for t in page.eval(DOCK))
+
+
 
 def test_a_window_that_tmk_opens_does_not_take_the_keys_from_a_person_who_types(live, page):
     w, ui = live
