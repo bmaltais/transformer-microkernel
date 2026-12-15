@@ -61,7 +61,7 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
     page.type("ls\n")
     page.wait("document.querySelector('.tmk-log').innerText.includes('tmp/')", what="the answer to ls")
     page.click_on("#dock-launcher")
-    tile = "[...document.querySelectorAll('#launcher button')].find((b) => b.textContent.startsWith('Calculator'))"
+    tile = "[...document.querySelectorAll('#launcher button')].find((b) => ((b) => { const c = b.cloneNode(true); c.querySelectorAll('svg').forEach((s) => s.remove()); return c.textContent; })(b).startsWith('Calculator'))"
     page.wait(tile, what="the launcher")
     r = page.eval(f"(() => {{ const r = {tile}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
     page.click(r["x"], r["y"])
@@ -235,6 +235,7 @@ def test_every_block_type_of_an_app_is_drawn(live, page):
 # ---- the glue of the page (desktop/overlay/bridge.ts, apps.ts) ----------------------------------------------------------------------
 KEYS = {"title": "Keys", "state": {"s": ""}, "keys": {"7": ["add", "7"], "4": ["add", "4"]}, "on": {"add": {"args": ["c"], "do": [{"set": {"s": "=s + c"}}]}},
         "view": [{"type": "display", "text": "=s"}]}
+# A launcher tile's name is its text without its picture: an app with no icon of its own shows its initials there.
 LONG = "Account settings for your tmk desktop and its brains, keys and budget panel"
 NAMES = "[...document.querySelectorAll('.wm-win')].map((w) => w.querySelector('.wm-name').textContent)"
 SHOWN = "[...document.querySelectorAll('.wm-win:not([data-hidden])')].map((w) => w.querySelector('.wm-name').textContent)"
@@ -301,7 +302,7 @@ def test_a_web_label_stands_first_in_the_title_the_launcher_and_the_dock(live, p
     assert r == [True, True, True]      # a long one is cut, and the label is whole
     page.click_on("#dock-launcher")
     page.wait("document.querySelector('#launcher button')", what="the launcher")
-    assert any(t.startswith(f"[web] {LONG[:20]}") for t in page.eval("[...document.querySelectorAll('#launcher button')].map((b) => b.textContent)"))
+    assert any(t.startswith(f"[web] {LONG[:20]}") for t in page.eval("[...document.querySelectorAll('#launcher button')].map(((b) => { const c = b.cloneNode(true); c.querySelectorAll('svg').forEach((s) => s.remove()); return c.textContent; }))"))
     page.key("Escape")
     assert [t for t in page.eval(DOCK) if t.startswith("[web]")] == [f"[web] {LONG}"]
 
@@ -367,7 +368,7 @@ def test_the_focused_window_gets_the_keys_after_a_launch_a_title_bar_and_a_dock_
     dv = "document.querySelector('.tmk-app .dv').textContent"
     page.wait("document.querySelector('#dock [aria-label=Keys]')", what="the list of apps")
     page.click_on("#dock-launcher")      # the launcher: the window opens by a click, and has the keys
-    tile = "[...document.querySelectorAll('#launcher button')].find((b) => b.textContent.startsWith('Keys'))"
+    tile = "[...document.querySelectorAll('#launcher button')].find((b) => ((b) => { const c = b.cloneNode(true); c.querySelectorAll('svg').forEach((s) => s.remove()); return c.textContent; })(b).startsWith('Keys'))"
     page.wait(tile, what="the launcher")
     r = page.eval(f"(() => {{ const r = {tile}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
     page.click(r["x"], r["y"])
