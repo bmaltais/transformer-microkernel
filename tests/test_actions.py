@@ -202,7 +202,8 @@ def test_resolve_callback_fills_slots_and_passes_a_value_with_shell_characters_a
     assert resolve_callback({"run": "todo add {x}"}, {"x": "pay #5 bill"}) == ("run", 'todo add "pay #5 bill"')
     assert resolve_callback({"run": "todo add {x} now"}, {"x": 'say "hi" \\ ok'}) == ("run", 'todo add "say \\"hi\\" \\\\ ok" now')
     assert resolve_callback({"run": 'echo "{x}"'}, {"x": 'a"b;c'}) == ("run", 'echo "a\\"b;c"')      # already inside quotes: escaped only
-    assert resolve_callback({"run": "echo {x}"}, {"x": "plain words"}) == ("run", "echo plain words")      # nothing to protect: as it always was
+    assert resolve_callback({"run": "echo {x}"}, {"x": "plain words"}) == ("run", 'echo "plain words"')      # one word, as a form field is: not split into two
+    assert resolve_callback({"run": 'echo "{x}"'}, {"x": "plain words"}) == ("run", 'echo "plain words"')      # already inside quotes
     for bad in ("a\x01b", "a\nb"):      # a control character is none of a word
         with pytest.raises(UIError):
             resolve_callback({"run": "echo {x}"}, {"x": bad})
@@ -215,12 +216,27 @@ def test_resolve_callback_fills_slots_and_passes_a_value_with_shell_characters_a
 
 
 def _plain_value(value):
-    return not any(c in value for c in ';|<>&"\\#')
+    return not any(c in value for c in ';|<>&"\\#') and bool(value) and " " not in value      # one word that no quote has to protect
 
 
-EVIL = ["a;b", "x; rm a", "x | cat", "x > f", "x < f", "a&b", 'a"b', "a\\b", "a#b", '"; rm a; "', '\\"; rm a', 'x" > f "', "x\\", "\\\\\\\"", "#", ";", "|", "> f", "a\\; rm b"]
+def test_a_plain_value_is_checked_for_its_place_too_so_a_glued_slot_cannot_open_a_quote():
+    """The value `a b` is two words unless quoted; an empty one or one with a trailing space leaves the template's next `"` at the start of a word."""
+    tpl = {"run": 'say {x}" ";rm a;"'}
+    for bad in ("", " ", "a ", "a b"):
+        with pytest.raises(UIError, match="not allowed in a command"):
+            resolve_callback(tpl, {"x": bad})
+    assert resolve_callback(tpl, {"x": "ab"})[1] == 'say ab" ";rm a;"'      # a word: the quote after it opens nothing
+    assert resolve_callback({"run": "say a{x}\" \";rm a;\""}, {"x": ""})[1] == 'say a" ";rm a;"'      # an empty value after the first character of a word takes nothing away
+    for tpl_, value, want in (("echo {x} now", "a b", 'echo "a b" now'), ("echo {x}", " ", 'echo " "'), ("echo {x} {y}", "", "echo  ")):
+        assert resolve_callback({"run": tpl_}, {"x": value, "y": ""})[1] == want
+    with pytest.raises(UIError, match="not allowed in a command"):
+        resolve_callback({"run": "echo --name={x}"}, {"x": "a b"})      # glued: splitting it would change the arguments
 
 
+EVIL = ["a b", " ", "a ", " a", "a  b", "a;b", "x; rm a", "x | cat", "x > f", "x < f", "a&b", 'a"b', "a\\b", "a#b", '"; rm a; "', '\\"; rm a', 'x" > f "', "x\\", "\\\\\\\"", "#", ";", "|", "> f", "a\\; rm b"]
+
+
+GLUED_QUOTE = ['say {x}" ";rm a;"', 'echo {x}"']      # a slot at the start of a word, with a quote right after it
 ODD_BACKSLASH = ['echo "C:\\{x}"', 'echo "a\\\\\\{x}"', 'echo "\\{x}" done', 'echo "a\\{x}b" | wc']      # an odd run of backslashes right before the slot, inside quotes
 
 
@@ -234,7 +250,7 @@ def test_a_slot_after_an_odd_run_of_backslashes_in_quotes_refuses_a_value_that_n
 
 
 @pytest.mark.parametrize("tpl", ["echo {x}", "echo {x} done", 'echo "{x}"', "cat f | wc {x}", "echo a; echo {x}", "echo {x} | wc",
-                                 'echo "a\\\\{x}"', 'echo "\\"{x}', 'echo "\\\\" {x}', 'echo "a" "{x}" b', *ODD_BACKSLASH])
+                                 'echo "a\\\\{x}"', 'echo "\\"{x}', 'echo "\\\\" {x}', 'echo "a" "{x}" b', *ODD_BACKSLASH, 'say {x}" ";rm a;"', 'echo {x}"'])
 @pytest.mark.parametrize("value", EVIL)
 def test_a_form_value_can_never_become_a_second_command_a_redirect_or_a_comment(tpl, value):
     """L9: whatever the value holds, the kernel (policy's port of its parser) reads the line with the stages and redirects of the template alone
@@ -244,7 +260,7 @@ def test_a_form_value_can_never_become_a_second_command_a_redirect_or_a_comment(
     try:
         _, line = resolve_callback({"run": tpl}, {"x": value})
     except UIError:
-        assert tpl in ODD_BACKSLASH and not _plain_value(value)      # only a value that needs a quote, in a slot a quote cannot protect
+        assert (tpl in ODD_BACKSLASH or tpl in GLUED_QUOTE) and not _plain_value(value)      # only a value that needs a quote, in a slot a quote cannot protect
         return
     want = shell_segments(tpl.replace("{x}", "VALUE"))
     got = shell_segments(line)

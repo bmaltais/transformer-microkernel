@@ -14,7 +14,7 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   its own to a brain, with any number out at once; the text is up to 2,000 characters over several lines, a value in it keeps any character up to 8,192 and 32,000
   in all; the answer comes back through `reply` (`Instance.reply`: handler h takes the answer's text, then the `with` values as they were when the request
   was made), else `ready` as for run; a failure through `failed` (the reason, then its values), else as an error in the window; a new request with the same
-  into replaces the one out) | {"open": app} | {"close": true}. `{name}` is a state variable or argument; in `run` a value with a shell character (`; | < > &`, a quote, a backslash, `#`) is passed as one quoted word (`ui_schema.resolve_callback`).
+  into replaces the one out) | {"open": app} | {"close": true}. `{name}` is a state variable or argument; in `run` a value with a space or a shell character (`; | < > &`, a quote, a backslash, `#`) is passed as one quoted word (`ui_schema.resolve_callback`).
   In `tick`, `start`, `resized`, a trigger's handler and a reply or failed handler only set, if, run with into and requests; in `ready` (which takes the variable's name,
   or nothing) only set, if and requests. No `ask` and no request in an app that binds host.* data or has a `line` (a visible line is in the next prompt, and host data or a typed line's output must not be there).
   `start` runs at open (else `tick` does). `resized` takes two values, `cols` and `rows`, the room of the window's body in characters (its width in columns and its

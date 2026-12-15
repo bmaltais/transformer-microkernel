@@ -282,8 +282,8 @@ def slots(template):
 
 
 def resolve_callback(cb, values) -> tuple[str, str]:
-    """(kind, text) with {slots} filled. In a 'run' template a value with a shell character (`; | < > & " \\ #`) is passed as one quoted word, as the kernel
-    reads one, so form input ("pay #5 bill") works and can never add a second command or a redirection. That needs the slot to be a word of its own
+    """(kind, text) with {slots} filled. In a 'run' template a value with a space or a shell character (`; | < > & " \\ #`) is passed as one quoted word, as the
+    kernel reads one, so form input ("pay #5 bill", "a b") works and can never add a second command or a redirection. That needs the slot to be a word of its own
     (or inside quotes already): glued to other text (`--to={x}`) such a value is refused, since a quote opens only at the start of a word."""
     kind, tpl = next(iter(cb.items()))
 
@@ -297,21 +297,24 @@ def resolve_callback(cb, values) -> tuple[str, str]:
         if _CTRL.search(v):
             raise UIError(f"value of {{{m.group(1)}}} has control characters that are not allowed in a command")
         v = v[:400]
-        if _PLAIN.match(v):
+        plain = _PLAIN.match(v) is not None
+        if plain and v and " " not in v:      # nothing to protect: one word, and no shell character
             return v
         quoted = v.replace("\\", "\\\\").replace('"', '\\"')
-        inside, alone = _slot_place(tpl, m.start(), m.end())
+        inside, alone, starts = _slot_place(tpl, m.start(), m.end())
         if inside:
             return quoted
+        if not v and not starts:
+            return v      # an empty value after a word's first character takes nothing away from the word the template wrote
         if alone:
-            return f'"{quoted}"'
+            return f'"{quoted}"' if v else v      # an empty value is no word (an absent argument), as it always was
         raise UIError(f"value of {{{m.group(1)}}} has characters that are not allowed in a command here: the slot must be a word of its own, or inside quotes and not right after a backslash, "
-                      "for a value with ; | < > & \" \\ or # to be passed")
+                      "for a value with a space or ; | < > & \" \\ or # (or an empty one) to be passed")
     return kind, _SLOT.sub(sub, tpl)
 
 
 def _slot_place(tpl, start, end):
-    """(inside quotes, a word of its own) for the slot at tpl[start:end], read as the kernel reads a line: a `"` opens a quote only at the start of a word,
+    """(inside quotes, a word of its own, at the start of a word) for the slot at tpl[start:end], read as the kernel reads a line: a `"` opens a quote only at the start of a word,
     inside quotes `\\"` and `\\\\` are escapes, and `;` ends a segment only outside them. A slot inside quotes right after a backslash of the
     template that escapes nothing is no safe place: that backslash and the one quoting puts first would read as one escaped backslash, and the quote
     would close."""
@@ -333,5 +336,5 @@ def _slot_place(tpl, start, end):
             word = c in _BREAK or c in ";\n"
         i += 1
     if quote:
-        return not loose, False
-    return False, word and (end >= len(tpl) or tpl[end] in _BREAK or tpl[end] in ";\n")
+        return not loose, False, False
+    return False, word and (end >= len(tpl) or tpl[end] in _BREAK or tpl[end] in ";\n"), word
