@@ -1307,9 +1307,12 @@ def dry_run_ok(out):
     return out.endswith("\x1e") and "command not found" not in out
 
 
+SPLICE_SCRATCH = ".splice"
+
+
 def _install(files):
-    """Put each staged file {source: destination} in place, atomically. The stage is in the temp dir, which is often another
-    filesystem than the state dir (a tmpfs /tmp): a rename cannot cross that, so the bytes are copied beside the destination first."""
+    """Put each staged file {source: destination} in place, atomically. The stage may be on another filesystem than the
+    destination (a state dir on a mount): a rename cannot cross that, so the bytes are copied beside the destination first."""
     for src, dst in files.items():
         shutil.copyfile(src, dst + ".tmp")
     for dst in files.values():
@@ -1370,6 +1373,7 @@ class EvolvingShell:
             if need_rebuild and base_dir and os.path.abspath(live.out_dir) == self.state.code_dir:
                 lost = refresh_code(self.state, base_dir, live, left)   # the marker stays until rebuild_user_code is done
                 recovered = self.interrupted
+        shutil.rmtree(os.path.join(live.out_dir, SPLICE_SCRATCH), ignore_errors=True)   # what a killed splice left
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
                             state_dir=self.state, base_abi=getattr(self, "base_abi", None), max_gen=self.max_gen, **({"engine": engine} if engine else {}))
         if self.state is not None:
@@ -1924,6 +1928,13 @@ class EvolvingShell:
         yield
         os.unlink(self.state.marker)
 
+    def _splice_dir(self, prefix):
+        """A scratch dir for one splice (the staged weights, the pre-splice copy): in the working kernel's folder, not the shared /tmp, so a killed
+        process leaves it in its own state (removed at the next open), on the filesystem the files are installed to."""
+        root = os.path.join(self.live.out_dir, SPLICE_SCRATCH)
+        os.makedirs(root, exist_ok=True)
+        return tempfile.mkdtemp(prefix=prefix, dir=root)
+
     def _splice(self, action, name, build, gate, entry, by="host"):
         from . import splice as S
         from .kernel import ksyms_path
@@ -1960,7 +1971,7 @@ class EvolvingShell:
                     self.ev.log(rec)
                     return rec
                 rec["gate_s"] = round(time.time() - t1, 3)
-            stage = tempfile.mkdtemp(prefix="tmk_splice_")
+            stage = self._splice_dir("stage-")
             prev_dir = None
             try:
                 t1 = time.time()
@@ -1991,7 +2002,7 @@ class EvolvingShell:
                         rec["reason"] = "post-splice POST failed: " + pc["why"]
                         self.ev.log(rec)
                         return rec
-                prev_dir = tempfile.mkdtemp(prefix="tmk_splice_prev_")
+                prev_dir = self._splice_dir("prev-")
                 prev_files = {"bin": os.path.join(prev_dir, "microkernel.bin"), "txt": os.path.join(prev_dir, "microkernel.txt")}
                 if not r.get("ok"):   # M2: keep the pre-splice artifacts until the fallback hot-swap passed POST
                     shutil.copy(binp, prev_files["bin"])
