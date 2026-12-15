@@ -524,6 +524,7 @@ class Effects:
     writer: bool = False        # it runs a grown tool that may change files (tas.writes_files): where is not known, the VFS holds it to the scopes
     names: tuple[str, ...] = ()     # folders and paths whose names it may print (ls, stat, and pwd: where the shell stands): web text can have chosen them
     unknown: tuple[str, ...] = ()   # the words it runs as a command that no builtin and no grown tool answers to (each is also why `code` is set)
+    removes: tuple[str, ...] = ()   # the paths of `writes` that only an `rm` names: no content is written there, so a web line labels nothing for them (the VFS tells the watch of a removal)
 
 
 class _Eval:
@@ -535,6 +536,7 @@ class _Eval:
         self.tools, self.dirs = frozenset(tools), None if dirs is None else frozenset(norm(d) for d in dirs)
         self.writers, self.writer = frozenset(writers), False
         self.reads, self.listed, self.writes, self.added, self.removed, self.used, self.names, self.unknown = set(), set(), set(), set(), set(), set(), set(), set()
+        self.stored = set()      # what a line writes in any way but `rm`
         self.code, self.splice, self.opaque = False, False, ""
 
     def stop(self, why):
@@ -594,6 +596,8 @@ class _Eval:
                     self.stop("pwd while the current folder is not known")
             made = {p for w in writes for p in self.at(w)}
             self.writes |= made
+            if cmd != "rm":
+                self.stored |= made
             if cmd == "mkdir":
                 self.added |= made
             elif cmd == "rm":
@@ -625,6 +629,7 @@ class _Eval:
                 self.reads |= self.at(redir_in)
             if i == len(stages) - 1 and redir_out is not None:
                 self.writes |= self.at(redir_out)
+                self.stored |= self.at(redir_out)
             self.stage(argv)
             if i == len(stages) - 1 and redir_out is not None:
                 self.keep(before)
@@ -653,7 +658,7 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects
             if then:
                 ev.keep(before)
     return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
-                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)), tuple(sorted(ev.unknown)))
+                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)), tuple(sorted(ev.unknown)), tuple(sorted(ev.removed - ev.stored)))
 
 
 BUILDS = ("tc", "tas", "persist", "post")      # commands that compile, splice or test code: never beside a turn that waits for a brain

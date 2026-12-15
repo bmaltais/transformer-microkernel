@@ -82,7 +82,9 @@ class Watch:
     writes, which no one can know before the line runs. On a line that web text shaped every one of them is labelled web first, so a kill or
     a full disk cannot leave web text unlabelled; a rename carries the label of the old path to the new one on every line. An exception here
     (a label that cannot be stored, a path that cannot be labelled) makes the VFS refuse the change. `touched` is what `Gate.swept` looks at
-    afterwards.
+    afterwards. A removal (`rm`, `rm -r`, the old name of a rename: `remove`) writes no content, so it is checked like a write but marks nothing
+    (a mark per path of a big folder would close the document of labels, and a refused or cancelled line would leave marks on files that stay);
+    its paths are in `removed`, which `swept` looks at too.
 
     `temp` are the folders `Gate.claim` labelled only for the length of the line (`settle` takes the label off): such a label is never the
     cover of a path the line changes, which is marked itself, or `settle` would leave it with none. On a web line, a path that is new and
@@ -90,17 +92,17 @@ class Watch:
     tells new from old; without it every path counts as new."""
 
     def __init__(self, labels, tainted, line="", temp=(), names=None):
-        self.labels, self.tainted, self.touched = labels, tainted, []
+        self.labels, self.tainted, self.touched, self.removed = labels, tainted, [], []
         self.temp, self.names, self.literal, self.exists = set(temp), names, _literal(line), None
 
     @contextmanager
     def hooked(self, vfs):
         """The VFS calls `write` and `move` while the block runs."""
-        vfs.on_write, vfs.on_move, self.exists = self.write, self.move, vfs.exists
+        vfs.on_write, vfs.on_move, vfs.on_remove, self.exists = self.write, self.move, self.remove, vfs.exists
         try:
             yield self
         finally:
-            vfs.on_write = vfs.on_move = None
+            vfs.on_write = vfs.on_move = vfs.on_remove = None
 
     def write(self, path):
         self.labels.check(path)      # a path that cannot be labelled is not changed: nothing would say where its text came from
@@ -111,6 +113,10 @@ class Watch:
             self.temp.discard(path)
             if self.names is not None and path != "/" and posixpath.basename(path) not in self.literal and not (self.exists and self.exists(path)):
                 self.names.mark(path, Trust.WEB)
+
+    def remove(self, path):
+        self.labels.check(path)
+        self.removed.append(path)
 
     def taint(self):
         """The line read web text after it began (a window turned web): what it wrote already, and will write, is web."""
@@ -401,7 +407,7 @@ class Gate:
         return ""
 
     def claim(self, fx, trust, folders=()) -> tuple:
-        """Before a line runs: label every path it will write WEB when its author or anything it reads is WEB. The label is stored first, so a
+        """Before a line runs: label every path it will write (not one it only removes) WEB when its author or anything it reads is WEB. The label is stored first, so a
         kill, a cancel, a failed write or a full disk cannot leave web text unlabelled; P.Denied when it cannot be stored (nothing runs). A line
         never clears a label. A line that may write anywhere (opaque) and comes from the web does not run. A folder (`folders`) with no label of
         its own is labelled too, since the line may remove it and write a file in its place (`rm d; cat page > d`); it comes back as the result
@@ -411,8 +417,9 @@ class Gate:
             return ()
         if fx.opaque:        # it may write anywhere: nothing can be labelled, so nothing runs
             raise P.Denied(f"provenance: this line comes from the web and what it writes cannot be known ({fx.opaque}), so it cannot be labelled; nothing ran")
-        fresh = tuple(p for p in fx.writes if p in folders and self.labels.of(p) >= Trust.LOCAL)
-        self._mark(self.labels, fx.writes)
+        marked = [p for p in fx.writes if p not in fx.removes]       # a path only an `rm` names gets no content: the watch is told if it goes (`Watch.remove`), and it is no more web for it
+        fresh = tuple(p for p in marked if p in folders and self.labels.of(p) >= Trust.LOCAL)
+        self._mark(self.labels, marked)
         return fresh
 
     def settle(self, fresh, folders) -> str | None:
@@ -459,9 +466,9 @@ class Gate:
     def swept(self, fx, absent, watch=None) -> str | None:
         """After a line: a label goes with the path it was on, in the files' labels and in the names'. `absent(paths)` is the runtime's
         reading of the files (the paths that are gone, None when they cannot be read: then every label stays); `watch` adds the paths a grown
-        tool really wrote. Nothing is read when none of the written paths is labelled. A note when a label could not be dropped (it stays,
+        tool really wrote or removed. Nothing is read when none of the written paths is labelled. A note when a label could not be dropped (it stays,
         which is the safe side)."""
-        written = [*(fx.writes if fx else ()), *(watch.touched if watch else ())]
+        written = [*(fx.writes if fx else ()), *(watch.touched if watch else ()), *(watch.removed if watch else ())]
         docs = [d for d in (self.labels, self.names) if d is not None]
         if not (self.labels and written):
             return None

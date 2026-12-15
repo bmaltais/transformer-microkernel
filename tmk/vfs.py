@@ -268,14 +268,14 @@ def _addr(x):
 
 
 class VFS:
-    def __init__(self, root_fs: UserFS | None, blobs: BlobStore, max_bytes=None, max_files=None, on_write=None, on_move=None, read=("/",), write=("/",)):
+    def __init__(self, root_fs: UserFS | None, blobs: BlobStore, max_bytes=None, max_files=None, on_write=None, on_move=None, read=("/",), write=("/",), on_remove=None):
         """`root_fs` is the state to mount, in the order of its entries (a folder lists what it holds in that order: `snapshot` writes the
         creation order), then the folders the ramfs has at boot that it lacks; its cwd is `self.cwd` (a node id). max_bytes / max_files:
         None = no limit (a quota refuses growth only, never the host's own work inside `unscoped()`, and a state that is over it when
         opened loads whole). on_write(path) is called
-        before the first change of a path in a turn, on_move(old, new) before a rename changes anything; an exception in either denies
-        the op."""
-        self.blobs, self.max_bytes, self.max_files, self.on_write, self.on_move = blobs, max_bytes, max_files, on_write, on_move
+        before the first change of a path in a turn, on_move(old, new) before a rename changes anything, on_remove(path) before a path is
+        taken away (a removal, and the old name of a rename: no content is written there); an exception in any of them denies the op."""
+        self.blobs, self.max_bytes, self.max_files, self.on_write, self.on_move, self.on_remove = blobs, max_bytes, max_files, on_write, on_move, on_remove
         self.read, self.write = read, write
         self.nodes: dict[int, Node] = {}
         self.total = self.count = 0       # bytes of the files (pipes too), and named files and folders, in memory nodes
@@ -398,15 +398,18 @@ class VFS:
         if path is not None and not self._unscoped and scope is not None and not in_scope(path, scope):
             raise _Err(E_POLICY)
 
-    def _note(self, path):
-        """Tell on_write about a path before its first change of the turn; an exception in it denies the change."""
-        if path is None or path in self._noted or self.on_write is None:
+    def _note(self, path, removal=False):
+        """Tell on_write about a path before its first change of the turn (a removal goes to on_remove instead, every time: it writes no content, so
+        the watch labels nothing); an exception in it denies the change."""
+        hook = self.on_remove if removal else self.on_write
+        if path is None or hook is None or (path in self._noted and not removal):
             return
         try:
-            self.on_write(path)
+            hook(path)
         except Exception:  # noqa: BLE001 - whatever a host callback raises is a refusal, never a crash
             raise _Err(E_POLICY) from None
-        self._noted.add(path)
+        if not removal:
+            self._noted.add(path)
 
     def _moved(self, old, new):
         if self.on_move is None:
@@ -675,22 +678,22 @@ class VFS:
         if node.kind == DIR and not rec and next(iter(node.names(0)), None) is not None:
             raise _Err(E_NOTEMPTY)
         tree = self._subtree(node, res.path) if rec else [(node, res.path)]
-        for n, p in tree:
-            if n.mount:
-                raise _Err(E_NO)
+        for _, p in tree:
             self._guard(p, True)
         for _, p in tree:
-            self._note(p)
+            self._note(p, removal=True)
         for n, _ in tree:
             self._unlink(n.parent, n)
         return 0
 
     @staticmethod
     def _subtree(top, path):
-        """(node, path) of `top` and all under it, each folder after what it holds."""
+        """(node, path) of `top` and all under it, each folder after what it holds. A mount in the way (E_NO) is never walked into."""
         out, stack = [], [(top, path)]
         while stack:
             n, p = stack.pop()
+            if n.mount:
+                raise _Err(E_NO)
             out.append((n, p))
             if n.kind == DIR:
                 stack.extend((c, f"{p.rstrip('/')}/{name}") for name, c in n.names(0))
@@ -770,7 +773,7 @@ class VFS:
                 raise _Err(E_NO)
             up = up.parent
         self._moved(old.path, new.path)
-        self._note(old.path)
+        self._note(old.path, removal=True)
         self._note(new.path)
         if target is not None:
             self._unlink(parent, target)
@@ -932,14 +935,10 @@ class VFS:
             self._guard(res.path, True)
             if res.node is None or res.node.mount or res.node.parent is None:
                 raise _Err(E_NO)
-            order, stack = [], [(res.node, res.path)]
-            while stack:
-                n, p = stack.pop()
-                order.append((n, p))
-                if n.kind == DIR:
-                    stack.extend((child, f"{p.rstrip('/')}/{name}") for name, child in n.names(0))
-            for n, p in reversed(order):     # the children of a folder come after it, so this takes them first
-                self._note(p)
+            tree = self._subtree(res.node, res.path)       # each folder after what it holds
+            for _, p in tree:
+                self._note(p, removal=True)
+            for n, _ in tree:
                 self._unlink(n.parent, n)
 
     def exists(self, path) -> bool:
