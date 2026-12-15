@@ -103,23 +103,24 @@ def test_tmk_set_stores_declared_state_only(world):
 
 
 SYSTEM = {"title": "S", "state": {"n": 0, "msg": ""}, "tick": 1000, "triggers": [{"every": "15m", "on": "fire"}],
-          "on": {"tick": {"do": []}, "start": {"do": []}, "ready": {"do": []}, "fire": {"do": []}, "plain": {"do": [{"set": {"n": "=n + 1"}}]},
+          "on": {"tick": {"do": []}, "start": {"do": []}, "ready": {"do": []}, "fire": {"do": [{"set": {"n": "=n + 10"}}]}, "plain": {"do": [{"set": {"n": "=n + 1"}}]},
                  "go": {"do": [{"ask": "hi", "reply": {"on": "got"}, "failed": {"on": "bad"}}]}, "got": {"args": ["text"], "do": [{"set": {"msg": "=text"}}]},
                  "bad": {"args": ["why"], "do": []}, "resized": {"args": ["cols", "rows"], "do": []}},
           "face": "<p>x"}
 
 
-def test_a_face_cannot_call_the_clock_a_reply_a_failure_or_a_trigger_handler_only_the_others(world):
+def test_a_face_cannot_call_the_clock_a_reply_or_a_failure_handler_only_the_others_a_trigger_names_included(world):
     w = world()
     w.ui.put_app("sys", SYSTEM, "user")
     win = w.desk.open("sys")
-    assert A.system_handlers(SYSTEM) == {"tick", "start", "resized", "ready", "got", "bad", "fire"}
-    for name, values in (("tick", {}), ("start", {}), ("ready", {}), ("resized", {"cols": 1, "rows": 1}), ("got", {"text": "forged"}), ("bad", {"why": "x"}), ("fire", {})):
+    assert A.system_handlers(SYSTEM) == {"tick", "start", "resized", "ready", "got", "bad"}
+    for name, values in (("tick", {}), ("start", {}), ("ready", {}), ("resized", {"cols": 1, "rows": 1}), ("got", {"text": "forged"}), ("bad", {"why": "x"})):
         with pytest.raises(ValueError, match="no handler"):
             w.desk.call(win, name, values, epoch(w, win))
     assert w.win(win)["frame"]["face"]["state"]["msg"] == ""      # nothing forged an answer
     w.desk.call(win, "plain", {}, epoch(w, win))
-    assert w.win(win)["frame"]["face"]["state"]["n"] == 1
+    w.desk.call(win, "fire", {}, epoch(w, win))      # the trigger names it, the Refresh button calls it (3e2): the same steps as the clock's
+    assert w.win(win)["frame"]["face"]["state"]["n"] == 11
 
 
 def test_a_call_and_a_set_carry_the_epoch_and_one_of_an_older_face_is_refused(site):
