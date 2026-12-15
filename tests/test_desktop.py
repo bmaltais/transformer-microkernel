@@ -60,6 +60,9 @@ class Sources:
     def close(self):
         pass
 
+    def low(self, names):
+        return None
+
     def drop(self, *names):
         self.dropped = [*getattr(self, "dropped", []), *names]
 

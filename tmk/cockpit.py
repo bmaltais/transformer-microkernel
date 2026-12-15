@@ -3702,7 +3702,8 @@ class Cockpit:
             verdict = self.gate.judge(Action("run", {"cmd": cmd}), Trust.MODEL, self.runtime.cwd(), self.runtime.tools(), self.runtime.writers())
             if verdict.kind != "ok":
                 return None, None
-            return self.runtime.read_file(path, 64 * 1024, wait=False).decode(), self.gate.read_trust(verdict.fx)
+            low = self.gate.read_trust(verdict.fx)      # (a file nothing labels is the machine's own: LOCAL lowers nothing)
+            return self.runtime.read_file(path, 64 * 1024, wait=False).decode(), low if low < Trust.LOCAL else None
         except (OSError, ValueError, UnicodeError):      # (no such file, a folder, a file the policy hides, too big, not text)
             return None, None
 

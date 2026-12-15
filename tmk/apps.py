@@ -1865,12 +1865,11 @@ _SOURCE_NOTES = {
     "host.procs": "a row is pid,name,cpu,rss",
     "tmk.telemetry": "the kernel and the cockpit now",
     "tmk.stats": "tokens and speed are the KERNEL's, not a brain's: bind tmk.brains for those",
-    "tmk.brains": "tokens and cost the BRAINS used since tmk started: input and output per call and in total, `recent` up to 300 calls, cost null when a brain does not say; also scores[], settings[] and talks[], the table of :brains",
+    "tmk.brains": "tokens and cost the BRAINS used since tmk started: input and output per call and in total, `recent` up to 300 calls, cost null when a brain does not say",
 }
 
 
-_FACTS_NOTE = ("Also tmk.apps tmk.calls tmk.changes tmk.evolution tmk.layers tmk.net tmk.requests tmk.tokens: the file /sys/NAME.json (cat it for its fields), each as it is; "
-               "and \"/PATH\": the text of any file, such as \"/etc/style/theme\".")
+_FACTS_NOTE = 'tmk.NAME (apps calls changes evolution layers net requests tokens): the file /sys/NAME.json. "/PATH": the text of a file.'
 
 
 def _shape(v) -> str:

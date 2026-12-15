@@ -15,7 +15,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_desktop_cockpit import texts, wait_for
 
 from tmk import apps as A
-from tmk import cockpit as C
 from tmk import uifiles
 from tmk.apps import FACT_SOURCES
 from tmk.security import Trust
@@ -47,7 +46,8 @@ def test_a_line_reads_a_fact_as_json_and_json_picks_a_field(ck):
     assert re.fullmatch(r"[0-9.e+-]+", say(ck, "cat /sys/telemetry.json | json - tok_s")), texts(ck, "error")
     assert float(say(ck, "cat /sys/telemetry.json | json - idle")) >= 0
     for name in ck.facts.names:
-        assert "tok_s" in say(ck, "cat /sys/telemetry.json") and json.loads(say(ck, f"cat /sys/{name}.json")) is not None or name in ("evolution", "requests", "changes", "calls", "apps", "net"), name
+        text = say(ck, f"cat /sys/{name}.json")
+        assert text.startswith(("{", "[")) and json.loads(text) == ck.facts.read(name, False)[0] or name in ("telemetry", "stats", "layers", "apps"), (name, text[:80])
     assert "telemetry.json" in say(ck, "ls /sys").split()
 
 
@@ -81,7 +81,7 @@ def test_an_app_binds_tmk_names_and_the_owners_apps_draw(ck, tmp_path):
     for n, d in bound.items():
         ck.desktop.ui.put_app("own_" + n[:20], d, "user")
         win = ck.desktop.open("own_" + n[:20])
-        assert wait_for(lambda: not next(w for w in ck.desktop.snapshot()["windows"] if w["win"] == win)["frame"].get("error"), 5), n
+        assert wait_for(lambda win=win: not next(w for w in ck.desktop.snapshot()["windows"] if w["win"] == win)["frame"].get("error"), 5), n
         assert all(v is not None for v in ck.desktop._wins[win].inst.data.values()), (n, ck.desktop._wins[win].inst.data)
 
 
@@ -94,7 +94,7 @@ def test_an_app_bound_to_a_file_shows_it_within_one_tick(ck):
 
 def test_a_file_that_is_not_an_os_folder_is_read_through_the_policy_and_a_hidden_one_is_not(ck):
     ck.submit("echo hello > /home/note.txt")
-    assert ck.read_text("/home/note.txt") == ("hello\n", ck.gate.read_trust(ck.gate.judge.__self__ and __import__("tmk.policy", fromlist=["x"]).line_effects("cat /home/note.txt", ck.runtime.cwd())))
+    assert ck.read_text("/home/note.txt") == ("hello\n", None)
     assert ck.read_text("/home/nothing") == (None, None) and ck.read_text("/sys/ui") == (None, None) and ck.read_text("/apps/x/state/y") == (None, None)
     assert ck.read_text("/sys/telemetry.json")[0].startswith("{")
 
@@ -164,3 +164,10 @@ def test_the_source_must_name_a_fact_or_a_path():
     with pytest.raises(A.AppError):
         A.validate_app({**bad, "data": {"a": "etc/style"}})
     A.validate_app({**bad, "data": {"a": "/etc/style/theme", "b": "tmk.calls"}, "view": [{"type": "text", "text": "x"}]})
+
+
+def test_the_bundled_telemetry_app_draws_from_the_facts(ck):
+    wid = ck.desktop.open("telemetry")
+    assert wait_for(lambda: not next(w for w in ck.desktop.snapshot()["windows"] if w["win"] == wid)["frame"].get("error"), 5)
+    inst = ck.desktop._wins[wid].inst
+    assert wait_for(lambda: inst.data.get("tele") is not None and inst.data.get("snap") is not None, 5), inst.data
