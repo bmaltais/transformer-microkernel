@@ -1,0 +1,990 @@
+/* tmk-builtin: app */
+/* app [EVFILE]: one event of one window of an app (tmk/apps.py's Instance, in the kernel). The files, all read-only, are the host's `/app` tree:
+ *   /app/ev          four lines: `app NAME`; `call H [ARGS]` (ARGS: one JSON list) or `resume H PATH [ARGS]`; `now SECONDS.FRACTION TZ_OFFSET`; `when BITS`
+ *   /app/def/on/H    the JSON of handler H: {"args"?: [names], "do": [steps]}
+ *   /app/state/VAR, /app/data/NAME   one JSON value per file
+ * Output, a line each: `=VAR JSON` (a variable the event set), `! WHY` (the event failed: nothing else is printed, exit 1). Exit 2: no /app (the live shell), or a bad line.
+ * Values: null, bool, number (decimal text: 18 integer and 9 fraction digits, in 27 digit bytes), text (UTF-8), list, object, all in one bump arena (the pipe buffers: a
+ * `app` never runs in a pipe) and never freed: an event is short. A value is an offset into the arena; 0 is null, 1 and 2 are false and true. A list or an object keeps
+ * how many values it holds counted as a tree (a part used twice counts twice), so no walk of a value is longer than MAX_VALUE.
+ * Expressions are read and computed in one pass (uiexpr.py's grammar): where a value is not needed (the branch of an `if` not taken, the rest of `and`, `or` and a
+ * compare that ended) the pass only reads, ap_ev is 0. A failure sets ap_bad once and turns the pass into one that only reads. */
+#define AP_SZ (2 * PIPECAP)
+#define AP_SINK (AP_SZ - 20480)           /* where a value goes when the arena is full (the event fails; its writes need a place) */
+#define ap_ar hi(PBUF_AT)
+#define AP_B(c) __asm__("" : "+r"(c))        /* between tests of one byte: clang turns a chain of them into a br_table, which the lowering lacks */
+#define AP_W(v, k) (((int *)(ap_ar + (v)))[k])
+#define AP_DG(v) (ap_ar + (v) + 12)
+#define AP_ND 27
+#define AP_IP 18                          /* the digits before the point */
+#define AP_TXT 8192
+#define AP_LST 1000
+#define AP_VAL 20000
+#define AP_NUM 1
+#define AP_STR 2
+#define AP_LIST 3
+#define AP_OBJ 4
+#define AP_BOOL 5
+#define ap_hs ((int *)hi(TC_OB_AT + 4096))          /* the handles of a list or an object being read (a stack) */
+#define AP_HS 18000
+#define ap_ob hi(TC_OB_AT + 80000)                   /* the output of a value as JSON */
+#define AP_OB 48000
+static int ap_top, ap_hp;
+static const char *ap_bad;        /* the first failure */
+static int ap_ev;                 /* 1: values are computed, 0: only read */
+static const char *ap_p;          /* the expression, or the JSON, being read */
+static int ap_dp;
+#define ap_msg ((char *)hi(TC_OB_AT + 128000))          /* the last 3 KB of the tc output buffer: the words of a failure, where it is, the text of a literal */
+#define ap_fin ((char *)hi(TC_OB_AT + 128300))
+#define ap_wh ((char *)hi(TC_OB_AT + 128700))
+#define ap_t ((char *)hi(TC_OB_AT + 128900))
+static int ap_ml;
+static int ap_tz;                 /* the offset of local time, seconds */
+static int ap_now;                /* the number `now` */
+static char ap_id[32];
+
+static void ap_fail(const char *m) { if (!ap_bad) ap_bad = m; ap_ev = 0; }
+static void ap_ms(const char *s) { while (*s && ap_ml < 200) { ap_msg[ap_ml] = *s; ap_ml++; s++; } ap_msg[ap_ml] = 0; }
+static void ap_mb(const char *s) { ap_ml = 0; ap_ms(s); }
+static int ap_failm(void) { ap_fail(ap_msg); return 0; }
+static int ap_big(void) { ap_fail("number too large"); return 0; }
+static int ap_psyn;               /* the failure is one of the text (python parses all of it first): it wins over one of a value computed before it */
+static int ap_pfail(const char *m) { if (!ap_psyn) { ap_bad = m; ap_psyn = 1; } ap_ev = 0; return 0; }
+static int ap_syn(void) { return ap_pfail("this is not a valid expression"); }
+
+/* ---- the arena */
+static int ap_new(int type, int n, int bytes) {
+    int v = ap_top, sz = bytes + 15;
+    sz = (sz >> 2) << 2;
+    if (bytes > 16000 || v + sz > AP_SINK) { ap_fail("this takes too much memory"); v = AP_SINK; }
+    else ap_top = v + sz;
+    AP_W(v, 0) = type; AP_W(v, 1) = n; AP_W(v, 2) = 0;
+    return v;
+}
+static int ap_ty(int v) { return v == 0 ? 0 : v < 3 ? AP_BOOL : AP_W(v, 0); }
+static const char *ap_kind(int v) {
+    int t = ap_ty(v);
+    if (t == 0) return "none";
+    __asm__("" : "+r"(t));                      /* (barriers: clang turns the chain into a br_table, which the lowering lacks) */
+    if (t == AP_STR) return "text";
+    __asm__("" : "+r"(t));
+    if (t == AP_LIST) return "list";
+    __asm__("" : "+r"(t));
+    return t == AP_OBJ ? "object" : "number";
+}
+static int ap_str(const char *s, int n) {
+    int v = ap_new(AP_STR, n, n + 1), i;
+    char *d = ap_ar + v + 12;
+    for (i = 0; i < n; i++) d[i] = s[i];
+    d[n] = 0;
+    return v;
+}
+static int ap_cstr(const char *s) { return ap_str(s, slen(s)); }
+#define AP_S(v) ((const char *)(ap_ar + (v) + 12))
+#define AP_N(v) AP_W(v, 1)
+/* the values a value holds, counted as a tree */
+static int ap_sz(int v) {
+    int t = ap_ty(v);
+    if (t == AP_STR) return 1 + (AP_N(v) >> 6);
+    return t == AP_LIST || t == AP_OBJ ? AP_W(v, 2) : 1;
+}
+static int ap_seal(int v, int n) {          /* the list or object v holds n handles (an object: 2n): its tree size */
+    int i, s = 1;
+    for (i = 0; i < n; i++) { s = s + ap_sz(((int *)(ap_ar + v + 12))[i]); if (s > AP_VAL) { ap_mb("a value holds at most 20000 values, counting a part once for each time it is used"); return ap_failm(); } }
+    AP_W(v, 2) = s;
+    return v;
+}
+static int ap_list(int n) { if (n > AP_LST) { ap_mb("a list is at most 1000 items"); ap_failm(); n = 0; } return ap_new(AP_LIST, n, 4 * n); }
+#define AP_L(v) ((int *)(ap_ar + (v) + 12))
+
+/* ---- decimals: sign in w1, 27 digits (0-9) most significant first, the point after the 18th */
+static int ap_nnew(int neg) {
+    int v = ap_new(AP_NUM, neg, AP_ND), i;
+    for (i = 0; i < AP_ND; i++) ap_ar[v + 12 + i] = 0;
+    return v;
+}
+static int ap_nzero(const char *d, int n) { int i; for (i = 0; i < n; i++) if (d[i]) return 0; return 1; }
+static int ap_ucmp(const char *a, const char *b, int n) {
+    int i;
+    for (i = 0; i < n; i++) if (a[i] != b[i]) return a[i] > b[i] ? 1 : -1;
+    return 0;
+}
+static int ap_uadd(char *r, const char *a, const char *b, int n) {     /* r = a + b, the carry out */
+    int i, s, c = 0;
+    for (i = n - 1; i >= 0; i--) { s = a[i] + b[i] + c; c = 0; if (s >= 10) { s = s - 10; c = 1; } r[i] = s; }
+    return c;
+}
+static void ap_usub(char *r, const char *a, const char *b, int n) {    /* r = a - b, a >= b */
+    int i, s, c = 0;
+    for (i = n - 1; i >= 0; i--) { s = a[i] - b[i] - c; c = 0; if (s < 0) { s = s + 10; c = 1; } r[i] = s; }
+}
+static int ap_bnum(int v) { return v == 1 || v == 2 || ap_ty(v) == AP_NUM; }
+static int ap_tonum(int v) {
+    int r;
+    if (v > 2) return v;
+    r = ap_nnew(0);
+    if (v == 2) ap_ar[r + 12 + AP_IP - 1] = 1;
+    return r;
+}
+static int ap_nneg(int v) { return ap_nzero(AP_DG(v), AP_ND) ? 0 : AP_N(v); }
+static int ap_cmpn(int x, int y) {          /* -1, 0, 1 */
+    int xn = ap_nneg(x), yn = ap_nneg(y), c;
+    if (xn != yn) return xn ? -1 : 1;
+    c = ap_ucmp(AP_DG(x), AP_DG(y), AP_ND);
+    return xn ? -c : c;
+}
+static int ap_addsub(int x, int y, int sub) {
+    int xn = AP_N(x), yn = AP_N(y), r = ap_nnew(0);
+    if (sub) yn = !yn;
+    if (xn == yn) { if (ap_uadd(AP_DG(r), AP_DG(x), AP_DG(y), AP_ND)) return ap_big(); AP_N(r) = xn; }
+    else if (ap_ucmp(AP_DG(x), AP_DG(y), AP_ND) >= 0) { ap_usub(AP_DG(r), AP_DG(x), AP_DG(y), AP_ND); AP_N(r) = xn; }
+    else { ap_usub(AP_DG(r), AP_DG(y), AP_DG(x), AP_ND); AP_N(r) = yn; }
+    AP_N(r) = ap_nneg(r);
+    return r;
+}
+static int ap_neg(int x) { int r = ap_nnew(0), i; for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_ar[x + 12 + i]; AP_N(r) = AP_N(x) ? 0 : 1; AP_N(r) = ap_nneg(r); return r; }
+static char ap_acc[56];
+static int ap_mul(int x, int y) {
+    int i, j, t, k, r;
+    const char *a = AP_DG(x), *b = AP_DG(y);
+    for (i = 0; i < 54; i++) ap_acc[i] = 0;
+    for (j = AP_ND - 1; j >= 0; j--)
+        for (t = b[j]; t > 0; t--) {            /* acc += x, ten to the power of its place */
+            k = ap_uadd(ap_acc + 1 + j, ap_acc + 1 + j, a, AP_ND);
+            for (i = j; k; i--) { k = ap_acc[i] + 1; ap_acc[i] = k >= 10 ? 0 : k; k = k >= 10; }
+        }
+    if (!ap_nzero(ap_acc, 18) || !ap_nzero(ap_acc + 45, 9)) return ap_big();
+    r = ap_nnew(AP_N(x) != AP_N(y));
+    for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_acc[18 + i];
+    AP_N(r) = ap_nneg(r);
+    return r;
+}
+/* the digits of floor(|x| / |y|) and the rest, by long division: mode 0 divides x with nine zeros after it (a / b), 1 and 2 divide as they are ( // and %) */
+static char ap_q[40], ap_rm[32], ap_bb[32];
+static int ap_divnum(int x, int y, int mode) {
+    int i, k, n = mode ? AP_ND : AP_ND + 9, r, c, neg = AP_N(x) != AP_N(y), up, w;
+    const char *a = AP_DG(x);
+    ap_bb[0] = 0;
+    for (i = 0; i < AP_ND; i++) { ap_bb[i + 1] = ap_ar[y + 12 + i]; ap_rm[i] = 0; }
+    ap_rm[AP_ND] = 0;
+    for (i = 0; i < n; i++) {
+        for (k = 0; k < AP_ND; k++) ap_rm[k] = ap_rm[k + 1];
+        ap_rm[AP_ND] = i < AP_ND ? a[i] : 0;
+        c = 0;
+        while (ap_ucmp(ap_rm, ap_bb, AP_ND + 1) >= 0) { ap_usub(ap_rm, ap_rm, ap_bb, AP_ND + 1); c++; }
+        ap_q[i] = c;
+    }
+    up = neg && !ap_nzero(ap_rm, AP_ND + 1);      /* the signs differ and something is left: the floor is one below */
+    if (mode == 2) {
+        r = ap_nnew(AP_N(y));
+        if (up) ap_usub(AP_DG(r), AP_DG(y), ap_rm + 1, AP_ND);
+        else for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_rm[i + 1];
+        AP_N(r) = ap_nneg(r);
+        return r;
+    }
+    r = ap_nnew(neg);
+    w = AP_ND - n;                                  /* mode 0: the quotient is scaled by 1e9 already; mode 1: it is whole, put in the integer part */
+    if (mode == 0) { if (!ap_nzero(ap_q, 9)) return ap_big(); for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_q[9 + i]; }
+    else { if (!ap_nzero(ap_q, 9)) return ap_big(); for (i = 9; i < AP_ND; i++) ap_ar[r + 12 + i - 9] = ap_q[i]; }
+    (void)w;
+    if (up) {                                       /* one more in the last place of the result */
+        for (i = mode == 0 ? AP_ND - 1 : AP_IP - 1; i >= 0; i--) { k = ap_ar[r + 12 + i] + 1; ap_ar[r + 12 + i] = k >= 10 ? 0 : k; if (k < 10) break; }
+        if (i < 0) return ap_big();
+    }
+    AP_N(r) = ap_nneg(r);
+    return r;
+}
+/* a copy of the magnitude of x with the digits after index `last` rounded half up and cleared; neg kept */
+static int ap_rnd(int x, int last) {
+    int r = ap_nnew(AP_N(x)), i, k;
+    for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_ar[x + 12 + i];
+    if (last < AP_ND - 1) {
+        i = ap_ar[r + 12 + last + 1] >= 5;
+        for (k = last + 1; k < AP_ND; k++) ap_ar[r + 12 + k] = 0;
+        for (k = last; i && k >= 0; k--) { i = ap_ar[r + 12 + k] + 1; ap_ar[r + 12 + k] = i >= 10 ? 0 : i; i = i >= 10; }
+        if (i) return ap_big();
+    }
+    AP_N(r) = ap_nneg(r);
+    return r;
+}
+static int ap_lead(int x) { int i; for (i = 0; i < AP_ND - 1; i++) if (ap_ar[x + 12 + i]) break; return i; }
+/* the digits as text into o: sign, whole part (at least one digit), then the fraction without its trailing zeros; returns the length */
+static int ap_dstr(int x, char *o) {
+    int n = 0, i, e = AP_ND;
+    if (ap_nneg(x)) { o[n] = '-'; n++; }
+    i = ap_lead(x);
+    if (i >= AP_IP) { o[n] = '0'; n++; i = AP_IP; }
+    for (; i < AP_IP; i++) { o[n] = '0' + ap_ar[x + 12 + i]; n++; }
+    while (e > AP_IP && !ap_ar[x + 12 + e - 1]) e--;
+    if (e > AP_IP) { o[n] = '.'; n++; for (i = AP_IP; i < e; i++) { o[n] = '0' + ap_ar[x + 12 + i]; n++; } }
+    return n;
+}
+/* the number in text at p (n bytes): [sign] digits [. digits] [e [sign] digits] and nothing else. 0 when it is not one (ap_bad when it does not fit) */
+static int ap_pnum(const char *p, int n) {
+    char t[72];
+    int i = 0, neg = 0, c, nt = 0, pt = 0, fr = 0, ex = 0, es = 0, ed = 0, w, r, any = 0;
+    if (i < n && (p[i] == '-' || p[i] == '+')) { neg = p[i] == '-'; i++; }
+    for (; i < n; i++) {
+        c = byte_at(p + i);
+        if (c < '0' || c > '9') { if (c == '.' && !fr) { fr = 1; continue; } break; }
+        any = 1;
+        if (nt == 0 && c == '0') { if (fr) pt--; continue; }
+        if (nt >= 70) { if (c != '0') return ap_big(); if (!fr) pt++; continue; }
+        t[nt] = c - '0'; nt++;
+        if (!fr) pt++;
+    }
+    if (!any) return 0;
+    if (i < n && (p[i] == 'e' || p[i] == 'E')) {
+        i++;
+        if (i < n && (p[i] == '-' || p[i] == '+')) { es = p[i] == '-'; i++; }
+        for (; i < n && p[i] >= '0' && p[i] <= '9'; i++) { ed++; ex = ex + ex + ex + ex + ex; ex = ex + ex + (p[i] - '0'); if (ex > 100000) ex = 100000; }
+        if (!ed) return 0;
+        pt = es ? pt - ex : pt + ex;
+    }
+    if (i != n) return 0;
+    r = ap_nnew(neg);
+    for (i = 0; i < nt; i++) {
+        w = pt - 1 - i;                                 /* the weight of the digit, a power of ten */
+        if (w > AP_IP - 1 || w < -9) { if (t[i]) return ap_big(); }
+        else ap_ar[r + 12 + AP_IP - 1 - w] = t[i];
+    }
+    AP_N(r) = ap_nneg(r);
+    return r;
+}
+
+/* ---- JSON into values (the text was checked by js_check; ap_jp steps over what it reads) */
+static const char *ap_jp;                          /* the JSON being read (ap_p is the expression's) */
+static int ap_close(int c) { if (c == ']') return 1; AP_B(c); return c == '}'; }
+static int ap_load(int depth) {
+    int c, v, base, n, i, isarr, isobj;
+    const char *q;
+    ap_jp = js_ws(ap_jp);
+    c = byte_at(ap_jp);
+    if (c == '"') {
+        q = js_string(ap_jp, 0, 0);
+        n = js_n;
+        if (n > 16000) { ap_fail("a text is too long"); return 0; }
+        v = ap_new(AP_STR, n, n + 1);
+        js_string(ap_jp, ap_ar + v + 12, n + 1);
+        AP_N(v) = n;
+        ap_ar[v + 12 + n] = 0;
+        ap_jp = q;
+        return v;
+    }
+    AP_B(c);
+    if (c == 't') { ap_jp = ap_jp + 4; return 2; }
+    AP_B(c);
+    if (c == 'f') { ap_jp = ap_jp + 5; return 1; }
+    AP_B(c);
+    if (c == 'n') { ap_jp = ap_jp + 4; return 0; }
+    AP_B(c);
+    isarr = 0; isobj = 0;
+    if (c == '[') isarr = 1;
+    else { AP_B(c); if (c == '{') isobj = 1; }
+    if (isarr || isobj) {
+        base = ap_hp;
+        ap_jp++;
+        while (1) {
+            ap_jp = js_ws(ap_jp);
+            if (ap_close(byte_at(ap_jp))) { ap_jp++; break; }
+            if (byte_at(ap_jp) == ',') { ap_jp++; continue; }
+            if (ap_hp + 2 > AP_HS || ap_bad) { ap_fail("a value is too big"); return 0; }
+            if (isobj) { ap_hs[ap_hp] = ap_load(depth + 1); ap_hp++; ap_jp = js_ws(ap_jp) + 1; }     /* the key, then the colon */
+            ap_hs[ap_hp] = ap_load(depth + 1); ap_hp++;
+        }
+        n = ap_hp - base;
+        if (n > 3900) { ap_fail("a value is too big"); return 0; }
+        i = n;
+        if (isobj) i = tmk_div(n, 2);                  /* (clang writes `n >> isobj` for a shift here: a loop in the lowering) */
+        v = ap_new(isarr ? AP_LIST : AP_OBJ, i, 4 * n);
+        for (i = 0; i < n; i++) AP_L(v)[i] = ap_hs[base + i];
+        ap_hp = base;
+        return ap_seal(v, n);
+    }
+    q = ap_jp;                                          /* a number */
+    while (byte_at(ap_jp) > ' ' && byte_at(ap_jp) != ',' && !ap_close(byte_at(ap_jp))) ap_jp++;
+    return ap_pnum(q, ap_jp - q);
+}
+/* a JSON text of n bytes at s: checked, then read. ap_bad on bad JSON */
+static int ap_json(const char *s, int n) {
+    int r;
+    js_np = 0;
+    r = js_check(s, n);
+    if (r >= 0) { ap_mb("bad JSON at byte "); { char b[12]; b[fmt_int(b, r)] = 0; ap_ms(b); } return ap_failm(); }
+    ap_jp = s;
+    return ap_load(0);
+}
+
+/* ---- values to JSON text (into ap_ob) */
+static char *ap_o, *ap_oe;
+static void ap_oc(int c) { if (ap_o < ap_oe) { *ap_o = c; ap_o++; } else ap_fail("a value is too big"); }
+static void ap_os(const char *s, int n) { int i; for (i = 0; i < n; i++) ap_oc(byte_at(s + i)); }
+static void ap_ojs(const char *s, int n, int q) {             /* a text, quoted when q */
+    int i, c;
+    if (q) ap_oc('"');
+    for (i = 0; i < n; i++) {
+        c = byte_at(s + i);
+        if (q && (c == '"' || c == '\\')) { ap_oc('\\'); ap_oc(c); }
+        else if (q && c < ' ') { ap_os("\\u00", 4); ap_oc('0' + (c >> 4)); c = c & 15; ap_oc(c < 10 ? '0' + c : 87 + c); }
+        else ap_oc(c);
+    }
+    if (q) ap_oc('"');
+}
+static void ap_onum(int v) { char b[40]; ap_os(b, ap_dstr(v, b)); }
+static void ap_dump(int v) {
+    int t = ap_ty(v), i, n;
+    if (t == 0) ap_os("null", 4);
+    else if (t == AP_BOOL) { if (v == 2) ap_os("true", 4); else ap_os("false", 5); }
+    else if (t == AP_NUM) ap_onum(v);
+    else if (t == AP_STR) ap_ojs(AP_S(v), AP_N(v), 1);
+    else {
+        n = AP_N(v);
+        ap_oc(t == AP_LIST ? '[' : '{');
+        for (i = 0; i < n; i++) {
+            if (i) ap_oc(',');
+            if (t == AP_LIST) ap_dump(AP_L(v)[i]);
+            else { ap_dump(AP_L(v)[2 * i]); ap_oc(':'); ap_dump(AP_L(v)[2 * i + 1]); }
+        }
+        ap_oc(t == AP_LIST ? ']' : '}');
+    }
+}
+/* one number or text as the language shows it (None is empty, 15 significant digits), into a new text */
+static int ap_txt(int v, const char *what) {
+    char b[48];
+    int n, x;
+    if (v == 0) return ap_str("", 0);
+    if (v == 1 || v == 2) return v == 2 ? ap_cstr("true") : ap_cstr("false");
+    if (ap_ty(v) == AP_STR) return v;
+    if (ap_ty(v) == AP_NUM) {
+        x = ap_lead(v) + 14;
+        n = ap_dstr(ap_rnd(v, x), b);
+        return ap_str(b, n);
+    }
+    ap_mb(what); ap_ms(" needs text or a number, not "); ap_ms(ap_kind(v));
+    return ap_failm();
+}
+
+/* ---- equality, order, truth */
+static int ap_same(int a, int b) {
+    int ta = ap_ty(a), tb = ap_ty(b), i, n;
+    if (a == b) return 1;
+    if (ap_bnum(a) && ap_bnum(b)) return ap_cmpn(ap_tonum(a), ap_tonum(b)) == 0;
+    if (ta != tb || ta == 0) return 0;
+    if (ta == AP_STR) return AP_N(a) == AP_N(b) && seq(AP_S(a), AP_S(b));
+    n = AP_N(a);
+    if (n != AP_N(b)) return 0;
+    if (ta == AP_LIST) { for (i = 0; i < n; i++) if (!ap_same(AP_L(a)[i], AP_L(b)[i])) return 0; return 1; }
+    for (i = 0; i < n; i++) {                       /* an object: the same keys (in any order) with the same values */
+        int j, k = AP_L(a)[2 * i];
+        for (j = 0; j < n; j++) if (ap_same(k, AP_L(b)[2 * j])) break;
+        if (j == n || !ap_same(AP_L(a)[2 * i + 1], AP_L(b)[2 * j + 1])) return 0;
+    }
+    return 1;
+}
+static int ap_truth(int v) {
+    int t = ap_ty(v);
+    if (t == 0) return 0;
+    if (t == AP_BOOL) return v == 2;
+    if (t == AP_NUM) return !ap_nzero(AP_DG(v), AP_ND);
+    if (t == AP_STR) return AP_N(v) > 0;
+    return AP_N(v) > 0;
+}
+/* the member of an object by key (text of n bytes), or 0 when there is none: *f says whether */
+static int ap_has;
+static int ap_member(int o, const char *k, int n) {
+    int i;
+    ap_has = 0;
+    for (i = 0; i < AP_N(o); i++) {
+        int kk = AP_L(o)[2 * i];
+        if (AP_N(kk) == n && seq(AP_S(kk), k)) { ap_has = 1; return AP_L(o)[2 * i + 1]; }
+    }
+    return 0;
+}
+
+/* ---- reading values the expression needs */
+static int ap_int(int v, const char *what) {      /* a whole number, as an int clamped to a billion */
+    int i, r = 0;
+    if (!ap_bnum(v)) { ap_mb(what); ap_ms(" needs a number, not "); ap_ms(ap_kind(v)); return ap_failm(); }
+    v = ap_tonum(v);
+    if (!ap_nzero(AP_DG(v) + AP_IP, 9)) { ap_mb(what); ap_ms(" needs a whole number"); return ap_failm(); }
+    if (!ap_nzero(AP_DG(v), 9)) r = 999999999;
+    else for (i = 9; i < AP_IP; i++) r = (r << 3) + (r << 1) + ap_ar[v + 12 + i];
+    return AP_N(v) ? -r : r;
+}
+static int ap_nint(int n) {                       /* the number of a small whole int */
+    int r = ap_nnew(n < 0), i, u = n < 0 ? -n : n;
+    for (i = AP_IP - 1; u > 0 && i >= 0; i--) { int q = tmk_div(u, 10); ap_ar[r + 12 + i] = u - ((q << 3) + (q << 1)); u = q; }
+    return r;
+}
+
+/* ---- the names of an event: now, the values of the handler, then the data and the state of the window (files read when first named) */
+static int ap_env, ap_envt;
+static int ap_val, ap_found;
+static int ap_rd(const char *path) {                  /* a file into iobuf (NUL after it): its size, -1 when it cannot be read whole */
+    int fd = open(path, M_READ), n, tot = 0;
+    if (fd < 0) return -1;
+    while ((n = read(fd, iobuf + tot, PIPECAP - 1 - tot)) > 0) tot = tot + n;
+    close(fd);
+    iobuf[tot] = 0;
+    return n < 0 || tot >= PIPECAP - 1 ? -1 : tot;
+}
+static int ap_envnode(const char *name) {
+    int n;
+    for (n = ap_env; n; n = AP_W(n, 0)) if (seq(AP_S(AP_W(n, 1)), name)) return n;
+    return 0;
+}
+static int ap_envset(const char *name, int v) {
+    int n = ap_envnode(name);
+    if (!n) {
+        n = ap_new(0, 0, 4);
+        AP_W(n, 0) = 0; AP_W(n, 1) = ap_cstr(name); AP_W(n, 3) = 0;
+        if (ap_env) AP_W(ap_envt, 0) = n; else ap_env = n;
+        ap_envt = n;
+    }
+    AP_W(n, 2) = v;
+    return n;
+}
+static int ap_file(const char *dir, const char *name) {      /* the value in a file of the window, ap_found says whether there is one */
+    char path[48];
+    int n = 0, k;
+    ap_found = 0;
+    for (k = 0; dir[k]; k++) { path[n] = dir[k]; n++; }
+    for (k = 0; name[k]; k++) { path[n] = name[k]; n++; }
+    path[n] = 0;
+    n = ap_rd(path);
+    if (n < 0) return 0;
+    ap_found = 1;
+    return ap_json(iobuf, n);
+}
+static int ap_okname(const char *s) {
+    int i, c;
+    for (i = 0; (c = byte_at(s + i)); i++) if (!(c == '_' || (c >= 'a' && c <= 'z') || (i && c >= '0' && c <= '9'))) return 0;
+    return i > 0 && i < 25;
+}
+static int ap_name(const char *name) {                /* the value of a name; ap_found says whether it exists */
+    int n = ap_envnode(name), v;
+    ap_found = 1;
+    if (n) return AP_W(n, 2);
+    if (!ap_okname(name)) { ap_found = 0; return 0; }
+    v = ap_file("/app/data/", name);
+    if (!ap_found) v = ap_file("/app/state/", name);
+    if (ap_found && !ap_bad) ap_envset(name, v);
+    return v;
+}
+
+/* ---- the expression: one pass, with ap_ev saying whether to compute */
+static void ap_sk(void) { ap_p = js_ws(ap_p); }
+static int ap_isid(int c) { return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+static int ap_kw(const char *w) {
+    int n = 0;
+    while (w[n]) { if (byte_at(ap_p + n) != byte_at(w + n)) return 0; n++; }
+    if (ap_isid(byte_at(ap_p + n))) return 0;
+    ap_p = ap_p + n;
+    ap_sk();
+    return 1;
+}
+static int ap_tok(int c) { if (byte_at(ap_p) != c) return 0; ap_p++; ap_sk(); return 1; }
+static int ap_expr(void);
+static int ap_unary(void);
+static void ap_skip(void) { int sv = ap_ev; ap_ev = 0; ap_expr(); ap_ev = sv && !ap_bad; }   /* read an expression, compute nothing */
+static void ap_deep(void) { ap_dp++; if (ap_dp > 40) { ap_pfail("this expression is too long or too deeply nested"); ap_dp = 0; } }
+static int ap_sub(int v, int i) {                    /* v[i] */
+    int t = ap_ty(v), n, k;
+    if (!ap_ev || v == 0 || i == 0) return 0;
+    if (t == AP_STR || t == AP_LIST) {
+        k = ap_int(i, "an index");
+        if (ap_bad) return 0;
+        n = AP_N(v);
+        if (t == AP_STR) {                           /* code points: the bytes that are not 10xxxxxx */
+            int cp = 0, b = 0, c, len;
+            n = 0;
+            for (b = 0; AP_S(v)[b]; b++) { c = byte_at(AP_S(v) + b); if (c < 128 || c >= 192) n++; }
+            if (k < 0) k = k + n;
+            if (k < 0 || k >= n) return 0;
+            for (b = 0; ; b++) { c = byte_at(AP_S(v) + b); if (c < 128 || c >= 192) { if (cp == k) break; cp++; } }
+            for (len = 1; (c = byte_at(AP_S(v) + b + len)) >= 128 && c < 192; len++) ;
+            return ap_str(AP_S(v) + b, len);
+        }
+        if (k < 0) k = k + n;
+        return k < 0 || k >= n ? 0 : AP_L(v)[k];
+    }
+    if (t == AP_OBJ) return ap_ty(i) == AP_STR ? ap_member(v, AP_S(i), AP_N(i)) : 0;
+    ap_mb("cannot take an item of "); ap_ms(ap_kind(v));
+    return ap_failm();
+}
+static int ap_attr(int v, const char *a) {
+    if (!ap_ev || v == 0) return 0;
+    if (ap_ty(v) == AP_OBJ) return ap_member(v, a, 0 + slen(a));
+    ap_mb("cannot read ."); ap_ms(a); ap_ms(" of "); ap_ms(ap_kind(v));
+    return ap_failm();
+}
+static int ap_lo, ap_hi;                              /* the arguments the function being read takes, at least and at most */
+static int ap_fn(const char *name);               /* the function of that name: its number, -1 when there is none (and ap_lo, ap_hi) */
+static const char *ap_fname(int id);
+static int ap_fcall(int id, int n, int *a);
+static int ap_ident(void) {                           /* a name at ap_p into ap_id; 0 when there is none */
+    int n = 0, c = byte_at(ap_p);
+    if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return 0;
+    while (ap_isid(byte_at(ap_p))) { if (n < 31) { ap_id[n] = byte_at(ap_p); n++; } ap_p++; }
+    ap_id[n] = 0;
+    if (ap_id[0] == '_') ap_pfail("a name starting with _ cannot be used");
+    ap_sk();
+    return 1;
+}
+static int ap_lit(int q) {                            /* a text literal after its opening quote q */
+    char *t = ap_t;
+    int n = 0, c;
+    while ((c = byte_at(ap_p)) != q) {
+        if (c == 0 || c == '\n') return ap_syn();
+        ap_p++;
+        if (c == '\\') {
+            c = byte_at(ap_p); ap_p++;
+            if (js_ctlesc(c) && c != 'b' && c != 'f') c = c == 'n' ? '\n' : c == 't' ? '\t' : '\r';
+            else if (c != '\\' && c != '\'' && c != '"') { t[n] = '\\'; n++; }
+        }
+        if (n < 510) { t[n] = c; n++; }
+    }
+    ap_p++;
+    ap_sk();
+    return ap_ev ? ap_str(t, n) : 0;
+}
+/* the end of the number that starts at p: digits, a point and digits, an exponent */
+__attribute__((noinline)) static const char *ap_numend(const char *p) {
+    int c;
+    while (byte_at(p) >= '0' && byte_at(p) <= '9') p++;
+    if (byte_at(p) == '.') { p++; while (byte_at(p) >= '0' && byte_at(p) <= '9') p++; }
+    c = byte_at(p);
+    if (c > '9') {
+        if (c != 'e') { AP_B(c); if (c != 'E') return p; }
+        c = byte_at(p + 1);
+        if (c == '+' || c == '-') c = byte_at(p + 2);
+        if (c < '0' || c > '9') return p;
+        p++;
+        if (byte_at(p) == '+' || byte_at(p) == '-') p++;
+        while (byte_at(p) >= '0' && byte_at(p) <= '9') p++;
+    }
+    return p;
+}
+static int ap_atom(void) {
+    int c = byte_at(ap_p), n, v;
+    const char *q = ap_p;
+    if ((c >= '0' && c <= '9') || (c == '.' && byte_at(ap_p + 1) >= '0' && byte_at(ap_p + 1) <= '9')) {
+        ap_p = ap_numend(ap_p);
+        n = ap_p - q;
+        if (ap_isid(byte_at(ap_p))) return ap_syn();
+        ap_sk();
+        if (!ap_ev) return 0;
+        v = ap_pnum(q, n);
+        if (!v && !ap_bad) return ap_syn();
+        return v;
+    }
+    AP_B(c);
+    if (c == '"') { ap_p++; return ap_lit(c); }
+    AP_B(c);
+    if (c == '\'') { ap_p++; return ap_lit(c); }
+    AP_B(c);
+    if (c == '(') { ap_p++; ap_sk(); v = ap_expr(); if (!ap_tok(')')) return ap_syn(); return v; }
+    AP_B(c);
+    if (c == '[') {
+        int base = ap_hp, k;
+        ap_p++; ap_sk();
+        while (byte_at(ap_p) != ']') {
+            v = ap_expr();
+            if (ap_hp >= AP_HS) return ap_syn();
+            ap_hs[ap_hp] = v; ap_hp++;
+            if (!ap_tok(',')) break;
+        }
+        if (!ap_tok(']')) { ap_hp = base; return ap_syn(); }
+        n = ap_hp - base;
+        v = 0;
+        if (ap_ev) {
+            v = ap_list(n);
+            if (!ap_bad) { for (k = 0; k < n; k++) AP_L(v)[k] = ap_hs[base + k]; ap_seal(v, n); }
+        }
+        ap_hp = base;
+        return v;
+    }
+    if (!ap_ident()) return ap_syn();
+    if (seq(ap_id, "True")) return 2;
+    if (seq(ap_id, "False")) return 1;
+    if (seq(ap_id, "None")) return 0;
+    if (byte_at(ap_p) == '(') {                        /* a call: the arguments, all read, then the function */
+        int na = 0, lo, hi_, id = ap_fn(ap_id), base = ap_hp;     /* the arguments wait on the handle stack: no array in a frame that recurses */
+        lo = ap_lo; hi_ = ap_hi;
+        if (id < 0) { ap_mb("unknown function '"); ap_ms(ap_id); ap_ms("'"); return ap_pfail(ap_msg); }
+        ap_p++; ap_sk();
+        while (byte_at(ap_p) != ')') { v = ap_expr(); if (ap_hp < AP_HS) { ap_hs[ap_hp] = v; ap_hp++; } na++; if (!ap_tok(',')) break; }
+        if (!ap_tok(')')) return ap_syn();
+        if (na < lo || na > hi_) {
+            ap_mb(ap_fname(id)); ap_ms(" takes "); ap_ms(lo == 1 ? "1" : lo == 2 ? "2" : "3");
+            if (lo != hi_) { ap_ms(" to "); ap_ms(hi_ == 2 ? "2" : hi_ == 3 ? "3" : "8"); }
+            ap_ms(" positional arguments");
+            ap_hp = base;
+            return ap_pfail(ap_msg);
+        }
+        v = ap_ev ? ap_fcall(id, na, ap_hs + base) : 0;
+        ap_hp = base;
+        return v;
+    }
+    if (!ap_ev) return 0;
+    v = ap_name(ap_id);
+    if (!ap_found) { ap_mb("unknown name '"); ap_ms(ap_id); ap_ms("'"); return ap_failm(); }
+    return v;
+}
+static int ap_post(void) {
+    int v = ap_atom(), i, d0 = ap_dp, c;
+    while (1) {
+        c = byte_at(ap_p);
+        if (c == '[') { ap_p++; ap_sk(); i = ap_expr(); if (!ap_tok(']')) return ap_syn(); v = ap_sub(v, i); }
+        else {
+            AP_B(c);
+            if (c == '.') { ap_p++; ap_sk(); if (!ap_ident()) return ap_syn(); v = ap_attr(v, ap_id); }
+            else { AP_B(c); if (c == '(') return ap_pfail("only a function name can be called"); else break; }
+        }
+        ap_deep();
+    }
+    ap_dp = d0;
+    return v;
+}
+static int ap_unary(void) {
+    int c = byte_at(ap_p), neg = 0, sign = 0, v;
+    if (c == '-') { neg = 1; sign = 1; }
+    else { __asm__("" : "+r"(c)); if (c == '+') sign = 1; }       /* (apart: clang makes a pair of such tests a br_table, which the lowering lacks) */
+    if (sign) {
+        ap_p++; ap_sk(); ap_deep();
+        v = ap_unary();
+        ap_dp--;
+        if (!ap_ev || v == 0) return 0;
+        if (!ap_bnum(v)) { ap_mb("a sign needs a number, not "); ap_ms(ap_kind(v)); return ap_failm(); }
+        return neg ? ap_neg(ap_tonum(v)) : ap_tonum(v);
+    }
+    return ap_post();
+}
+static int ap_cat(int a, int b) {                  /* the text a then the text b */
+    int n = AP_N(a) + AP_N(b), r = ap_new(AP_STR, n, n + 1), i;
+    char *d = ap_ar + r + 12;
+    for (i = 0; i < AP_N(a); i++) d[i] = AP_S(a)[i];
+    for (i = 0; i < AP_N(b); i++) d[AP_N(a) + i] = AP_S(b)[i];
+    d[n] = 0;
+    return r;
+}
+/* a op b on numbers, or two texts or two lists for + */
+static int ap_arith(int op, int a, int b) {
+    int ta, tb, n;
+    char s[4];
+    if (!ap_ev || a == 0 || b == 0) return 0;
+    ta = ap_ty(a); tb = ap_ty(b);
+    if (op == '+' && ta == AP_STR && tb == AP_STR) {
+        n = AP_N(a) + AP_N(b);
+        if (n > AP_TXT) { ap_mb("a text is at most 8192 characters"); return ap_failm(); }
+        return ap_cat(a, b);
+    }
+    if (op == '+' && ta == AP_LIST && tb == AP_LIST) {
+        int r, i, na = AP_N(a);
+        n = na + AP_N(b);
+        r = ap_list(n);
+        if (ap_bad) return 0;
+        for (i = 0; i < na; i++) AP_L(r)[i] = AP_L(a)[i];
+        for (i = na; i < n; i++) AP_L(r)[i] = AP_L(b)[i - na];
+        return ap_seal(r, n);
+    }
+    if (!ap_bnum(a) || !ap_bnum(b)) {
+        s[0] = op == 'f' ? '/' : op; s[1] = op == 'f' ? '/' : 0; s[2] = 0; s[3] = 0;
+        ap_mb("cannot use "); ap_ms(s); ap_ms(" on "); ap_ms(ap_kind(a)); ap_ms(" and "); ap_ms(ap_kind(b));
+        return ap_failm();
+    }
+    a = ap_tonum(a); b = ap_tonum(b);
+    if (op == '+') return ap_addsub(a, b, 0);
+    if (op == '-') return ap_addsub(a, b, 1);
+    if (op == '*') return ap_mul(a, b);
+    if (ap_nzero(AP_DG(b), AP_ND)) { ap_fail("division by zero"); return 0; }
+    return ap_divnum(a, b, op == '/' ? 0 : op == 'f' ? 1 : 2);
+}
+static int ap_term(void) {
+    int a = ap_unary(), b, op, d0 = ap_dp;
+    while (1) {
+        op = byte_at(ap_p);
+        if (op == '/') { if (byte_at(ap_p + 1) == '/') { op = 'f'; ap_p++; } }
+        else { AP_B(op); if (op != '*') { AP_B(op); if (op != '%') break; } }
+        ap_p++;
+        if (byte_at(ap_p) == '*') return ap_pfail("** cannot be used in an expression");
+        ap_sk(); ap_deep();
+        b = ap_unary();
+        a = ap_arith(op, a, b);
+    }
+    ap_dp = d0;
+    return a;
+}
+static int ap_sum(void) {
+    int a = ap_term(), b, op, d0 = ap_dp;
+    while (byte_at(ap_p) == '+' || byte_at(ap_p) == '-') {
+        op = byte_at(ap_p); ap_p++; ap_sk(); ap_deep();
+        b = ap_term();
+        a = ap_arith(op, a, b);
+    }
+    ap_dp = d0;
+    return a;
+}
+static int ap_lt(int a, int b) {                   /* a < b on two numbers or two texts: -1, 0, 1 */
+    int ta = ap_ty(a), tb = ap_ty(b), i;
+    if (ap_bnum(a) && ap_bnum(b)) return ap_cmpn(ap_tonum(a), ap_tonum(b));
+    if (ta == AP_STR && tb == AP_STR) {
+        for (i = 0; ; i++) { int x = byte_at(AP_S(a) + i), y = byte_at(AP_S(b) + i); if (x != y) return x < y ? -1 : 1; if (!x) return 0; }
+    }
+    ap_mb("cannot compare "); ap_ms(ap_kind(a)); ap_ms(" with "); ap_ms(ap_kind(b));
+    ap_failm();
+    return 0;
+}
+static int ap_has_text(int h, int n) {              /* the text n is in the text h */
+    int i, j, hn = AP_N(h), nn = AP_N(n);
+    for (i = 0; i + nn <= hn; i++) {
+        for (j = 0; j < nn && AP_S(h)[i + j] == AP_S(n)[j]; j++) ;
+        if (j == nn) return 1;
+    }
+    return 0;
+}
+static int ap_in(int a, int b) {
+    int t = ap_ty(b), i;
+    if (a == 0 || b == 0) return 0;
+    if (t == AP_STR) { if (ap_ty(a) != AP_STR) { ap_fail("'in' on text needs a text"); return 0; } return ap_has_text(b, a); }
+    if (t == AP_OBJ) { if (ap_ty(a) != AP_STR) return 0; ap_member(b, AP_S(a), AP_N(a)); return ap_has; }
+    if (t == AP_LIST) { for (i = 0; i < AP_N(b); i++) if (ap_same(a, AP_L(b)[i])) return 1; return 0; }
+    ap_mb("cannot use 'in' on "); ap_ms(ap_kind(b));
+    ap_failm();
+    return 0;
+}
+/* a comparison, chained: the rest is only read once one has failed */
+static int ap_cmp(void) {
+    int a = ap_sum(), b, op, ok, res = 2, d0 = ap_dp;
+    while (1) {
+        const char *q = ap_p;
+        int c = byte_at(ap_p), d = byte_at(ap_p + 1);
+        op = 0;
+        if (c == '=' && d == '=') { op = 'e'; ap_p = ap_p + 2; }
+        else if (c == '!' && d == '=') { op = 'n'; ap_p = ap_p + 2; }
+        else if (c == '<' || c == '>') { op = c == '<' ? 'l' : 'g'; ap_p++; if (d == '=') { op = op - 'a' + 'A'; ap_p++; } }
+        else if (ap_kw("in")) op = 'i';
+        else if (ap_kw("not")) { if (!ap_kw("in")) { ap_p = q; break; } op = 'o'; }
+        if (!op) break;
+        ap_sk(); ap_deep();
+        if (res == 0) { int sv = ap_ev; ap_ev = 0; b = ap_sum(); ap_ev = sv && !ap_bad; continue; }
+        b = ap_sum();
+        if (!ap_ev) { res = 1; continue; }
+        if (op == 'e') ok = ap_same(a, b);
+        else if (op == 'n') ok = !ap_same(a, b);
+        else if (op == 'i') ok = ap_in(a, b);
+        else if (op == 'o') ok = !ap_in(a, b);
+        else if (a == 0 || b == 0) ok = 0;
+        else { c = ap_lt(a, b); ok = op == 'l' ? c < 0 : op == 'L' ? c <= 0 : op == 'g' ? c > 0 : c >= 0; }
+        res = ok ? 1 : 0;
+        a = b;
+    }
+    ap_dp = d0;
+    return res == 2 ? a : res ? 2 : 1;
+}
+static int ap_not(void) {
+    int v;
+    if (ap_kw("not")) {
+        ap_deep();
+        v = ap_not();
+        ap_dp--;
+        return ap_ev ? (ap_truth(v) ? 1 : 2) : 0;
+    }
+    return ap_cmp();
+}
+static int ap_and(void) {
+    int a = ap_not();
+    while (ap_kw("and")) {
+        if (!ap_ev || !ap_truth(a)) { int sv = ap_ev; ap_ev = 0; ap_not(); ap_ev = sv && !ap_bad; }
+        else a = ap_not();
+    }
+    return a;
+}
+static int ap_or(void) {
+    int a = ap_and();
+    while (ap_kw("or")) {
+        if (!ap_ev || ap_truth(a)) { int sv = ap_ev; ap_ev = 0; ap_and(); ap_ev = sv && !ap_bad; }
+        else a = ap_and();
+    }
+    return a;
+}
+static int ap_expr(void) {
+    int ev0 = ap_ev, a, c;
+    const char *e0 = ap_bad, *eb;
+    ap_deep();
+    a = ap_or();
+    if (ap_kw("if")) {
+        eb = ap_bad;
+        if (eb != e0 && !ap_psyn) { ap_bad = e0; ap_ev = ev0; }       /* an error of the body waits for the test: Python never computes it when the test is false */
+        c = ap_or();
+        if (!ap_kw("else")) return ap_syn();
+        if (ap_bad != e0 || !ev0 || ap_truth(c)) {
+            ap_skip();
+            if (eb != e0 && !ap_bad) { ap_bad = eb; ap_ev = 0; }
+            ap_dp--;
+            return ap_bad ? 0 : a;
+        }
+        a = ap_expr();
+    }
+    ap_dp--;
+    return a;
+}
+/* the value of the expression text s (without its "="), or 0 with ap_bad */
+static int ap_run(const char *s) {
+    int v;
+    ap_psyn = 0;
+    if (slen(s) > 500) { ap_pfail("an expression is at most 500 characters"); return 0; }
+    ap_p = s; ap_ev = 1; ap_dp = 0; ap_sk();
+    v = ap_expr();
+    if (byte_at(ap_p)) ap_syn();
+    ap_ev = 1;
+    return ap_bad ? 0 : v;
+}
+
+/* ---- the functions of the language (names, arguments, bodies: below) */
+static int ap_fn(const char *name) { (void)name; ap_lo = ap_hi = 0; return -1; }
+static const char *ap_fname(int id) { (void)id; return ""; }
+static int ap_fcall(int id, int n, int *a) { (void)id; (void)n; (void)a; return 0; }
+
+/* ---- the steps of a handler */
+static char ap_hn[32];
+static int ap_wl, ap_nstep, ap_loc;
+static void ap_wc(const char *s) { while (*s && ap_wl < 100) { ap_wh[ap_wl] = *s; ap_wl++; s++; } ap_wh[ap_wl] = 0; }
+static void ap_at(const char *step, const char *what, const char *k) {      /* "handler H step N (what 'k')" */
+    ap_wl = 0; ap_wc("handler "); ap_wc(ap_hn); ap_wc(" step "); ap_wc(step); ap_wc(" ("); ap_wc(what);
+    if (k) { ap_wc(" '"); ap_wc(k); ap_wc("'"); }
+    ap_wc(")");
+}
+/* the failure of the step ap_at named: where, why, and the expression when it is short */
+static void ap_locate(int src) {
+    int n = 0, i;
+    const char *w = ap_wh, *e = ap_bad;
+    if (ap_loc) return;
+    ap_loc = 1;
+    for (i = 0; w[i]; i++) { ap_fin[n] = w[i]; n++; }
+    ap_fin[n] = ':'; ap_fin[n + 1] = ' '; n = n + 2;
+    for (i = 0; e[i] && n < 240; i++) { ap_fin[n] = e[i]; n++; }
+    if (src && ap_ty(src) == AP_STR && AP_N(src) > 1 && AP_N(src) < 83) {
+        const char *x = AP_S(src) + 1;
+        for (e = "; the expression is "; *e; e++) { ap_fin[n] = *e; n++; }
+        for (i = 0; x[i]; i++) { ap_fin[n] = x[i]; n++; }
+    }
+    ap_fin[n] = 0;
+    ap_bad = ap_fin;
+}
+static int ap_isx(int v) { return ap_ty(v) == AP_STR && AP_N(v) > 1 && AP_S(v)[0] == '='; }
+static int ap_evalv(int v) {                          /* an expression ("=...") is computed, anything else is itself */
+    if (!ap_isx(v)) return v;
+    ap_bad = 0;
+    return ap_run(AP_S(v) + 1);
+}
+static int ap_assign(const char *name, int v) { int n = ap_envset(name, v); AP_W(n, 3) = 1; return n; }
+static int ap_steps(int list, const char *at) {
+    int i, n = AP_N(list), s, set, k, base;
+    char num[24];
+    for (i = 1; i <= n; i++) {
+        int j = 0, x = i;
+        const char *a = at;
+        ap_nstep++;
+        while (*a) { num[j] = *a; j++; a++; }
+        { char r[8]; int d = 0; while (x) { int q = tmk_div(x, 10); r[d] = '0' + x - ((q << 3) + (q << 1)); d++; x = q; } while (d) { d--; num[j] = r[d]; j++; } }
+        num[j] = 0;
+        s = AP_L(list)[i - 1];
+        ap_at(num, "?", 0);
+        if (ap_nstep > 50) { ap_fail("an event runs at most 50 steps"); ap_locate(0); return 1; }
+        if (ap_ty(s) != AP_OBJ) { ap_fail("a step is an object"); ap_locate(0); return 1; }
+        set = ap_member(s, "set", 3);
+        if (ap_has && ap_ty(set) == AP_OBJ) {
+            base = ap_hp;
+            for (k = 0; k < AP_N(set); k++) {
+                int key = AP_L(set)[2 * k], v;
+                ap_at(num, "set", AP_S(key));
+                v = ap_evalv(AP_L(set)[2 * k + 1]);
+                if (ap_bad) { ap_locate(AP_L(set)[2 * k + 1]); return 1; }
+                ap_hs[ap_hp] = v; ap_hp++;
+            }
+            for (k = 0; k < AP_N(set); k++) ap_assign(AP_S(AP_L(set)[2 * k]), ap_hs[base + k]);
+            ap_hp = base;
+            continue;
+        }
+        set = ap_member(s, "if", 2);
+        if (ap_has) {
+            int then;
+            ap_at(num, "if", 0);
+            then = ap_evalv(set);
+            if (ap_bad) { ap_locate(set); return 1; }
+            { char sub[24]; int m = 0; while (num[m]) { sub[m] = num[m]; m++; } sub[m] = '.'; sub[m + 1] = 0;
+              k = ap_truth(then) ? ap_member(s, "then", 4) : ap_member(s, "else", 4);
+              if (ap_has && ap_ty(k) == AP_LIST && ap_steps(k, sub)) return 1; }
+            continue;
+        }
+        ap_fail("this step is not a kind the app engine knows yet"); ap_locate(0);
+        return 1;
+    }
+    return 0;
+}
+
+/* ---- the event */
+static int ap_line(const char **p, char *dst, int cap) {         /* the next word of a line into dst, 0 when there is none */
+    int n = 0;
+    while (**p == ' ') (*p)++;
+    if (!**p || **p == '\n') return 0;
+    while (**p && **p != ' ' && **p != '\n') { if (n < cap - 1) { dst[n] = **p; n++; } (*p)++; }
+    dst[n] = 0;
+    return 1;
+}
+static int cmd_app(void) {
+    const char *l, *e;
+    char w[32], nm[32], when[16];
+    int n, args = 0, def, names, v, i, rc = 0, nl;
+    n = ap_rd(argc > 1 ? argv[1] : "/app/ev");
+    if (n < 0) { puts_fd(2, "app: runs in the app engine only\n"); return 2; }
+    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0;
+    l = iobuf;
+    ap_line(&l, w, 32);                                  /* app NAME */
+    while (*l && *l != '\n') l++;
+    if (*l) l++;
+    ap_line(&l, w, 32);                                  /* the event */
+    if (!seq(w, "call") && !seq(w, "resume")) { err("app", "bad event line", 0); return 2; }
+    ap_line(&l, ap_hn, 32);
+    if (w[0] == 'r') ap_line(&l, nm, 32);                /* a resume: its path (slice 3) */
+    while (*l == ' ') l++;
+    if (*l == '[') {
+        e = l;
+        while (*e && *e != '\n') e++;
+        args = ap_json(l, e - l);
+        l = e;
+    }
+    if (*l) l++;
+    ap_line(&l, nm, 32);                                 /* now SECONDS TZ */
+    if (ap_line(&l, nm, 32)) { ap_now = ap_pnum(nm, slen(nm)); if (ap_line(&l, nm, 32)) { v = ap_pnum(nm, slen(nm)); ap_tz = ap_int(v, "tz"); } }
+    while (*l && *l != '\n') l++;
+    if (*l) l++;
+    ap_line(&l, when, 16);
+    if (ap_bad) { err("app", ap_bad, 0); return 2; }
+    ap_envset("now", ap_now ? ap_now : ap_nnew(0));
+    def = ap_file("/app/def/on/", ap_hn);
+    if (!ap_found) return 0;
+    if (ap_bad) goto fail;
+    names = ap_member(def, "args", 4);
+    nl = ap_has && ap_ty(names) == AP_LIST ? AP_N(names) : 0;
+    if ((args ? AP_N(args) : 0) != nl) { ap_mb(ap_hn); ap_ms(" takes "); { char b[12]; b[fmt_int(b, nl)] = 0; ap_ms(b); } ap_ms(" values"); ap_failm(); goto fail; }
+    for (i = 0; i < nl; i++) ap_envset(AP_S(AP_L(names)[i]), AP_L(args)[i]);
+    v = ap_member(def, "do", 2);
+    if (ap_has && ap_ty(v) == AP_LIST) ap_steps(v, "");
+    if (ap_bad) goto fail;
+    for (n = ap_env; n; n = AP_W(n, 0)) {
+        const char *nn = AP_S(AP_W(n, 1));
+        if (!AP_W(n, 3) || !nn[0]) continue;
+        v = ap_file("/app/state/", nn);
+        if (ap_found && ap_same(v, AP_W(n, 2))) continue;
+        ap_o = ap_ob; ap_oe = ap_ob + AP_OB;
+        ap_oc('='); ap_os(nn, slen(nn)); ap_oc(' '); ap_dump(AP_W(n, 2)); ap_oc('\n');
+        if (ap_bad) goto fail;
+        write(1, ap_ob, ap_o - ap_ob);
+    }
+    return rc;
+fail:
+    puts_fd(1, "! "); puts_fd(1, ap_bad); putc_fd(1, '\n');
+    return 1;
+}
