@@ -146,7 +146,7 @@ def test_the_terminal_and_the_page_both_make_the_room_and_one_that_is_smaller_do
 def test_the_prompt_line_has_the_size_and_stays_short():
     from tmk import cockpit as C
     line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
-    assert '"{size 40x20} | fits"' in line and len(line) <= 430
+    assert '"{size 40x20} | fits"' in line and len(line) <= 450
 
 
 # ---- a size that is refused, a cancel, the quiet read at the end, the user's own drag (the review of C2) ----------------------------------------------------------

@@ -26,7 +26,7 @@ LINE = "test the app by using each buttons to make sure it display properly at d
 
 def test_the_press_words_a_brain_needs_are_in_the_system_text_so_it_need_not_fail_to_learn_them():
     use_line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
-    for words in ("[Label] presses a button", "(Label=v) fills a field (labels, not HTML names)", "[Add #2] is the 2nd of that label", "{click ID} is for table rows only"):
+    for words in ("[Label] presses a button", "(Label=v) fills a field (labels, not HTML names)", "[Add #2] or (Add #2=v) is the 2nd of that label", "{click ID} is for table rows only"):
         assert words in use_line
 
 

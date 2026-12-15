@@ -321,8 +321,8 @@ def test_the_words_added_to_the_prompt_are_few():
     from tmk import cockpit as C
     line = next(x for x in C.APP_ACTIONS.splitlines() if '"kind":"use"' in x)
     # 1210: the app action names the small edits of a face (`set` face: [[old, new]]), 56 characters; 1500: the component action line, about 270 characters
-    # 430 and 1650: the press words a brain would otherwise learn by failing (3e, +116 characters)
-    assert len(line) <= 430 and len(C.APP_ACTIONS) <= 1650 and '"more"' in line      # about 106 tokens added to the system prompt
+    # 450 and 1670: the press words a brain would otherwise learn by failing (3e, +130 characters)
+    assert len(line) <= 450 and len(C.APP_ACTIONS) <= 1670 and '"more"' in line      # about 106 tokens added to the system prompt
 
 
 ROWS = "\n".join(f"row {n}" for n in range(60))

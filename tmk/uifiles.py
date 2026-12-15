@@ -74,26 +74,26 @@ FACE_LABELS = 8      # labels that a failed press names, to say what is there
 
 def face_control(face, what, label):
     """((n, control), "") of the control of a face's last measure (`report["face"]`) that a brain's word names, else (None, why): `what` "button" is `[Label]` (a button, link or tmk
-    element; `[Label #2]` is the second of that name, as for the buttons of a view), "field" is the name of `(Label=value)` (a field or select, its label in any case). `n` is the
+    element; `[Label #2]` is the second of that name, as for the buttons of a view), "field" is the name of `(Label=value)` (a field or select, its label in any case; `(Label #2=value)` is the second of that name, as for buttons). `n` is the
     number of the control in the measure (`face.N+1` in `layout`, the bridge's `lastEls[n]`). One that is cut, clipped, covered or has no size is not pressed: the words say why."""
     controls, kinds = face["controls"], ("button", "link") if what == "button" else ("field", "select")
     pressable = [(n, c) for n, c in enumerate(controls) if c["k"] in kinds or what == "button" and c["k"].startswith("tmk-")]
 
     def named(text):
         return [(n, c) for n, c in pressable if (c["l"] == text if what == "button" else c["l"].casefold() == text.casefold())]
-    found, at = named(label), None
-    if not found and what == "button" and (m := re.fullmatch(r"(.+) #([0-9]{1,3})", label)):
+    word = "button" if what == "button" else "field"
+    write = (lambda t: f"[{t}]") if what == "button" else (lambda t: f"({t}=...)")      # (how a brain writes it)
+    found = named(label)
+    if not found and (m := re.fullmatch(r"(.+) #([0-9]{1,3})", label)):      # (`Done today #2`: the second of that name, in the order of the face)
         label, at, found = m[1], int(m[2]), named(m[1])
         if found and not 1 <= at <= len(found):
-            return None, f"there is only 1 button named {label!r} in the face: write [{label}]" if len(found) == 1 else f"there are only {len(found)} buttons named {label!r} in the face: [{label} #1] to [{label} #{len(found)}]"
+            return None, f"there is only 1 {word} named {label!r} in the face: write {write(label)}" if len(found) == 1 else f"there are only {len(found)} {word}s named {label!r} in the face: {write(label + ' #1')} to {write(f'{label} #{len(found)}')}"
         found = found[at - 1:at] if found else found
-    word = "button" if what == "button" else "field"
     if not found:
         have = ", ".join(json.dumps(c["l"], ensure_ascii=False) for _, c in pressable if c["l"])
         return None, f"the last look at the face (cat layout) has no {word} {label!r}" + (f"; it has {have[:200]}" if have else f"; it has no {word} to press")
     if len(found) > 1:
-        return None, f"there are {len(found)} {word}s with the name {label!r}: write [{label} #1] to [{label} #{len(found)}] for the one you mean, in the order of the face" if what == "button" \
-            else f"there are {len(found)} fields with the name {label!r}: the face must give them names that differ"
+        return None, f"there are {len(found)} {word}s with the name {label!r}: write {write(label + ' #1')} to {write(f'{label} #{len(found)}')} for the one you mean, in the order of the face"
     n, c = found[0]
     wrong = [f"{FACE_PROBLEMS[a]} ({b})" for a, b in c["p"] if a in FACE_REACH]
     if wrong or not (c["w"] and c["h"]):
