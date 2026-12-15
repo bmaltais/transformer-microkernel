@@ -1037,7 +1037,7 @@ def test_the_steps_behind_a_visible_line_wait_for_it_and_run_on_the_state_as_it_
 
 
 @pytest.mark.parametrize("how", ["failed", "held", "cancelled"])
-def test_a_line_that_failed_or_was_held_skips_the_steps_behind_it_and_a_cancel_ends_the_click(world, how):
+def test_a_line_that_failed_was_held_or_was_cancelled_skips_the_steps_behind_it_and_its_failed_handler_hears_why(world, how):
     w = world()
     turns = w.ck.app_event = Turns()
     real = turns.__call__
@@ -1052,7 +1052,7 @@ def test_a_line_that_failed_or_was_held_skips_the_steps_behind_it_and_a_cancel_e
     time.sleep(0.2)
     state = w.desk._wins[wid].inst.state
     assert [t[1] for t in turns.started] == ["rm x"] and state["n"] == 1      # the second line and the sets behind the first never came
-    assert state["note"] == {"failed": "the line did not run", "held": "held: it needs :approve", "cancelled": ""}[how]      # `failed` hears why (a cancel is not a failure)
+    assert state["note"] == {"failed": "the line did not run", "held": "held: it needs :approve", "cancelled": "cancelled"}[how]      # `failed` hears why (a cancel too: an app that said "deleting…" must not stay so)
 
 
 def _until(cond, seconds=5):

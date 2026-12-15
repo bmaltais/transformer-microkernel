@@ -208,7 +208,11 @@ def test_a_cancelled_line_tells_its_failed_handler_and_runs_nothing_behind_it(wo
     w = world()
     wid, inst = open_app(w, app(*RM_THEN))
     asked = line_of(w)
-    w.ck.app_event = (lambda real: lambda *a, **k: {**real(*a, **k), "cancelled": True})(w.ck.app_event)
+    real = w.ck.app_event
+
+    def cancelled(*a, **k):
+        return {**real(*a, **k), "cancelled": True}
+    w.ck.app_event = cancelled
     click(w, wid)
     assert _until(lambda: asked) and _until(lambda: inst.state["note"] == "cancelled")
     assert inst.state["n"] == 0
