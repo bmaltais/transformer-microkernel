@@ -1069,7 +1069,8 @@ class Desktop:
             if done["held"]:
                 with self._rlock:
                     w.held = [(fx, self.cockpit._held)]      # the cockpit holds one list: the newest held line is the one `:approve` can run, and only an approval of that very list
-            effects = w.inst.refused(fx, "held: it needs :approve" if done["held"] else " ".join(said) or (" ".join(shown) or f"the line gave exit status {done['exit']}" if done["exit"] else "the line did not run"), Trust(done["low"]))
+            last = next((ln.strip()[:200] for ln in reversed("\n".join(shown).splitlines()) if ln.strip()), "")   # the kernel prints its error last
+            effects = w.inst.refused(fx, "held: it needs :approve" if done["held"] else " ".join(said) or (last or f"the line gave exit status {done['exit']}" if done["exit"] else "the line did not run"), Trust(done["low"]))
         if budget is not None:
             budget[1] = deadline()      # (the CPU time of this thread; the reads left are the click's)
         self._after(w, effects, hand=True, budget=budget)

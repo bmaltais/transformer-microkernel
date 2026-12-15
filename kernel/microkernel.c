@@ -984,8 +984,10 @@ static void reap(struct proc *p) {
 }
 
 /* parse one command line [s, e) into stages and run it. A line that does not fit, or that the shell cannot carry out as written, is
- * refused whole with one `sh:` error, before anything runs or is opened: a word is never cut, a `>` target never emptied by a line that
- * then fails, no stage runs of a line with an empty stage, a redirect with no file name or a second `>` (or `<`). The shell has one input
+ * refused with one `sh:` error (status 2) before any of its stages runs or is opened: a word is never cut, a `>` target never emptied by a
+ * line that then fails, no stage runs of a part with an empty stage, a redirect with no file name or a second `>` (or `<`). A segment is
+ * parts joined by `&&` and `||`, and each part is read and refused when its turn comes, so the parts before it have run; a part that
+ * its operator skips is still read, and prints its refusal, but does not run. The shell has one input
  * and one output: `<` is the first stage's stdin and `>` the last stage's stdout, wherever the line writes them. `tmk/policy.py` `_parse`
  * is the host's copy of every rule here, in the same order: the first problem a line has, reading from the left, is the one named.
  * Room is for the longest line (ARGCAP - 1 bytes):

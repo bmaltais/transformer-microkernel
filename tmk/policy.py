@@ -12,9 +12,9 @@ The check is static and runs before the kernel sees the line, so the parser belo
 splits at ';' and newline and run_chain at `&&` and `||` (the host cannot know a status: every part is judged as if it ran, and the one after an operator
 may not, so the shell may still be where the part before it left it), run_line makes words (a '"' opens a quote only at a word start, '#' starts a comment
 only at a word start and hides an operator after it, a single '&' is a blank), '>' '>>' '<' take the next word, every word reaches its command (a line is at most LINE_MAX bytes), at most MAXSTAGE
-stages run one after another so a `cd` in stage 1 moves stage 2. A segment the kernel cannot hold whole (a fifth stage, more than LINE_MAX bytes) or
-cannot carry out as written (an empty stage, a redirect with no file name, or a second `>` or `<`) it
-refuses before anything runs or opens: `_parse` says so (`refused`, the kernel's message) and the segment has no effects. A typed line over LINE_MAX bytes is refused whole;
+stages run one after another so a `cd` in stage 1 moves stage 2. A part of a segment (between `&&` and `||`) that the kernel cannot hold (a fifth stage, more than
+LINE_MAX bytes) or cannot carry out as written (an empty stage, a redirect with no file name, or a second `>` or `<`) it refuses when its turn comes,
+before any of that part's stages runs or opens (the parts before it have run): `_parse` says so (`refused`, the kernel's message) and the part has no effects. A typed line over LINE_MAX bytes is refused whole;
 `line_effects` still calls it opaque, since only the host's count of its bytes says it is too long.
 Paths are resolved as namei() does: '.' and '..' and '//' are lexical, '..' stops at the root. A path that
 walks through something missing makes the operation fail, so the lexical result is always a superset of what can really change.
@@ -36,7 +36,13 @@ import threading
 import time
 from dataclasses import dataclass, fields, replace
 
-from .kernel import BASE_HELP, builtin_names, kernel_defines, segment_spans, shell_segments
+from .kernel import (
+    BASE_HELP,
+    builtin_names,
+    kernel_defines,
+    segment_spans,
+    shell_segments,
+)
 from .layers import MAGIC, LayerError, LayerType, read_layer, unique_suffix
 from .manifest import (
     NAME_MAX,

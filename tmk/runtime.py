@@ -312,6 +312,10 @@ class Runtime:
         self._tag = sh.userfs.tag()   # the saved state the pending lines ran on
         lines, dropped = self.pending.lines(self._tag)
         self._npend = self._pend_tokens = 0
+        if lines and self.pending.kernel() != self.shell.base_abi.hex():   # the lines ran on another kernel (or an older file): a command may mean something else now
+            kept = self.pending.set_aside()
+            self._note(f"{len(lines)} unsaved command(s) of the last session ran on another kernel, so they were not run again: they are in {kept}")
+            lines = []
         if not lines and not sh._mount_had_errors:   # a state that did not load tells nothing about the lines: they stay as they are
             self.pending.clear()   # nothing to run again, and a stale header must not tag the next lines
         if dropped:
@@ -455,7 +459,7 @@ class Runtime:
 
     def _remember(self, line, tokens):
         """Write-ahead: a state-changing line that ran is on disk before its answer is given."""
-        self.pending.add(self._tag, line, self.shell.sh.scopes())
+        self.pending.add(self._tag, line, self.shell.sh.scopes(), self.shell.base_abi.hex())
         self._npend += 1
         self._pend_tokens += tokens
 
@@ -606,7 +610,7 @@ class Runtime:
             refused = [f"{r.get('tool_name')}: not added to the weights: {_plain_reason(r.get('reason', 'rejected'))}\n"
                        for r in (*(step.get("persist") or ()), *([step["tas"]] if step.get("tas") else ())) if not r.get("pass")]
             return {"text": strip_echo(step["stdout"]) + "".join(refused), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
-                    "missing": miss, "aborted": step.get("aborted"), "exit": 0 if step.get("aborted") else dma.status(self.shell.sh)}
+                    "missing": miss, "aborted": step.get("aborted"), "exit": 0 if step.get("aborted") or self.shell.sh.halted is not None else dma.status(self.shell.sh)}   # a halted engine answers no peek
 
     def _rescan(self):
         """The completion cache after a line that ran and was recorded."""

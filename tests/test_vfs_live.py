@@ -501,7 +501,7 @@ def test_a_ufs1_state_dir_opens_and_upgrades_with_its_pending_lines(tmp_path):
     payload = fs.encode(legacy=True)
     assert payload[:4] == b"UFS1"
     L.write_layer(st.fs_path, L.LayerType.USER_FS, payload, ABI)                   # what an older build wrote
-    U.Pending(st.pending_path).add(fs.legacy_tag(), "echo y > /home/y")
+    U.Pending(st.pending_path).add(fs.legacy_tag(), "echo y > /home/y", kernel=ABI.hex())
     with Runtime(st.path) as rt:
         assert any("1 unsaved command(s) of the last session were run again" in n for n in rt.notes), rt.notes
         assert rt.run("cat /home/y")["text"] == "y\n" and rt.run("pwd")["text"] == "/home\n"

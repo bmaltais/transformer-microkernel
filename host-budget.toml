@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 38766
+lines = 38786
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -24,9 +24,9 @@ services = ["draw", "input", "gate", "brain", "net", "files", "clock", "engine"]
 [[raise]]
 date = "2026-12-15"
 pr = 146
-by = 12
+by = 18
 service = "gate"
-why = "the policy is a static port of the kernel parser, so it must split at && and || and judge every part a chain may run (policy.py, kernel.segment_spans)"
+why = "the policy is a static port of the kernel parser, so it must split at && and || and judge every part a chain may run (policy.py, kernel.segment_spans; 6 of the lines are its import, wrapped as ruff asks)"
 
 [[raise]]
 date = "2026-12-15"
@@ -34,6 +34,13 @@ pr = 146
 by = 13
 service = "engine"
 why = "the kernel now owns the exit status; the host only peeks its one global after a line (dma.status) and passes it on in done"
+
+[[raise]]
+date = "2026-12-15"
+pr = 146
+by = 14
+service = "engine"
+why = "pending lines now carry the kernel they ran on (Pending header) and are set aside, not run, on another one: a command may mean something else after a shell change"
 
 # Every tmk/**/*.py maps to one service, or to "moving:N": it goes into the OS at move N of the
 # planned moves (N orders them; see docs/HOST-BOUNDARY.md).
