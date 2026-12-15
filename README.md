@@ -385,6 +385,8 @@ built dice (dice)
 - **Brains:** with no setup it uses the `claude` CLI if you have it. To add a local server (llama-server, ollama, vLLM) or Gemini,
   write `brains.toml` in the state directory; the top of [`tmk/brains.py`](tmk/brains.py) has an example. With several, the
   router learns from a scorecard (`:brains`) which one to ask for which kind of task.
+  Claude and OpenAI entries can set `effort = "low"`, `"medium"` or `"high"`; `:brains` shows configured effort. Claude needs a CLI that supports
+  `--effort`, while OpenAI-compatible servers that reject `reasoning_effort` are retried without it and noted once; `command` brains put flags in `command`.
   Each brain keeps one conversation until you type `:clear` (in memory only; `:brains` shows its size; `--one-shot` asks a fresh brain per question instead).
   Web text read in an earlier turn does not stop a request you type: when the answer would wait only because of it and nothing but reads was done so far, that text and those conversations are dropped and the same line is asked again.
 - **Writing more than one line** (both frontends): Enter sends, Shift+Enter, Alt+Enter or Ctrl+J starts a new line, and the prompt grows with the

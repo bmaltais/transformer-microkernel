@@ -16,12 +16,14 @@ Registry (TOML, one [[brain]] table per brain; unknown keys are an error). cost 
     name = "claude"
     kind = "claude"
     model = "sonnet"                           # optional; vision = true by default
+    effort = "high"                            # optional: low, medium or high
     cost = 1.0
     [[brain]]                                  # llama-server on the 3090 or the GX10
     name = "local"
     kind = "openai"
     url = "http://127.0.0.1:8080"              # /v1/chat/completions is added
     model = "qwen3"
+    effort = "low"
     [[brain]]                                  # ollama
     name = "ollama"
     kind = "openai"
@@ -45,6 +47,9 @@ starts it again from a summary. The default is 100000 for claude and 32000 for t
 Every brain also takes `timeout` (seconds, default 120): how long it may stay silent, with no output, stream event or streamed HTTP data, before the call
 is cut. Each sign of life starts it again, so a long answer that keeps coming is not cut. One answer may take MAX_ANSWER (20 minutes) in all, or its
 `timeout` when that is more. The error says which limit ran out.
+Claude and OpenAI brains may also set `effort = "low" | "medium" | "high"`. Claude passes it as `--effort` and reports a clear error if the CLI
+does not support that flag. OpenAI sends `reasoning_effort`; if a server rejects that parameter, it retries without it, prints one note, and omits it
+for later requests. A `command` brain does not use this setting; put any needed flags in `command`.
 """
 
 from __future__ import annotations
@@ -63,6 +68,7 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -94,6 +100,7 @@ LATENCY_PENALTY, LATENCY_CAP = 0.05, 30.0   # at most this much, reached at LATE
 _POLL = 0.05                        # how often a running call looks at `cancel`
 MAX_ANSWER = 20 * 60.0              # seconds: the most one answer may take however much it keeps sending (a brain's `timeout` above it wins)
 MIN_CONTEXT = 8000                  # tokens: the least a `context` key may say (the system text alone is about 3700, a recap up to 2000)
+_EFFORTS = ("low", "medium", "high")
 
 
 class BrainError(RuntimeError):
@@ -546,22 +553,37 @@ class ClaudeBrain(Brain):
 
     streams = True
 
-    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False, context=100_000):
+    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False, context=100_000, effort=None):
+        if effort is not None and effort not in _EFFORTS:
+            raise ValueError("effort must be low, medium or high")
         super().__init__(name, vision, cost, timeout, local, context)
-        self.model, self.exe = model, exe
+        self.model, self.exe, self.effort = model, exe, effort
 
     def _argv(self, system):
         """The command of every call, one-shot or conversation: the isolation is here once."""
         cmd = [self.exe, "-p", "--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
                "--setting-sources", "", "--system-prompt", system,
                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-        return cmd + ["--model", self.model] if self.model else cmd
+        if self.model:
+            cmd += ["--model", self.model]
+        if self.effort:
+            cmd += ["--effort", self.effort]
+        return cmd
+
+    def _cli_error(self, error):
+        text = str(error)
+        if self.effort and "--effort" in text and re.search(r"\b(unknown|unrecognized|unsupported|unexpected|invalid)\b", text, re.IGNORECASE):
+            return BrainError(f"{self.name}: this Claude CLI does not support --effort; update the CLI or remove effort from this brain's configuration")
+        return error
 
     def _call(self, system, prompt, images, cancel, on_event=None):
         line = _line_of(prompt, images)
         watch = _line_pieces(_Stream(on_event).line) if on_event is not None else None
         with tempfile.TemporaryDirectory(prefix="tmk-brain-") as empty:
-            out = _run(self._argv(system), line.encode(), cancel, self.timeout, self.name, cwd=empty, on_chunk=watch)
+            try:
+                out = _run(self._argv(system), line.encode(), cancel, self.timeout, self.name, cwd=empty, on_chunk=watch)
+            except BrainError as e:
+                raise self._cli_error(e) from None
         result = None
         for raw in out.splitlines():
             if (ev := _result(raw)) is not None:
@@ -588,9 +610,9 @@ class ClaudeBrain(Brain):
             prompt, images = conversation.opening(prompt), [*conversation.images(), *images]
         try:
             return self._text(live.turn(_line_of(prompt, images), cancel, self.timeout, on_event))
-        except BrainError:
+        except BrainError as e:
             conversation.drop()
-            raise
+            raise self._cli_error(e) from None
 
 
 class CommandBrain(Brain):
@@ -694,13 +716,16 @@ class OpenAIBrain(Brain):
 
     streams = True
 
-    def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000):
+    def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000, effort=None):
+        if effort is not None and effort not in _EFFORTS:
+            raise ValueError("effort must be low, medium or high")
         url = chat_completions_url(check_http_url(url, "url"))
         u = urlsplit(url)
         super().__init__(name, vision, cost, timeout, local or local_brain(url), context)
-        self.url, self.model, self.api_key_env = url, model, api_key_env
+        self.url, self.model, self.api_key_env, self.effort = url, model, api_key_env, effort
         self.where = f"{u.scheme}://{u.hostname}{f':{u.port}' if u.port else ''}"   # no userinfo, no query: safe to print
         self.sse = True     # False once the server has refused `stream: true`
+        self._effort_lock, self._effort_rejected = threading.Lock(), False
 
     def _call(self, system, prompt, images, cancel, on_event=None):
         return self._complete([{"role": "system", "content": system}, {"role": "user", "content": _content(prompt, images)}], cancel, on_event)
@@ -724,7 +749,11 @@ class OpenAIBrain(Brain):
         patience = _Patience(self.timeout)      # one for the request and its retry without `stream`
 
         def post(sse):
-            body = json.dumps({"model": self.model, "stream": sse is not None, "messages": messages}).encode()
+            payload = {"model": self.model, "stream": sse is not None, "messages": messages}
+            with self._effort_lock:
+                if self.effort is not None and not self._effort_rejected:
+                    payload["reasoning_effort"] = self.effort
+            body = json.dumps(payload).encode()
             headers = {"Content-Type": "application/json", "Accept": "text/event-stream" if sse is not None else "application/json",
                        "User-Agent": "tmk-brain/0.1"}
             if key:
@@ -732,6 +761,9 @@ class OpenAIBrain(Brain):
             return self._post(body, headers, cancel, patience, sse)
         sse = _SSE(on_event) if on_event is not None and self.sse else None
         status, raw = post(sse)
+        if self.effort is not None and status in (400, 422) and b"reasoning_effort" in raw.lower():
+            self._disable_effort()
+            status, raw = post(sse)
         if sse is not None and status in NO_STREAM:
             sse = None
             status, raw = post(None)
@@ -753,6 +785,13 @@ class OpenAIBrain(Brain):
         if not isinstance(text, str) or not text.strip():
             raise BrainError(f"{self.name}: empty answer")
         return text
+
+    def _disable_effort(self):
+        with self._effort_lock:
+            if self._effort_rejected:
+                return
+            self._effort_rejected = True
+        print(f"{self.name}: server rejected reasoning_effort; retrying without it and omitting it from future requests", file=sys.stderr, flush=True)
 
     def _streamed(self, sse, key):
         """The text of a stream that was read to its end: an error the server sent, too much, or an end before the answer was whole is a BrainError."""
@@ -839,7 +878,7 @@ class OpenAIBrain(Brain):
 
 
 _COMMON = {"name", "kind", "cost", "timeout", "local", "context"}
-_KEYS = {"claude": _COMMON | {"model", "exe", "vision"}, "openai": _COMMON | {"url", "model", "api_key_env", "vision"},
+_KEYS = {"claude": _COMMON | {"model", "exe", "vision", "effort"}, "openai": _COMMON | {"url", "model", "api_key_env", "vision", "effort"},
          "command": _COMMON | {"command"}}
 _REQUIRED = {"claude": (), "openai": ("url", "model"), "command": ("command",)}
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
@@ -876,6 +915,8 @@ def _brain_from(table, number, seen):
     for key in ("vision", "local"):
         if key in table and not isinstance(table[key], bool):
             raise bad(key, "must be true or false")
+    if "effort" in table and table["effort"] not in _EFFORTS:
+        raise bad("effort", f"must be one of {', '.join(_EFFORTS)}")
     if "api_key_env" in table and not _ENV_NAME.match(table["api_key_env"]):   # never echo it: it may be the key itself
         raise bad("api_key_env", "must be the NAME of an environment variable such as GEMINI_API_KEY, not the key itself")
     opts = {k: v for k, v in table.items() if k not in ("name", "kind")}
