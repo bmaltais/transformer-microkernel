@@ -70,6 +70,21 @@ def test_a_lane_that_cannot_open_answers_every_event_at_once_with_one_sentence(t
     assert applane.lane() is not lane      # and the process's lane does not stand in for it
 
 
+def test_a_lane_that_could_not_open_is_tried_again_after_30_s_not_before(tmp_path, monkeypatch):
+    from tmk import applane
+    failed = applane.Lane(base=str(tmp_path / "nothing"))
+    with pytest.raises(applane.LaneError):
+        failed.run(applane.snapshot("t", "call h", {}, {}, {}, 0, 0))
+    made = []
+    monkeypatch.setattr(applane, "Lane", lambda: made.append(1) or failed)      # (no real engine: only whether lane() makes one)
+    monkeypatch.setattr(applane, "_lane", failed)
+    assert applane.lane() is failed and made == []      # within 30 s: the same sentence at once
+    failed.failed -= 31
+    applane.lane()
+    assert made == [1]      # after it: made anew (a full disk freed, a build done)
+    monkeypatch.setattr(applane, "_lane", None)
+
+
 def test_the_sweep_keeps_a_built_folder_another_checkout_opened_lately_and_a_live_process_folder(tmp_path):
     from tmk import applane
     old, fresh, mine, dead, live = (tmp_path / n for n in ("lane-built-old", "lane-built-fresh", "lane-built-mine", "lane-99999999-x", f"lane-{os.getpid()}-x"))

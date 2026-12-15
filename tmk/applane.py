@@ -123,7 +123,7 @@ class Lane:
                     self._event(job)
         except Exception as e:   # noqa: BLE001 - the engine is gone: every wait ends with a sentence
             if not self.up.is_set():
-                self.why = f"{type(e).__name__}: {e}"      # (an engine that cannot open is not made again at every event: `lane`)
+                self.why, self.failed = f"{type(e).__name__}: {e}", time.monotonic()      # (an engine that cannot open is tried again only after 30 s: `lane`)
             self._fail_all(f"the app engine stopped ({type(e).__name__}: {e})")
         finally:
             with self.lock:
@@ -209,10 +209,10 @@ _guard = threading.Lock()
 
 
 def lane() -> Lane:
-    """The process's lane (made by the first event or the desktop's start: that is its warm-up). One that stopped is made anew, unless it could not open."""
+    """The process's lane (made by the first event or the desktop's start: that is its warm-up). One that stopped is made anew; one that could not open, after 30 s (a full disk, a build rewriting the lane kernel)."""
     global _lane
     with _guard:
-        if _lane is None or _lane.stopped.is_set() and not _lane.why:
+        if _lane is None or _lane.stopped.is_set() and (not _lane.why or time.monotonic() - _lane.failed > 30):      # (30 s)
             _lane = Lane()
         return _lane
 
