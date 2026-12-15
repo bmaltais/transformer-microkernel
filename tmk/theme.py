@@ -2,7 +2,7 @@
 
 Omarchy keeps its theme in ~/.local/state/omarchy/current/ (`theme.name`, `theme/colors.toml`); this module only reads there. A
 user-edited file is untrusted: only `#rgb`/`#rrggbb` colours, a font family of letters, digits and " ._+-", and a size of 5 to 40 survive,
-so nothing in the stylesheet css() writes can come from anywhere else. A palette is not trusted to be readable either: every text role of
+so nothing in the stylesheet desk_css() writes can come from anywhere else. A palette is not trusted to be readable either: every text role of
 `Theme.ink` is checked (WCAG contrast >= 4.5 against the background and the surface) and mixed toward the foreground until it passes, and
 the chart colours are picked for contrast and distance from each other (OKLab), as Omarchy themes repeat
 colours (retro-82 has magenta == blue).
@@ -330,41 +330,28 @@ class Watcher:
 
 
 # ---- the stylesheet -------------------------------------------------------------------------------------------------------
-def font_props(mono=None, size=None, sans=None):
-    """The custom properties of a font family (monospace, and the sans that follows it unless one is given) and size in points; what
-    fails the checks is left out."""
+def font_props(mono=None, sans=None):
+    """The custom properties of a font family (monospace, and the sans that follows it unless one is given); what fails the checks is left out."""
     props = {}
     if isinstance(mono, str) and FAMILY.fullmatch(mono):
         props["mono"] = f'"{mono}", {MONO}'
         props["sans"] = "var(--mono)"
     if isinstance(sans, str) and FAMILY.fullmatch(sans):
         props["sans"] = f'"{sans}", {SANS}'
-    if isinstance(size, (int, float)) and not isinstance(size, bool) and SIZE_RANGE[0] <= size <= SIZE_RANGE[1]:
-        props["size"] = f"{size:g}pt"
     return props
 
 
 def _props(theme, extra):
-    """(custom properties by name, the color-scheme declaration) of a theme and the validated `extra` that goes after it."""
+    """(custom properties by name, the color-scheme declaration) of a theme and the validated `extra` that goes after it (`desk_css` maps them)."""
     props, scheme = {}, ""
     if theme is not None:
         ink = theme.ink
         props = {"bg": ink["bg"], "panel": ink["surface"], "fg": ink["fg"], "dim": ink["dim"], "line": ink["line"], "accent": ink["accent"],
                  "on-accent": ink["on_accent"], "err": ink["err"], "ok": ink["ok"], "warn": ink["warn"], "chip": ink["raised"],
-                 **{f"s{i}": c for i, c in enumerate(ink["series"])}, **font_props(theme.font, theme.size)}
+                 **{f"s{i}": c for i, c in enumerate(ink["series"])}, **font_props(theme.font)}
         scheme = f"color-scheme: {'dark' if theme.dark else 'light'}; "
     props.update(extra or {})
     return props, scheme
-
-
-def css(theme, extra=None):
-    """A `:root` block that overrides the custom properties of tmk/web/style.css; "" for no theme and no extra. Only validated values go in.
-    extra: more custom properties ({name: text}, written after the theme's own) that the caller has validated (tmk/style.py)."""
-    props, scheme = _props(theme, extra)
-    if not props and not scheme:
-        return ""
-    body = " ".join(f"--{k}: {v};" for k, v in props.items())
-    return f":root {{ {scheme}{body} }}\n"
 
 
 # The same palette for the desk page (/desk/theme.css): its variables are unkernel's, not style.css's. A name of `props` -> the variables it sets there.
@@ -375,9 +362,10 @@ DESK_NAMES = {"bg": ("--color-bg",), "panel": ("--color-surface",), "chip": ("--
 
 
 def desk_css(theme, extra=None):
-    """The stylesheet of the desk page: the palette and the fonts of `css()` on unkernel's `--color-*`, `--font-*` and `--wm-*`, for both of its
+    """The stylesheet of the desk page: the palette and the fonts of a theme on unkernel's `--color-*`, `--font-*` and `--wm-*`, for both of its
     schemes (the page sets `data-theme` to the theme's own; a rule on `:root[data-theme]` placed after theirs beats theirs of the same weight).
-    "" when `css()` is."""
+    "" for no theme and no extra. Only validated values go in. extra: more custom properties ({name: text}, written after the theme's own) that the
+    caller has validated (tmk/style.py)."""
     props, scheme = _props(theme, extra)
     if not props and not scheme:
         return ""

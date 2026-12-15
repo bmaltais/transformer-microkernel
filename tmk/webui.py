@@ -237,8 +237,8 @@ class WebUI:
 
     # ---- the look ------------------------------------------------------------------------------------------------------------------
     def theme(self, force=False):
-        """(stylesheet, stamp) of the look (Omarchy's theme and style.tmk): ("", "") when there is neither. The stamp changes when the stylesheet
-        or a token of the windows does. `force` looks now, whatever the poll interval."""
+        """(the stylesheet of /desk/, stamp) of the look (Omarchy's theme and style.tmk): ("", "") when there is neither. The stamp changes when the
+        stylesheet or a token of the windows does. `force` looks now, whatever the poll interval."""
         with self._theme_lock:
             now = time.monotonic()
             if self._look is not None and not force and now - self._theme_at < self.theme_poll:
@@ -250,15 +250,14 @@ class WebUI:
             else:
                 changed = self._look.poll()
             if changed:
-                css = self._look.css()
+                css = self._look.desk_css()
                 mark = css + (json.dumps(self._look.tokens, sort_keys=True) if desk is not None else "")
                 self._theme = (css, hashlib.sha256(mark.encode()).hexdigest()[:10] if mark else "")
             return self._theme
 
     def desk_theme(self):
-        """The stylesheet of /desk/ (`Look.desk_css`): the look of `theme()`, on unkernel's variables."""
-        self.theme()
-        return self._look.desk_css()
+        """The stylesheet of /desk/: the look of `theme()`, on unkernel's variables."""
+        return self.theme()[0]
 
     def look_info(self, force=False):
         """What the page needs of the look besides the stylesheet: the stamp, the tokens of the windows and what the settings menu offers."""
@@ -515,10 +514,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(f"id: {ev['id']}\ndata: {json.dumps(ev, default=str)}\n\n".encode())
 
     def api_state(self, q):
-        c = self.ui.cockpit
-        scores = getattr(c, "scores", None) or getattr(getattr(c, "router", None), "scores", None)   # the router owns the scorecard
-        self._json({"telemetry": c.telemetry(), "history": list(c.history), "pins": c.pins(),
-                    "scores": scores() if callable(scores) else [], "theme": self.ui.theme()[1], "look": self.ui.look_info()})
+        self._json({"history": list(self.ui.cockpit.history), "theme": self.ui.theme()[1], "look": self.ui.look_info()})
 
     api_state.method = "GET"
 

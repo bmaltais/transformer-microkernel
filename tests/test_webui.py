@@ -27,7 +27,6 @@ class FakeCockpit:
         self.numbers = []      # (ask, window) of each submit
         self.gate = None                       # set to an Event to hold a turn open
         self.refusal = ""                      # set to a text: `submit` raises Busy with it (a line that may not run beside the turn that waits for a brain)
-        self.router = type("R", (), {"scores": staticmethod(lambda: [{"brain": "fake", "task": "command", "passes": 3}])})()
 
     def emit(self, type_, **fields):
         with self._lock:
@@ -70,12 +69,6 @@ class FakeCockpit:
     def cancel(self):
         self.calls.append(("cancel",))
         return True
-
-    def telemetry(self):
-        return {"busy": self.running, "tok_s": 1.5, "context_tokens": 10, "tools": 4, "brain": "fake", "post": "pass", "net": False}
-
-    def pins(self):
-        return ["demo"]
 
     def complete(self, text):
         return [w for w in ("ls", "list", "cat") if w.startswith(text.split(" ")[-1])]
@@ -401,8 +394,7 @@ def test_submit_decodes_attachments(ui, fake):
 
 def test_the_other_endpoints_reach_the_cockpit(ui, fake):
     st, _, state = req(ui, "GET", "/api/state")
-    assert st == 200 and state["history"] == ["ls", "cat notes"] and state["pins"] == ["demo"] and state["telemetry"]["tok_s"] == 1.5
-    assert state["scores"][0]["brain"] == "fake"
+    assert st == 200 and state["history"] == ["ls", "cat notes"] and set(state) == {"history", "theme", "look"}      # what the page reads (the history) and the look's stamp
     assert req(ui, "GET", "/api/complete?text=cat%20l")[2] == {"candidates": ["ls", "list"]}
     assert req(ui, "GET", "/api/bar?text=cat%20l")[2] == {}      # the bar is off in this cockpit
     assert post(ui, "cancel", {})[2] == {"cancelled": True}
@@ -493,7 +485,7 @@ def test_the_server_follows_the_cockpit_only_while_it_runs(fake):
 
 def test_blocks_js_reads_no_table_or_chart_option_from_a_payload():
     js = (WEB / "blocks.js").read_text()
-    assert "b.stacked" not in js and "b.num" not in js and "opt.num" in js      # only the page that draws sets them
+    assert "b.stacked" not in js and "b.num" not in js and "b.tips" not in js      # (the page's own `opt` has only `fit`, `rev`: nothing else is read)
 
 
 def test_every_font_size_follows_the_base_size_and_the_default_is_unchanged():

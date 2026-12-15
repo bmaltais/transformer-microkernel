@@ -15,8 +15,8 @@ Only validated values reach CSS: `#rgb`/`#rrggbb` colours, a font family of tmk.
 NaN) and fixed words; the document is checked when it is written and again when it is read, so a file edited by hand cannot put anything else
 in a stylesheet. `auto` is the Omarchy theme when there is one, else today's look; the contrast correction of Theme.ink applies to every
 palette. Look is what a frontend holds: it follows the Omarchy theme (tmk.theme.Watcher) and this layer, and gives the Theme (colours),
-the stylesheet (`css()`), and the tokens (`tokens`, with defaults) of the window. With no style.tmk its stylesheet is `theme.css(...)` byte for
-byte. A few palettes ship in packs/themes/*.json (bundled_themes()); `:style theme NAME` copies one into the document, which stays complete in
+the stylesheet of the desk page (`desk_css()`), and the tokens (`tokens`, with defaults) of the window. With no style.tmk its stylesheet is
+`theme.desk_css(...)` byte for byte. A few palettes ship in packs/themes/*.json (bundled_themes()); `:style theme NAME` copies one into the document, which stays complete in
 itself. The manifest offers one rule per thing that is set (theme, density, font, window) with the `:style ...` line that sets it."""
 
 from __future__ import annotations
@@ -34,11 +34,10 @@ from .manifest import Capability
 NAME = "style.tmk"
 THEME_NAME = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 MAX_THEMES = 16
-DENSITY = {"compact": ("4px", "1.3"), "normal": ("8px", "1.45"), "roomy": ("12px", "1.65")}   # --pad, --row
+DENSITY = ("compact", "normal", "roomy")      # (the desk has no counterpart: the TUI reads the word)
 WINDOW = {"radius": (0, 24), "title": (24, 48), "gap": (0, 32), "shadow": (0, 3), "opacity": (0.6, 1)}   # numbers: whole, bar opacity
 WORDS = {"buttons": ("right", "left"), "wallpaper": ("plain", "gradient", "dots")}
 WINDOW_DEFAULTS = {"radius": 10, "title": 34, "gap": 8, "shadow": 2, "opacity": 1, "buttons": "right", "wallpaper": "gradient"}
-PX = ("radius", "title", "gap")   # written with px
 SUMMARY = "How the cockpit looks: the theme, the fonts, the density and the window tokens. :style KEY VALUE changes one, :undo-ui goes back."
 PACKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "themes")
 
@@ -82,7 +81,7 @@ def _check(doc):
     if "size" in font:
         real("font size", font["size"], *theme.SIZE_RANGE)
     if "density" in doc:
-        word("density", doc["density"], tuple(DENSITY))
+        word("density", doc["density"], DENSITY)
     win = keys_in("window", doc.get("window", {}), WINDOW_DEFAULTS)
     for k, v in win.items():
         if k in WORDS:
@@ -237,7 +236,7 @@ class Look:
 
     def __init__(self, layer=None, fonts=False):
         self.layer, self._watch, self._seen = layer, theme.Watcher(fonts=fonts), None
-        self.theme, self.tokens, self._css, self._desk = None, {}, "", ""
+        self.theme, self.tokens, self._desk = None, {}, ""
         self._build()
 
     def poll(self):
@@ -247,12 +246,9 @@ class Look:
             moved = self.layer.poll() | moved | (self.layer.generation != self._seen)
         if not moved:
             return False
-        before = (self.theme, self.tokens, self._css, self._desk)
+        before = (self.theme, self.tokens, self._desk)
         self._build()
-        return (self.theme, self.tokens, self._css, self._desk) != before
-
-    def css(self):
-        return self._css
+        return (self.theme, self.tokens, self._desk) != before
 
     def desk_css(self):
         """The same look for the desk page (tmk/theme.py `desk_css`)."""
@@ -271,12 +267,9 @@ class Look:
         self.theme = base
         win = {**WINDOW_DEFAULTS, **doc.get("window", {})}
         self.tokens = {"density": doc.get("density", "normal"), **win}
-        extra = {} if base is not None else theme.font_props(font.get("mono"), font.get("size"))
+        extra = {} if base is not None else theme.font_props(font.get("mono"))
         if "sans" in font:
             extra["sans"] = theme.font_props(sans=font["sans"])["sans"]
-        if "density" in doc:
-            extra["pad"], extra["row"] = DENSITY[doc["density"]]
-        for k, v in doc.get("window", {}).items():
-            if k in WINDOW:
-                extra[f"win-{k}"] = f"{v:g}px" if k in PX else f"{v:g}"
-        self._css, self._desk = theme.css(base, extra), theme.desk_css(base, extra)
+        if "title" in doc.get("window", {}):       # (the one window token that /desk/ has a counterpart for)
+            extra["win-title"] = f"{doc['window']['title']:g}px"
+        self._desk = theme.desk_css(base, extra)

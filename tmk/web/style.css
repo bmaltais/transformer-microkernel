@@ -1,7 +1,7 @@
 /* The blocks of tmk-os (blocks.js), drawn in a window of /desk/ (the build puts all of this under .tmk-host). One accent colour; the series colours only appear inside charts. No inline styles anywhere (CSP). */
 :root {
   color-scheme: light dark;
-  /* --size is the base of the text sizes below (11, 12, 13 and 20 of 14); tmk/theme.py still writes it, and tests/test_theme.py holds the two together. */
+  /* --size is the base of the text sizes below (11, 12, 13 and 20 of 14); the desk's own sheet (desktop/overlay/tmk.css) sets it. */
   --size: 14px;
   --fs-xs: max(calc(11rem / 14), 10px); --fs-s: max(calc(12rem / 14), 10.5px); --fs-m: calc(13rem / 14); --fs-big: calc(20rem / 14);
   --bg: #f7f8f9; --panel: #ffffff; --fg: #1b1f24; --dim: #5d6670; --line: #d3d8de; --accent: #0b64c0; --on-accent: #ffffff;

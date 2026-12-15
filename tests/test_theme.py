@@ -5,7 +5,6 @@ import re
 import stat
 import sys
 import time
-from pathlib import Path
 
 import pytest
 
@@ -107,7 +106,7 @@ def test_off_omarchy_or_a_damaged_file_gives_none_and_never_raises(home):
         put(home, bad)
         assert T.load() is None, bad
     (home / ".local/state/omarchy/current/theme/colors.toml").write_bytes(b"\xff\xfe\x00 = 1")
-    assert T.load() is None and T.css(None) == ""
+    assert T.load() is None and T.desk_css(None) == ""
 
 
 def test_nothing_from_a_user_file_can_reach_the_stylesheet(home, monkeypatch):
@@ -120,12 +119,12 @@ def test_nothing_from_a_user_file_can_reach_the_stylesheet(home, monkeypatch):
     (home / ".config/ghostty/config").write_text("font-size = 9; x\n")
     t = T.load(fonts=True)
     assert (t.font, t.size) == (None, None) and evil not in str(t.colors.values()) and "extra" not in t.colors and "t" not in t.colors
-    css = T.css(t)
+    css = T.desk_css(t)
     assert "url" not in css and "body" not in css and "Evil" not in css and "display" not in css
     t = T.Theme("x", True, {"background": "#000000", "foreground": "#ffffff"}, font='A"; } body {', size=9999.0)   # even a hand-made Theme
-    assert "body" not in T.css(t) and "--size" not in T.css(t) and "--mono" not in T.css(t)
-    values = re.findall(r"--[a-z0-9-]+: ([^;]*);", T.css(T.load()))
-    assert all(re.fullmatch(r"#[0-9a-f]{6}|var\(--mono\)", v) for v in values)
+    assert "body" not in T.desk_css(t) and "--font-mono" not in T.desk_css(t)
+    values = re.findall(r"--[a-z0-9-]+: ([^;]*);", T.desk_css(T.load()))
+    assert all(re.fullmatch(r"#[0-9a-f]{6}(?:[0-9a-f]{2})?|var\(--font-mono\)|none", v) for v in values)
 
 
 def test_the_font_family_comes_from_omarchy_then_fontconfig(home, monkeypatch):
@@ -167,20 +166,17 @@ def test_the_font_size_comes_from_the_default_terminal_first(home):
     assert T.load(fonts=True).size == 9
 
 
-def test_css_overrides_exactly_the_stylesheets_custom_properties(home):
+def test_desk_css_writes_only_unkernels_variables_with_the_scheme_the_palette_has(home):
     put(home, RETRO)
     tool(home, "omarchy", "JetBrainsMono Nerd Font")
     (home / ".config/ghostty").mkdir(parents=True)
     (home / ".config/ghostty/config").write_text("font-size = 9\n")
-    css = T.css(T.load(fonts=True))
-    props = set(re.findall(r"--([a-z0-9-]+):", css))
-    sheet = Path(__file__).parent.joinpath("..", "tmk", "web", "style.css").read_text()
-    declared = set(re.findall(r"--([a-z0-9-]+):", sheet.split("* {")[0]))
-    assert props == {d for d in declared if not d.startswith("fs-")}     # --fs-*: text sizes the sheet itself derives from --size
-    assert css.startswith(":root { color-scheme: dark; --bg: #05182e;") and '--mono: "JetBrainsMono Nerd Font", ui-monospace' in css
-    assert "--sans: var(--mono);" in css and "--size: 9pt;" in css and css.count("\n") == 1
-    assert "color-scheme: light" in T.css(T.Theme("l", False, {"background": "#ffffff", "foreground": "#000000"}))
-    assert "--mono" not in T.css(T.load())
+    css = T.desk_css(T.load(fonts=True))
+    assert all(p.startswith(("color-", "font-", "wm-")) for p in re.findall(r"--([a-z0-9-]+):", css))      # no name of the old sheet, no size (the desk has no counterpart)
+    assert css.startswith(":root[data-theme] { color-scheme: dark; --color-bg: #05182e;") and '--font-mono: "JetBrainsMono Nerd Font", ui-monospace' in css
+    assert "--font-sans: var(--font-mono);" in css and "size" not in css
+    assert "color-scheme: light" in T.desk_css(T.Theme("l", False, {"background": "#ffffff", "foreground": "#000000"}))
+    assert "--font-mono" not in T.desk_css(T.load())
 
 
 def test_the_watcher_reports_a_change_once_and_survives_a_swap_in_progress(home):
