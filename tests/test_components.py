@@ -65,6 +65,11 @@ def test_every_element_that_ships_checks_and_the_tokens_and_the_base_are_first(l
     assert "--accent" in layer.elements()["tokens"].css and "--sw" in layer.elements()["switch"].css
 
 
+def test_the_base_keeps_a_hidden_element_hidden_whatever_display_a_class_gives_it(layer):
+    """A face's `.empty{display:flex}` plus `hidden` showed the element: the base's own rule outranks any class (the real-Claude run of roadmap 2c found it)."""
+    assert "[hidden]{display:none!important}" in layer.elements()["base"].css.replace(" ", "")
+
+
 def test_a_folder_is_read_with_its_files_and_a_damaged_one_is_not_offered(tmp_path):
     ship = shipped_dir(tmp_path, js="tmk.define('mine', class extends tmk.Element {})")
     shipped_dir(tmp_path, "bad", front="no front matter")

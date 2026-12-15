@@ -39,6 +39,8 @@ export const WORDS = {
 	tooMany: (max: number) => `At most ${max} attachments.`,
 	tooBig: (name: string, max: number) => `${name} would take the attachments over ${max / 1024 / 1024} MB.`,
 	unreadable: (name: string) => `Could not read ${name}.`,
+	lineMark: "$",
+	lineLabel: (title: string) => `Command line of ${title}`,
 	undo: "Undo last change",
 	removeApp: (title: string) => `Remove ${title}`,
 	removed: (title: string) => `Removed ${title}. Undo last change brings it back.`,

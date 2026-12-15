@@ -20,6 +20,8 @@ The window is glass already: it blurs the wallpaper, and your page is see-throug
 - No Apple names and no SF fonts anywhere: the font is var(--sans).
 - An empty app says what to do first. 300 px wide works too.
 
+TERMINAL-LIKE APP: add "line": {"into": "out", "hint": "a command"} and "out": "" in state. The window gets an input bar below the page that runs what the person types as the Terminal would (commands, tools, questions) and adds the output to out after "$ line". The page only shows out, in a <pre>; it cannot type for the person. An app with a line cannot "ask" a brain or make a request of its own (what the person's line read is in its state); the person's own question typed in the bar still works. Example: /skills/gui-app/ref/terminal
+
 PARTS: the elements (components.tmk), one place that every app uses by name
 {{components}}
 Read one: cat /components/NAME/element.md (the css and js beside it). Use them as their example shows and write no CSS of your own for what an element does: when it changes, every app follows. Ones with behaviour are tags that bind to declared state: <tmk-switch bind="on">, <tmk-slider bind="volume" min="0" max="100">, <tmk-seg bind="view"> of buttons with value; call="handler" calls a handler with {value}. To change an element for every app, or to make a new one (a rating of stars), not just this app: /skills/gui-app/ref/components.md.

@@ -330,6 +330,18 @@ def test_the_trace_names_the_brain_that_failed_when_the_next_one_is_refused_befo
     assert rec["brain"] == "a" and not rec["ok"]
 
 
+def test_a_line_typed_in_an_apps_bar_is_traced_with_the_app(make, tmp_path):
+    from tmk import trace as T
+    from tmk import userfs as U
+    tr = T.Trace(U.StateDir(str(tmp_path / "st")), bytes(range(32)))
+    ck = C.Cockpit(FakeRuntime(), FakeRouter([]), DirStore(tmp_path / "docs"), None, trace=tr)
+    ck.submit("ls", via="term")
+    ck.submit("pwd")
+    ck.close()
+    first, second = tr.records()
+    assert first["via"] == "term" and "via" not in second
+
+
 def test_a_record_names_the_brains_asked_only_when_there_were_several(make, tmp_path):
     from tmk import trace as T
     from tmk import userfs as U

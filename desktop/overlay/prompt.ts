@@ -16,8 +16,8 @@ export interface PromptHost {
 	say(cls: string, text: string): void;
 	busy(): boolean;
 	stop(): void;
-	/** The number of the question that this page shows (goes with every line). */
-	q(): number;
+	/** Sends one line (and its files) to the server: the Terminal's own, or the bar of an app's window (its `line`). Rejects with the server's sentence. */
+	submit(line: string, files: { name: string; mime: string; data: string }[]): Promise<void>;
 	/** A reason why a line may not go now (it would answer nothing), else null. */
 	refuse(line: string): string | null;
 }
@@ -35,13 +35,17 @@ export function folded(text: string): (string | Node)[] {
 		h("pre", { text: text.slice(cut).replace(/^\n/, "") }))];
 }
 
-export function makePrompt(host: PromptHost) {
-	const input = h("textarea", { class: "tmk-line", rows: "1", spellcheck: "false", autocomplete: "off", "aria-label": "Prompt" }) as HTMLTextAreaElement;
+/** The lines typed on this page, oldest first: ONE list for the Terminal's prompt and the bar of every app window, so a line typed in either is in the other's Up-arrow (the server's `history` fills it). */
+const hist: string[] = [];
+
+/** `files: false` is the bar of an app's window: no pictures or files, and none of the page's drops and pastes (the Terminal's prompt takes those). */
+export function makePrompt(host: PromptHost, { files: withFiles = true, label = "Prompt" } = {}) {
+	const input = h("textarea", { class: "tmk-line", rows: "1", spellcheck: "false", autocomplete: "off", "aria-label": label }) as HTMLTextAreaElement;
 	const ghostEl = h("div", { class: "tmk-ghost", "aria-hidden": "true" }), probe = h("textarea", { class: "tmk-line tmk-probe", rows: "1", tabindex: "-1", "aria-hidden": "true" }) as HTMLTextAreaElement;
 	const field = h("div", { class: "tmk-field" }, ghostEl, input, probe), chips = h("div", { class: "tmk-chips" }), hints = h("div", { class: "tmk-hints", "aria-live": "polite" });
 	const file = h("input", { type: "file", multiple: "", hidden: true }) as HTMLInputElement;
 	const attach = h("button", { type: "button", class: "tmk-attach", title: WORDS.attach, "aria-label": WORDS.attach, text: "+", onclick: () => file.click() });
-	let hist: string[] = [], hi = -1, draft = "", pending: Pending[] = [], ghost = "", barTimer: ReturnType<typeof setTimeout> | undefined, barSeq = 0, barFetch: AbortController | undefined, pasteN = 0;
+	let hi = -1, draft = "", pending: Pending[] = [], ghost = "", barTimer: ReturnType<typeof setTimeout> | undefined, barSeq = 0, barFetch: AbortController | undefined, pasteN = 0;
 	const pastes = new Map<number, string>();      // token number -> the text it stands for
 	const search = { on: false, q: "", at: 0, saved: "" };
 	const note = (t: string) => host.say("err", t);
@@ -57,7 +61,7 @@ export function makePrompt(host: PromptHost) {
 	// ---- the height: one row is as tall as an input was; more rows make it taller, up to 40% of the window, and then it scrolls ----
 	const rowsHeight = (t: string) => { probe.style.width = input.clientWidth + "px"; probe.value = t; return probe.scrollHeight; };
 	function grow() {
-		const keep = input.scrollTop, win = (input.closest(".tmk-console") as HTMLElement | null)?.clientHeight || window.innerHeight;
+		const keep = input.scrollTop, win = (input.closest(".tmk-console, .tmk-app") as HTMLElement | null)?.clientHeight || window.innerHeight;
 		input.style.height = "";
 		const one = input.offsetHeight, full = input.scrollHeight + input.offsetHeight - input.clientHeight, cap = Math.max(one, Math.round(win * 0.4));
 		if (full > one) input.style.height = Math.min(full, cap) + "px";
@@ -120,7 +124,7 @@ export function makePrompt(host: PromptHost) {
 		if (n > MAX_TEXT) { note(WORDS.tooLong(MAX_TEXT, n)); return; }
 		const files = [...pending];
 		try {
-			await host.api("/api/submit", { line: text, q: host.q(), ...(files.length ? { attachments: files.map(({ name, mime, data }) => ({ name, mime, data })) } : {}) });
+			await host.submit(text, files.map(({ name, mime, data }) => ({ name, mime, data })));
 			if (hist[hist.length - 1] !== text) hist.push(text);
 			if (input.value.startsWith(typed)) setPrompt(input.value.slice(typed.length));      // only what was sent goes: what was typed or attached while the answer was on its way stays
 			hi = -1;
@@ -248,12 +252,14 @@ export function makePrompt(host: PromptHost) {
 	// Pictures and files go to the prompt from anywhere on the page but an app: not into a window of an app, and not into another field (a form's input is the app's, not ours).
 	const mine = (t: EventTarget | null) => { const el = t instanceof Element ? t : null; return !el || (!el.closest(".tmk-app") && (el === input || !el.closest("input, textarea, select, [contenteditable]"))); };
 	const own = (t: EventTarget | null) => !(t instanceof Element) || !t.closest("input[type=file]");      // (a file input takes what is dropped on it itself; anywhere else a drop that nobody takes would open the file in the page)
-	document.addEventListener("dragover", (e) => { if (!hasFiles(e)) return; if (mine(e.target)) { e.preventDefault(); row.classList.add("drop"); } else if (own(e.target)) { e.preventDefault(); row.classList.remove("drop"); } });
-	document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) row.classList.remove("drop"); });
-	document.addEventListener("drop", (e) => { if (!hasFiles(e)) return; row.classList.remove("drop"); if (mine(e.target)) { e.preventDefault(); void addFiles([...e.dataTransfer!.files]); } else if (own(e.target)) e.preventDefault(); });
-	document.addEventListener("paste", (e) => { const files = e.clipboardData && mine(e.target) ? [...e.clipboardData.files] : []; if (files.length) { e.preventDefault(); void addFiles(files); } });
+	if (withFiles) {
+		document.addEventListener("dragover", (e) => { if (!hasFiles(e)) return; if (mine(e.target)) { e.preventDefault(); row.classList.add("drop"); } else if (own(e.target)) { e.preventDefault(); row.classList.remove("drop"); } });
+		document.addEventListener("dragleave", (e) => { if (!e.relatedTarget) row.classList.remove("drop"); });
+		document.addEventListener("drop", (e) => { if (!hasFiles(e)) return; row.classList.remove("drop"); if (mine(e.target)) { e.preventDefault(); void addFiles([...e.dataTransfer!.files]); } else if (own(e.target)) e.preventDefault(); });
+		document.addEventListener("paste", (e) => { const files = e.clipboardData && mine(e.target) ? [...e.clipboardData.files] : []; if (files.length) { e.preventDefault(); void addFiles(files); } });
+	}
 
-	return { chips, hints, row, field, file, attach, input, send, grow, setHistory: (l: string[]) => { hist = l; }, setPrompt,
+	return { chips, hints, row, field, file, attach, input, send, grow, dispose: () => window.removeEventListener("resize", grow), setHistory: (l: string[]) => { hist.splice(0, hist.length, ...l); }, setPrompt,
 		/** The row of the prompt: the label, the field, the buttons (`...more`). */
-		build(label: HTMLElement, ...more: HTMLElement[]) { row.append(label, field, attach, file, ...more); return row; } };
+		build(label: HTMLElement, ...more: HTMLElement[]) { row.append(label, field, ...(withFiles ? [attach, file] : []), ...more); return row; } };
 }

@@ -3,7 +3,7 @@ its own, no host name in it; the host feeds data in and carries effects out. Exp
 
 Definition (strict: an unknown key is an error, at most 64 KB):
   {"title": "=expr|text", "about"?, "icon"?, "window"?: {"w", "h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source},
-   "tick"?: 250..3600000 ms, "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {key: [handler, literal args...]}, "view"?: [blocks], "face"?: "HTML",
+   "tick"?: 250..3600000 ms, "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {key: [handler, literal args...]}, "view"?: [blocks], "face"?: "HTML", "line"?: {"into": text state var, "hint"?: text},
    "hosts"?: [at most 8 host names], "triggers"?: [at most 8: {"at": "open"} | {"every": "15m"} | {"when": "=expr"}, plus "on": handler, "with"?: [values]]}
 Names are [a-z][a-z0-9_]{0,23} and may not be a function, `now`, `it`, `i` or `row`. A state value is plain JSON (at most 64 KB in all, always). A data
 name holds the latest value of a source (see SOURCES; any value may be None) and is read at open and before every tick.
@@ -16,7 +16,7 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   was made), else `ready` as for run; a failure through `failed` (the reason, then its values), else as an error in the window; a new request with the same
   into replaces the one out) | {"open": app} | {"close": true}. `{name}` is a state variable or argument; in `run` its value may not carry shell characters.
   In `tick`, `start`, `resized`, a trigger's handler and a reply or failed handler only set, if, run with into and requests; in `ready` (which takes the variable's name,
-  or nothing) only set, if and requests. No `ask` and no request in an app that binds host.* data (a visible line is in the next prompt, and host data must not be there).
+  or nothing) only set, if and requests. No `ask` and no request in an app that binds host.* data or has a `line` (a visible line is in the next prompt, and host data or a typed line's output must not be there).
   `start` runs at open (else `tick` does). `resized` takes two values, `cols` and `rows`, the room of the window's body in characters (its width in columns and its
   height in text rows, what is left for blocks: no title bar, border or scroll bar); the frontend measures it and the host calls it after `start` when it has the size
   of a new window, and each time the size changes (`Instance.resized`: the same size twice is one call, a size is a whole number from 1 to 1,000). A trigger is {"at": "open"} (once, after start), {"every": "15m"} (text of a number and s, m or h, 5m to 24h; a late
@@ -26,6 +26,9 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
 Face: a web page for the desktop (tmk/face.py, tmk/web/face/bridge.js): one string of HTML, CSS and JS, drawn in a frame of the window under the CSP of an html card (no network). It
 gets the state and the data by name, calls a handler of the app by name (`Instance.call`) and stores declared state (`Instance.set`); it is not a block, so `view` may be absent:
 an app has a view, a face or both (the terminal draws the view and the desktop draws either; with none, one line says the app needs the desktop). Web text never shapes one (tmk/uilayer.py).
+Line: a face app may have `"line": {"into": VAR, "hint"?: TEXT}` (VAR a declared state variable that holds text): the desktop draws an input bar of the page's own at the foot of the window,
+outside the face's frame, and a line typed there is run as a line of the main prompt (AGENTS.md rule 16; `Desktop.line`). Its output is appended to VAR (`Instance.line_out`: capped at LINE_MAX
+characters, the oldest dropped) with the trust the line earned. The face never sends a line; the page does, and only for what a person typed in its bar.
 Keys: one printable character ("7", "+", "/"), ctrl+x, or enter backspace delete tab space up down left right home end pageup pagedown.
 View: a list of blocks of ui_schema (not html), any value may be an expression; "show": "=expr" hides a block, "span": 1..12 or an expression that gives such a whole number (else the app
   cannot draw its frame). A block {"type": "pane", "span"?, "show"?} is a marker, not a block that draws: the blocks after it, up to the next marker, are its column (those before the first
@@ -94,7 +97,7 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 VAR = re.compile(r"[a-z][a-z0-9_]{0,23}")
 KEY = re.compile(r"[!-~]|ctrl\+[a-z]|enter|backspace|delete|tab|space|up|down|left|right|home|end|pageup|pagedown")
 RESERVED = {*FUNCS, "now", "it", "i", "row"}
-TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "face", "hosts", "triggers"}
+TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "face", "line", "hosts", "triggers"}
 NEEDS_DESKTOP = "This app needs the desktop: open it at /desk/ in a browser."      # the one line of an app that has a face and no view, for a frontend that draws only blocks
 ACTS = {"table": ("click", "open"), "tree": ("click", "toggle")}      # what can be done to a block (the others: click)
 TREE_CALLS = ("on_click", "on_toggle")      # a tree's callbacks: they see the item that was acted on
@@ -103,6 +106,7 @@ SIZE_MAX = 1000      # the most columns or rows a frontend may say its window's 
 REQUEST_MAX, SLOTS_MAX, ATTACH_MAX, TRIGGERS_MAX = 2000, 32_000, 4, 8      # a request: its template, the values put in it, files; triggers of an app
 MESSAGE_MAX = REQUEST_MAX + SLOTS_MAX      # the whole message of a request, which the brain service (tmk/brainservice.py) takes whole
 PATH_MAX = 200      # characters of the path of a file a request attaches (the runtime's own bound): the service takes the same
+LINE_MAX, HINT_MAX = 16_000, 80      # characters a window's line output keeps (the oldest go), and of its bar's hint
 EVERY = re.compile(r"([1-9][0-9]{0,4})([smh])")
 EVERY_MIN, EVERY_MAX = 300, 86_400          # seconds: 5m to 24h
 WHERE = {"clock": "a clock handler (tick, start, resized)", "ready": "a ready handler", "called": "a handler that a trigger or a reply calls"}
@@ -183,7 +187,8 @@ def _jtype(v):
 
 
 def _host(defn) -> set:
-    return {s for s in bindings(defn).values() if s.startswith("host.")}
+    """What makes an app one that may not ask a brain: the host.* sources it binds, and `line` (what a person's typed line read lands in its state)."""
+    return {s for s in bindings(defn).values() if s.startswith("host.")} | ({"line"} if isinstance(defn, dict) and "line" in defn else set())
 
 
 def bindings(defn) -> dict:
@@ -219,7 +224,7 @@ class _Check:
         self.d = d
         self.state, self.data, self.on = d.get("state", {}), d.get("data", {}), d.get("on", {})
         self.names = {*self.state, *self.data, "now"}
-        self.host = any(isinstance(s, str) and s.startswith("host.") for s in self.data.values())
+        self.host = bool(_host(d))      # host data, or a typed line's output in the state: neither may reach a brain or a visible line of the app's own accord
         self.into = set()
 
     def expr(self, v, names, where):
@@ -301,7 +306,7 @@ class _Check:
                         self.steps(s.get(part), names, f"{w}.{part}", mode, depth + 1, count)
             elif kind in ("run", "ask"):
                 if self.host and (kind == "ask" or "into" not in s):     # a visible line is in the next prompt: host data must never be
-                    _fail(w, f"an app that binds host data cannot {'ask a brain' if kind == 'ask' else 'run a visible line (only a quiet read, with into)'}")
+                    _fail(w, f"an app that binds host data or has a line cannot {'ask a brain' if kind == 'ask' else 'run a visible line (only a quiet read, with into)'}")
                 self.message(s[kind], names, f"{w}.{kind}") if request else self.template(s[kind], names, f"{w}.{kind}")
                 if "into" in s:
                     if not isinstance(s["into"], str) or s["into"] not in self.state:
@@ -515,6 +520,20 @@ def system_handlers(defn) -> set:
     return {*CLOCKED, "ready"} | called_by_the_system(defn)
 
 
+def _check_line(defn):
+    """`line`: {"into": a declared state variable that holds text, "hint"?: text}, for a face (the page draws the bar; there is none for blocks)."""
+    line = defn["line"]
+    _only(line, {"into", "hint"}, "line", ("into",))
+    if "face" not in defn:
+        _fail("line", "needs a 'face': the desktop draws the input bar of a window with one")
+    into = line["into"]
+    if not isinstance(into, str) or not isinstance(defn.get("state", {}).get(into), str):
+        _fail("line", "'into' must be a state variable that holds text (give it \"\" in state)")
+    hint = line.get("hint", "")
+    if not (isinstance(hint, str) and len(hint) <= HINT_MAX and hint.isprintable()):
+        _fail("line", f"'hint' must be one line of at most {HINT_MAX} characters")
+
+
 def validate_app(defn) -> dict:
     """The definition unchanged, or AppError with one plain sentence that says where."""
     _only(defn, TOP, "definition", ("title",))
@@ -554,6 +573,8 @@ def validate_app(defn) -> dict:
             _fail("data", f"{n!r}: unknown source {src!r}; the sources are {', '.join(SOURCES)}")
     if "tick" in defn and not (isinstance(defn["tick"], int) and not isinstance(defn["tick"], bool) and 250 <= defn["tick"] <= 3_600_000):
         _fail("tick", "must be a number of milliseconds from 250 to 3600000")
+    if "line" in defn:
+        _check_line(defn)
     c = _Check(defn)
     c.expr(t, c.names, "title")
     c.handlers()
@@ -681,7 +702,12 @@ def _tidy(out, fuel):
 
 def _cleaned(text):
     """The text of a reply as the state stores it: control characters out (not line ends and tabs), cut to TEXT_MAX."""
-    return "".join(c for c in text if c >= " " or c in "\n\t")[:TEXT_MAX]
+    return _cleaned_all(text)[:TEXT_MAX]
+
+
+def _cleaned_all(text):
+    """`_cleaned` without the cut: control characters out (not line ends and tabs)."""
+    return "".join(c for c in text if c >= " " or c in "\n\t")
 
 
 def _sentence(why):
@@ -924,6 +950,40 @@ class Instance:
                 raise AppError(f"tmk.set: not plain JSON, or the state would pass {STATE_MAX // 1024} KB") from None
             self._dirty = True
 
+    def line(self, epoch) -> str:
+        """The state variable that a line typed in this window's bar goes into (`line_out`), when the window may run one: the app has a `line`, the entry is not web
+        (web text never gives a face, so never a line: checked again here), the instance is open and `epoch` is the one the page was drawn in (a stale page is
+        refused, as for `call`). AppError says why not."""
+        with self._lock:
+            self._face_epoch(epoch)
+            if "line" not in self.defn:
+                raise AppError("this app has no input line")
+            if self._entry < Trust.MODEL:
+                raise AppError("an app that web text shaped cannot run a line")
+            return self.defn["line"]["into"]
+
+    def line_out(self, text, epoch, trust) -> bool:
+        """The output of a line that the person typed in the bar: appended to the `into` variable (the oldest characters go past LINE_MAX), and the window's trust
+        lowered by `trust` (what the line read, as for `result`), in one step with the epoch check. False when the instance is not the one the line was typed
+        in (replaced, reset, forgotten or closed meanwhile): the output is dropped, the Terminal log still has it. It runs no handler."""
+        with self._lock:
+            if not self.live(epoch) or "line" not in self.defn or not isinstance(text, str):
+                return False
+            self.lower(trust)
+            var = self.defn["line"]["into"]
+            old = self.state.get(var)
+            new = _cleaned_all((old if isinstance(old, str) else "") + text)[-LINE_MAX:]
+            while True:      # a state that would pass 64 KB (text of other scripts is six bytes a character as JSON) gives up its oldest half until it fits
+                try:
+                    self._store({**self.state, var: new})
+                    break
+                except ExprError:
+                    if len(new) < 200:
+                        return False
+                    new = new[len(new) // 2:]
+            self._dirty = True
+            return True
+
     def refuse(self, why, epoch=None, trust=None) -> None:
         """The host would not do what a step asked (a quiet line it refused): the window shows `why` until the user's next event."""
         with self._lock:
@@ -967,7 +1027,7 @@ class Instance:
     def replace(self, defn, trust=None, keep=True) -> bool:
         """Hot reload, with the entry's new `trust`. A state variable keeps its value when the new definition has it with the same JSON type; the rest
         start anew. The whole state starts anew (True: the host calls `start`) when `keep=False` asks for it (the kept state cannot be drawn by the new
-        definition: see `undrawable`) and when the old definition bound host.* data that the new one does not (such data is only ever in an app that
+        definition: see `undrawable`) and when the old definition bound host.* data or had a `line` that the new one does not (such data is only ever in an app that
         cannot ask a brain, so it must not move into one that can). The state, the data, the trust and the epoch change in one step."""
         validate_app(defn)
         with self._lock:
@@ -1334,6 +1394,8 @@ class Instance:
         cur = {"title": title, "blocks": blocks, "keys": sorted(d.get("keys", {})), "error": error}
         if "face" in d:      # what the face is drawn from (the page puts it in the frame): the state and the data as they are, so a change of either is a new frame
             cur["face"] = {"view": "view" in d, "state": self.state, "data": self.data, "epoch": self.epoch}
+        if "line" in d:      # the page draws the bar of this window's line (its hint); the variable it goes into is the definition's, not the page's
+            cur["line"] = {"hint": d["line"].get("hint", "")}
         if self._cur is None or {k: self._cur[k] for k in cur} != cur:
             self._rev += 1
             self._cur = {**cur, "rev": self._rev}

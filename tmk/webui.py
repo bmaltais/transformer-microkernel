@@ -534,12 +534,18 @@ class _Handler(BaseHTTPRequestHandler):
 
     api_bar.method = "GET"
 
-    def api_submit(self, body):
+    @staticmethod
+    def _typed(body):
+        """The line of a body that a page sends as typed: text, not empty, at most composer.MAX_TEXT."""
         line = body.get("line")
         if not isinstance(line, str) or not line.strip():
             raise HTTPError(400, "Type something to send.")
         if len(line) > composer.MAX_TEXT:
             raise HTTPError(400, f"A text can be at most {composer.MAX_TEXT:,} characters.")
+        return line
+
+    def api_submit(self, body):
+        line = self._typed(body)
         ask, window = body.get("q"), body.get("window")
         for n in (ask, window):
             if not (n is None or isinstance(n, int) and not isinstance(n, bool)):
@@ -667,6 +673,17 @@ class _Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     api_desk_call.method = "POST"
+
+    def api_desk_line(self, body):
+        """A line typed in the input bar of an app's window (a definition's `line`; tmk/apps.py): the page's own bar, outside the face's frame, so a face can neither call this
+        nor make a person type. It runs as a line of the main prompt does (`Desktop.line`), with no question to answer (ask 0); the window must exist, hold an app with a `line`
+        and a face, and the epoch must be the one the page drew (the same refusals as a call)."""
+        line, desk = self._typed(body), self._desk()
+        w = self._guard(desk.line_window, self._win(body), self._epoch(body))
+        self.ui.start_turn(desk.line, w, body["epoch"], line)
+        self._json({"started": True}, 202)
+
+    api_desk_line.method = "POST"
 
     def api_desk_set(self, body):
         values = body.get("values")

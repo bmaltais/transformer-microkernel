@@ -28,6 +28,7 @@ from .reflex import MAX_CMD_BYTES, MAX_CMDS, MAX_LINE, key
 NAME = "trace.tmk"
 MAX_RECORDS = 500
 MAX_BRAIN = 100
+MAX_VIA = 16      # the longest name of an app (tmk/apps.py NAME)
 MAX_TRIED = 20          # brains asked in one turn, when more than one
 MAX_CWD = 1000
 WEB, MODEL, LOCAL, KEYBOARD = 0, 1, 2, 3   # trust of the line: the values of security.Trust (a test holds them together)
@@ -35,7 +36,7 @@ SUMMARY = ("The lines you typed that ran or were answered, with the folder, the 
            "into reflexes and facts. No outputs. Private: never exported.")
 CAPABILITIES = (Capability("command", "sleep", ":sleep", "learns from the recent lines now (reflexes and facts); --sleep MINUTES does it when you are away"),)
 _FIELDS = {"id", "line", "cwd", "cmds", "brain", "ok", "corrected", "trust", "slept"}
-_OPTIONAL = {"tried", "tokens"}        # a file of before has neither
+_OPTIONAL = {"tried", "tokens", "via"}        # a file of before has neither
 MAX_TOKENS = 10**12                    # far above a session (199M): a bound for the check of a file, not a limit of the kernel
 
 
@@ -59,7 +60,7 @@ def _tokens_ok(t, cmds):
 
 def _record_ok(r):
     return (isinstance(r, dict) and _FIELDS <= set(r) <= _FIELDS | _OPTIONAL and ("tried" not in r or _tried_ok(r["tried"]))
-            and ("tokens" not in r or _tokens_ok(r["tokens"], r["cmds"])) and type(r["id"]) is int and r["id"] >= 0
+            and ("tokens" not in r or _tokens_ok(r["tokens"], r["cmds"])) and ("via" not in r or isinstance(r["via"], str) and 0 < len(r["via"]) <= MAX_VIA) and type(r["id"]) is int and r["id"] >= 0
             and isinstance(r["line"], str) and 0 < len(r["line"]) <= MAX_LINE and isinstance(r["cwd"], str) and len(r["cwd"]) <= MAX_CWD
             and isinstance(r["cmds"], list) and len(r["cmds"]) <= MAX_CMDS and all(isinstance(c, str) for c in r["cmds"])
             and sum(map(len, r["cmds"])) <= MAX_CMD_BYTES and isinstance(r["brain"], str) and len(r["brain"]) <= MAX_BRAIN
@@ -106,9 +107,9 @@ class Trace:
         self._lock = threading.RLock()
         self._doc, self.note = self._file.load()
 
-    def add(self, line, cwd, cmds, brain, ok, trust, tried=(), tokens=()):
+    def add(self, line, cwd, cmds, brain, ok, trust, tried=(), tokens=(), via=""):
         """Record a turn. The id of the record, or None when it may not be stored (see the module doc). `tried`: the brains asked, kept
-        when there were two or more. `tokens`: what each command cost, kept when there is one number for each command."""
+        when there were two or more. `tokens`: what each command cost, kept when there is one number for each command. `via`: the app whose input bar the line was typed in."""
         line, cmds = " ".join(str(line).split()), [str(c) for c in cmds]
         tried, tokens = [str(n)[:MAX_BRAIN] for n in tried][:MAX_TRIED], list(tokens)
         if not _encodes(line, str(cwd), *cmds, str(brain or ""), *tried):
@@ -122,7 +123,7 @@ class Trace:
                 recs.pop(next((n for n, r in enumerate(recs) if r["slept"]), 0))
             recs.append({"id": i, "line": line, "cwd": str(cwd), "cmds": cmds, "brain": str(brain or "")[:MAX_BRAIN], "ok": bool(ok),
                          "corrected": False, "trust": int(trust), "slept": False, **({"tried": tried} if len(tried) > 1 else {}),
-                         **({"tokens": tokens} if tokens and _tokens_ok(tokens, cmds) else {})})
+                         **({"tokens": tokens} if tokens and _tokens_ok(tokens, cmds) else {}), **({"via": str(via)[:MAX_VIA]} if via else {})})
             self._doc["next"] = i + 1
             return i
 
