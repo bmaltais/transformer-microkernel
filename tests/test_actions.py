@@ -344,3 +344,31 @@ def test_the_desktop_actions_are_checked_before_anything_judges_them():
     for action, why in bad:
         with pytest.raises(ActionError, match=why):
             parse_reply(json.dumps({"say": "x", "actions": [action]}))
+
+
+def test_a_key_the_kind_does_not_take_is_refused_not_dropped():
+    # trial 2026-12-15: a top-level `face` beside `set` was dropped and the brain claimed the heading changed
+    with pytest.raises(ActionError, match=r"app: 'face' is a key of the app.*inside 'set'.*nothing was changed"):
+        parse_reply(act({"kind": "app", "name": "todo", "set": {"title": "Errands"}, "face": [["Todo", "Errands"]]}))
+    with pytest.raises(ActionError, match=r"app: 'view' is a key of the app"):
+        parse_reply(act({"kind": "app", "name": "todo", "def": {"title": "T", "view": [{"type": "text", "text": "x"}]}, "view": []}))
+    one_of_each = [{"kind": "run", "cmd": "ls"}, {"kind": "build", "name": "roll", "source": "int x() {}"}, {"kind": "remove_tool", "name": "htop"},
+                   {"kind": "rename_tool", "name": "htop", "to": "top2"}, {"kind": "ui", "payload": {"title": "T", "blocks": [{"type": "text", "text": "x"}]}},
+                   {"kind": "persist", "path": "a.txt", "text": "x"}, {"kind": "fetch", "url": "https://example.com"}, {"kind": "remember", "text": "x"},
+                   {"kind": "remove_app", "name": "tally"}, {"kind": "open_app", "name": "tally"}, {"kind": "desk", "set": {"autostart": ["tally"]}},
+                   {"kind": "style", "set": {"density": "compact"}}, {"kind": "use", "name": "tally", "do": ["[Pause]"]},
+                   {"kind": "component", "name": "rating", "set": {"css": "x"}}, {"kind": "component", "name": "rating", "edit": {"css": [["a", "b"]]}},
+                   {"kind": "app", "name": "tally", "set": {"window.h": 700}}]
+    for action in one_of_each:
+        with pytest.raises(ActionError, match=f"{action['kind']}: unknown key 'pad'.*nothing was changed"):
+            parse_reply(act({**action, "pad": "x"}))
+    with pytest.raises(ActionError, match="unknown key 'edit'"):      # the other form's key is named, with what the kind takes
+        parse_reply(act({"kind": "app", "name": "tally", "set": {"window.h": 700}, "edit": {"a": 1}}))
+
+
+def test_every_key_a_kind_takes_today_is_still_accepted():
+    ok = [{"kind": "build", "name": "roll", "source": "int x() {}", "usage": "roll [n]"}, {"kind": "use", "name": "tally", "do": "[Pause]"},
+          {"kind": "use", "name": "tally"}, {"kind": "app", "name": "tally", "def": {"title": "T", "view": [{"type": "text", "text": "x"}]}},
+          {"kind": "app", "name": "tally", "set": {"window.h": 700}}, {"kind": "component", "name": "rating", "set": {"css": "x"}},
+          {"kind": "component", "name": "rating", "edit": {"css": [["a", "b"]]}}]
+    assert [a.kind for a in parse_reply(act(*ok)).actions] == [a["kind"] for a in ok]
