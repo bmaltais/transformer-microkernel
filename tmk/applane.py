@@ -30,7 +30,7 @@ from .runtime import Runtime
 from .uifiles import REQ, Requests, _Dir, _File
 
 LANE = os.path.join(BUILD, "lane")
-LIMIT = 4_000_000          # kernel tokens of one event (about 80 ms): an event that runs past it changes nothing
+LIMIT = 12_000_000         # kernel tokens of one event (about 250 ms; sysmon's tick with sample data takes 5M): an event that runs past it changes nothing
 WAIT = 2.0                 # seconds a caller waits for its event
 START_WAIT = 60.0          # seconds the first event waits for the engine to open (a first start builds the folder that later starts copy)
 CLICK, TICK = 0, 1         # priorities: a lower number runs first

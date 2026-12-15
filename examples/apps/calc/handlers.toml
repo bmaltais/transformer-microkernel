@@ -21,7 +21,7 @@ args = ["o"]
 do = [
   { if = '=op != "" and not fresh', then = [
     { set = { res = '=(acc + if_none(num(cur), 0) if op == "+" else acc - if_none(num(cur), 0) if op == "−" else acc * if_none(num(cur), 0) if op == "×" else (acc / if_none(num(cur), 0) if if_none(num(cur), 0) != 0 else None))' } },
-    { set = { cur = '="Error" if res == None or abs(res) > 1e99 else str(round(res, 10))', acc = "=0 if res == None or abs(res) > 1e99 else res" } },
+    { set = { cur = '="Error" if res == None or abs(res) > 1e15 else str(round(res, 10))', acc = "=0 if res == None or abs(res) > 1e15 else res" } },
   ], else = [
     { set = { acc = "=if_none(num(cur), 0)" } },
   ] },
@@ -42,7 +42,7 @@ do = [
   ] },
   { if = '=lo != ""', then = [
     { set = { res = '=(la + lb if lo == "+" else la - lb if lo == "−" else la * lb if lo == "×" else (la / lb if lb != 0 else None))' } },
-    { set = { cur = '="Error" if res == None or abs(res) > 1e99 else str(round(res, 10))', acc = "=0 if res == None or abs(res) > 1e99 else res", op = "", fresh = true, rep_op = '="" if res == None or abs(res) > 1e99 else lo', rep_val = "=lb", expr = '=str(round(la, 10)) + " " + lo + " " + str(round(lb, 10)) + " ="', hist = '=slice([str(round(la, 10)) + " " + lo + " " + str(round(lb, 10)) + " = " + ("Error" if res == None or abs(res) > 1e99 else str(round(res, 10)))] + hist, 0, 6)' } },
+    { set = { cur = '="Error" if res == None or abs(res) > 1e15 else str(round(res, 10))', acc = "=0 if res == None or abs(res) > 1e15 else res", op = "", fresh = true, rep_op = '="" if res == None or abs(res) > 1e15 else lo', rep_val = "=lb", expr = '=str(round(la, 10)) + " " + lo + " " + str(round(lb, 10)) + " ="', hist = '=slice([str(round(la, 10)) + " " + lo + " " + str(round(lb, 10)) + " = " + ("Error" if res == None or abs(res) > 1e15 else str(round(res, 10)))] + hist, 0, 6)' } },
   ] },
 ]
 
