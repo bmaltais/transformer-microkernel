@@ -52,16 +52,34 @@ def test_an_app_the_turn_made_or_changed_is_seen(world):  # noqa: F811
     assert WORDS in seen[-1]
 
 
-def test_an_apps_own_quiet_read_on_the_thread_of_a_turn_sees_no_window(world):  # noqa: F811
+def test_an_apps_own_quiet_read_on_the_thread_of_a_turn_reads_the_windows_and_gives_the_turn_back_as_it_was(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", []))
     w.rt.run_apart = lambda line, limit=0, stage="tc": {"ok": True, "text": w.read() or "", "error": ""}
     w.ck._turn_thread, w.ck._see = threading.get_ident(), True      # as inside a turn of a typed line
     try:
-        quiet = w.ck.peek(CAT, Trust.LOCAL)
-        assert WORDS not in (quiet.text or "") and w.ck._see is True      # the turn's own reading is back after it
+        quiet = w.ck.peek(CAT, Trust.MODEL)
+        assert WORDS in quiet.text and w.ck._see is True and w.ck._app_reader is None      # the turn's own reading is back after it
     finally:
         w.ck._turn_thread = None
 
+
+def test_an_app_that_web_text_shaped_is_told_it_is_denied_the_windows_never_shown_an_empty_folder(world):  # noqa: F811
+    w = pad_world(world, FakeBrain("b", []))
+    w.rt.run_apart = lambda line, limit=0, stage="tc": {"ok": True, "text": w.read() or "", "error": ""}
+    for line in (CAT, "ls /sys/ui", "cat /sys/./ui/pad/layout", "grep -r . /sys/ui"):
+        quiet = w.ck.peek(line, Trust.WEB)
+        assert quiet.text is None and quiet.problem.startswith("denied") and "/sys/ui" in quiet.problem, line
+    assert "/sys/cmd" in w.ck.peek("cat /sys/cmd/x", Trust.WEB).problem      # the sources of the commands, the other folder only a reader of the user's sees
+    assert w.ck.peek("ls /", Trust.WEB).problem == ""      # (control: a read elsewhere runs)
+
+
+def test_an_apps_brain_request_reads_an_open_window_and_a_web_app_is_denied_it(world):  # noqa: F811
+    w = pad_world(world, FakeBrain("b", []))
+    w.rt.read_file = lambda path, limit: (w.read(path) or "").encode()
+    [mine] = w.ck._read_attached([CAT[4:]], Trust.MODEL, threading.Event())
+    assert WORDS.encode() in mine.data and not mine.problem
+    [web] = w.ck._read_attached([CAT[4:]], Trust.WEB, threading.Event())
+    assert web.data is None and web.problem.startswith("denied")
 
 def test_a_window_that_turns_web_after_the_judgement_lowers_the_result_and_labels_what_the_line_wrote(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", [reply({"kind": "run", "cmd": "cat /sys/ui/pad/screen > /copy.txt"})]))
