@@ -6,6 +6,7 @@ import type { MenuEntry } from "@unk/components/Menu.tsx";
 import { facePress, fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
 import icons from "@own/icons.ts";
 import { atRest, reportSize, room, type Drawn } from "@own/reports.ts";
+import { watchScene } from "@own/scene.ts";
 import { makePrompt, folded } from "@own/prompt.ts";
 import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
@@ -69,6 +70,7 @@ const wid = (win: string) => `tmk-${win}`;
 const fail = (e: Error) => say("err", e.message);      // (say is below: it is called later)
 const tell = (v: View) => reportSize(v, api, fail);
 const rest = (v: View) => atRest(v, api, fail);
+const tellScene = watchScene(api, fail);      // (the windows, the dock and the errors of the page, said to tmk: scene.ts)
 
 function paint(v: View, frame: Frame) {
 	if (v.frame && (frame.rev < v.rev || frame.rev === v.rev && frame.face?.stamp === v.frame.face?.stamp)) return;      // an older frame than the one held (a face's new stamp, a change of the components CSS, is news at the same rev)
@@ -122,7 +124,7 @@ function follow(force = false) {
 	following = false;      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
 }
 document.addEventListener("pointerup", () => setTimeout(() => follow(), 0), true);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) views.forEach(rest); });      // a page seen again says how its windows are drawn (it said nothing in the background)
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { views.forEach(rest); tellScene(true); } });      // a page seen again says how its windows are drawn (it said nothing in the background)
 
 let want = "";      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
 function openRec(rec: Rec, take = false) {
@@ -322,6 +324,7 @@ export async function sync(): Promise<void> {
 		busyIn(d.busy, true);
 		look(d.look);
 		try { tmk.onApps(tmk.apps); } catch (e) { warn(e as Error); }      // the windows below do not wait for a list that went wrong
+		tellScene();      // (the Dock's tiles follow the list, and the titles of the windows are the server's)
 		const live = new Set<string>();
 		for (const rec of d.windows ?? []) { live.add(rec.win); openRec(rec); const v = views.get(rec.win); if (v?.temp) setRoom(v, null); }      // (a snapshot says nothing of a room: the person's size shows)
 		for (const win of [...views.keys()]) if (!live.has(win)) closeRec(win);
@@ -406,7 +409,7 @@ export function openConsole() {
 
 // A page's own errors are seen nowhere else (the top bar's error button is hidden): they are said here.
 const KW = (window as any).KW;
-const problem = (e: { message: string }) => { try { say("err", WORDS.pageError + e.message); } catch { /* the log itself is the problem */ } };
+const problem = (e: { message: string }) => { try { say("err", WORDS.pageError + e.message); } catch { /* the log itself is the problem */ } tellScene(); };
 if (KW) { KW.errors.forEach(problem); KW.onError = problem; }
 
 /** A question of tmk's (a held list, a host): all that a question's window shows, in the Terminal, with the words that answer it. */
@@ -494,6 +497,7 @@ async function streamLoop() {
 							log.scrollTop = log.scrollHeight;
 						}
 						void sync();
+						tellScene(true);      // (a server that comes again has none of what this page said)
 						api("/api/state").then((s) => { prompt.setHistory(s.history || []); }).catch(() => {});
 					} else if (data) { try { const j = JSON.parse(data); if (name === "desk") onDesk(j); else if (name === "message") onEvent(j); } catch (e) { console.error("tmk message", e); } }
 				}
