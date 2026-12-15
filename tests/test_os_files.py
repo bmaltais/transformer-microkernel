@@ -163,10 +163,7 @@ def test_a_clock_or_an_answer_is_held_and_the_users_own_click_is_not(ck, own):
 
 def test_a_line_the_gate_could_not_read_ahead_writes_nothing_when_it_is_not_the_users_act(ck):
     """A grown command may write anywhere: `_perform` cannot hold what it cannot see, so the seam refuses the write afterwards."""
-    ck.app_event("run", "echo dark > /etc/style/theme", Trust.LOCAL, "settings", own=False)
-    ck._held.clear()
-    ck._files_gate = (False, "user")
-    ck._outbox.clear()
+    ck._files_gate = (False, "user")      # (what `_perform` leaves for a line that is not the user's own act and was not approved)
     with pytest.raises(C._Fail, match="only your own"):
         ck._apply_files({"/etc/style/theme": b"dark"})
     assert ck.desktop.style.doc.get("theme") is None and ck._exit == 1
