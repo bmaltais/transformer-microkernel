@@ -44,7 +44,7 @@ why = "pending lines now carry the kernel they ran on (Pending header) and are s
 
 [[raise]]
 date = "2026-12-15"
-pr = 150
+pr = 149
 by = 39
 service = "files"
 why = "rm -r: the kernel parses the flag (OS side); the VFS deletes the subtree all or none under the scope checks, a removal is judged but never labelled web, and the policy port learns the flag (files and gate are host services)"
