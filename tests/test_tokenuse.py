@@ -131,7 +131,7 @@ def test_the_fake_claude_reports_its_figures_to_the_sink(fake):
 def test_an_open_claude_process_tells_each_question_its_own_cost(fake):
     fake.script("one", "two")
     brain_, sink = fake.brain(), Sink()
-    talk = Conversation(brain_, lambda t: t, SYSTEM)
+    talk = Conversation(brain_, SYSTEM)
     talk.ask(SYSTEM, "a", on_event=sink)
     talk.ask(SYSTEM, "b", on_event=sink)
     assert [t[:2] for t in tokens_of(sink)] == [(12, 34), (12, 34)] and tokens_of(sink)[1][2] == 0.0      # the fake's total does not move: nothing more was spent

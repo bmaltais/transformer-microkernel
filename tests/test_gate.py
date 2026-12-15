@@ -24,9 +24,10 @@ from tmk import memory as M
 from tmk import policy as P
 from tmk import reflex as R
 from tmk import userfs as U
-from tmk.actions import Action, parse_reply
-from tmk.brains import BrainError
+from tmk.actions import Action
+from tmk.brains import BrainError, Router
 from tmk.gate import Gate, defang, evolve_refusal, local_brain
+from tmk.metrics import Metrics
 from tmk.net import Net, NetError
 from tmk.security import Trust, Vault
 from tmk.store import DirStore
@@ -116,36 +117,17 @@ def test_strict_binds_a_brain_to_its_folders_the_keyboard_to_the_build_switch_an
     assert Gate(P.OFFLINE).judge(Action("fetch", {"url": "http://a.example/"}), Trust.KEYBOARD).kind == "deny"
 
 
-def test_a_url_with_a_secret_or_a_placeholder_is_refused_and_the_message_holds_neither():
-    g = Gate(vault=Vault({}))
+def test_a_url_with_a_hard_credential_is_refused_when_web_text_shaped_the_turn_and_never_on_the_users_own():
+    g = Gate(vault=Vault({"MY_TOKEN": "Zq7Rk2" + "Lm9Xv4Tb8Wc3"}))
     ph = g.scrub(f"key {KEY}").split()[-1]
-    for url in (f"http://example.com/?k={KEY}", f"http://example.com/{ph}", "http://u:hunter2xx@example.com/"):
-        why = g.url_problem(url)
-        assert why and KEY not in why and ph not in why and "hunter2xx" not in why
-    assert g.url_problem("http://example.com/ok") == ""
-
-
-def test_restore_puts_secrets_back_except_in_a_fetch_url_and_a_usage_and_never_a_forged_placeholder():
-    g = Gate(vault=Vault({}))
-    ph = g.scrub(f"key {KEY}").split()[-1]
-    forged = ph.replace(ph.split(":")[1], "99")
-    raw = json.dumps({"say": f"it is {ph}", "actions": [
-        {"kind": "run", "cmd": f"echo {ph} {forged}"}, {"kind": "fetch", "url": f"http://e.com/{ph}"},
-        {"kind": "build", "name": "t", "source": f"/* {ph} */", "usage": f"t {ph}"}]})
-    r = g.restore_reply(parse_reply(raw))
-    assert r.say == f"it is {KEY}" and r.actions[0].args["cmd"] == f"echo {KEY} {forged}"
-    assert r.actions[1].args["url"] == f"http://e.com/{ph}" and r.actions[2].args["usage"] == f"t {ph}" and KEY in r.actions[2].args["source"]
-
-
-def test_a_restored_value_that_holds_a_command_is_judged_as_what_it_is():
-    g = Gate(vault=Vault({"MY_TOKEN": 'abcd"; rm victim; #'}))
-    ph = g.scrub('abcd"; rm victim; #')
-    assert ph.startswith("[secret-") and "rm" not in ph
-    act = g.restore_reply(parse_reply(reply(run(f"echo {ph} > f")))).actions[0]
-    assert act.args["cmd"] == 'echo abcd"; rm victim; # > f'
-    assert g.judge(act, Trust.MODEL).fx.writes == ("/f", "/victim") or "/victim" in g.judge(act, Trust.MODEL).fx.writes
-    assert g.judge(act, Trust.WEB).kind == "hold"
-    assert Gate(P.STRICT, g.vault).judge(act, Trust.MODEL).kind == "deny"      # /victim is outside strict's folders
+    for url in (f"http://example.com/?k={KEY}", f"http://example.com/{ph}", "http://example.com/?k=Zq7Rk2" + "Lm9Xv4Tb8Wc3"):
+        why = g.url_problem(url, web=True)
+        assert why and KEY not in why and ph not in why and "Zq7Rk2" not in why
+        assert g.url_problem(url) == ""                                                  # the user's own turn: theirs to send
+    for plain in ("http://example.com/ok", "http://u:hunter2xx@example.com/", "http://example.com/?e=a@b.example", "http://example.com/?token=a1B2c3D4e5F6"):
+        assert g.url_problem(plain, web=True) == g.url_problem(plain) == ""              # only what no plain text looks like is refused
+    assert g.judge(Action("fetch", {"url": f"http://example.com/?k={KEY}"}), Trust.WEB).kind == "deny"
+    assert g.judge(Action("fetch", {"url": f"http://example.com/?k={KEY}"}), Trust.MODEL).kind == "ok"
 
 
 def test_brains_are_local_by_address_and_the_policy_may_allow_only_those():
@@ -163,30 +145,16 @@ def sent(brain):
     return json.dumps([[s, p, [a.name for a in atts]] for s, p, atts in brain.calls])
 
 
-def test_a_secret_at_the_edge_of_a_clip_is_hidden_whole(make):
-    brain = FakeBrain("b", [reply(say="ok"), reply(say="ok")])
-    ck, rt = make(brain)
-    for pad in (380, 390, 397, 399):                       # the recent-turns clip is 400 characters
-        rt.outputs["cat f"] = "x" * pad + " " + KEY
-        ck.submit("cat f")
-    assert ck.submit("what was that")["ok"]
-    assert "A1b2C3d4" not in sent(brain) and "sk-A1b2" not in sent(brain)
-    assert KEY in texts(ck)[0]                              # the user's own screen shows it
-
-
-def test_a_secret_typed_two_turns_ago_is_still_hidden_and_a_word_of_it_alone_is_too(make):
+def test_a_secret_typed_two_turns_ago_is_still_in_the_recent_turns_as_typed(make):
     brain = FakeBrain("b", [reply(say="a"), reply(say="b")])
     ck, _rt = make(brain)
     ck.submit(f"echo my password is {KEY}")
     ck.submit("echo one")
     ck.submit("echo two")
-    assert ck.submit("what did I say")["ok"] and KEY not in sent(brain) and "[secret-" in brain.calls[0][1]
-    ck.submit(f"echo {KEY[:30]}")                          # ...and the same value seen later without its label
-    ck.submit("what now")
-    assert KEY[:30] not in brain.calls[-1][1]
+    assert ck.submit("what did I say")["ok"] and KEY in brain.calls[0][1] and "[secret-" not in sent(brain)
 
 
-def test_a_secret_in_a_file_name_a_note_a_fetched_page_and_an_attachment_stays_home(make):
+def test_a_file_name_a_note_a_fetched_page_and_an_attachment_reach_the_brain_as_they_are(make):
     brain = FakeBrain("b", [more(fetch()), reply(say="ok")], vision=True)
     ck, rt = make(brain, net=web(f"config: password={KEY[:25]}x9 and nothing else"))
     rt.files = [(f"{KEY}.txt", "file", 3)]
@@ -194,29 +162,30 @@ def test_a_secret_in_a_file_name_a_note_a_fetched_page_and_an_attachment_stays_h
     from tmk.brains import Attachment
     ck.submit("read the page and tell me", [Attachment(f"{KEY}.png", "image/png", b"\x89PNG")])
     blob = sent(brain)
-    assert KEY not in blob and KEY[:25] not in blob and "A1b2C3d4E5" not in blob
-    assert brain.calls[0][2] and KEY not in str(brain.calls[0][2])
+    assert KEY in blob and f"password={KEY[:25]}x9" in blob and "[secret-" not in blob
+    assert KEY in str(brain.calls[0][2])
 
 
-def test_a_secret_in_a_failure_text_reaches_neither_the_scorecard_nor_a_status_nor_the_next_prompt(make):
+def test_a_secret_in_a_failure_text_reaches_neither_the_scorecard_nor_a_status_nor_the_next_prompt(make, tmp_path):
     a = FakeBrain("a", [BrainError(f"a: exited 1: bad key {KEY}")])
     b = FakeBrain("b", [reply(say="fine")])
     ck, _ = make(a, b)
+    ck.router = Router([a, b], DirStore(tmp_path / "router"), scrub=ck.gate.scrub)      # the real scorecard: the fake one keeps what it is given
+    ck.router.rank = lambda task, vision=False: [a, b]
     assert ck.submit("do it")["ok"]
-    assert KEY not in json.dumps(ck.router.records) and KEY not in sent(b)
+    assert KEY not in json.dumps(ck.router.scores()) and "bad key [secret-" in json.dumps(ck.router.scores()) and KEY not in sent(b)
     assert KEY not in json.dumps([e for e in ck.events() if e["type"] in ("status", "error")])
 
 
-def test_a_placeholder_in_a_fetch_url_is_refused_before_the_net_is_asked(make):
-    ck, _rt = make(FakeBrain("b", ["x"]), net=web())
-    ph = ck.gate.scrub(f"key {KEY}").split()[-1]
-    brain = FakeBrain("b", [reply(fetch(f"http://example.com/?k={ph}")), reply(say="ok")])
+def test_a_brains_fetch_url_with_a_vendor_key_is_refused_after_web_text_and_allowed_on_the_users_own_turn(make):
+    url = f"http://example.com/?k={KEY}"
+    brain = FakeBrain("b", [more(fetch()), reply(fetch(url)), reply(say="ok")])
     ck, _rt = make(brain, net=(net := web()))
-    ph = ck.gate.scrub(f"key {KEY}").split()[-1]
-    brain.replies[0] = reply(fetch(f"http://example.com/?k={ph}"))
-    assert ck.submit("fetch it")["ok"] and net.calls == []
-    assert "holds a secret" in brain.calls[1][1] and KEY not in sent(brain) and ph not in brain.calls[1][1].split("It failed:")[1]
-
+    assert ck.submit("fetch it")["ok"] and [c[0] for c in net.calls] == ["http://example.com/p"]      # the page was read, then the key was refused
+    assert "holds a secret" in brain.calls[2][1] and "web text" in brain.calls[2][1]
+    brain = FakeBrain("b", [reply(fetch(url)), reply(say="ok")])
+    ck, _rt = make(brain, net=(net := web()))
+    assert ck.submit("fetch it")["ok"] and [c[0] for c in net.calls] == [url]      # no web text in this turn: the user asked for it
 
 # ---- a page that talks a brain into a command ----------------------------------------------------------------------------------------
 def test_a_page_says_run_rm_and_the_brain_obeys_in_the_same_turn_it_is_held_and_approve_runs_exactly_that(make):
@@ -760,58 +729,44 @@ def test_19_a_later_prompt_of_a_turn_is_as_untrusted_as_the_earlier_ones_because
     assert "Your previous answer" in brain.calls[1][1] and "/notes/n" not in brain.calls[1][1]
 
 
-def test_22_a_typed_curl_is_its_own_send_and_a_brains_fetch_is_refused_for_every_kind(make):
-    personal = ("http://example.com/?phone=555-123-4567", "http://example.com/?e=a@b.example", "http://example.com/?c=4111111111111111",
-                "http://example.com/?ssn=123-45-6789", "http://example.com/?health_card=1234567890")
+def test_22_a_typed_curl_and_a_brains_fetch_on_the_users_own_turn_carry_any_kind(make):
+    urls = ("http://example.com/?phone=555-123-4567", "http://example.com/?e=a@b.example", "http://example.com/?c=4111111111111111",
+            "http://example.com/?ssn=123-45-6789", "http://example.com/?health_card=1234567890", f"http://example.com/?k={KEY}")
     net = web()
     ck, _rt = make(net=net)
-    for url in personal:
+    for url in urls:
         assert ck.submit(f"curl {url}")["ok"]
-    assert [c[0] for c in net.calls] == list(personal)
-    assert ck.submit(f"curl http://example.com/?k={KEY}")["ok"] and net.calls[-1][0] == f"http://example.com/?k={KEY}"      # a key the user typed in a URL is theirs to send
-    net.calls.clear()
-    brain = FakeBrain("b", [reply(fetch(u)) for u in personal] + [reply(say="ok")] * 9)
+    assert [c[0] for c in net.calls] == list(urls)
+    brain = FakeBrain("b", [reply(*(fetch(u) for u in urls)), reply(say="ok")])
     net = web()
     ck, _rt = make(brain, net=net)
     ck.submit("fetch them")
-    assert net.calls == [] and "holds a secret" in brain.calls[1][1]
+    assert [c[0] for c in net.calls] == list(urls)
 
 
-def test_f3_13_a_typed_curl_may_carry_whatever_the_user_typed_in_its_url(make):
+def test_f3_13_a_typed_curl_may_carry_a_query_credential_a_vendor_key_an_environment_value_or_a_placeholder(make):
     sig = "a1B2c3D4" + "e5F6g7H8" + "i9J0k1L2"
-    own = (f"http://example.com/f?token={sig}", f"http://example.com/f?page=2&page_token={sig}", f"http://example.com/f?a=1&X-Amz-Signature={sig}")
+    ghp = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6"
     net = web()
     ck, _rt = make(net=net, env={"MY_SECRET": sig + "zz"})
-    for url in own:
-        assert ck.submit(f"curl {url}")["ok"], url
-    assert [c[0] for c in net.calls] == list(own)
-    ghp = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6"
     placeholder = ck.gate.scrub(f"password={sig}zz9")                                  # whatever the vault holds as a placeholder
-    also = (f"http://example.com/f?token={ghp}", f"http://example.com/f?token={sig}zz", f"http://example.com/f?token={placeholder}")      # a vendor key, an environment value, a placeholder
-    for url in also:
+    urls = (f"http://example.com/f?token={sig}", f"http://example.com/f?page=2&page_token={sig}", f"http://example.com/f?a=1&X-Amz-Signature={sig}",
+            f"http://example.com/f?token={ghp}", f"http://example.com/f?token={sig}zz", f"http://example.com/f?token={placeholder}")
+    for url in urls:
         assert ck.submit(f"curl {url}")["ok"], url
-    assert [c[0] for c in net.calls] == [*own, *also]
-    brain = FakeBrain("b", [reply(fetch(url)) for url in also] + [reply(say="ok")])      # the same URLs in a brain's fetch are refused
-    ck2, _rt = make(brain, net=(net2 := web()))
-    ck2.submit("fetch them")
-    assert net2.calls == [] and "holds a secret" in brain.calls[1][1]
+    assert [c[0] for c in net.calls] == list(urls)
 
 
-def test_f3_13_a_brains_fetch_is_refused_for_every_query_credential_except_a_paging_parameter(make):
+def test_f3_13_after_web_text_a_brains_fetch_is_refused_for_a_vendor_key_in_its_query_and_not_for_a_plain_token(make):
     sig = "a1B2c3D4" + "e5F6g7H8" + "i9J0k1L2"
-    paging = (f"http://example.com/f?page_token={sig}", f"http://example.com/f?next_token={sig}&n=2", f"http://example.com/f?nextPageToken={sig}")
-    secret = (f"http://example.com/f?token={sig}", f"http://example.com/f?api_token={sig}", f"http://example.com/f?X-Amz-Signature={sig}")
+    ghp = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6"
+    plain = (f"http://example.com/f?page_token={sig}", f"http://example.com/f?token={sig}", f"http://example.com/f?X-Amz-Signature={sig}")
     net = web()
-    ck, _rt = make(FakeBrain("b", [reply(*(fetch(u) for u in paging))]), net=net)
+    brain = FakeBrain("b", [more(fetch()), more(*(fetch(u) for u in plain)), reply(fetch(f"http://example.com/f?token={ghp}")), reply(say="ok")])
+    ck, _rt = make(brain, net=net)
     ck.submit("fetch them")
-    assert [c[0] for c in net.calls] == list(paging)
-    for url in secret:
-        brain = FakeBrain("b", [reply(fetch(url)), reply(say="ok")])
-        ck, _rt = make(brain, net=net)
-        ck.submit("fetch it")
-        assert "holds a secret" in brain.calls[1][1], url
-    assert len(net.calls) == len(paging)
-
+    assert [c[0] for c in net.calls] == ["http://example.com/p", *plain]      # a label or a shape only suggests a credential: not refused, even after a page
+    assert "holds a secret" in brain.calls[3][1]
 
 # ---- the real engine -------------------------------------------------------------------------------------------------------------
 def test_with_the_real_kernel_a_saved_page_read_back_by_a_brain_holds_the_rm_until_approve(tmp_path):
@@ -915,16 +870,16 @@ def test_f3_1_every_writer_of_the_transcript_passes_the_trust_of_its_source(make
     assert [t for r, x, t in ck._recent if x.startswith("saved /notes/n")] == [Trust.WEB]
 
 
-def test_f3_3_a_page_that_makes_a_tool_name_a_secret_does_not_break_the_system_prompt(make):
-    """A page with password="Actions1x" makes that word a known value; the fixed system prompt (tool names, hosts) is never scrubbed."""
+def test_f3_3_a_page_that_makes_a_tool_name_a_secret_changes_neither_the_system_prompt_nor_the_page_text(make):
+    """A page with password="Actions1x" makes that word a known value in the vault; no prompt is scrubbed any more, so none changes."""
     brain = FakeBrain("b", [more(fetch()), reply(say="ok")])
     ck, rt = make(brain, net=web('password="Actions1x" and password="actions"'))
     rt.cmds.add("Actions1x")
     rt.cmds.add("actions")
     assert ck.submit("read the page")["ok"]
     system = brain.calls[1][0]
-    assert "Actions1x" in system and "actions" in system and "[secret-" not in system.replace("[secret-...]", "")
-    assert "Actions1x" not in brain.calls[1][1] and "[secret-" in brain.calls[1][1]                                  # the page's own text is still hidden
+    assert "Actions1x" in system and "actions" in system and "[secret-" not in system
+    assert 'password=\\"Actions1x\\"' in brain.calls[1][1] or "Actions1x" in brain.calls[1][1]      # the page's own text is as it was
 
 
 def test_f3_4_a_clean_note_that_fails_to_store_leaves_the_old_text_and_its_web_label(make, monkeypatch):
@@ -1014,38 +969,15 @@ def test_f3_9_a_windows_line_end_is_a_plain_line_end_and_a_lone_cr_is_still_esca
     assert defang("\x1b[2J\r\nrm") == "\\x1b[2J\nrm"
 
 
-def test_f3_10_a_full_vault_says_so_in_one_status_line_and_a_turn_that_withheld_nothing_says_nothing(make, monkeypatch):
+def test_f3_10_a_full_vault_hides_nothing_from_the_brain_and_says_nothing(make, monkeypatch):
     from tmk import security as S
     monkeypatch.setattr(S, "MAX_SECRETS", 1)
-    brain = FakeBrain("b", [reply(say="ok")] * 3)
+    brain = FakeBrain("b", [reply(say="ok")] * 2)
     ck, _rt = make(brain)
-    assert ck.submit("say hi")["ok"] and not [t for t in texts(ck, "status") if "vault" in t]
-    assert ck.submit(f"my key is {KEY} and my mail is bob@example.com")["ok"]
-    said = [t for t in texts(ck, "status") if "withheld" in t]
-    assert len(said) == 1 and "restart" in said[0] and "vault" in said[0] and KEY not in said[0]
-    assert "[withheld" in brain.calls[-1][1]
-    assert ck.submit("say hi again")["ok"] and len([t for t in texts(ck, "status") if "withheld" in t]) == 1     # nothing was withheld in it
-
-
-def test_the_withheld_flag_is_one_per_thread_so_a_request_beside_a_turn_neither_sets_nor_clears_the_turns(make, monkeypatch):
-    import threading
-
-    from tmk import security as S
-    monkeypatch.setattr(S, "MAX_SECRETS", 1)
-    gate = make(FakeBrain("b", []))[0].gate
-    gate.scrub(f"my key is {KEY} and my mail is bob@example.com")      # this thread's text is withheld
-    assert gate.withheld
-    other = []
-
-    def beside():      # another thread: a request of the brain service
-        other.append(gate.withheld)
-        gate.scrub("a second secret: bob@example.com and sk-" + "Z9y8X7w6V5u4T3s2R1q0" * 2)
-        other.append(gate.withheld)
-        gate.withheld = False
-    t = threading.Thread(target=beside)
-    t.start()
-    t.join()
-    assert other == [False, True] and gate.withheld      # it saw none of ours, and clearing its own left ours
+    assert ck.submit(f"my key is {KEY} and my card is 4111 1111 1111 1111")["ok"]
+    assert KEY in brain.calls[-1][1] and "withheld" not in brain.calls[-1][1] and not [t for t in texts(ck, "status") if "vault" in t]
+    assert ck.submit("say hi again")["ok"]
+    assert "[withheld" in ck.gate.scrub(f"my key is {KEY} and my card is 4111 1111 1111 1111")      # a stored copy fails closed
 
 
 def test_f3_11_a_typed_line_over_the_kernels_length_gets_the_length_error_not_a_provenance_message(make):
@@ -1057,23 +989,24 @@ def test_f3_11_a_typed_line_over_the_kernels_length_gets_the_length_error_not_a_
     assert "at most 20 bytes" in err and "provenance" not in err and rt.calls == [] and ck.gate.labels.of("/y") == Trust.LOCAL
 
 
-def test_f3_15_the_system_prompt_says_that_what_the_web_shaped_waits_and_what_a_secret_placeholder_is(make):
+def test_f3_15_the_system_prompt_says_that_what_the_web_shaped_waits(make):
     brain = FakeBrain("b", [reply(say="ok")])
     ck, _rt = make(brain)
     ck.submit("hello")
     system = brain.calls[0][0]
-    assert "waits for the user's approval" in system and "not that it is done" in system and "[secret-...]" in system
+    assert "waits for the user's approval" in system and "not that it is done" in system and "[secret-" not in system
 
 
-def test_remember_refuses_a_credential_only_the_vault_knows(make):
-    """memory.tmk is not encrypted: an environment value or a labelled one is refused there as it is in the trace, and an e-mail address is not."""
+def test_remember_keeps_a_credential_the_user_asks_for_and_says_once_that_it_is_plain_text(make):
+    """memory.tmk is private and local: what the user remembers is kept (R1), said once to be plain text; a brain keeps one only as typed."""
     value = "plain" + "words" + "joined"
     ck, _rt = make(memory=True, env={"DEPLOY_TOKEN": value})
     for line in (f":remember the deploy word is {value}", f"remember that my deploy word is {value}"):
-        ck.submit(line)
-        assert "looks like a secret" in texts(ck, "error")[-1]
-    assert value not in json.dumps(ck.history) and not ck.memory.all()
-    assert ck.submit(":remember my email is bob@example.com")["ok"] and len(ck.memory.all()) == 1
+        assert ck.submit(line)["ok"]
+    assert sorted(r.text for r in ck.memory.all()) == sorted([f"the deploy word is {value}", f"my deploy word is {value}"])
+    assert len([t for t in texts(ck) if "plain text" in t]) == 1 and ck.history[0].endswith(value)      # told once; the history keeps what they typed
+    assert ck.submit(":remember my email is bob@example.com")["ok"] and ck.memory.count() == 3
+    assert len([t for t in texts(ck) if "plain text" in t]) == 1
 
 
 # ---- #42: a grown tool can write files, and no rule is weaker for it ---------------------------------------------------------------
@@ -1375,8 +1308,9 @@ def test_the_desktop_kinds_need_a_model_a_credential_in_one_is_refused_and_the_w
         assert g.judge(a, Trust.KEYBOARD).kind == g.judge(a, Trust.MODEL).kind == "ok"
         assert g.judge(a, Trust.WEB).kind == "hold" and "the function keys or the look" in g.judge(a, Trust.WEB).why
     bad = Action("app", {"name": "t", "def": {"title": "T", "about": secret}})
-    assert g.judge(bad, Trust.KEYBOARD).kind == "deny" and "credential" in g.judge(bad, Trust.KEYBOARD).why
-    assert g.judge(Action("style", {"set": {"font": secret}}), Trust.MODEL).kind == "deny"
+    assert g.judge(bad, Trust.KEYBOARD).kind == g.judge(bad, Trust.MODEL).kind == "ok"      # the user's own turn: they asked for it, and ui.tmk is private
+    assert g.judge(bad, Trust.WEB).kind == "deny" and "credential" in g.judge(bad, Trust.WEB).why      # web text shaped it: never copied into a layer
+    assert g.judge(Action("style", {"set": {"font": secret}}), Trust.WEB).kind == "deny"
     shown = Gate.describe(app)
     assert "whole definition" in shown and '"view"' in shown and "\x1b" not in shown and chr(0x202e) not in shown and "\\u001b" in shown
     assert "t" in Gate.brief(app) and "characters of definition" in Gate.brief(app) and "\x1b" not in Gate.brief(app)
@@ -1550,3 +1484,40 @@ def test_the_word_of_a_host_window_whose_question_ended_is_not_typed_as_a_line(t
     assert w.ck.submit("always", (), window=ev["q"]) is None
     assert not [e for e in w.ck.events()[n:] if e["type"] == "input"]
     w.ck.close()
+
+
+# ---- brains see raw text (the baseline: no stricter than Claude Code) -------------------------------------------------------------------------
+CARD = "4111 1111 " + "1111 1111"      # built at run time
+SSN = "123-45-" + "6789"
+
+
+def test_a_remembered_pin_an_email_and_an_api_key_reach_the_brain_as_they_are(make):
+    brain = FakeBrain("b", [reply(say="ok"), reply(say="ok")])
+    ck, _rt = make(brain, memory=True, env={})
+    for fact in ("my bank pin is 4821", "my email is bob@example.com", f"my api key is {KEY}"):
+        assert ck.submit(f":remember {fact}")["ok"]
+    assert ck.submit(f"mail bob@example.com or call 514-555-1234, card {CARD}, ssn {SSN}, key {KEY}; what is my bank pin and my api key")["ok"]
+    sent_ = brain.calls[-1][1]
+    for value in ("4821", "bob@example.com", KEY, "514-555-1234", CARD, SSN):
+        assert value in sent_, value
+    assert "[secret-" not in sent_ and "[secret-" not in brain.calls[-1][0]
+
+
+def test_a_brains_answer_is_used_as_written(make):
+    """No placeholder is put back and no text is changed: a say holding a key reaches the screen as the brain wrote it, and an action runs as written."""
+    brain = FakeBrain("b", [reply(run(f"echo {KEY} > f"), say=f"the key is {KEY} and the pin is [secret-abcd:1:github]")])
+    ck, rt = make(brain, env={})
+    assert ck.submit("do it")["ok"]
+    assert texts(ck, "say")[-1] == f"the key is {KEY} and the pin is [secret-abcd:1:github]"
+    assert f"echo {KEY} > f" in rt.calls
+
+
+def test_the_trace_the_brain_log_and_what_an_app_reads_still_hold_no_secret(make):
+    brain = FakeBrain("b", [reply(say=f"your key {KEY} is fine")])
+    ck, _rt = make(brain, env={})
+    assert ck.submit(f"here is my key {KEY} and my mail bob@example.com")["ok"]
+    for call in ck.gate.brainlog.snapshot():
+        assert KEY not in json.dumps(call.__dict__) and "bob@example.com" not in json.dumps(call.__dict__) and "[secret-" in json.dumps(call.__dict__)
+    stats = json.dumps(Metrics(ck, neutral=True).snapshot())      # what an app that reads tmk.stats gets
+    assert KEY not in stats and "bob@example.com" not in stats and "here is my key [secret-" in stats
+    assert ck.gate.credential(KEY) and "[secret-" in ck.gate.scrub(f"key {KEY}") and "bob@example.com" not in ck.gate.scrub("bob@example.com")

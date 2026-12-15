@@ -4,8 +4,7 @@ for the milliseconds in which it reads an attached file), no transcript, no rece
 neither drops a held list nor the question about a host. This module knows no app, no window and no cockpit (only the bounds of an app's message and of a path, which the app format owns and the service takes whole): it is given the gate, a function that
 ranks the brains, a function that gives the system text, the network, a file reader and clocks, and each of them is called from worker threads.
 
-What a request is allowed. The brain gets the client's message as data (secrets behind placeholders, and they stay placeholders in the answer: a client
-could ask for the secrets of other texts by number) and the files it attached; it may `say` and `fetch`, and any other action is refused with nothing of that
+What a request is allowed. The brain gets the client's message as data, as it is, and the files it attached; it may `say` and `fetch`, and any other action is refused with nothing of that
 answer run. A fetch needs, at every redirect hop and read live: the policy and the URL check of the gate, the network not closed, the host on what the
 user allowed for good or for the session (never a host of a question's `once`: that belongs to the turn that is running beside this), and the client's own
 `hosts` (a client that names none, `None`, may fetch from every host the user allowed when the user's hand made the request, `attended`, and from none when it did not;
@@ -213,8 +212,8 @@ class BrainService:
     # ---- what a client does -------------------------------------------------------------------------------------------------------
     def submit(self, request, done) -> Ticket:
         """Take a request. At once: it is queued (or, past a limit, answered with a sentence), and `done(Reply)` is called once on a worker thread."""
-        message = self.gate.scrub(request.text)      # before anything is clipped: a clip can cut a secret so that no pattern sees it
-        entry = Entry(self._wall(), request.client, request.attended, " ".join(defang(message).split())[:LOG_TEXT])
+        message = request.text
+        entry = Entry(self._wall(), request.client, request.attended, " ".join(defang(self.gate.scrub(message)).split())[:LOG_TEXT])      # the log keeps no secret: hidden before it is cut
         job = _Job(request, done, message, entry, self._clock)
         with self._lock:
             if self._closed:
@@ -440,7 +439,7 @@ class BrainService:
                 att = attachment(os.path.basename(path), got.data)
             except ValueError as e:
                 raise _Problem(f"{path}: {e}") from None
-            parts.append(attachment_part(att, self.gate.scrub))
+            parts.append(attachment_part(att))
             if is_image(att):
                 binary.append(att)
         return parts, tuple(binary)
@@ -456,19 +455,19 @@ class BrainService:
             with self._lock:
                 self.calls += 1
             try:
-                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, binary, job.stop, whole=False, restore=False, label="app")
+                ans = self.gate.ask(brain, self._system(), prompt, parse_reply, binary, job.stop, label="app")
             except P.Denied as e:
                 raise _Refused(str(e)) from None
             except BrainError as e:
                 job.check()
-                return why_not(brain.name, fail, self.gate.scrub(str(e)))      # a compile error is not lost to a timeout of its repair
+                return why_not(brain.name, self.gate.scrub(fail), self.gate.scrub(str(e)))      # an error (and a fetch's url) may hold a key; a compile error is not lost to a timeout of its repair
             job.check()
             raw = ans.raw
             fail, more = self._carry(job, ans, ran)
             if fail:
                 repairs += 1
                 if repairs > REPAIRS:
-                    return why_not(brain.name, fail)
+                    return why_not(brain.name, self.gate.scrub(fail))      # what the app and the log read
             elif more and rounds < REQUEST_ROUNDS:
                 rounds += 1
             else:
@@ -480,19 +479,19 @@ class BrainService:
         if ran:
             parts.append("Already done in this question; do not repeat it:\n" + data("actions", "\n".join(ran), ACTIONS_MAX))
         if prev is not None:
-            parts.append("Your previous answer:\n" + clip(self.gate.scrub(prev), 1500))
+            parts.append("Your previous answer:\n" + clip(prev, 1500))
         if fail:
             parts.append(f"It failed: {fail}\nAnswer again with one JSON object.")
         elif prev is not None:
             parts.append("The results are above. Answer with one JSON object: your final say.")
-        return self.gate.scrub("\n\n".join(parts))
+        return "\n\n".join(parts)
 
     def _carry(self, job, ans, ran):
         """Run one answer. Returns (the failure text for the brain or "", whether it wants to see what its fetches returned). The answer is a final say
         alone, or fetches alone (their say is dropped); one action of another kind refuses the whole answer before any runs."""
         reply = ans.value
         if reply is None:
-            return self.gate.scrub(ans.problem), False
+            return ans.problem, False
         if other := sorted({a.kind for a in reply.actions if a.kind != "fetch"}):
             return f"{', '.join(other)}: not allowed in this question and nothing of this answer ran: answer with a say, or with fetch actions only", False
         if not reply.actions:
@@ -503,9 +502,9 @@ class BrainService:
         try:
             for action in reply.actions:
                 job.check()
-                ran.append(self.gate.scrub(self._fetch(job, action.args["url"])))
+                ran.append(self._fetch(job, action.args["url"]))
         except _Fail as f:
-            return self.gate.scrub(f.text), False
+            return f.text, False
         return "", True
 
     # ---- a fetch of a request -------------------------------------------------------------------------------------------------------
@@ -517,7 +516,7 @@ class BrainService:
             raise _Fail(NO_NET if access is None else f"the network is off: {self.gate.net_problem() or 'there is none in this session'}")
         if access is not None and access.closed:
             raise _Fail(CLOSED_NET)
-        verdict = self.gate.judge(Action("fetch", {"url": url}), job.request.trust)
+        verdict = self.gate.judge(Action("fetch", {"url": url}), job.trust())      # the lowered trust: a page or a web-labelled file read before makes this web-shaped
         if verdict.kind != "ok":
             raise _Fail(f"fetch refused: {verdict.why}")
         host = url_host(url)
@@ -534,7 +533,7 @@ class BrainService:
         text = textual(resp)
         if text is None:
             raise _Fail(f"{url} is {resp.type or 'binary'} ({len(resp.body)} bytes): only text can be shown or saved")
-        return page_feedback(url, text, self.gate.scrub)
+        return page_feedback(url, text)
 
     def _logged(self, job, host):
         """The host of a hop that `_unreachable` let through goes into the log line, a redirect's too ("" for `permit`: nothing is refused)."""

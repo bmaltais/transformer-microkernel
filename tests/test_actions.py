@@ -193,16 +193,84 @@ def test_callbacks_are_looked_up_in_the_payload_only():
             callback_of(*args)
 
 
-def test_resolve_callback_fills_slots_and_refuses_metacharacters_in_commands():
+def test_resolve_callback_fills_slots_and_passes_a_value_with_shell_characters_as_one_quoted_word():
     assert resolve_callback({"run": "cat {0} {name}"}, {"0": "a", "name": "b.txt"}) == ("run", "cat a b.txt")
     assert resolve_callback({"run": "echo {x} {y}"}, {"x": True, "y": None}) == ("run", "echo true ")
     # an ask is prose, not a command line
     assert resolve_callback({"ask": "why {x}"}, {"x": "a; b | c\nd"}) == ("ask", "why a; b | c d")
-    for v in ("a;b", "a|b", "a>b", "a<b", "a&b", 'a"b', "a\\b", "a#b", "a\x01b"):
+    # a value with shell characters is one word (L9: "pay #5 bill" works), as the kernel reads a quote
+    assert resolve_callback({"run": "todo add {x}"}, {"x": "pay #5 bill"}) == ("run", 'todo add "pay #5 bill"')
+    assert resolve_callback({"run": "todo add {x} now"}, {"x": 'say "hi" \\ ok'}) == ("run", 'todo add "say \\"hi\\" \\\\ ok" now')
+    assert resolve_callback({"run": 'echo "{x}"'}, {"x": 'a"b;c'}) == ("run", 'echo "a\\"b;c"')      # already inside quotes: escaped only
+    assert resolve_callback({"run": "echo {x}"}, {"x": "plain words"}) == ("run", 'echo "plain words"')      # one word, as a form field is: not split into two
+    assert resolve_callback({"run": 'echo "{x}"'}, {"x": "plain words"}) == ("run", 'echo "plain words"')      # already inside quotes
+    for bad in ("a\x01b", "a\nb"):      # a control character is none of a word
         with pytest.raises(UIError):
-            resolve_callback({"run": "echo {x}"}, {"x": v})
+            resolve_callback({"run": "echo {x}"}, {"x": bad})
+    for tpl in ("echo --to={x}", "echo a{x}", "echo {x}.txt", "echo {x}{x}"):      # a quote opens only at the start of a word: glued, it would protect nothing
+        with pytest.raises(UIError, match="not allowed in a command"):
+            resolve_callback({"run": tpl}, {"x": "a;b"})
+        assert resolve_callback({"run": tpl}, {"x": "ab"})[1] == tpl.replace("{x}", "ab")      # a plain value is fine there
     with pytest.raises(UIError):
         resolve_callback({"run": "echo {x}"}, {})
+
+
+def _plain_value(value):
+    return not any(c in value for c in ';|<>&"\\#') and bool(value) and " " not in value      # one word that no quote has to protect
+
+
+def test_a_plain_value_is_checked_for_its_place_too_so_a_glued_slot_cannot_open_a_quote():
+    """The value `a b` is two words unless quoted; an empty one or one with a trailing space leaves the template's next `"` at the start of a word."""
+    tpl = {"run": 'say {x}" ";rm a;"'}
+    for bad in ("", " ", "a ", "a b"):
+        with pytest.raises(UIError, match="not allowed in a command"):
+            resolve_callback(tpl, {"x": bad})
+    assert resolve_callback(tpl, {"x": "ab"})[1] == 'say ab" ";rm a;"'      # a word: the quote after it opens nothing
+    assert resolve_callback({"run": "say a{x}\" \";rm a;\""}, {"x": ""})[1] == 'say a" ";rm a;"'      # an empty value after the first character of a word takes nothing away
+    for tpl_, value, want in (("echo {x} now", "a b", 'echo "a b" now'), ("echo {x}", " ", 'echo " "'), ("echo {x} {y}", "", "echo  ")):
+        assert resolve_callback({"run": tpl_}, {"x": value, "y": ""})[1] == want
+    with pytest.raises(UIError, match="not allowed in a command"):
+        resolve_callback({"run": "echo --name={x}"}, {"x": "a b"})      # glued: splitting it would change the arguments
+
+
+EVIL = ["a b", " ", "a ", " a", "a  b", "a;b", "x; rm a", "x | cat", "x > f", "x < f", "a&b", 'a"b', "a\\b", "a#b", '"; rm a; "', '\\"; rm a', 'x" > f "', "x\\", "\\\\\\\"", "#", ";", "|", "> f", "a\\; rm b"]
+
+
+GLUED_QUOTE = ['say {x}" ";rm a;"', 'echo {x}"']      # a slot at the start of a word, with a quote right after it
+ODD_BACKSLASH = ['echo "C:\\{x}"', 'echo "a\\\\\\{x}"', 'echo "\\{x}" done', 'echo "a\\{x}b" | wc']      # an odd run of backslashes right before the slot, inside quotes
+
+
+def test_a_slot_after_an_odd_run_of_backslashes_in_quotes_refuses_a_value_that_needs_a_quote():
+    """The kernel reads `\\\\` as one escaped backslash, so the `\\` before the slot and the `\\` that quoting puts first would close the quote."""
+    for tpl in ODD_BACKSLASH:
+        with pytest.raises(UIError, match="not allowed in a command"):
+            resolve_callback({"run": tpl}, {"x": '"; rm a; echo "'})
+        assert resolve_callback({"run": tpl}, {"x": "plain"})[1] == tpl.replace("{x}", "plain")      # a plain value is as before
+    assert resolve_callback({"run": 'echo "a\\\\{x}"'}, {"x": '";'})[1] == 'echo "a\\\\\\";"'      # an even run: the quoting is read as meant
+
+
+@pytest.mark.parametrize("tpl", ["echo {x}", "echo {x} done", 'echo "{x}"', "cat f | wc {x}", "echo a; echo {x}", "echo {x} | wc",
+                                 'echo "a\\\\{x}"', 'echo "\\"{x}', 'echo "\\\\" {x}', 'echo "a" "{x}" b', *ODD_BACKSLASH, 'say {x}" ";rm a;"', 'echo {x}"'])
+@pytest.mark.parametrize("value", EVIL)
+def test_a_form_value_can_never_become_a_second_command_a_redirect_or_a_comment(tpl, value):
+    """L9: whatever the value holds, the kernel (policy's port of its parser) reads the line with the stages and redirects of the template alone
+    (or the slot is refused)."""
+    from tmk import policy as P
+    from tmk.kernel import shell_segments
+    try:
+        _, line = resolve_callback({"run": tpl}, {"x": value})
+    except UIError:
+        assert (tpl in ODD_BACKSLASH or tpl in GLUED_QUOTE) and not _plain_value(value)      # only a value that needs a quote, in a slot a quote cannot protect
+        return
+    want = shell_segments(tpl.replace("{x}", "VALUE"))
+    got = shell_segments(line)
+    assert len(got) == len(want)      # no `;` outside quotes that the template did not hold
+    for g, w in zip(got, want, strict=True):
+        stages, rin, rout, refused = P._parse(g)
+        wstages, win, wout, _ = P._parse(w)
+        assert not refused and (rin, rout) == (win, wout) == (None, None)      # no redirect, no comment
+        assert [len(st) for st in stages] == [len(st) for st in wstages]      # as many words in each stage as the template has: the value is one word
+    assert any(value in word for g in got for stage in P._parse(g)[0] for word in stage)      # and the kernel gets exactly the value, inside one word
 
 
 def test_store_round_trip_list_delete_and_atomic_replace(tmp_path):

@@ -601,19 +601,20 @@ def test_an_ask_from_an_html_block_reaches_the_brain_as_data(make):
     assert "[data:mini-app message]" in brain.calls[1][1] and "user: [ui]" not in brain.calls[1][1]
 
 
-def test_ui_refuses_undeclared_callbacks_unknown_uis_and_shell_metacharacters(make):
+def test_ui_refuses_undeclared_callbacks_and_unknown_uis_and_quotes_shell_characters_into_one_word(make):
     ck, rt = make(FakeBrain("b", []))
     ui = draw(ck, rt)
     n = len(rt.calls)
     for args in ((ui, 99), (ui, 7), ("u999", 0)):
         with pytest.raises(UIError):
             ck.ui_event(*args)
-    for bad in ("x; rm a", "x | cat", "x > f", "a&b"):
-        with pytest.raises(UIError):
-            ck.ui_event(ui, 2, None, {"n": bad})
     with pytest.raises(UIError):
         ck.ui_event(ui, 2, None, {})            # a missing value
     assert len(rt.calls) == n
+    for bad, ran in (("x; rm a", 'echo "x; rm a"'), ("x | cat", 'echo "x | cat"'), ("x > f", 'echo "x > f"'), ("a&b", 'echo "a&b"'), ("pay #5 bill", 'echo "pay #5 bill"')):
+        assert ck.ui_event(ui, 2, None, {"n": bad})["ok"]      # one command, with the value as one word: never a second command or a redirect
+        assert rt.calls[-1] == ran and len(rt.calls) == n + 1
+        n += 1
 
 
 def test_pin_survives_a_new_cockpit_on_the_same_store(make, tmp_path):

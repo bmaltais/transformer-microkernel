@@ -373,11 +373,13 @@ REFUSED = ["echo hi > f", "echo hi >> f", "wc f > g", "wc < f", "cat f | tas", "
 def test_a_quiet_line_that_writes_redirects_splices_or_builds_is_refused_and_shows_in_the_window(world, cmd):
     w = world()
     q = w.ck.peek(cmd, Trust.LOCAL)
-    assert q.text is None and q.problem.startswith("a quiet line only reads") and w.rt.apart_calls == []
+    reads = "unknown command nosuchcmd" if cmd.startswith("nosuchcmd") else "an app's line only reads"      # a missing name says so; the others say what an app's line is
+    assert q.text is None and q.problem.startswith(reads) and w.rt.apart_calls == []
+    assert "window's own bar" not in q.problem
     w.ui.put_app("r", {"title": "R", "state": {"out": "keep"}, "tick": 500, "data": {}, "on": {"tick": {"do": [{"run": cmd.replace("{", ""), "into": "out"}]}},
                        "view": [{"type": "text", "text": "=out"}]}, "user") if "{" not in cmd else None
     wid = w.desk.open("r")
-    assert "a quiet line only reads" in (w.win(wid)["frame"]["error"] or "") and w.text(wid) == "keep" and w.rt.apart_calls == []
+    assert ("unknown command nosuchcmd" if cmd.startswith("nosuchcmd") else "an app's line only reads") in (w.win(wid)["frame"]["error"] or "") and w.text(wid) == "keep" and w.rt.apart_calls == []
 
 
 def test_a_quiet_line_never_runs_a_grown_tool_that_can_write_and_names_the_web_chose_lower_the_app(world):
@@ -531,14 +533,13 @@ def test_host_values_never_appear_in_any_prompt(world):
 
 
 # ---- secrets, escape sequences ---------------------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("kind", ["app", "desk"])
-def test_a_credential_in_a_definition_is_refused_not_held(world, kind):
-    action = {"kind": "app", "name": "k", "def": {**tiny("K"), "about": f"key {GHP}"}} if kind == "app" else {"kind": "desk", "set": {"layout": {"panes": [GHP]}}}
-    w = world(FakeBrain("b", [reply(action)] * 4))
+def test_a_brains_definition_may_hold_the_users_key_on_the_users_own_turn(world):
+    """The user asked for it and ui.tmk is private: the same text from a turn that web text shaped is refused (tests/test_gate.py)."""
+    action = {"kind": "app", "name": "k", "def": {**tiny("K"), "about": f"key {GHP}"}}
+    w = world(FakeBrain("b", [reply(action), reply(say="done")]))
     before = (w.ui.doc, files(w))
-    assert not w.ck.submit("make an app that has my key")["ok"]
-    assert (w.ui.doc, files(w)) == before and w.ck._held == [] and "credential" in "\n".join(texts(w.ck, "error"))
-    assert GHP not in json.dumps(w.ck.events())
+    assert w.ck.submit("make an app that has my key")["ok"]
+    assert (w.ui.doc, files(w)) != before and w.ck._held == [] and not texts(w.ck, "error") and "k" in w.ui.apps()
 
 
 def test_a_control_character_or_escape_sequence_never_reaches_a_frame_raw(world):
@@ -574,8 +575,8 @@ def test_what_sources_reads_is_cleaned_at_its_own_door_too():
 # ---- the prompt, the actions, the typed lines ----------------------------------------------------------------------------------------------
 def test_the_reference_is_short_and_its_example_builds_and_the_prompt_names_the_apps(world):
     # 5300: the sources' fields (#102, about 1,000 characters) are told here until this text becomes the terminal-app skill (skills layer)
-    assert len(A.REFERENCE) <= 5650 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
-    assert "in a run without shell characters" in A.REFERENCE and "attach: at most 4 paths" in A.REFERENCE      # a request's {var} keeps any character, and files are few
+    assert len(A.REFERENCE) <= 5950 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
+    assert "passed as one quoted word" in A.REFERENCE and '"line"?' in A.REFERENCE and "attach: at most 4 paths" in A.REFERENCE      # a run quotes a value with shell characters, an app has a line bar, and files are few
     w = world()
     assert "Apps" not in w.ck._system() or True
     w.ui.put_app("tally", A.EXAMPLE, "user")
@@ -585,7 +586,7 @@ def test_the_reference_is_short_and_its_example_builds_and_the_prompt_names_the_
     assert "Apps now" not in bare._system() and '"kind":"app"' not in bare._system()
 
 
-def test_a_request_that_names_an_app_shows_its_definition_scrubbed_and_with_its_trust(world):
+def test_a_request_that_names_an_app_shows_its_definition_as_it_is_and_with_its_trust(world):
     brain = FakeBrain("b", [reply(say="a"), reply(say="b")])
     w = world(brain)
     web = {**tiny("Webby"), "about": f"mine {GHP}"}
@@ -594,7 +595,7 @@ def test_a_request_that_names_an_app_shows_its_definition_scrubbed_and_with_its_
     assert "definition of the app" not in brain.calls[0][1]
     w.ck.submit("please change webby")
     prompt = brain.calls[1][1]
-    assert "[data:definition of the app webby, made by brain:x, from web text]" in prompt and GHP not in prompt and "[secret-" in prompt
+    assert "[data:definition of the app webby, made by brain:x, from web text]" in prompt and GHP in prompt and "[secret-" not in prompt
     w.ck._held = []
     assert w.ck._turn_low == Trust.WEB or "web text" in "\n".join(w.ck._causes)
 

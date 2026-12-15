@@ -379,11 +379,12 @@ def test_app_dir_installs_the_folder_an_edit_changes_the_open_window_and_undo_go
     assert w.ck.submit(":undo-ui")["ok"] and w.find(wid, "Reset") and w.text(wid).startswith("1 ")
 
 
-def test_app_dir_is_judged_by_the_policy_of_the_session_and_keeps_no_credential(world, counter):
+def test_app_dir_is_judged_by_the_policy_of_the_session_and_not_refused_for_what_looks_like_a_credential(world, counter):
+    """A spec folder the user typed is theirs (R4): a key-shaped value in it is no reason to refuse it."""
     edit(counter, "state.toml", 'saved = ""', f'saved = "gh{"p_" + ("aZ3" * 12)[:36]}"')
-    assert not world.ck.submit(f":app {counter}")["ok"] and "credential" in said(world, "error") and "counter" not in world.ui.apps()
+    assert world.ck.submit(f":app {counter}")["ok"] and not [e for e in world.ck.events() if e["type"] == "error"] and "counter" in world.ui.apps()
     (counter / "tests.spec").write_text(" | ~ no such text\n")
-    assert not world.ck.submit(f":app {counter}")["ok"] and "no such text" in said(world, "error") and "aZ3aZ3" not in said(world, "error")      # nor does a failed test tell it
+    assert not world.ck.submit(f":app {counter}")["ok"] and "no such text" in said(world, "error")
     edit(counter, "app.toml", 'write = ["/tmp"]', 'write = ["/"]')
     world.ck.gate.policy = STRICT
     assert not world.ck.submit(f":app {counter}")["ok"] and "the policy strict allows only" in said(world, "error")

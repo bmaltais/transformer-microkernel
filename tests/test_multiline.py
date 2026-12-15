@@ -206,11 +206,11 @@ def test_every_command_a_text_of_several_lines_names_may_be_removed(mk):
     assert ck.submit("delete htop, and read this:\nhtop2 is slow\nhtop2 is slow again")["ok"] and names(rt) == ["keep"]
 
 
-def test_a_secret_in_a_text_of_several_lines_never_reaches_the_brain(mk):
+def test_a_secret_in_a_text_of_several_lines_reaches_the_brain_as_typed(mk):
     brain = FakeBrain("b", [reply(say="ok")])
     ck, _ = mk(brain, layers=True)
     assert ck.submit(f"why does this fail?\nexport API_KEY={KEY}\nrun it")["ok"]
-    assert KEY not in "\n".join(str(c) for c in brain.calls) and "run it" in sent(brain)
+    assert KEY in "\n".join(str(c) for c in brain.calls) and "run it" in sent(brain)
 
 
 def test_a_multi_paragraph_instruction_can_make_an_app(mk):

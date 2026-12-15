@@ -268,13 +268,17 @@ def test_if_then_else_and_the_effects_of_a_handler():
     assert inst.result("out", "x" * 20000) == [] and len(inst.state["out"]) == apps.TEXT_MAX
 
 
-def test_a_command_slot_cannot_carry_shell_characters_or_lists():
-    d = app(state={"f": "x", "l": [1]}, on={"go": {"args": ["a"], "do": [{"run": "cat {a}"}]}, "lst": {"do": [{"run": "cat {l}"}]}})
+def test_a_command_slot_passes_shell_characters_as_one_word_and_still_cannot_carry_lists_or_a_second_command():
+    d = app(state={"f": "x", "l": [1]}, on={"go": {"args": ["a"], "do": [{"run": "cat {a}"}]}, "lst": {"do": [{"run": "cat {l}"}]},
+                                            "glued": {"args": ["a"], "do": [{"run": "cat x{a}"}]}})
     inst = Instance("x", d)
     inst.start({})
-    for bad in ("a;b", "a|b", "a>b", "a b; rm x", "a&b", 'a"b', "a\\b"):
-        assert inst._call("go", [bad], "event") == []
-        assert inst.frame()["error"] and "not allowed in a command" in inst.frame()["error"]
+    for bad, word in (("a;b", '"a;b"'), ("a|b", '"a|b"'), ("a>b", '"a>b"'), ("a b; rm x", '"a b; rm x"'), ("a&b", '"a&b"'), ('a"b', '"a\\"b"'), ("pay #5 bill", '"pay #5 bill"'),
+                      ("a\\b", '"a\\\\b"')):
+        assert inst._call("go", [bad], "event") == [Effect("run", f"cat {word}")] and inst.frame()["error"] is None      # one word: no second command, no redirect
+    assert inst._call("go", ["a\x01b"], "event") == [] and "not allowed in a command" in inst.frame()["error"]
+    assert inst._call("glued", ["a;b"], "event") == [] and "not allowed in a command" in inst.frame()["error"]      # a quote cannot open in the middle of a word
+    assert inst._call("glued", ["fine"], "event") == [Effect("run", "cat xfine")] and inst.frame()["error"] is None
     assert inst._call("go", ["fine.txt"], "event") == [Effect("run", "cat fine.txt")] and inst.frame()["error"] is None
     assert inst._call("lst", [], "event") == [] and "missing value" in inst.frame()["error"]
     assert inst._call("go", [], "event") == []        # a wrong number of values

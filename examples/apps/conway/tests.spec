@@ -23,7 +23,7 @@
 r tick | ! read conway 3 60 40 3 soup 8001
 [Glider gun] tick | ! read conway 3 60 40 3 gun
 g tick | ! read conway 3 60 40 3 gun
-(words=hello world) tick | ! read conway 3 60 40 3 say hello world
+(words=hello world) tick | ! read conway 3 60 40 3 say "hello world"
 (words=) tick | ! read conway 2 60 40 3 soup 7
 (words=a|b) tick | ! read conway 3 60 40 3 say ab
 

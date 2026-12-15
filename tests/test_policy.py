@@ -803,3 +803,9 @@ def test_a_line_that_runs_a_writer_is_a_write_to_anywhere_and_only_a_writer_is()
         P.check_line(strict, "cp a b", tools=["cp"], writers=["cp"])                   # a narrowed write scope: the cautious side of a `>`
     assert P.check_line(strict, "grow a b", tools=["grow"]).used == ("grow",) and P.check_line(strict, "cp a b > /tmp/o", tools=["cp"]).writes == ("/tmp/o",)
     assert P.check_line(P.replace(strict, write=["/"]), "cp a b", tools=["cp"], writers=["cp"]).writer
+
+
+def test_a_missing_command_name_is_named_in_the_effects_and_a_known_one_is_not():
+    fx = P.line_effects("ls; nosuchcmd f | other x", "/", tools=("mytool",))
+    assert fx.unknown == ("nosuchcmd", "other") and fx.code      # each is also the reason `code` is set
+    assert P.line_effects("ls | mytool x; wc f", "/", tools=("mytool",)).unknown == () and P.line_effects("tas f").unknown == ()      # a grown tool and a builtin are known

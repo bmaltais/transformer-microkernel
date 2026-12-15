@@ -79,7 +79,7 @@ def dump(calls):
 
 
 # ---- the gate ----------------------------------------------------------------------------------------------------------------------------
-def test_the_trace_holds_the_scrubbed_prompt_the_answer_with_its_placeholders_and_never_the_secret(gate):
+def test_the_trace_holds_the_prompt_and_the_answer_behind_placeholders_and_the_user_side_has_them_as_written(gate):
     holder = gate.scrub(SECRET)
     assert holder != SECRET
 
@@ -87,14 +87,47 @@ def test_the_trace_holds_the_scrubbed_prompt_the_answer_with_its_placeholders_an
         name, cost, streams = "echo", 0.0, True
 
         def ask(self, system, prompt, attachments=(), cancel=None, on_event=None):
-            on_event("text", f"say {holder}")
-            return json.dumps({"say": f"your token is {holder}", "actions": [{"kind": "run", "cmd": f"echo {holder}"}]})
+            Echo.seen = prompt
+            on_event("text", f"say {SECRET}")
+            return json.dumps({"say": f"your token is {SECRET}", "actions": [{"kind": "run", "cmd": f"echo {SECRET}"}]})
     ans = gate.ask(Echo(), "system", f"Recent: nothing\n\nRequest: my token is {SECRET}", parse_reply, label="turn", turn=5)
-    assert SECRET in ans.value.say and SECRET in ans.value.actions[0].args["cmd"]        # the user's side has it back
+    assert SECRET in Echo.seen and ans.value.say == f"your token is {SECRET}" and ans.value.actions[0].args["cmd"] == f"echo {SECRET}"      # the brain and the user have the text as it is
     (call,) = gate.brainlog.snapshot()
-    assert SECRET not in dump([call]) and holder in dump([call])
+    assert SECRET not in dump([call]) and holder in dump([call])      # the log keeps no secret
     assert (call.label, call.turn, call.brain, call.status, call.parsed) == ("turn", 5, "echo", OK, True)
     assert call.asked == f"my token is {holder}" and call.say == f"your token is {holder}" and call.actions == (("run", f"echo {holder}"),)
+
+
+def test_a_secret_a_stream_splits_between_two_pieces_is_hidden_in_the_trace(gate):
+    class Split:
+        name, cost, streams = "split", 0.0, True
+
+        def ask(self, system, prompt, attachments=(), cancel=None, on_event=None):
+            on_event("text", f"it is {SECRET[:8]}")
+            on_event("thinking", SECRET[:5])
+            on_event("thinking", SECRET[5:])
+            on_event("text", f"{SECRET[8:]} ok")
+            return json.dumps({"say": "ok", "actions": []})
+    gate.ask(Split(), "system", "p", parse_reply)
+    (call,) = gate.brainlog.snapshot()
+    assert SECRET not in dump([call]) and SECRET[:5] not in dump([call]) and "[secret-" in call.text and "[secret-" in call.thinking
+
+
+def test_a_vendor_key_a_stream_splits_into_small_pieces_is_hidden_in_a_snapshot_while_it_runs_and_in_the_end(gate):
+    key = "gh" + "p_" + "aZ3bY4cX5dW6" * 3
+    seen = []
+
+    class Slow:
+        name, cost, streams = "slow", 0.0, True
+
+        def ask(self, system, prompt, attachments=(), cancel=None, on_event=None):
+            for i in range(0, len(key) + 12, 3):
+                on_event("text", f"it is {key} ok"[i:i + 3])
+                seen.append(gate.brainlog.snapshot()[0].text)
+            return json.dumps({"say": "ok", "actions": []})
+    gate.ask(Slow(), "system", "p", parse_reply)
+    seen.append(gate.brainlog.snapshot()[0].text)
+    assert not [t for t in seen for i in range(len(key) - 5) if key[i:i + 6] in t] and "[secret-" in seen[-1]
 
 
 def test_an_error_goes_in_after_scrub_and_a_call_that_fails_or_is_cancelled_says_so(gate):
@@ -184,11 +217,11 @@ def test_trace_text_reaches_no_prompt_no_event_no_history_no_layer_file(tmp_path
     assert found == []                                              # no layer file (trace, memory, ui, user-fs), no document, no history file
 
 
-def test_the_trace_shows_no_restored_secret_not_in_a_step_either(tmp_path):
+def test_the_trace_shows_no_secret_of_the_answer_not_in_a_step_either(tmp_path):
     brain = FakeBrain("claude", [])
     ck, rt = make(tmp_path, brain)
     holder = ck.gate.scrub(SECRET)
-    brain.replies = [reply(run(f"echo {holder}"), say=f"it is {holder}")]
+    brain.replies = [reply(run(f"echo {SECRET}"), say=f"it is {SECRET}")]
     rt.cmds.add("echo")
     assert ck.submit(f"show my token {SECRET}")["ok"]
     assert any(SECRET in (e.get("text") or "") for e in ck.events() if e["type"] == "output")      # the user sees it ...
@@ -261,13 +294,13 @@ def test_a_running_call_is_live_and_a_cancel_ends_it_as_cancelled(tmp_path):
     ck.close()
 
 
-def test_the_prompt_of_a_trace_is_the_scrubbed_one_with_its_size_and_the_users_request(tmp_path):
+def test_the_prompt_of_a_trace_is_the_hidden_request_with_the_size_of_the_prompt_sent(tmp_path):
     brain = FakeBrain("claude", [reply(say="ok")])
     ck, _ = make(tmp_path, brain)
     ck.submit(f"my password is {SECRET}")
     (call,) = ck.brainlog.snapshot()
     sent = brain.calls[0][1]
-    assert call.sent == len(sent) and SECRET not in sent and re.fullmatch(r"my password is \[secret-[^\]]+\]", call.asked)
+    assert call.sent == len(sent) and SECRET in sent and re.fullmatch(r"my password is \[secret-[^\]]+\]", call.asked)
 
 
 # ---- the steps, and what must never happen to a turn because of them --------------------------------------------------------------------
@@ -275,8 +308,7 @@ def test_a_turn_with_no_call_in_the_trace_scrubs_nothing_for_it(tmp_path):
     ck, rt = make(tmp_path, FakeBrain("claude", []))
     rt.cmds.add("echo")
     flagged = []
-    real = ck.gate.scrub
-    ck.gate.scrub = lambda text, flag=True: flagged.append(text) if not flag else real(text, flag)
+    ck.gate.scrub = lambda text: flagged.append(text)
     assert ck.submit("echo no brain here")["ok"] and flagged == []
     ck.close()
 
@@ -302,7 +334,7 @@ def test_a_long_secret_in_a_step_is_learned_whole_so_no_later_prompt_shows_the_r
     ck.close()
 
 
-def test_a_full_vault_shows_the_withheld_marker_in_the_trace_and_never_sets_the_flag_of_the_turn(tmp_path):
+def test_a_full_vault_shows_the_withheld_marker_in_the_trace(tmp_path):
     def talk(ck):
         real = ck.gate.vault.scrub
 
@@ -312,7 +344,7 @@ def test_a_full_vault_shows_the_withheld_marker_in_the_trace_and_never_sets_the_
         ck._emit("output", record=False, text="some output", cmd="echo")
         ck.gate.vault.scrub = real
     ck = hooked(tmp_path, talk)
-    assert ck.submit("go")["ok"] and not ck.gate.withheld
+    assert ck.submit("go")["ok"]
     assert ck.brainlog.snapshot()[0].steps[0][:2] == ("ok", WITHHELD)
     assert not [e for e in ck.events() if "vault is full" in (e.get("text") or "")]
     ck.close()
@@ -344,4 +376,15 @@ def test_an_event_from_another_thread_is_no_step_of_the_turn(tmp_path):
     ck.cancel()
     t.join(10)
     assert not t.is_alive() and not [s for s in ck.brainlog.snapshot()[0].steps if "another thread" in s[1]]
+    ck.close()
+
+
+def test_the_trace_file_keeps_no_line_that_holds_a_key_though_a_brain_saw_it(tmp_path):
+    """The brain gets the line as it is; trace.tmk is not encrypted, so a turn with a key in it is not recorded."""
+    brain = FakeBrain("claude", [reply(say="ok"), reply(say="ok")])
+    ck, _ = make(tmp_path, brain)
+    ck.submit(f"my key is {SECRET}")
+    ck.submit("hello there")
+    assert SECRET in brain.calls[0][1]
+    assert [r["line"] for r in ck.trace.records()] == ["hello there"] and SECRET not in repr(ck.trace.records())
     ck.close()
