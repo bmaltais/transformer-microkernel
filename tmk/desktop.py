@@ -106,6 +106,7 @@ RETRIES, RETRY = 5, 0.5     # an app with no clock whose first reads were droppe
 FAILS_MAX = 5               # failures whose `failed` handler asked again (by itself): the next one only shows the error, so that no retry loop spins; only a reply or the user's own event starts the count again
 READS_MAX = 32              # quiet reads that one event, tick or answer may lead to, with those their answers ask for
 STOPPED = "stopped by the user"
+FIRST_DRAW = 2.0            # seconds the face of a test window has to be measured the first time (its iframe loads, then reports) before a brain reads it
 PRESS_WAIT = 2.0            # seconds the page has to carry out one press of a brain's `use` (the face's calls and sets with it must be there by then)
 PRESS_CALLS = 8             # calls and sets one press lets through
 TEST_TITLE = " (test)"      # what a test window's title says after the app's own, so the person can tell it from their window
@@ -1038,6 +1039,9 @@ class Desktop:
             w.sent, w.mark = (frame["rev"], frame.get("face", {}).get("stamp", "")), _mark(low)
             self._wake.set()
             self._announce(w)
+            end = time.monotonic() + FIRST_DRAW * bool(self._draws and frame.get("face"))
+            while self.seen(w)[0] is None and time.monotonic() < end:      # (the page measures a face a moment after it opens: what the brain reads first is that, not an empty face)
+                pause(0.05)
             yield use
         finally:
             self._close(w)
