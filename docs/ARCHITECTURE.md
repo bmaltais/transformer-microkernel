@@ -620,8 +620,9 @@ typed, or a click in a window web text did not make: trust at least MODEL and no
 conversation or app). `Cockpit._free_hosts` allows the hosts of the answer's fetches together (at most 4, a URL the gate refuses is none of them) before the first one runs, until
 that turn ends (`NetAccess.begin_once` / `end_once`; a request of an app to the brain service does not see them, `standing_listed`), public addresses only. Once a page is read the turn
 is web-shaped: a host the brain picks then is not reached, and the failure goes back to the brain with no line for the user to type; an answer to a question would start a new turn that
-has forgotten the page. A turn nobody began (`:approve`, an idle pass) and a request of an app never get a new host either. A typed `curl` turns the network on for itself; after `:net off` it
-is refused until the user types `:net on`. `:app DIR` with `[permissions] hosts` still asks (`session`, `always`, `no`) after the install: that is an app's question, read as the very next line with no attachment.
+has forgotten the page. A turn nobody began (`:approve`, an idle pass) and a request of an app never get a new host either. A paste (several lines) or an attachment may hold text the user did
+not write, so only a host the text names literally is allowed; a single typed line or a click keeps any public host. Each cause of a refusal has its own sentence for the brain (`Cockpit._unfree`),
+and none tells it to ask the user to type anything. A typed `curl` that passes the policy check turns the network on (for the session); after `:net off` it is refused until the user types `:net on`. `:app DIR` with `[permissions] hosts` still asks (`session`, `always`, `no`) after the install: that is an app's question, read as the very next line with no attachment.
 
 ### Reflexes and memory (M4, [#11](https://github.com/bmaltais/transformer-microkernel/issues/11))
 Two optional layers on the host, `tmk/reflex.py` and `tmk/memory.py`, over one associative layer, `tmk/assoc.py`.
