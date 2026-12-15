@@ -24,6 +24,19 @@ from tmk.runner import run_script, verify
 from tmk.scripts import DEMO
 
 
+def sigterm_as_ctrl_c():
+    """SIGTERM (a service stop, a plain `kill`) ends the session as Ctrl+C does: the frontends' `finally` closes the cockpit, so the journal is folded and nothing is
+    replayed at the next start. Once only: a second one while it closes is ignored. Not on a thread that is not the main one (the signal module refuses there)."""
+    import signal
+    import threading
+
+    def stop(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise KeyboardInterrupt
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, stop)
+
+
 def interactive(a):
     """Live persistent shell. Reads lines from a TTY or a pipe; meta commands:
     :stats  :ledger  :optimize NAME  :wait (block until background workers are idle)  :sync (write user-fs.tmk)  :quit"""
@@ -32,6 +45,7 @@ def interactive(a):
     from tmk.userfs import PendingLines, StateLocked
 
     tty = sys.stdin.isatty()
+    sigterm_as_ctrl_c()
     try:
         con = Console(a)
     except (StateLocked, PendingLines, Denied) as e:
@@ -122,6 +136,7 @@ def cockpit_main(a):
     from tmk.cockpit import open_cockpit
     from tmk.userfs import StateLocked
 
+    sigterm_as_ctrl_c()
     try:
         cockpit = open_cockpit(a)
     except (BrainError, StateLocked) as e:
