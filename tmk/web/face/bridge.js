@@ -8,8 +8,9 @@ const clip=(s,n)=>{s=String(s);return s.length<=n?s:[...s].slice(0,n).join("")};
 // ---- text into HTML: html`...` escapes every value; a list is joined; false and null are nothing
 class Raw{constructor(s){this.s=s}toString(){return this.s}}
 const E={"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"},esc=s=>String(s).replace(/[&<>"']/g,c=>E[c]);
-const str=v=>v==null||v===false?"":v instanceof Raw?v.s:Array.isArray(v)?v.map(str).join(""):esc(v);
-window.html=(p,...v)=>new Raw(p.reduce((a,s,i)=>a+str(v[i-1])+s));
+// a value after `name=` inside a tag (not already in quotes) is quoted, so an empty or spaced value stays one attribute; there Raw is text too
+const str=(v,q)=>v==null||v===false?"":!q&&v instanceof Raw?v.s:Array.isArray(v)?v.map(x=>str(x,q)).join(""):esc(v);
+window.html=(p,...v)=>new Raw(p.reduce((a,s,i)=>{const q=/<[^<>"']*=\s*$/.test(a.slice(a.lastIndexOf("<")).replace(/"[^"]*"|'[^']*'/g,""));return a+(q?'"'+str(v[i-1],q)+'"':str(v[i-1]))+s}));
 // ---- draw(el, html): changes only what differs, so a field keeps its text and caret, a transition runs, a scroll stays
 const same=(a,b)=>a.nodeType===b.nodeType&&a.nodeName===b.nodeName&&(a.id||"")===(b.id||"");
 function patch(a,b){
