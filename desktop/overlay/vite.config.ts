@@ -70,6 +70,9 @@ const unregister = registry.register(PAGE);      // (the digits, TERMINALS, are 
 		["!hasText(e.target as EventTarget | undefined)", "!isField(e.target as EventTarget | undefined)", "Ctrl+A in a field"],
 		// Their toast for a key that is no shortcut names the key of a list that is gone here: it said "undefined".
 		[' (${desktop.shortcuts.prefix} ${desktop.commands.keyFor("keys")} lists them)', " (the prefix alone lists them)", "the key of a list that is gone"]],
+	// A window's menu (its Dock tile's and the top bar's): tmk adds Undo last change, and Remove for an app's window, before Close Window.
+	"winmenu.tsx": [['import { wm, wm$ } from "./wm.ts";', 'import { wm, wm$ } from "./wm.ts";\nimport { windowActions } from "@own/bridge.ts";', "tmk's window actions"],
+		["return groups(first, terminal, frame, more, close);", "return groups(first, terminal, frame, [...more, ...windowActions(id)], close);", "tmk's window actions"]],
 	// The desktop's menu: the Terminal (ours) and the launcher. Their Settings, System and wallpaper are not here.
 	"components/DesktopMenu.tsx": [
 		['import { newTerminalWindow } from "../terminals.ts";', 'import { openConsole } from "@own/bridge.ts";\nimport { TERMINAL } from "@own/settings.ts";', "the Terminal is ours"],

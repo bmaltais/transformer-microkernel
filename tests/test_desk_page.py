@@ -962,6 +962,34 @@ def test_a_block_of_a_card_fires_through_the_desk(live, page):
     assert w.rt.calls == ["echo rolled"]
 
 
+def menu_of(page, selector):
+    """Open the context menu of a tile or a title bar by a right click; the labels of its items."""
+    r = page.rect(selector)
+    page.mouse("mouseMoved", r["cx"], r["cy"])
+    page.mouse("mousePressed", r["cx"], r["cy"], button="right")
+    page.mouse("mouseReleased", r["cx"], r["cy"], button="right")
+    page.wait("document.querySelector('[role=menu]')", 5, "the menu")
+    return page.eval("[...document.querySelectorAll('[role=menu] [role=menuitem]')].map((e) => e.textContent.trim())")
+
+
+def test_a_windows_menu_removes_its_app_and_undo_brings_it_back(live, page):
+    w, ui = live
+    w.ui.put_app("keys", KEYS, "user")
+    opened(page, w, ui, "keys")
+    page.wait("document.querySelector('#dock [aria-label=Keys]')", what="the tile")
+    items = menu_of(page, "#dock [aria-label=Keys]")
+    assert "Remove Keys" in items and "Undo last change" in items and "Close Window" in items
+    page.eval("[...document.querySelectorAll('[role=menuitem]')].find((e) => e.textContent.trim() === 'Remove Keys').click()")
+    page.wait(f"{LOG}.includes('Removed Keys')", 10, "the line")
+    page.wait("!document.querySelector('#dock [aria-label=Keys]') && !document.querySelector('.tmk-app')", 10, "the app to be gone from the dock and the page")
+    assert "keys" not in w.ui.apps()
+    items = menu_of(page, "#dock [aria-label=Terminal]")
+    assert "Undo last change" in items and "Remove Terminal" not in items      # the Terminal is not an app that can be removed
+    page.eval("[...document.querySelectorAll('[role=menuitem]')].find((e) => e.textContent.trim() === 'Undo last change').click()")
+    page.wait("document.querySelector('#dock [aria-label=Keys]')", 10, "the app to come back")
+    assert "keys" in w.ui.apps()
+
+
 def test_the_pages_own_error_is_shown_in_the_terminal(live, page):
     _, ui = live
     desk_page(page, ui)

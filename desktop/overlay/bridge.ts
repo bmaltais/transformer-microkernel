@@ -2,6 +2,7 @@
 // tmk's server decides what a window shows (frames); unkernel's window manager draws the window; tmk's own block renderer (tmk/web/blocks.js,
 // the one the page of today uses) draws the blocks. Nothing here builds a command: a click is {win, rev, block, item, values}.
 import { wm, wm$ } from "@unk/wm.ts";
+import type { MenuEntry } from "@unk/components/Menu.tsx";
 import { fillLast, h, keyName, paintFrame, sendEvent, setHost, typing } from "@tmk/blocks";
 import icons from "@own/icons.ts";
 import { atRest, reportSize, room, type Drawn } from "@own/reports.ts";
@@ -247,6 +248,19 @@ function busyIn(b: any, snapshot: boolean) {
 	if (!b || !(snapshot ? b.seq >= busySeq : b.seq > busySeq)) return;
 	busySeq = b.seq; busyApps = b.apps || {};
 	views.forEach(paintBusy);
+}
+
+// ---- what a window's menu (its Dock tile's, the top bar's) adds: undo of the last change, and remove an app (both undone by the first) ----
+async function undoLast() {
+	try { say("note", (await api("/api/desk_undo", {})).said); } catch (e) { warn(e as Error); }
+}
+async function removeApp(name: string, title: string) {
+	try { await api("/api/desk_remove", { name }); say("note", WORDS.removed(title)); } catch (e) { warn(e as Error); }
+}
+/** Added by build (vite.config.ts) to unkernel's window items, before Close Window: for every window, Undo; for an app's, Remove. */
+export function windowActions(id: string): MenuEntry[] {
+	const v = views.get(id.replace(/^tmk-/, "")), app = v && tmk.apps.find((a) => a.name === v.name && a.installed);
+	return [{ label: WORDS.undo, run: () => void undoLast() }, ...(app ? [{ label: WORDS.remove_(app.title), run: () => void removeApp(app.name, app.title) }] : [])];
 }
 
 // ---- the look: tmk's theme and fonts on unkernel's variables ----
