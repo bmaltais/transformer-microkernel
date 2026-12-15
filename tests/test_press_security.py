@@ -1,0 +1,195 @@
+# ruff: noqa: F811 - a fixture imported from another test file is named again as the argument that asks for it
+"""A brain presses a face: what the server lets through (roadmap 3b, AGENTS.md rule 16). A call or set that a face makes while a brain's `use` presses it is tagged with the press's token and
+runs at that turn's trust; the token is good for the one open press of that window, that face and that epoch, for a few calls, and not after the answer. The page is played by a thread here
+(it reports what it drew, answers a `press` message as the bridge does), so no browser is needed: the browser's side is in tests/test_desk_press.py."""
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+from test_desktop import world  # noqa: F401 - the fixture
+from test_webui import home, post  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
+from test_webui_desktop import site  # noqa: F401 - the fixture
+
+from tmk import appspec, desktop
+from tmk.security import Trust
+
+SHOP = {"title": "Shop", "state": {"n": 0, "draft": ""}, "on": {"add": {"do": [{"set": {"n": "=n + 1"}}]}, "ship": {"do": [{"run": "echo shipped"}]}},
+        "face": "<button data-call=add>Add</button><button data-call=ship>Ship</button>"}
+BUTTONS = [{"k": "button", "l": "Add", "x": 0, "y": 0, "w": 50, "h": 20, "p": []}, {"k": "button", "l": "Ship", "x": 60, "y": 0, "w": 50, "h": 20, "p": []},
+           {"k": "field", "l": "name", "x": 0, "y": 30, "w": 100, "h": 20, "p": []}]
+
+
+class Page:
+    """A page that draws one face and answers a brain's press: `acts(token)` is what the face does during it (a list of (route, body without win, epoch)), then it says `pressed`."""
+
+    def __init__(self, w, ui, name="shop", controls=BUTTONS, acts=None, ok=True, why=""):
+        self.w, self.ui, self.name, self.controls, self.acts, self.ok, self.why = w, ui, name, controls, acts or [], ok, why
+        self.win = w.desk.open(name)
+        self.sent, self.status, self.threads = [], [], []
+        self.stop = w.desk.subscribe(self.hear, draws=True)
+        self.report()
+
+    def epoch(self, win=None):
+        return self.w.win(win or self.win)["frame"]["face"]["epoch"]
+
+    def report(self, win=None):
+        win = win or self.win
+        body = {"win": win, "rev": self.w.win(win)["frame"]["rev"], "cols": 40, "rows": 12, "w": 320, "h": 200, "sw": 320, "sh": 200, "text": "Shop", "controls": self.controls, "errors": []}
+        assert post(self.ui, "desk_seen", body)[0] == 200
+
+    def hear(self, msg):
+        if msg["type"] == "press":
+            self.sent.append(msg)
+            t = threading.Thread(target=self.answer, args=(msg,), daemon=True)
+            self.threads.append(t)
+            t.start()
+
+    def answer(self, msg):
+        for route, body in self.acts:
+            self.status.append(post(self.ui, route, {"win": self.win, "epoch": self.epoch(), **(body(msg["token"]) if callable(body) else {"press": msg["token"], **body})})[0])
+        assert post(self.ui, "desk_pressed", {"win": self.win, "token": msg["token"], "ok": self.ok, "why": self.why})[0] == 200
+        self.report()
+
+    def done(self):
+        for t in self.threads:
+            t.join(5)
+        self.stop()
+
+
+def play(w, *lines, name="shop", trust=Trust.MODEL):
+    with w.desk.using(name, trust, time.sleep) as use:
+        got = appspec.play_lines(use, list(lines), use.wait)
+    return got, use
+
+
+def state(w, name="shop"):
+    return w.desk._named(name).inst.state
+
+
+def test_a_press_runs_the_faces_calls_and_sets_at_the_turns_trust_and_names_what_the_app_asks_for(site):
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    page = Page(w, ui, acts=[("desk_set", {"values": {"draft": "milk"}}), ("desk_call", {"name": "add", "values": {}}), ("desk_call", {"name": "ship", "values": {}})])
+    (right, of, wrong), use = play(w, "[Add] | ~ Shop", trust=Trust.WEB)
+    page.done()
+    assert (right, of, wrong) == (1, 1, []) and page.status == [200, 200, 200], (wrong, page.status)
+    assert page.sent[0]["id"] == 0 and page.sent[0]["k"] == "button" and page.sent[0]["l"] == "Add" and "value" not in page.sent[0]
+    assert state(w)["n"] == 1 and state(w)["draft"] == "milk"
+    assert appspec.did(use.named) == ["run echo shipped"] and [e.trust for e in use.named] == [Trust.WEB]      # named, not made, and at the turn's trust
+    assert w.desk._named("shop").inst.trust == Trust.WEB      # the app was lowered with it: what the turn typed is no more than that
+    page2 = Page(w, ui, acts=[("desk_call", {"name": "ship", "values": {}})])
+    (_, _, wrong), use = play(w, "[Ship]")
+    page2.done()
+    assert wrong == [] and [e.trust for e in use.named][-1] == Trust.WEB      # the state it touched stays lowered (rule 16, Trust): never the keyboard
+    assert all(e.trust < Trust.KEYBOARD for e in use.named)
+
+
+def test_a_field_is_given_its_value_and_a_label_in_any_case_finds_it(site):
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    page = Page(w, ui, acts=[("desk_set", {"values": {"draft": "milk"}})])
+    (_, _, wrong), _ = play(w, "(NAME = milk)")
+    page.done()
+    assert wrong == [] and page.sent[0]["k"] == "field" and page.sent[0]["l"] == "name" and page.sent[0]["value"] == "milk" and state(w)["draft"] == "milk"
+
+
+def test_a_token_that_is_made_up_reused_late_of_another_window_or_epoch_or_over_its_count_is_refused(site):
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    w.ui.put_app("other", SHOP, "user")
+    other = w.desk.open("other")
+    page = Page(w, ui)
+    add = lambda **more: lambda t: {"name": "add", "values": {}, "press": t, **more}      # a call of the face, tagged with the token it was given (or with `more`)
+    page.acts = [("desk_call", add(press="forged-token-forged-token")),      # made up
+                 ("desk_call", add(press="x" * 65)),      # not a token at all
+                 ("desk_call", add(win=other, epoch=page.epoch(other))),      # the token of this window used for another: that one has no press open
+                 ("desk_call", add(epoch=page.epoch() + 1)),      # of an epoch that is not the face's
+                 ("desk_call", add()),      # the right one
+                 ("desk_set", lambda t: {"values": {"draft": "x"}, "press": t}),      # a set is a call of the press too
+                 *[("desk_call", add())] * desktop.PRESS_CALLS]      # past the count
+    token = []
+    answer = page.answer
+    page.answer = lambda msg: (token.append(msg["token"]), answer(msg))
+    (_, _, _), _ = play(w, "[Add]")
+    page.done()
+    left = desktop.PRESS_CALLS - 2      # (the call and the set that were right have used two)
+    assert page.status == [400] * 4 + [200] * 2 + [200] * left + [400] * 2, page.status      # PRESS_CALLS get through, the next ones do not
+    assert state(w)["n"] == 1 + left and state(w)["draft"] == "x" and state(w, "other")["n"] == 0
+    for win in (page.win, other):      # the press is over: its token is of no use, to this window or any
+        assert post(ui, "desk_call", {"win": win, "epoch": page.epoch(win), "name": "add", "values": {}, "press": token[0]})[0] == 400
+    assert post(ui, "desk_set", {"win": page.win, "epoch": page.epoch(), "values": {"draft": "late"}, "press": token[0]})[0] == 400
+    assert state(w)["n"] == 1 + left and state(w)["draft"] == "x"
+
+
+def test_a_second_press_has_its_own_token_and_the_first_ones_is_refused_in_it(site):
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    page = Page(w, ui)
+    tokens = []
+    page.acts = [("desk_call", lambda t: {"name": "add", "values": {}, "press": (tokens.append(t), tokens[0])[1]})]
+    (_, _, wrong), _ = play(w, "[Add]", "[Add]")
+    page.done()
+    assert wrong == [] and tokens[0] != tokens[1] and page.status == [200, 400] and state(w)["n"] == 1
+
+
+def test_a_tagged_call_with_no_use_open_or_after_the_wait_ran_out_is_refused_and_an_unanswered_press_says_so(site, monkeypatch):
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    page = Page(w, ui)
+    epoch = page.epoch()
+    assert post(ui, "desk_call", {"win": page.win, "epoch": epoch, "name": "add", "values": {}, "press": "no-press-is-open-at-all"})[0] == 400      # no `use` at all
+    assert post(ui, "desk_pressed", {"win": page.win, "token": "no-press-is-open-at-all", "ok": True, "why": ""})[0] == 200      # (nothing waits for it)
+    monkeypatch.setattr(desktop, "PRESS_WAIT", 0.3)
+    page.hear = lambda msg: page.sent.append(msg)      # a page that never answers
+    page.stop()
+    page.stop = w.desk.subscribe(page.hear, draws=True)
+    (_, _, wrong), _ = play(w, "[Add]")
+    assert "was not pressed: no page answered" in wrong[0] and state(w)["n"] == 0, wrong
+    assert post(ui, "desk_call", {"win": page.win, "epoch": epoch, "name": "add", "values": {}, "press": page.sent[0]["token"]})[0] == 400      # late
+    page.stop()
+
+
+def test_the_page_can_say_the_press_failed_and_what_it_says_is_short_and_defanged(site):
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    page = Page(w, ui, ok=False, why="it is covered \x1b[31m")
+    (_, _, wrong), _ = play(w, "[Add]")
+    page.done()
+    assert "was not pressed: it is covered \\x1b[31m" in wrong[0] and state(w)["n"] == 0, wrong
+    for body in ({"token": "t" * 20, "ok": "yes", "why": ""}, {"token": "t" * 20, "ok": True, "why": "x" * 101}, {"ok": True, "why": ""}, {"token": "t" * 65, "ok": True, "why": ""}, {"token": "t", "ok": True, "why": 3}):
+        assert post(ui, "desk_pressed", {"win": page.win, **body})[0] == 400, body
+
+
+def test_the_words_find_a_control_by_its_label_and_say_what_is_there_when_none_is_or_it_is_out_of_reach(site):
+    w, ui = site
+    w.ui.put_app("shop", SHOP, "user")
+    controls = [*BUTTONS, {"k": "button", "l": "Add", "x": 0, "y": 40, "w": 50, "h": 20, "p": []}, {"k": "button", "l": "Cut", "x": 0, "y": 60, "w": 50, "h": 20, "p": [["cut", "5 px past the right"]]},
+                {"k": "button", "l": "Under", "x": 0, "y": 80, "w": 50, "h": 20, "p": [["covered", "by div#x"], ["text", "needs 9 px, has 5"]]}, {"k": "button", "l": "Flat", "x": 0, "y": 90, "w": 50, "h": 0, "p": []},
+                {"k": "text", "l": "Plain text", "x": 0, "y": 100, "w": 50, "h": 20, "p": []}, {"k": "tmk-switch", "l": "Dark", "x": 0, "y": 120, "w": 50, "h": 20, "p": [["text", "needs 9 px, has 5"]]}]
+    page = Page(w, ui, controls=controls)
+    (_, _, wrong), _ = play(w, "[Add]", "[Add #2]", "[Add #3]", "[Nothing]", "[Plain text]", "[Cut]", "[Under]", "[Flat]", "[Dark]", "(Add=1)")
+    page.done()
+    got = [x.split(": ", 1)[1] for x in wrong]
+    assert len(got) == 8 and "2 buttons with the name 'Add'" in got[0] and "[Add #1] to [Add #2]" in got[0]      # [Add #2] was pressed: the second of the two
+    assert "only 2 buttons named 'Add'" in got[1]
+    assert "no button 'Nothing'" in got[2] and '"Add"' in got[2] and '"Plain text"' not in got[2]      # what is there, to press
+    assert "no button 'Plain text'" in got[3]      # a text is no control
+    assert "'Cut' (face.5) cannot be pressed: cut by the window edge (5 px past the right)" in got[4]
+    assert "'Under' (face.6) cannot be pressed: covered (by div#x)" in got[5] and "text cut" not in got[5]
+    assert "'Flat' (face.7) cannot be pressed: it has no size" in got[6]
+    assert "no field 'Add'" in got[7]
+    assert [(s["id"], s["l"]) for s in page.sent] == [(3, "Add"), (8, "Dark")], page.sent      # (a text cut off does not keep a hand from it)
+    assert state(w)["n"] == 0
+
+
+@pytest.mark.parametrize("trust", [Trust.MODEL, Trust.WEB])
+def test_a_use_with_no_page_that_draws_the_face_says_so_and_does_not_click_the_terminals_blocks(site, trust):
+    w, _ = site
+    w.ui.put_app("shop", {**SHOP, "view": [{"type": "button", "label": "Add", "on_click": {"on": "add"}}]}, "user")
+    w.desk.open("shop")
+    (_, _, wrong), _ = play(w, "[Add]", trust=trust)
+    assert "no page reports how the face is drawn" in wrong[0] and state(w)["n"] == 0

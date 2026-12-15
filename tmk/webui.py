@@ -690,10 +690,32 @@ class _Handler(BaseHTTPRequestHandler):
         name = body.get("name")
         if not isinstance(name, str) or not 0 < len(name) <= 24:
             raise HTTPError(400, "name must be the name of a handler.")
-        self._guard(self._desk().call, self._win(body), name, self._values(body.get("values")), self._epoch(body))
+        self._guard(self._desk().call, self._win(body), name, self._values(body.get("values")), self._epoch(body), self._press(body))
         self._json({"ok": True})
 
     api_desk_call.method = "POST"
+
+    @staticmethod
+    def _press(body, key="press"):
+        """The token of the press that a call or a set is tagged with (a face's call or set made while the page's bridge carried out a brain's `use` word: `Desktop.press`), or None for
+        an ordinary one. It is only a name for a press that is open: `_Using` checks it, the window, the epoch and how many it has let through."""
+        press = body.get(key)
+        if press is None:
+            return None
+        if not isinstance(press, str) or not 0 < len(press) <= 64:
+            raise HTTPError(400, "press must be the token of a press.")
+        return press
+
+    def api_desk_pressed(self, body):
+        """The page says how a press went (blocks.js `fromFace` `pressed`, or `facePress` when no face could take it): the `use` that waits for it goes on. Only a token of the press
+        that is open counts, and all it can do is end that wait with a reason, so a face that forges it can do no more than a face that never answers."""
+        token, why = self._press(body, "token"), body.get("why", "")
+        if token is None or not isinstance(body.get("ok"), bool) or not isinstance(why, str) or len(why) > 100:
+            raise HTTPError(400, "A press is answered with its token, ok and a reason of at most 100 characters.")
+        self._desk().pressed(self._win(body), token, body["ok"], why)
+        self._json({"ok": True})
+
+    api_desk_pressed.method = "POST"
 
     def api_desk_line(self, body):
         """A line typed in the input bar of an app's window (a definition's `line`; tmk/apps.py): the page's own bar, outside the face's frame, so a face can neither call this
@@ -710,7 +732,7 @@ class _Handler(BaseHTTPRequestHandler):
         values = body.get("values")
         if not isinstance(values, dict) or not 0 < len(values) <= MAX_VALUES:
             raise HTTPError(400, f"values must be an object of 1 to {MAX_VALUES} variables.")
-        self._json({"ok": True, "rev": self._guard(self._desk().store, self._win(body), values, self._epoch(body))})
+        self._json({"ok": True, "rev": self._guard(self._desk().store, self._win(body), values, self._epoch(body), self._press(body))})
 
     api_desk_set.method = "POST"
 

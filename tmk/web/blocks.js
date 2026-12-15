@@ -467,9 +467,9 @@ window.addEventListener("message", (e) => {
 
 // ---- a face: the web page of an app (tmk/face.py) ---------------------------------------------------------------------
 // A frame that holds `face` is drawn as an iframe of the window, sandboxed like an html block, whose document the server makes for the window (`/api/desk_face`, served from
-// /frame/<id>). The state goes into it as messages ({tmk:"state"}), and out of it come only six: `call` (the name of a handler of the app and its values, after a click or
+// /frame/<id>). The state goes into it as messages ({tmk:"state"}), and out of it come only seven: `call` (the name of a handler of the app and its values, after a click or
 // a key in that frame, as an html block's callbacks), `set` (declared state, the server checks the names), `key` (a key the app maps), `up` (a shortcut of the desktop) and
-// `seen` (how the bridge measured the page, for a brain to read: data only, built again here from the fields it knows, `faceReport`). The
+// `seen` (how the bridge measured the page, for a brain to read: data only, built again here from the fields it knows, `faceReport`) and `pressed` (the bridge has done a brain's press: it only ends the wait of the `use`). A `call` or `set` tagged with the token of a press (`pressOf`) is a brain's, on the server's word and not for a gesture. The
 // server decides what each means: it checks the handler's name and the values against the app's definition.
 // None of them is ever a line: a window's input bar (a definition's `line`) is the page's own, outside this frame (bridge.ts `paintLine`), and sends /api/desk_line only for text a person
 // typed in it. Do not add a message that reaches that route (AGENTS.md rule 16, "A window's line"; tests/test_desk_line.py).
@@ -491,7 +491,7 @@ async function faceLoad(fc) {
   try {
     while (fc.f && fc.f.face.stamp !== fc.loaded) {
       fc.docId = "";      // (the document in the frame is no longer the one that this window shows: nothing it says of its page or of itself is taken until the new one has loaded)
-      fc.seen = fc.tellKey = fc.tellNext = null;
+      fc.seen = fc.tellKey = fc.tellNext = fc.press = null;      // (a press that was out is of the old document: nothing it says is taken)
       const r = await host.api("/api/desk_face", { win: fc.w.id });
       fc.loaded = r.stamp;
       fc.epoch = -1;      // what a call or a set carries is the epoch of the document that says `ready` (`fromFace`): the old document is still there, and the same window, until the new one loads
@@ -593,6 +593,23 @@ function spend(fc) {
   return !!ok;
 }
 
+/** The token of the press this page sent to the face's document that `d` (a message of the bridge) is tagged with, or "" when it is not tagged with that one. */
+function pressOf(fc, d) {
+  const p = fc.press;
+  return p && typeof d.press === "string" && d.press === p.token && d.doc === p.doc && p.doc === fc.docId ? p.token : "";
+}
+
+/** A brain's press (a `press` message of the server: `{win, token, id, k, l, value?}`, id the number of the control in the face's last `seen`) goes down to the face's own document, which
+ * the bridge there carries out (tmk/web/face/bridge.js `pressNow`). It holds the token for that document only; what the face sends back tagged with it goes up on the server's word
+ * (`fromFace`), and the server takes it only while the `use` that made it waits (tmk/desktop.py `_Using.press`). A page with no such face loaded says so. */
+function facePress(w, m) {
+  const fc = w.face, said = (why) => void host.api("/api/desk_pressed", { win: w.id, token: m.token, ok: false, why }).catch(() => {});
+  if (typeof m.token !== "string" || !Number.isInteger(m.id) || typeof m.k !== "string" || typeof m.l !== "string") return;
+  if (!fc || !fc.ready || fc.epoch < 0 || !fc.docId || fc.iframe.contentWindow == null) return said("the face is not loaded in a page");
+  fc.press = { token: m.token, doc: fc.docId };
+  fc.iframe.contentWindow.postMessage({ tmk: "press", doc: fc.docId, token: m.token, id: m.id, k: m.k, l: m.l, ...(typeof m.value === "string" ? { value: m.value } : {}) }, "*");
+}
+
 function fromFace(fc, d) {
   const w = fc.w;
   if (!d || typeof d !== "object") return;
@@ -603,14 +620,22 @@ function fromFace(fc, d) {
   if (d.tmk === "set") {      // declared state, with no click (the page does not tell them apart: a face that sets state can do no more than the app lets it)
     if (!d.values || typeof d.values !== "object" || Array.isArray(d.values) || !Number.isInteger(d.n)) return;
     if (fc.epoch < 0) { fc.acked = Math.max(fc.acked, d.n); return; }      // (no document has said `ready` yet: this is the old one's, and it is answered as a refused set)
-    const doc = fc.doc, epoch = fc.epoch;
-    inOrder(`win:${w.id}`, () => host.api("/api/desk_set", { win: w.id, values: d.values, epoch }))
+    const doc = fc.doc, epoch = fc.epoch, press = pressOf(fc, d);      // (a set that is tagged with a press of ours is a brain's: the server stores it at that `use`'s trust. One tagged with another token is no more than an ordinary set)
+    inOrder(`win:${w.id}`, () => host.api("/api/desk_set", { win: w.id, values: d.values, epoch, ...(press ? { press } : {}) }))
       .then((r) => { if (doc === fc.doc) fc.waitRev = Math.max(fc.waitRev, r.rev || 0); }, (err) => host.note(err.message, true))
       .finally(() => { if (doc !== fc.doc) return; fc.acked = Math.max(fc.acked, d.n); faceState(fc); });      // (a refused set is answered too: the face goes back to what the app holds)
   } else if (d.tmk === "call") {
-    if (typeof d.name !== "string" || !d.name || fc.epoch < 0 || !spend(fc)) return;
+    if (typeof d.name !== "string" || !d.name || fc.epoch < 0) return;
+    const press = pressOf(fc, d);      // a call tagged with the token of a press that this page sent down (and that this document is the one of) is a brain's: the server runs it at that `use`'s trust and takes it only for the press it has open. It needs no gesture, and no other call is let through for want of one. A tag that is not that (a made-up one, an old document's) is refused
+    if (d.press !== undefined ? !press : !spend(fc)) return;
     const values = d.values && typeof d.values === "object" && !Array.isArray(d.values) ? d.values : {}, epoch = fc.epoch;
-    inOrder(`win:${w.id}`, () => host.api("/api/desk_call", { win: w.id, name: d.name, values, epoch })).catch((err) => host.note(err.message, true));
+    inOrder(`win:${w.id}`, () => host.api("/api/desk_call", { win: w.id, name: d.name, values, epoch, ...(press ? { press } : {}) })).catch((err) => host.note(err.message, true));
+  } else if (d.tmk === "pressed") {      // the bridge has done the press (or says why not): the server's `use` waits for this, after the calls and sets that came with it
+    const p = fc.press;
+    if (!p || d.token !== p.token || d.doc !== p.doc || d.doc !== fc.docId) return;
+    fc.press = fc.tellKey = null;      // (the measure that comes next is sent even when it is the same as the one before: it is the one after the press)
+    const why = typeof d.why === "string" ? d.why.slice(0, 100) : "";
+    inOrder(`win:${w.id}`, () => host.api("/api/desk_pressed", { win: w.id, token: p.token, ok: d.ok === true, why })).catch((err) => host.note(err.message, true));
   } else if (d.tmk === "key") {
     if (typeof d.key === "string" && fc.f && (fc.f.keys || []).includes(d.key) && spend(fc)) void sendEvent(w, { key: d.key });
   } else if (d.tmk === "up" && typeof d.key === "string") {
@@ -889,4 +914,4 @@ function keyName(e) {
 /** A field that takes the keys itself. */
 const typing = (n) => !!n && (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) || n.isContentEditable);
 
-export { app, block, buttons, chart, compactFmt, fillLast, form, fullFmt, h, inOrder, keyName, numFmt, pane, paintFrame, s, sendEvent, span, table, tree, typing };
+export { app, block, buttons, chart, compactFmt, facePress, fillLast, form, fullFmt, h, inOrder, keyName, numFmt, pane, paintFrame, s, sendEvent, span, table, tree, typing };

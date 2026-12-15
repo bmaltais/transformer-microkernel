@@ -568,3 +568,8 @@ def test_a_part_may_be_what_a_person_reads_in_a_button_a_field_or_a_meter_not_on
                      {"type": "form", "fields": [{"name": "who", "value": "Ada"}], "submit": {"on": "go"}, "submit_label": "Send"}, {"type": "meters", "items": [{"label": "Memory", "value": 0.5}]}]}
     assert run_tests(defn, " | ~ Roll 3d6\n | ~ Reset\n | ~ who: Ada\n | ~ Send\n | ~ Memory\n") == (5, [])
     assert "expected a text with 'Roll 4d6'" in run_tests(defn, " | ~ Roll 4d6\n")[1][0]
+
+
+def test_a_bar_between_two_words_is_only_a_separator_unless_the_app_maps_that_key():
+    defn = {"title": "T", "state": {"n": 0}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}}, "view": [{"type": "text", "text": "=n"}, {"type": "button", "label": "Go", "on_click": {"on": "go"}}]}
+    assert run_tests(defn, "[Go] | [Go] | ~ 2") == (1, [])      # as a brain writes `(name=milk) | [Save] | ~ milk`
