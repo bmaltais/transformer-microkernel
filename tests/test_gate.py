@@ -1441,6 +1441,19 @@ def test_the_answer_of_a_window_whose_question_ended_runs_as_no_line_whatever_it
     assert ck.submit(":approve", (), window=6)["ok"] and rt.calls[-1] == "rm victim"
 
 
+def test_a_window_of_the_question_that_waits_sends_only_the_answers_its_event_lists(make):
+    ck, rt, _ = tainted(make, evil("rm victim"))
+    ck.submit("summarise it")
+    [ev] = asks(ck)
+    n = len(ck.events())
+    for line in ("echo other", ":approve now", " :approve"):
+        assert ck.submit(line, (), window=ev["q"]) is None
+    assert "was not sent" in ck.events()[-1]["text"] and [e["type"] for e in ck.events()[n:]] == ["status"] * 3
+    assert "echo other" not in rt.calls and "rm victim" not in rt.calls and ck._qid == ev["q"] and ck._held
+    assert ck.submit(":approve", (), window=ev["q"])["ok"] and rt.calls[-1] == "rm victim"      # a listed answer still works
+    assert ck.submit("echo other", (), ask=0)["ok"] and rt.calls[-1] == "echo other"      # a line sent without a window is an ordinary one
+
+
 def test_the_answer_of_a_window_after_its_question_ended_is_not_a_typed_line_and_a_typed_line_of_those_words_is(make):
     ck, rt, _ = tainted(make, evil("rm victim"))
     ck.submit("summarise it")

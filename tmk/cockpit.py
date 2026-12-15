@@ -472,6 +472,7 @@ class Cockpit:
         self._asked_text = ""                  # what the last `_ask` gave the brains (a `?line` without its ?)
         self._net_q = None                     # the NetAccess Question waiting for the user's one word (taken at the next turn, like _held)
         self._qseq = self._qid = 0             # the question that waits for the user now (held actions or a host), as the `ask` events number it; 0 = none
+        self._qlines = ()                      # the lines its answers send: the only ones its window may send
         self._atts = ()                        # the attachments of this turn's line (what a question about a host keeps for the turn it resumes)
         self._answering = None                 # (the question, the word) this turn answers
         self._acted = False                    # an action of this turn was tried that was not a pure read (set before it runs: a line that failed may have half run)
@@ -620,7 +621,8 @@ class Cockpit:
         its `input` event says where it was typed. A text with a line end is not one command line: `_multi_line`. Two numbers of a question say what the frontend shows
         (only the user's own click or key sends either; nothing else does):
         `window`: this line is the answer of the security window of the `ask` event with that number. It does nothing, and says so, unless that question is the
-        one that waits now, whatever the words are (a window that outlived its question never runs as a typed line).
+        one that waits now and the line is exactly one of the answers its event lists (a window that outlived its question never runs as a typed line, and a
+        window never sends a line of its own: `echo other` under a current number is refused, not run).
         `ask`: this line was typed while the frontend showed that question (0 = none shown; None = the caller has no notion of one). A line that decides a question
         (`:approve`, `:no`, or the word that answers a question about a host) does nothing, and says so, when that question is not the one that waits now: the server
         alone judges what decides, so a frontend sends `ask` with every typed line and an ordinary line is never refused for it."""
@@ -633,16 +635,19 @@ class Cockpit:
         # one exact word, no attachment, the next line only
         answer = (q, q.answer(line)) if q is not None and not atts and q.answer(line) else None
         decides = approving or answer is not None or line.strip() == ":no"
-        guard = self._same_question(window, True) if window is not None else self._same_question(ask) if decides and ask is not None else None
+        guard = self._same_question(window, True, line) if window is not None else self._same_question(ask) if decides and ask is not None else None
         return self._turn_of(line, [a.name for a in atts], lambda: self._line(line, atts), remember=line, trust=Trust.KEYBOARD, approving=approving,
                              answer=answer, check=lambda: self._beside_why_typed(line, atts), guard=guard, via=via)
 
-    def _same_question(self, shown, window=False):
+    def _same_question(self, shown, window=False, line=None):
         """The guard of a line that answers a question: true when the question that waits is the one the frontend shows (asked under the turn lock). The window
-        of a question always has a number, so a window's 0 is no question."""
+        of a question always has a number, so a window's 0 is no question; it also sends only `line`s that its question lists (`_qlines`)."""
         def same():
             if shown == self._qid and (shown or not window):
-                return True
+                if not window or line in self._qlines:
+                    return True
+                self._status("that line was not sent: it is not one of the answers of the question's window")
+                return False
             self._status("that answer was not sent: the question it was for is not the one that waits now (look at the new one)")
             return False
         return same
@@ -1133,12 +1138,13 @@ class Cockpit:
         """Put a question to the user as an `ask` event: a window the frontend draws itself, whose last answer refuses. An answer is a typed line sent with this number."""
         self._qseq += 1
         self._qid = self._qseq
+        self._qlines = tuple(a[1] for a in answers)
         self._emit("ask", q=self._qid, why=defang(why), brief=[defang(b) for b in brief], details=defang(details), answers=[list(a) for a in answers])
         return self._qid
 
     def _end_question(self):
         if self._qid:
-            self._qid = 0
+            self._qid, self._qlines = 0, ()
             self._emit("ask", q=0)
 
     def _answer_net(self, q, word):
