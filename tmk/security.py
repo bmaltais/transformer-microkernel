@@ -386,7 +386,17 @@ def _forms(value: str) -> set[str]:
     return {j, k, j.replace("/", "\\/"), k.replace("/", "\\/"), *urls} - {value, ""}
 
 
+def _variants(kind: str, value: str) -> set[str]:
+    """Spellings of a personal value that no pattern sees once a program has made them of it: a phone number as its digits only, with and without
+    the `+` (`5145551234`). (An e-mail address in another case is found by `Vault._folded`.)"""
+    if kind == "phone":
+        digits = re.sub(r"\D", "", value)
+        return {digits, "+" + digits} - {value} if len(digits) >= 7 else set()
+    return set()
+
+
 _PLAIN_WORD = re.compile("[a-z]+")
+KNOWN_MIN = 4               # a value the user said is secret (`Vault.know`) has at least this many characters: a shorter one is part of too much text to be hidden
 
 
 def _word(c: str) -> bool:
@@ -438,7 +448,9 @@ class Vault:
     issued is restored (a forged one stays as written). `env` is read once: the exact values of variables named *KEY, *TOKEN,
     *SECRET, *PASSWORD, *PASSWD, *CREDENTIALS (8+ characters) are secrets whatever they look like. A value hidden once is hidden again
     wherever it stands, with or without its label: by exact substring from 8 characters (inside quotes, glued to punctuation or to
-    other characters), as a whole word below that, and also spelled as the inside of a JSON string or URL-escaped."""
+    other characters), as a whole word below that, and also spelled as the inside of a JSON string or URL-escaped. An e-mail address is found in
+    any case, a phone number as its digits only. `know(value)` teaches it a value the user said is secret (4 characters or more). The values it
+    holds, with a placeholder or only learned (the kinds a scrub keeps), count against one cap: past MAX_SECRETS a new value raises VaultFull."""
 
     def __init__(self, env=None):
         env = os.environ if env is None else env
@@ -447,7 +459,8 @@ class Vault:
         self._by_val: dict[str, tuple[str, str]] = {}
         self._by_ph: dict[str, str] = {}
         self._known: dict[str, tuple[str, bool]] = {}       # text -> (kind, is it only a spelling of a value): what a scan looks for
-        self._kept = 0                                      # values of a kind a scrub keeps that were learned (no placeholder): at most MAX_SECRETS
+        self._folded: dict[str, tuple[str, bool]] = {}      # lower-case spelling -> (kind, derived) of the values found whatever their case (an e-mail address: a mail system folds it)
+        self._kept = 0                                      # values of a kind a scrub keeps that were learned (no placeholder): with the placeholders, at most MAX_SECRETS
         vals = {v for k, v in env.items() if isinstance(v, str) and len(v) >= ENV_MIN and _ENV_NAME.search(str(k).upper())}
         vals = sorted(vals | {f for v in vals for f in _forms(v)}, key=len, reverse=True)
         self._env = (Detector("env", re.compile("|".join(map(re.escape, vals)))),) if vals else ()
@@ -456,15 +469,15 @@ class Vault:
         return f"Vault({len(self._by_ph)} values)"
 
     def _seen(self, piece, present):
-        """[(start, end, kind, derived)] of the environment's values and those of `present` in `piece`. A known value below 8 characters only as a
-        whole word."""
+        """[(start, end, kind, derived)] of the environment's values and those of `present` (spelling -> (kind, derived)) in `piece`. A known value below
+        8 characters only as a whole word."""
         hits, end = [(*m.span(), d.kind, False) for d in self._env for m in d.pattern.finditer(piece)], len(piece)
         for v in present:
             n, i = len(v), piece.find(v)
             while i >= 0:
                 j = i + n
                 if n >= 8 or not ((i and _word(piece[i - 1])) or (j < end and _word(piece[j]))):
-                    hits.append((i, j, *self._known[v]))
+                    hits.append((i, j, *present[v]))
                     i = piece.find(v, j)
                 else:
                     i = piece.find(v, i + 1)
@@ -501,26 +514,65 @@ class Vault:
         if not isinstance(text, str):
             raise TypeError("text must be a string")
         with self._lock:
-            present = [v for v in self._known if v in text and self._known[v][0] not in keep]
+            present = self._present(text, lambda kind: kind not in keep)
             detectors = tuple(d for d in DETECTORS if d.kind not in keep) if keep else DETECTORS
             known = (lambda piece: self._split_known(piece, present, detectors),) if present or self._env else ()
             return _pieces(text, known + detectors)
+
+    def _present(self, text, wanted):
+        """{spelling: (kind, derived)} of the known values in `text` whose kind `wanted` takes: as written, and the e-mail addresses in any case."""
+        found = {v: self._known[v] for v in self._known if v in text and wanted(self._known[v][0])}
+        low = text.lower() if self._folded else ""
+        if len(low) == len(text):      # a character whose lower case is longer would shift the places
+            for f, (kind, derived) in self._folded.items():
+                i = low.find(f) if wanted(kind) else -1
+                while i >= 0:
+                    found.setdefault(text[i:i + len(f)], (kind, derived))
+                    i = low.find(f, i + 1)
+        return found
 
     def _placeholder(self, kind, value, derived=False):
         hit = self._by_val.get(value)
         if hit:
             return hit[0]
-        if len(self._by_ph) >= MAX_SECRETS:
-            raise VaultFull(f"more than {MAX_SECRETS} distinct secrets in one session")
+        self._room()
         ph = f"[secret-{self._tag}:{len(self._by_ph) + 1}:{kind}]"
         self._by_ph[ph], self._by_val[value] = value, (ph, kind)
         if _PLAIN_WORD.fullmatch(value):      # hidden where it stands, but a plain word a page quotes after "password" must not become hidden everywhere
             return ph
-        self._known.setdefault(value, (kind, derived))
-        if not derived:
-            for f in _forms(value):
-                self._known.setdefault(f, (kind, True))
+        self._teach(value, kind, derived)
         return ph
+
+    def _room(self):
+        """VaultFull when the values with a placeholder and the values only learned (a kept kind) are MAX_SECRETS: one cap for both."""
+        if len(self._by_ph) + self._kept >= MAX_SECRETS:
+            raise VaultFull(f"more than {MAX_SECRETS} distinct secrets in one session")
+
+    def _teach(self, value, kind, derived=False):
+        """`value` is known from now on, and (unless it is a spelling itself) its spellings: JSON, URL-escaped, and the variants of its kind."""
+        self._known.setdefault(value, (kind, derived))
+        if kind == "email":
+            self._folded.setdefault(value.lower(), (kind, derived))
+        if not derived:
+            for v in (value, *_variants(kind, value)):
+                if v != value:
+                    self._known.setdefault(v, (kind, True))
+                for f in _forms(v):
+                    self._known.setdefault(f, (kind, True))
+                    if kind == "email":
+                        self._folded.setdefault(f.lower(), (kind, True))
+
+    def know(self, value: str, kind: str = "secret") -> bool:
+        """Learn a value the user keeps and said is secret (a fact of memory: "my bank pin is 4821"): it gets a placeholder and every spelling, a plain
+        word and a short number included (`scrub` does not learn those from a text), so each text that goes through this Vault hides it, wherever it
+        stands. False, and nothing learned, for a value under KNOWN_MIN characters. VaultFull when the Vault holds MAX_SECRETS values."""
+        value = str(value)
+        if len(value) < KNOWN_MIN:
+            return False
+        with self._lock:
+            self._placeholder(kind, value)
+            self._teach(value, self._by_val[value][1])
+        return True
 
     def scrub(self, text: str, keep=frozenset()) -> str:
         """`text` with every secret replaced by its placeholder; labels and the rest stay. Idempotent (repeats until nothing is new). `keep`: kinds
@@ -537,13 +589,13 @@ class Vault:
             return text
 
     def _learn(self, text, keep):
-        """Remember the values of the kept kinds in `text` and their spellings, without a placeholder (`_known` only: `restore` has nothing to put back)."""
+        """Remember the values of the kept kinds in `text` and their spellings, without a placeholder (`_known` only: `restore` has nothing to put back).
+        VaultFull past the cap."""
         for h in _pieces(text, tuple(d for d in DETECTORS if d.kind in keep)):
-            if type(h) is not str and h.kind in keep and h.orig not in self._known and self._kept < MAX_SECRETS:
+            if type(h) is not str and h.kind in keep and h.orig not in self._known:
+                self._room()      # fails closed: past the cap a new value is not learned, so the text is withheld rather than let it go in a spelling nothing knows
                 self._kept += 1
-                self._known[h.orig] = (h.kind, False)
-                for f in _forms(h.orig):
-                    self._known.setdefault(f, (h.kind, True))
+                self._teach(h.orig, h.kind)
 
     def restore(self, text: str) -> str:
         """Puts back the secrets of the placeholders this Vault issued; any other placeholder-looking text is left as it is."""
@@ -571,7 +623,7 @@ class Vault:
         key prefix (`HARD`), and a value this Vault hid before, unless it is a plain lowercase word (`_placeholder` does not learn those: they are hidden only
         where they stood). Not what a label or a shape only suggests (`password: x`), and no personal kind."""
         with self._lock:
-            present = [v for v in self._known if v in text and self._known[v][0] not in PERSONAL]
+            present = self._present(text, lambda kind: kind not in PERSONAL)
             known = [h[2] for h in self._seen(text, present) if h[2] not in PERSONAL]
         return sorted({*known, *(p.kind for p in _pieces(text, HARD) if type(p) is not str)})
 

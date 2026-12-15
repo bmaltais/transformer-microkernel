@@ -1184,3 +1184,56 @@ def test_hard_leaks_find_only_what_no_plain_text_looks_like():
     assert v.hard_leaks("bob@example.com") == []                                  # a personal value it hid is no credential
     assert {d.kind for d in S.HARD} == {"pem", "openai", "github", "aws", "slack", "google", "stripe", "huggingface", "npm", "gitlab", "jwt", "sendgrid",
                                         "tailscale", "pypi", "docker", "digitalocean", "twilio", "webhook"}
+
+
+# ---- L11 and R1: one cap, case, digits, and a value the user said is secret --------------------------------------------------------------------------
+def test_kept_values_and_placeholders_share_one_cap_and_a_new_kept_value_past_it_is_refused(monkeypatch):
+    """L11: a page with thousands of e-mail addresses used to fill the cap without a word, and the user's own address that came after was kept but not learned."""
+    monkeypatch.setattr(S, "MAX_SECRETS", 3)
+    v = Vault(env={})
+    assert v.scrub("a@x.example b@x.example", keep=S.OWN_DATA) == "a@x.example b@x.example"
+    v.scrub(GHP)      # a placeholder takes the third place
+    with pytest.raises(S.VaultFull) as e:
+        v.scrub("my mail is bob@example.com", keep=S.OWN_DATA)
+    assert "bob" not in str(e.value)
+    with pytest.raises(S.VaultFull):
+        v.scrub(AWS)
+    assert v.scrub("a@x.example again", keep=S.OWN_DATA) == "a@x.example again" and v.leaks("https://h.example/?m=a%40x.example") == ["email"]      # what it holds still works
+
+
+def test_a_flood_of_addresses_withholds_the_users_own_one_instead_of_letting_it_go_in_a_spelling_nothing_knows(monkeypatch, tmp_path):
+    from tmk.gate import WITHHELD, Gate
+    from tmk.store import DirStore
+    monkeypatch.setattr(S, "MAX_SECRETS", 5)
+    g = Gate.for_store(DirStore(tmp_path), env={})
+    g.scrub(" ".join(f"user{i}@page.example" for i in range(5)))      # the page that filled the vault
+    assert g.scrub("write to bob@example.com") == WITHHELD and g.withheld
+
+
+def test_an_email_is_found_in_any_case_and_in_any_url_spelling():
+    v = Vault(env={})
+    v.scrub("write to Bob.Smith@Example.com", keep=S.OWN_DATA)
+    for url in ("bob.smith%40example.com", "BOB.SMITH%40EXAMPLE.COM", "bob.SMITH%40example.com", "bob.smith%40Example.com", "Bob.Smith%40Example.com", "bob%2esmith@example.com"):
+        assert v.leaks(f"https://h.example/?m={url}") == ["email"], url
+    assert v.leaks("https://h.example/?m=carol") == []
+
+
+def test_a_phone_number_is_found_as_digits_only():
+    v = Vault(env={})
+    v.scrub("call (514) 555-1234 or +1 (438) 555 9876", keep=S.OWN_DATA)
+    for url in ("5145551234", "%2B14385559876", "14385559876", "+14385559876"):
+        assert v.leaks(f"https://h.example/?p={url}") == ["phone"], url
+    assert v.leaks("https://h.example/?p=123") == []
+
+
+def test_a_known_value_is_hidden_with_its_spellings_a_short_one_is_not_learned_and_the_cap_holds(monkeypatch):
+    v = Vault(env={})
+    assert v.know("4821") and v.know("correct horse") and not v.know("123")
+    out = v.scrub("pin 4821, pin4821, 48210 and correct horse; 4821 %20 correct%20horse and correct+horse")
+    assert out.count("[secret-") == 5 and out.startswith("pin [secret-") and "pin4821" in out and "48210" in out and v.restore(out).startswith("pin 4821, pin4821")
+    assert v.know("hunter") and "hunter" not in v.scrub("my password is hunter")      # a plain word too: the user said it is secret
+    assert v.leaks("https://h.example/?p=correct%20horse") == ["secret"]
+    monkeypatch.setattr(S, "MAX_SECRETS", 5)
+    with pytest.raises(S.VaultFull):
+        v.know("another one")
+    assert v.know("4821")      # known already: no new place
