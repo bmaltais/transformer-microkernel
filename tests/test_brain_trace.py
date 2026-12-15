@@ -306,7 +306,7 @@ def test_a_full_vault_shows_the_withheld_marker_in_the_trace_and_never_sets_the_
     def talk(ck):
         real = ck.gate.vault.scrub
 
-        def full(text):
+        def full(text, keep=frozenset()):
             raise VaultFull
         ck.gate.vault.scrub = full
         ck._emit("output", record=False, text="some output", cmd="echo")
