@@ -699,6 +699,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     api_desk_size.method = "POST"
 
+    def api_desk_focus(self, body):
+        self._desk().touch(self._win(body))
+        self._json({"ok": True})
+
+    api_desk_focus.method = "POST"
+
     def api_desk_drew(self, body):
         """How the page drew a window: whole numbers and the ids of the frame's blocks, nothing else (a block's type is the frame's own); only for its newest frame."""
         desk, blocks = self._desk(), body.get("blocks")

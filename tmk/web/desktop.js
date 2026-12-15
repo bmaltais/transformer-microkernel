@@ -268,7 +268,10 @@ const desk = (() => {
     if (w.popped) { const hnd = st.handles.get(w.id); if (hnd && !hnd.closed) hnd.focus(); return; }
     show(w);
     focusWin(w.id, true);
+    touch(w.id);
   }
+
+  const touch = (id) => { if (!wins.get(id)?.builtin) api("/api/desk_focus", { win: id }).catch(() => {}); };      // the user raised or focused it: the desktop knows which window "the app" is
 
   function show(w) {
     if (!w.min) return;
@@ -941,11 +944,11 @@ const desk = (() => {
     });
     document.addEventListener("focusin", (e) => {              // the keys and chords act on the window that has the focus, however it got it
       const w = e.target.closest && e.target.closest(".win");
-      if (w && w.dataset.win !== st.focus) focusWin(w.dataset.win);
+      if (w && w.dataset.win !== st.focus) { focusWin(w.dataset.win); touch(w.dataset.win); }
     });
     document.addEventListener("pointerdown", (e) => {
       const w = e.target.closest && e.target.closest(".win");
-      if (w && w.dataset.win !== st.focus) focusWin(w.dataset.win);
+      if (w) { if (w.dataset.win !== st.focus) focusWin(w.dataset.win); touch(w.dataset.win); }
       const lb = el("launcher");
       if (!lb.hidden && e.target === lb) launcher(false);
       const sb = el("settings");
