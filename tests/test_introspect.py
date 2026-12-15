@@ -196,7 +196,7 @@ def test_ui_and_style_are_listed_and_explained_with_no_brain(tmp_path):
     assert "calc" in text and "adds numbers" in text and ":app calc" in text and "F7" in text and "desk layout" in text
     assert "brain:claude: added calc" in text and "user: config: keys, layout" in text and "generation 2" in text
     text = I.explain(infos, "style")
-    assert ":style theme nord" in text and ":style density roomy" in text and "user: style: density" in text and "never exported" not in text
+    assert "echo nord > /etc/style/theme" in text and "echo roomy > /etc/style/density" in text and "user: style: density" in text and "never exported" not in text
     ui.undo("user")
     assert "undid: config: keys, layout" in I.explain(I.layers(st), "ui")
     with open(os.path.join(st.path, "ui.tmk"), "r+b") as f:                    # a truncated one is listed with a note, never an exception

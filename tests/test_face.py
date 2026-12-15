@@ -272,14 +272,9 @@ def test_the_elements_reach_every_face_a_change_reloads_them_and_undo_takes_it_b
 
 def test_style_components_is_gone_its_key_in_an_old_file_is_ignored_and_never_quarantined(world):
     w = world()
-    with pytest.raises(ValueError, match="components.tmk"):
-        w.desk.restyle({"components": "h1{color:red}"}, "user")
-    w.ck.submit(":style components x.css")
-    assert any("components.tmk" in e["text"] or ":component" in e["text"] for e in w.ck.events() if e["type"] == "error")
-    assert "components" not in w.style.doc
     w.style.change(lambda doc: doc.__setitem__("components", "h1{color:red}"), "user", "an old file")      # what the first form of faces wrote
     assert w.style.doc["components"] == "h1{color:red}" and w.style.note == ""
-    w.desk.restyle({"density": "compact"}, "user")
+    w.style.configure({"density": "compact"}, "user")
     assert w.style.doc["density"] == "compact" and w.style.note == ""
 
 

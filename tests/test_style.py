@@ -268,16 +268,18 @@ def test_parse_setting_names_the_known_keys_for_an_unknown_one():
             S.parse_setting(key, value)
 
 
-def test_describe_says_what_is_set_what_is_not_and_what_each_setting_takes(layer):
-    text = S.describe(layer.doc)
-    assert "theme    auto" in text and "density  normal" in text and "radius 10" in text and "Themes: auto, dark, gruvbox-dark, latte" in text
-    for k in S.SETTINGS:
-        assert k in text
-    setting(layer, "theme", "nord")
-    setting(layer, "font-mono", "Fira Code")
-    setting(layer, "wallpaper", "plain")
-    text = S.describe(layer.doc)
-    assert "theme    nord" in text and "mono Fira Code" in text and "wallpaper plain" in text
+def test_value_is_the_text_of_a_file_and_patch_of_turns_the_writes_of_a_line_into_one_patch(layer):
+    assert {k: S.value(layer.doc, k) for k in ("theme", "density", "font-mono", "radius", "opacity", "buttons")} == {
+        "theme": "auto", "density": "normal", "font-mono": "default", "radius": "10", "opacity": "1", "buttons": "right"}
+    layer.configure(S.patch_of({"theme": "nord", "font-mono": "Fira Code", "wallpaper": "plain", "opacity": "0.8", "radius": "3"}), "user")
+    assert [S.value(layer.doc, k) for k in S.SETTINGS if k in ("theme", "font-mono", "wallpaper", "opacity", "radius")] == ["nord", "Fira Code", "3", "0.8", "plain"]
+    assert layer.doc["window"] == {"radius": 3, "opacity": 0.8, "wallpaper": "plain"}      # one change: the sections are merged, not replaced
+    layer.configure(S.patch_of({"radius": None, "theme": "\n  dark \n"}), "user")       # a removed file is the default; a value is read like a typed one
+    assert layer.doc["theme"] == "dark" and "radius" not in layer.doc["window"] and S.value(layer.doc, "radius") == "10"
+    with pytest.raises(S.StyleError, match="no style setting 'accent'"):
+        S.patch_of({"accent": "150"})      # (the accent is components.tmk's: osfiles.py takes it out first)
+    for k in S.SETTINGS:      # every setting the files list has a value to show
+        assert S.value(layer.doc, k)
 
 
 # ---------------------------------------------------------------- the file
@@ -292,7 +294,7 @@ def test_the_manifest_offers_exactly_the_things_that_are_set(layer):
     setting(layer, "shadow", "0")
     assert caps() == ["density", "font", "theme", "window"]
     m = M.Manifest.decode(L.read_layer(os.path.join(layer._file.state.path, "style.tmk")).manifest)
-    assert {c.name: c.example for c in m.capabilities}["font"] == ':style font-mono "Fira Code"'
+    assert {c.name: c.example for c in m.capabilities}["font"] == 'echo "Fira Code" > /etc/style/font-mono'
     assert m.changelog[0].reason == "style: window" and m.changelog[0].proposed_by == "user"
     layer.configure({"window": None, "font": None, "density": None}, "user")
     assert caps() == ["theme"]
@@ -342,8 +344,8 @@ def test_nan_and_huge_numbers_cannot_be_typed_into_the_line(layer):
 
 
 def test_font_size_is_no_setting_any_more_but_a_file_that_holds_one_still_loads(layer):
-    assert "font-size" not in S.SETTINGS and "font-size" not in S.describe(layer.doc)
+    assert "font-size" not in S.SETTINGS
     with pytest.raises(S.StyleError, match="no style setting"):
         S.parse_setting("font-size", "14")
     layer.configure({"font": {"size": 14.0, "mono": "Fira Code"}}, "user")      # the old key: valid, kept, read by nothing
-    assert S.Look(layer).theme.font == "Fira Code" and "size" not in S.describe(layer.doc).split("Set one with")[0]
+    assert S.Look(layer).theme.font == "Fira Code" and S.value(layer.doc, "font-mono") == "Fira Code"

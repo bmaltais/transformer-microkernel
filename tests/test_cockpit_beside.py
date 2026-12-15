@@ -285,7 +285,7 @@ REFUSED = [
     ("?what is this", "asks a brain"), (LINE, "needs a brain"), ("curl http://example.com", "network"), ("cd /sub", "folder"),
     ("tas f", "splice"), ("echo x | tas", "splice"), ("persist /memory/n hi", "splice"), ("tc f", "compiles"), ("post 1", "compiles"), ("!frobnicate now", "grow code"),
     ("ls\nls", "several lines"), (":clear", ":clear"), (":forget x", ":forget"), (":approve", ":approve"), (":net on", ":net"), (":net-allow example.com", ":net-allow"),
-    (":remember a thing", ":remember"), (":sleep", ":sleep"), (":evolve x", ":evolve"), (":rm-cmd x", ":rm-cmd"), (":app x", ":app"), (":open x", ":open"), (":style", ":style"),
+    (":remember a thing", ":remember"), (":sleep", ":sleep"), (":evolve x", ":evolve"), (":rm-cmd x", ":rm-cmd"), (":app x", ":app"), (":open x", ":open"),
     (":stats now", ":stats"), (":requests start", ":requests"), (":trace", ":trace"), ("remember that my editor is vim", "remembered"), ("forget my editor", "remembered"),
     ("rm /sub; cd /sub", "folder"), ("ls; cd /sub", "folder"),
 ]

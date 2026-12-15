@@ -484,7 +484,7 @@ FACE_HUE = "getComputedStyle(document.documentElement).getPropertyValue('--hue')
 
 
 def test_light_dark_and_the_accent_reach_a_face_that_pins_its_own_hue(live, face_page):
-    """The Settings app of the real-Claude trial: `:style theme dark|light` turns the faces' scheme (no theme name to guess) and `:component accent HUE` their colour, which a face's own
+    """The Settings app of the real-Claude trial: `echo dark > /etc/style/theme` turns the faces' scheme (no theme name to guess) and `echo HUE > /etc/style/accent` their colour, which a face's own
     `:root{--hue:258}` no longer hides. The typed lines are the lines an app's `run` step makes (tests/test_look_buttons.py)."""
     page = face_page
     w, ui = live
@@ -495,13 +495,13 @@ def test_light_dark_and_the_accent_reach_a_face_that_pins_its_own_hue(live, face
     until(page, "the face", lambda: in_face(page, "document.getElementById('h') && document.getElementById('h').textContent") == "n=0")
     assert in_face(page, FACE_HUE) == "258"
     for word in ("dark", "light", "dark"):
-        send_line(page, f":style theme {word}")
+        send_line(page, f"echo {word} > /etc/style/theme")
         page.wait(f"document.documentElement.dataset.theme === '{word}'", 10, f"the {word} page")
         until(page, f"the {word} face", lambda word=word: in_face(page, "document.documentElement.dataset.look") == word)
-    send_line(page, ":component accent 150")
+    send_line(page, "echo 150 > /etc/style/accent")
     until(page, "the accent in the face", lambda: in_face(page, FACE_HUE) == "150")      # (the face was loaded again with the accent)
     assert in_face(page, "document.documentElement.dataset.look") == "dark"
-    send_line(page, ":component accent default")
+    send_line(page, "echo default > /etc/style/accent")
     until(page, "the face's own hue back", lambda: in_face(page, FACE_HUE) == "258")
 
 
@@ -1000,19 +1000,15 @@ def test_style_theme_changes_the_pages_colours_and_a_look_message_loads_the_shee
     _, ui = live
     desk_page(page, ui)
     first = page.eval(COLOR)
-    send_line(page, ":style theme paper")      # a light theme that ships: the page changes its colours, its scheme and its sheet's stamp
+    send_line(page, "echo paper > /etc/style/theme")      # a light theme that ships: the page changes its colours, its scheme and its sheet's stamp
     page.wait(f"{COLOR} === '#f5f3ee'", 10, "the colour of the theme")
     assert page.eval(COLOR) != first and page.eval("document.documentElement.dataset.theme") == "light"
     assert page.eval("getComputedStyle(document.querySelector('.wm-title')).backgroundColor") != "rgb(17, 17, 17)"      # (a rule of theirs, not only a variable, took the colour)
     stamp = page.eval(SHEET)
     assert stamp and "?v=" in stamp
-    send_line(page, ":style theme nord")
+    send_line(page, "echo nord > /etc/style/theme")
     page.wait(f"{SHEET} !== {stamp!r}", 10, "the sheet to be asked for again")
     page.wait("document.documentElement.dataset.theme === 'dark'", 10, "the scheme of the new theme")
-    send_line(page, ":style density roomy")      # a token that /desk/ has no counterpart for: said once, in the Terminal
-    page.wait(f"{LOG}.includes('density set (the page at /desk/ does not use it)')", 10, "the sentence")
-    send_line(page, ":style theme mocha")
-    page.wait(f"{LOG}.includes('theme set') && !{LOG}.includes('theme set (')", 10, "a setting that /desk/ uses says nothing more")
 
 
 def test_a_card_opens_as_a_window_with_no_focus_taken_one_per_view_and_none_for_what_was_drawn_before_the_page_came(live, page):
@@ -1152,7 +1148,7 @@ def test_the_terminals_text_holds_4_5_to_1_on_its_glass_over_the_darkest_and_the
     _, ui = live
     desk_page(page, ui)
     if scheme:
-        send_line(page, f":style theme {'paper' if scheme == 'light' else 'nord'}")
+        send_line(page, f"echo {'paper' if scheme == 'light' else 'nord'} > /etc/style/theme")
         page.wait(f"document.documentElement.dataset.theme === '{scheme}'", 10)
     page.eval(f"document.querySelector('.tmk-log').append(Object.assign(document.createElement('div'), {{id: 'sample', className: 'tmk-l {a_line_of}', textContent: 'sample'}}))")
     page.pump(0.3)
@@ -1172,7 +1168,7 @@ def test_a_person_who_asks_for_less_transparency_gets_a_solid_terminal(live, pag
     desk_page(page, ui)
     assert rgba(page, page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backgroundColor"))[3] == 1.0
     assert page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backdropFilter") == "none"
-    send_line(page, ":style theme nord")      # a theme keeps it solid
+    send_line(page, "echo nord > /etc/style/theme")      # a theme keeps it solid
     page.wait("document.documentElement.dataset.theme === 'dark'", 10)
     assert rgba(page, page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backgroundColor"))[3] == 1.0
     assert page.eval("getComputedStyle(document.querySelector('#win-tmk-console')).backdropFilter") == "none"

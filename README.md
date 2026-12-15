@@ -179,7 +179,7 @@ flowchart BT
 | `trace` | The lines you typed lately and what they ran: what `:sleep` learns from | `:sleep` |
 | `evo` | Which better versions of a command were tried, and which won | `:evolve` `:evolution` `:devolve` |
 | `history` | Every change made to a command you grew, an app, a key, the layout, the look, an element or a skill: who made it, what and why | `:undo` `:history` |
-| `ui`, `style` | Apps, function keys, layout, theme | `:app` `:key` `:layout` `:style` `:undo-ui` |
+| `ui`, `style` | Apps, function keys, layout, theme | `:app` `:layout` `:undo-ui`; the files `/etc/keys/KEY` and `/etc/style/KEY` |
 | `packs` | Tools from others, as source you can read | `:pack` |
 
 ### Apps
@@ -369,7 +369,7 @@ uv run python run.py --tui --ui     # both, on one session
 uv run python run.py --tui --sleep 10   # also learn from what you did after 10 minutes away (local brains; `:budget 10` lets it call remote ones too)
 ```
 
-The URL that `--ui` prints (`http://127.0.0.1:PORT/desk/#token=...`; the old address `/` goes to it) is **the desktop**: unkernel's browser desktop (MIT) with tmk behind it, with a Terminal window and a window and an icon for each app. `--ui --window` opens Chromium, Chrome, Edge or Brave in app mode with a dedicated profile under the state directory; if none is available it opens the default browser tab instead. Closing the window or tab leaves tmk-os running; Ctrl+C in the terminal stops it. The desktop can be installed from the browser as a standalone app. A security question or a held list is written out in the Terminal and answered by typing, as in `run.py --tui`; a card a brain draws opens as a window; the look follows `:style` and the Omarchy theme. It is built from a pinned commit of unkernel by `desktop/build.sh` (Node needed to build, not to run), with no Linux in it. Ctrl+A arms its shortcut help when no text field has the focus; in a field it selects all.
+The URL that `--ui` prints (`http://127.0.0.1:PORT/desk/#token=...`; the old address `/` goes to it) is **the desktop**: unkernel's browser desktop (MIT) with tmk behind it, with a Terminal window and a window and an icon for each app. `--ui --window` opens Chromium, Chrome, Edge or Brave in app mode with a dedicated profile under the state directory; if none is available it opens the default browser tab instead. Closing the window or tab leaves tmk-os running; Ctrl+C in the terminal stops it. The desktop can be installed from the browser as a standalone app. A security question or a held list is written out in the Terminal and answered by typing, as in `run.py --tui`; a card a brain draws opens as a window; the look follows `/etc/style` and the Omarchy theme. It is built from a pinned commit of unkernel by `desktop/build.sh` (Node needed to build, not to run), with no Linux in it. Ctrl+A arms its shortcut help when no text field has the focus; in a field it selects all.
 
 Type what you like: `ls -al`, `Get-ChildItem` and `list the files with details` give the same listing without any LLM. What
 the kernel cannot do goes to a **brain**, which can run commands, grow a new command (Tiny C -> `tc` -> `tas` -> self-test ->
@@ -450,7 +450,7 @@ built dice (dice)
   The temporary mini-app server stops when the TUI exits, and a headless terminal explains when no window can be opened.
 - **Brain trace** (`--tui`): type `:trace` to watch a brain work, also while it is working: the request it got (secrets behind placeholders), its thinking, the answer as it streams, then its
   say and actions, and the builds and checks of the turn. It shows the last 20 brain calls (a turn, a mini-app's question, `:sleep`, `:evolve`), read-only, in memory only
-  (`:forget` and `:clear` empty it). It has no key until you give it one: `:key F7 trace`. The browser and the console only say where it is.
+  (`:forget` and `:clear` empty it). It has no key until you give it one: `echo trace > /etc/keys/f7`. The browser and the console only say where it is.
 - **Stats** are live: tokens per turn, tok/s, the share of turns the local weights did without a brain, latency per command, memory and
   direct memory access, active layers and tools.
 - **Omarchy:** on an [Omarchy](https://omarchy.org) desktop both frontends take the colours of the active theme and follow `omarchy theme set`
@@ -494,9 +494,9 @@ view, a little state and what each click or key does. Three ship with tmk-os and
 
 - **Open and close:** `:apps` lists them, `:app calc` opens one, `:close calc` (or `:close all`) closes. F6 opens the Apps list in the terminal
   (Enter opens). In the browser the launcher tile of the dock opens the launcher: type to search, Enter opens,
-  Esc closes. An app is removed from its window's menu (its Undo takes the last change back); the look is `:style` typed.
-- **Function keys:** `:key F7 app:sysmon` makes F7 open that app, focus it when it is open and close it when it has the focus. F2 to F9 can be
-  set, and so can `META`, the Windows key pressed and let go alone (in the browser page, where it opens the Apps view unless `:key META none`; a press held longer than 0.4 s is not a tap and does nothing; some window managers grab it before the browser sees it, Hyprland with a lone-Super bind among them, and one that takes a Super chord (SUPER + a drag, a SUPER + key bind that leaves the focus where it is) can give the page a Meta press and release with nothing between: free the key with `:key META none`, or open the Apps view with another key, `:key F7 apps`) (`pin:NAME`, a panel such as `stats` or `trace`, `none` or `default` too). F1 (help) and F10 (quit) stay. The terminal bar shows them. In the browser only
+  Esc closes. An app is removed from its window's menu (its Undo takes the last change back); the look is the files of `/etc/style`.
+- **Function keys:** a file for each key, in `/etc/keys` (`ls /etc/keys` lists them, `cat /etc/keys/f7` says what F7 does, `rm /etc/keys/f7` puts the default back). `echo app:sysmon > /etc/keys/f7` makes F7 open that app, focus it when it is open and close it when it has the focus. F2 to F9 can be
+  set, and so can `META`, the Windows key pressed and let go alone (in the browser page, where it opens the Apps view unless `echo none > /etc/keys/meta`; a press held longer than 0.4 s is not a tap and does nothing; some window managers grab it before the browser sees it, Hyprland with a lone-Super bind among them, and one that takes a Super chord (SUPER + a drag, a SUPER + key bind that leaves the focus where it is) can give the page a Meta press and release with nothing between: free the key with `echo none > /etc/keys/meta`, or open the Apps view with another key, `echo apps > /etc/keys/f7`) (`pin:NAME`, a panel such as `stats` or `trace`, `none` or `default` too). F1 (help) and F10 (quit) stay. The terminal bar shows them. In the browser only
   F2, F4, F7, F8 and F9 are taken (and not from the browser: F7 does not start caret browsing); F1, F3, F5, F6 and F10 to F12 stay the browser's, and a key that maps to a panel does nothing there. F7 pressed in
   the prompt opens the app or moves the focus into it, and closes it only when pressed inside it.
 - **Tables:** a row of an app's table can be a list of cells or `{"id": ..., "cells": [...]}`: the id is never drawn, and a callback gets it as `id` (so it never parses text). `selected` (an
@@ -526,8 +526,8 @@ view, a little state and what each click or key does. Three ship with tmk-os and
 - **Apps and the brain:** the brain is a service apps are clients of. An app may ask it from any handler, when it opens and on a timer, and many requests run at once beside what you
   type (`examples/apps/weather` updates itself every 15 minutes). A window with requests out is marked in its title bar. `:requests` lists them (the last 50, with the app, who asked, the
   brain, the hosts fetched and how it ended) and `:requests stop [APP]` takes them back; the app is told. An app that asks by itself has an hour's budget of 30 requests (120 for all apps).
-- **Restyle:** `:style` shows the settings. `:style theme nord`, `:style density roomy`, `:style radius 4`, `:style opacity 0.9`
-  and so on; `default` takes one out again. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
+- **Restyle:** the look is a file for each setting in `/etc/style` (`ls /etc/style` lists them, `cat /etc/style/theme` shows one). `echo nord > /etc/style/theme`, `echo roomy > /etc/style/density`, `echo 4 > /etc/style/radius`,
+  `echo 0.9 > /etc/style/opacity` and so on; `rm` of a file, or `default` in it, takes the setting out again, and `/etc/style/accent` is the hue (0 to 360) of every app face. A wrong value fails the line and changes nothing. `:undo` takes the change back. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
   when there is one. In the browser, `:layout desktop` turns the page into a desktop (the console and the canvas become windows over a wallpaper,
   with a dock); `:layout split` goes back to the prompt on the left and the canvas on the right. In the split page of the browser `layout.side` (20 to 60, in
   `ui.tmk`; not set, the page is half and half) is the share of the canvas column, and the apps listed in `layout.panes` sit in that column above

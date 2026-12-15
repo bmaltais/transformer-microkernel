@@ -159,7 +159,7 @@ def _check(doc):
 
 
 def _capabilities(doc):
-    caps = [Capability("rule", "accent", f":component accent {doc['accent']}", f"the accent colour of every face: hue {doc['accent']}")] if "accent" in doc else []
+    caps = [Capability("rule", "accent", f"echo {doc['accent']} > /etc/style/accent", f"the accent colour of every face: hue {doc['accent']}")] if "accent" in doc else []
     caps += [Capability("rule", f"element {n}", f":component {n}", "an element of your own") for n in sorted(doc["elements"])]
     return (*caps, *(Capability("rule", f"element {n} off", f":component on {n}", "turned off") for n in sorted(doc["off"])))
 

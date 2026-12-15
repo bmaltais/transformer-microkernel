@@ -448,8 +448,8 @@ def test_threads_that_change_at_once_lose_nothing(st, kind):
 
 # ---------------------------------------------------------------- the config is strict
 @pytest.mark.parametrize("patch, says", [
-    ({"keys": {"f1": "stats"}}, "F1 always opens help"), ({"keys": {"f10": "none"}}, "F10 always quits"),
-    ({"keys": {"f11": "help"}}, "no setting called f11"), ({"keys": {"f2": "rm -rf"}}, "a key goes to"), ({"keys": {"f2": 3}}, "a key goes to"),
+    ({"keys": {"f1": "stats"}}, "F1 always opens help"), ({"keys": {"f10": "none"}}, "F10 quits"),
+    ({"keys": {"Bad Key": "help"}}, "a key is a name of letters"), ({"keys": {"esc": "apps"}}, "Esc goes back"), ({"keys": {"x" * 25: "apps"}}, "a key is a name"), ({"keys": {"f2": "rm -rf"}}, "a key goes to"), ({"keys": {"f2": 3}}, "a key goes to"),
     ({"keys": {"f2": "app:Bad Name"}}, "a key goes to"), ({"keys": {"f2": "pin:"}}, "a key goes to"), ({"keys": ["f2"]}, "keys must be an object"),
     ({"layout": {"web": "grid"}}, "layout web must be one of split, desktop"), ({"layout": {"side": 19}}, "from 20 to 60"),
     ({"layout": {"side": 61}}, "from 20 to 60"), ({"layout": {"side": True}}, "whole number"), ({"layout": {"side": 30.5}}, "whole number"),
@@ -457,7 +457,7 @@ def test_threads_that_change_at_once_lose_nothing(st, kind):
     ({"layout": {"panes": [str(i) for i in range(9)]}}, "at most 8"), ({"layout": {"colour": 1}}, "no setting called colour"),
     ({"autostart": ["a"] * 9}, "at most 8"), ({"autostart": ["Bad"]}, "autostart must be"), ({"autostart": "sysmon"}, "autostart must be"),
     ({"autostart": [["x"]]}, "autostart must be"), ({"wallpaper": "dots"}, "no setting called wallpaper"), ("keys", "must be an object of settings"),
-    ({"keys": {"f2": {"a": {"b": {"c": 1}}}}}, "a key goes to"), ({"keys": {"meta": "rm -rf"}}, "a key goes to"), ({"keys": {"ctrl": "apps"}}, "no setting called ctrl")])
+    ({"keys": {"f2": {"a": {"b": {"c": 1}}}}}, "a key goes to"), ({"keys": {"meta": "rm -rf"}}, "a key goes to"), ({"keys": {"ctrl+c": "apps"}}, "Ctrl.C is the browser")])
 def test_a_config_that_is_not_strict_is_refused_and_nothing_is_written(st, patch, says):
     ui = make_ui(st)
     ui.configure({"keys": {"f3": "none"}}, "user")
@@ -465,6 +465,14 @@ def test_a_config_that_is_not_strict_is_refused_and_nothing_is_written(st, patch
     with pytest.raises(U.UILayerError, match=says):
         ui.configure(patch, "user")
     assert files(st) == before and ui.keys()["f3"] == "none"
+
+
+def test_a_key_is_any_name_of_letters_digits_plus_and_minus_but_the_four_the_desk_keeps(st):
+    ui = make_ui(st)
+    ui.configure({"keys": {"f11": "help", "ctrl+k": "app:calc", "a-b": "none"}}, "user")
+    assert ui.keys()["f11"] == "help" and ui.keys()["ctrl+k"] == "app:calc" and ui.keys()["f2"] == "stats"
+    ui.configure({"keys": {"ctrl+k": None}}, "user")
+    assert "ctrl+k" not in ui.keys()
 
 
 def test_the_windows_key_is_a_key_of_the_desk_that_opens_the_apps_view_until_it_is_rebound(st):
@@ -560,8 +568,8 @@ def test_m9_a_config_value_of_a_newer_build_is_kept_and_not_used_and_takes_no_ap
     assert again.config["autostart"] == ["a"] and all(x in again.note for x in ("keys.f3", "layout.side", "wallpaper"))
     again.configure({"keys": {"f4": "none"}}, "user")                                                  # the layer can still be changed ...
     assert again.doc["config"]["keys"]["f3"] == "newthing" and again.doc["config"]["wallpaper"] == "dots"      # ... and keeps what it cannot use
-    with pytest.raises(U.UILayerError, match="no setting called f11"):
-        again.configure({"keys": {"f11": "help"}}, "user")                                             # a new bad value is still refused
+    with pytest.raises(U.UILayerError, match="a key is a name"):
+        again.configure({"keys": {"Bad Key": "help"}}, "user")                                         # a new bad value is still refused
 
 
 # ---- second review of #27 -----------------------------------------------------------------------------------------------------------------------

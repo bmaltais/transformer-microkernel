@@ -487,7 +487,8 @@ def test_threads_that_tick_open_change_the_layers_and_type_lines_never_deadlock(
         w.desk.tick_once()
 
     def typed(n):
-        w.ck.submit(f":style density {'compact' if n % 2 else 'roomy'}")
+        w.style.configure({"density": "compact" if n % 2 else "roomy"}, "user")
+        w.desk.sync()
         w.ck.submit(":undo-ui")
 
     def windows(n):

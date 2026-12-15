@@ -20,7 +20,7 @@ The window is glass already (it blurs the wallpaper, your page is see-through) a
 - No Apple names and no SF fonts anywhere: the font is var(--sans).
 - An empty app says what to do first.
 
-SETTINGS APP: a button that changes the look asks no brain, its handler is one step {"run": ":style theme dark"} (auto, light, dark, or a theme name) or {"run": ":component accent 150"} (hue 0-360, or default). The person's click runs it at once.
+SETTINGS APP: a button that changes the look asks no brain, its handler is one step {"run": "echo dark > /etc/style/theme"} (auto, light, dark, or a theme name; ls /etc/style lists the settings) or {"run": "echo 150 > /etc/style/accent"} (hue 0-360, or default). The person's click runs it at once; a wrong value fails the step, so give it a "failed" handler.
 
 TERMINAL-LIKE OR CHAT APP (what is typed runs as in the Terminal, at the person's own authority: commands, questions, building and changing apps): either "line": {"into": "out"}, a bar the window draws below the page (its output goes to out), or an input of your own in the page, styled as you like, sent with {"ask": "{text}"}. Send the whole text, never a list of allowed commands, never tell the person to use the terminal. Read /skills/gui-app/ref/talk.md first. Example: /skills/gui-app/ref/terminal
 

@@ -315,7 +315,7 @@ export function windowActions(id: string): MenuEntry[] {
 }
 
 // ---- the look: tmk's theme and fonts on unkernel's variables ----
-// The server makes the sheet (tmk/theme.py `desk_css`) from the Omarchy theme and `:style`. It is a <link> at the end of the head (the content policy allows no inline style, and a rule of the
+// The server makes the sheet (tmk/theme.py `desk_css`) from the Omarchy theme and /etc/style. It is a <link> at the end of the head (the content policy allows no inline style, and a rule of the
 // same weight as theirs wins by coming after it), asked for again with the server's stamp when the look changes. The page's scheme follows the theme's (light or dark), else the system's.
 const sheet = document.createElement("link");
 let seenStamp: string | null = null;
