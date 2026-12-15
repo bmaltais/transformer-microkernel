@@ -152,7 +152,7 @@ APP_CHARS = 12000                  # characters of the definitions of the apps a
 PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
 PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
 _WHOLE = re.compile(r"/sys/(?:cmd/|ui/[^/\s]+/definition)")      # a read of these is not cut at 1500
-_SKILL_READ = re.compile(r"(?=.*/skills/)(?:(?:cat|grep|head|wc|ls)\b[^<>;|]*(?:[;|]\s*|$))+")      # a line that only reads (no redirect) a file of /skills/: a brain told to read a skill gets it whole, up to 20000 characters (gui-app filled is 15 KB)
+_SKILL_READ = re.compile(r"(?=.*/skills\b)(?!.*[&$`#<>])(?:(?:cat|head|wc|ls|grep(?:\s+-\w+)*\s+(?:\w+|'[^']*'))(?:\s+(?:-\w+|\d+|(?!\S*\.\.)/skills(?:/[\w.-]+)*/?))*\s*(?:[;|]\s*|$))+")      # a line that only reads /skills/ (cat, grep, head, wc, ls of /skills/ paths, no `..`, glob, redirect or substitution): a brain told to read a skill gets it whole, up to 20000 characters (gui-app filled is 15 KB)
 _OPEN_LINE = re.compile(r"(open |launch )?(?:the )?([a-z][a-z0-9_]{0,15})(?: app)?")      # a line that names an app and nothing else
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # What a turn sets for itself, saved when it parks to wait for a brain and put back when it goes on (`Cockpit._waiting`): the one list. A line beside the
@@ -2067,7 +2067,7 @@ class Cockpit:
         if facts:
             parts.append(_data("facts the user asked you to remember", "\n".join(t for _, t in facts), FACTS_CHARS))
         for sk in (() if follow else self._skills_for(text)):      # the whole text of a skill the request needs: no extra round (a conversation holds it after the first: `held`)
-            parts.append(f"Skill {sk.name}: as given earlier in this conversation." if any(sk.text in p for p in held) else f"Skill {sk.name} (this request needs it, so it is here; no need to read it):\n{sk.text}")
+            parts.append(f"Skill {sk.name}: as given earlier in this conversation." if (b := (h := f"Skill {sk.name} (this request needs it, so it is here; no need to read it):\n") + sk.text + "\n[end of skill]") and next((b in p for p in reversed(held) if h in p), False) else b)
             low = min(low, sk.trust)
         parts += [attachment_part(a) for a in (() if follow else atts)]
         if ran:

@@ -245,6 +245,23 @@ def test_a_skill_is_sent_once_per_conversation_then_named_and_sent_again_after_c
     assert "my own app guide" in brain.calls[4][1] and "Skill gui-app: as given" not in brain.calls[4][1]      # an edited skill is sent whole
 
 
+def test_the_newest_copy_a_brain_holds_decides_whether_a_skill_is_named(ck):
+    """An `:undo` back to an older text, and an edit that only cuts the end of the text, send the text whole: the brain holds the newest copy only."""
+    brain = Chat("b", [reply(say="ok")] * 6)
+    ck.router = FakeRouter([brain])
+    v1 = ck._skills_on()["gui-app"].text
+    assert ck.submit("make a tally app")["ok"]
+    ck.runtime.put_files({"/notes/g.md": b"---\nname: gui-app\nwhen: make or open an app\n---\nmy own app guide\n"}, parents=True)
+    assert ck.submit("cat /notes/g.md > /skills/gui-app/skill.md")["ok"] and ck.submit("make a timer app")["ok"]
+    assert ck.submit(":undo")["ok"] and ck._skills_on()["gui-app"].text == v1
+    assert ck.submit("make a clock app")["ok"] and skill_copies(brain)[-1] == 1 and "Skill gui-app: as given" not in brain.calls[-1][1]      # v1 is in an older prompt, v2 is the newest
+    cut = v1.rstrip().rsplit("\n\n", 1)[0] + "\n"
+    ck.runtime.put_files({"/notes/c.md": b"---\nname: gui-app\nwhen: make or open an app\n---\n" + cut.split("---\n", 2)[-1].encode()}, parents=True)
+    assert ck.submit("cat /notes/c.md > /skills/gui-app/skill.md")["ok"] and ck._skills_on()["gui-app"].text != v1
+    assert ck.submit("make a game app")["ok"] and skill_copies(brain)[-1] == 1 and "Skill gui-app: as given" not in brain.calls[-1][1]      # a cut text is a substring of the old copy: still sent
+    assert ck.submit("make a dice app")["ok"] and skill_copies(brain)[-1] == 0 and "Skill gui-app: as given" in brain.calls[-1][1]
+
+
 def test_a_conversation_that_was_compacted_gets_the_skill_again(ck):
     brain = Chat("b", [reply(say="ok")] * 3)
     ck.router = FakeRouter([brain])
@@ -265,6 +282,10 @@ def test_a_skill_read_whole_with_cat_or_grep_is_not_cut_at_1500_but_other_reads_
 
 
 @pytest.mark.parametrize("cmd, reads", [("cat /skills/gui-app/skill.md", True), ("grep tmk /skills/gui-app/skill.md | head -n 5", True), ("ls /skills/gui-app/ref; cat /skills/ui/skill.md", True),
-                                        ("cat /notes/a", False), ("cat /skills/ui/skill.md > /notes/a", False), ("cat /skills/ui/skill.md; rm /notes/a", False), ("echo /skills/x", False)])
+                                        ("cat /notes/a", False), ("cat /skills/ui/skill.md > /notes/a", False), ("cat /skills/ui/skill.md; rm /notes/a", False), ("echo /skills/x", False),
+                                        ("ls /skills", True), ("head -50 /skills/gui-app/ref/talk.md", True), ("grep key /skills/gui-app/skill.md", True),
+                                        ("cat /skills/x /notes/big", False), ("cat /skills/../notes/a", False), ("cat /notes/a | grep -v /skills/", False), ("cat /notes/a # /skills/", False),
+                                        ("cat /notes/* /skills/a", False), ("cat /skills/a && rm /notes/a", False), ("cat /skills/a $(rm /notes/a)", False), ("cat /skills/a `rm /notes/a`", False),
+                                        ("cat /skills/* ", False), ("cat /skills/a || rm /notes/a", False)])
 def test_only_a_line_that_reads_files_under_skills_counts_as_a_skill_read(cmd, reads):
     assert bool(C._SKILL_READ.fullmatch(cmd.strip())) is reads
