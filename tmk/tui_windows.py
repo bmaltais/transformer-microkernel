@@ -569,7 +569,7 @@ class Desk:
         return {p.wname for p in self.panes.values() if not p.win.get("test")}
 
     def hidden(self):
-        return {p.wname for p in self.panes.values() if not p.docked and self.geo[p.wid].hidden}
+        return {p.wname for p in self.panes.values() if not p.docked and not p.win.get("test") and self.geo[p.wid].hidden}
 
     def docks(self, win) -> bool:
         return not self.compact() and win.get("kind") == "app" and not win.get("test") and win["name"] in self.app.lay.get("panes", ())
