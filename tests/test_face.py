@@ -2,6 +2,8 @@
 declared state), the elements of components.tmk in the document and the stamp, the small edits of a face, and what the terminal and a brain read of one. The page in a browser is in tests/test_desk_page.py."""
 # ruff: noqa: F811 - a fixture imported from another test file is named again as the argument that asks for it
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -169,6 +171,29 @@ def test_the_document_holds_the_frame_head_the_element_css_the_bridge_the_elemen
     assert face.stamp("a", "b") != face.stamp("a", "c") != face.stamp("b", "c") and face.stamp("a") == face.stamp("a", "")
     for word in ("window.tmk={call,set,draw,chart,on(f)", "window.html=", "[data-call]", 'tmk:"set"', 'tmk:"call"', "tmk.Element=", "define:"):      # what the gui-app skill promises is in the bridge
         assert word in face.bridge(), word
+
+
+def html_of(*templates):
+    """What the bridge's own `html` makes of each JS template (run in node on the lines of bridge.js that define it; `h` is `html`)."""
+    text = face.bridge()
+    code = text[text.index("class Raw"):text.index("// ---- draw(el, html)")]
+    script = f"const window = {{}}; {code}; const h = window.html; console.log(JSON.stringify([{', '.join('String(' + t + ')' for t in templates)}]))"
+    return json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True, timeout=30).stdout)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_html_quotes_a_value_in_an_unquoted_attribute_and_leaves_the_rest_as_it_was():
+    out = html_of("h`<b class=${''} data-x=${'1'}>`",                        # an empty value no longer eats the next attribute
+                  "h`<b class=${'a b'}>`",                                   # a value with a space stays one attribute
+                  "h`<b data-a=${'x\"y'} title= ${\"it's <&>\"}>`",           # quotes, markup and & stay escaped; whitespace after = is fine
+                  "h`<b title=\"${'a\"b'}\" data-x=${1}>`",                   # a value in quotes already is not quoted again
+                  "h`<a href='/x?a=${'1&2'}' data-to=${'/home'}>t = ${5}</a>`",   # an = inside quotes or in text is not an attribute's
+                  "h`<b class=${null} data-x=${false}>`",
+                  "h`<ul>${[1, 2].map(n => h`<li class=${'a b'}>${n}</li>`)}</ul>`",   # a list is joined and nested markup passes in content
+                  "h`<b class=${h`<i>`} data-l=${['x', 'y']}>`")                # in an attribute Raw is text too
+    assert out == ['<b class="" data-x="1">', '<b class="a b">', '<b data-a="x&quot;y" title= "it&#39;s &lt;&amp;&gt;">', '<b title="a&quot;b" data-x="1">',
+                   "<a href='/x?a=1&amp;2' data-to=\"/home\">t = 5</a>", '<b class="" data-x="">', '<ul><li class="a b">1</li><li class="a b">2</li></ul>',
+                   '<b class="&lt;i&gt;" data-l="xy">']
 
 
 def test_the_elements_have_every_class_the_skill_names(tmp_path):
