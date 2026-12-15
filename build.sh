@@ -1,15 +1,12 @@
 #!/usr/bin/env bash
 # Build everything: kernel C -> wasm32 -> lowered program -> baked weights, plus the C++ engine.
-# The bake and the engines are skipped when nothing they are made from changed; `rm -rf build-out` builds everything again.
+# The kernel compile, the bake and the engines are skipped when nothing they are made from changed; `rm -rf build-out` builds everything again.
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build-out
 uv sync -q
 echo "[1/3] compiling kernel/microkernel.c -> wasm32 -> lowered transformer-vm program (the base, and the lane kernel: the base plus builtins-lane.txt)"
-uv run python -c "
-from tmk.kernel import KERNEL_C, compile_kernel
-n, ib = compile_kernel(); print(f'  {n} lowered WASM instructions, input_base={ib}')
-n, ib = compile_kernel(KERNEL_C, 'build-out/lane/microkernel.wasm', 'build-out/lane/microkernel.txt', lane=True); print(f'  lane: {n} lowered WASM instructions')" 2>&1 | grep -v INFO
+uv run python scripts/kernel_build.py 2>&1 | grep -v INFO
 echo "[2/3] baking the program into transformer weights (First Futamura Projection)"
 root=$PWD
 bake() {   # bake DIR: DIR/microkernel.txt -> DIR/microkernel.bin, skipped when what it is made from is unchanged
@@ -30,11 +27,15 @@ mkdir -p "$gen"; rm -f "$gen/tmk_circuit.h"
 sh engine/build.sh "$gen"
 engine() {   # engine DIR: DIR/microkernel.bin -> DIR/tmk_engine with its circuit (the generic engine when the weights do not compile to one)
   hash=$("$gen/tmk_engine" "$1/microkernel.bin" --circuit-hash)
-  if uv run python -m tmk.fuse "$1/microkernel.bin" --hash "$hash" --out "$gen/tmk_circuit.h"; then
+  fkey=$({ echo "$hash"; cat tmk/fuse.py tmk/splice.py; } | sha256sum)   # the circuit is made from the weights (their hash) and these two files
+  if [ -f "$1/tmk_circuit.h" ] && [ "$(cat "$1/fuse.key" 2>/dev/null)" = "$fkey" ]; then
+    sh engine/build.sh "$1"   # the circuit is the one of the last build
+  elif uv run python -m tmk.fuse "$1/microkernel.bin" --hash "$hash" --out "$gen/tmk_circuit.h"; then
     mv "$gen/tmk_circuit.h" "$1/tmk_circuit.h"   # not left in $gen: the engine there stays without a circuit
+    echo "$fkey" > "$1/fuse.key"
     sh engine/build.sh "$1"
   else
-    rm -f "$1/tmk_circuit.h" "$1/libtmk_cuda.so"
+    rm -f "$1/tmk_circuit.h" "$1/libtmk_cuda.so" "$1/fuse.key"
     cp "$gen/tmk_engine" "$1/tmk_engine.new"
     mv "$1/tmk_engine.new" "$1/tmk_engine"
     rm -f "$1/engine.key"

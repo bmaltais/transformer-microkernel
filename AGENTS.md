@@ -23,7 +23,7 @@ service changes the doc and the toml in the same PR, a raise adds a `[[raise]]` 
 
 ## Build and test
 ```bash
-uv sync && ./build.sh                       # kernel -> wasm32 -> weights + engine, into build-out/ (first 50 s, a kernel edit 9 s, unchanged 2 s; in a new worktree, TMK_MILP_CACHE=~/.cache/tmk-milp saves 20 s)
+uv sync && ./build.sh                       # kernel -> wasm32 -> weights + engine, into build-out/ (first 50 s, a kernel edit 9 s, unchanged 0.5 s; in a new worktree, TMK_MILP_CACHE=~/.cache/tmk-milp saves 20 s)
 uv run pytest -m "not slow" -n auto         # the fast loop, before every commit
 uv run pytest tests/test_brains.py          # one module
 uv run pytest -m slow                       # minutes: grows, long gates, cold boots. Before a merge that touches them
