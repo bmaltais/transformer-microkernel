@@ -17,7 +17,7 @@ Like a syscall table: a short list that changes rarely, each row with a reason t
 | `gate` | The gate, the vault, policy and origin checks | Must sit outside the code it guards; undo cannot recall data that has left |
 | `brain` | Transport to brains: calls, limits, cancel | A deterministic engine cannot block on I/O |
 | `net` | Transport to the net: listed hosts, GET, size and time limits, peers | Same; and the gate judges every request |
-| `files` | Durable file and blob I/O: the state dir, layers, the file system the kernel mounts | The disk is outside the engine |
+| `files` | Durable file and blob I/O: the state dir, layers, the file system the kernel mounts, `put_file` (bytes written straight into it, write-ahead) | The disk is outside the engine |
 | `clock` | Time and timers | Time is not deterministic |
 | `engine` | Run and build the weights, refresh, splice, POST, the undo journal | The floor: the original system must always start |
 

@@ -265,9 +265,9 @@ Actions:
  {{"kind":"remove_tool","name":"htop"}}                       delete a command that was grown here; its name is free at once
  {{"kind":"rename_tool","name":"htop2","to":"htop"}}          rename a grown command
  {{"kind":"ui","payload":{{...}}}}                            draw an interactive UI (schema below)
- {{"kind":"persist","path":"/memory/x.txt","text":"..."}}     keep a note; paths only under /memory/ or /notes/; it is also a kernel file you can cat (folders are made) when it is printable ASCII of at most 1023 bytes
+ {{"kind":"persist","path":"/memory/x.txt","text":"..."}}     keep a note; paths only under /memory/ or /notes/; it is also a kernel file you can cat (folders are made) when it has no control characters
  {{"kind":"fetch","url":"https://..."}}                       {net}
-{app_actions}{remember}Kernel: the files are the user's real ones, kept on the host: any number, names up to 255 bytes, any size (what you write with persist: a printable text of at most 1023 bytes, a name of at most 15 bytes and a path of at most 60), no flags: `ls` takes none. The policy may limit where a line reads and writes and how much it keeps: a refused file call prints "denied by policy" or fails (a number below 0).
+{app_actions}{remember}Kernel: the files are the user's real ones, kept on the host: any number, names up to 255 bytes, any size (what you write with persist: a text of at most 65536 bytes without control characters, a name of at most 15 bytes and a path of at most 60), no flags: `ls` takes none. The policy may limit where a line reads and writes and how much it keeps: a refused file call prints "denied by policy" or fails (a number below 0).
 Shell: ; separators, | pipes (4 stages), > >> < redirection (one > and one < in a line), "quotes", # comments. Commands now: {commands}.
 Grown here (they can be changed): {grown}.
 A new command is built from Tiny C by tc -> tas -> POST and stays after restarts. The tool is the function named like it (else main); it may take
@@ -2811,11 +2811,11 @@ class Cockpit:
             raise _Fail(f"persist: paths must start with {' or '.join(_BRAIN_PATHS)}")
         self._label(self.gate.write_doc, path, self._cur, lambda: self.store.put(path, text.encode()))     # WEB first, a label dropped after the write
         # The store is the cockpit's own copy (:notes, the prompt, restarts). The kernel's files are what `cat` reads, so the
-        # note is also written there, with its folders, and user-fs.tmk saves it with the other files. A kernel file holds 1023
-        # bytes of printable ASCII: a longer or richer note stays in the store only, and the brain is told so.
+        # note is also written there, with its folders, and user-fs.tmk saves it with the other files. A kernel file holds any bytes
+        # but control characters (and 128 KiB, more than a document): a note with one stays in the store only, and the brain is told so.
         self._label(self.gate.mark_file, path, self._cur)
         try:
-            self.runtime.write_file(path, text, parents=True)
+            self.runtime.put_file(path, text.encode(), parents=True)
             kernel = ""
         except ValueError as e:
             self._check_cancel()
@@ -2900,7 +2900,7 @@ class Cockpit:
                 raise _Fail(f"cannot save {outfile}: it is a folder")
             self._label(self.gate.mark_file, path, Trust.WEB)     # what came from the web is web, before it is written
             try:
-                self.runtime.write_file(outfile, text)
+                self.runtime.put_file(outfile, text.encode())
             except ValueError as e:
                 if note := self.gate.unwritten(path, self.runtime.absent):     # nothing was written: no label on a file that is not there
                     self._status(note)

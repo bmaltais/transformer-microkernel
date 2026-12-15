@@ -797,7 +797,7 @@ def test_f4_1_with_the_real_kernel_a_tool_that_a_web_file_made_stays_web_across_
         return [t for role, _, t in ck._recent if role == "kernel"]
     ck = start()
     try:
-        ck.runtime.write_file("/w.c", 'int tw() { puts("hi"); return 0; }')
+        ck.runtime.put_file("/w.c", b'int tw() { puts("hi"); return 0; }')
         assert ck.submit("tc /w.c -n tw -o /w.s")["ok"]
         ck.gate.labels.mark("/w.s", Trust.WEB)                               # as a page saved with curl -o would be
         assert ck.submit("tas /w.s")["ok"] and [e.get("web") for e in ck.runtime.tool_entries()] == [True]      # a typed tas of it tags the tool
@@ -928,7 +928,7 @@ def test_f3_5_an_approved_build_from_web_text_keeps_only_the_name_as_its_usage_a
 
 
 def test_f3_6_a_failed_curl_o_leaves_no_label_on_a_file_that_is_not_there(make):
-    ck, rt = make(net=FakeNet(Resp(body=b"x" * 2000)))
+    ck, rt = make(net=FakeNet(Resp(body=b"x" * 200_000)))
     rt.gone = {"/f"}
     assert not ck.submit("curl -o f http://example.com/p")["ok"] and "cannot save" in texts(ck, "error")[-1]
     assert ck.gate.labels.of("/f") == Trust.LOCAL

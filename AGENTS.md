@@ -205,8 +205,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
   `Runtime` (the cockpit), which passes `max_gen` through `LiveShell`/`EvolvingShell`. With a state dir the files live in the host
   VFS (`tmk/vfs.py`, served to the engine through its host-call stop, no mount and no size limit); `user-fs.tmk` is read at open and
   written back by `LiveShell.sync`. Without one the ramfs is as before (`tmk/dma.py`).
-- **Typed text is at most 1 KiB** (`Runtime.write_file`, the `persist` action): a typed byte costs about 1000 tokens. Anything larger
-  goes through `dma` (`Runtime.build` writes its source that way, up to 128 KiB).
+- **Typed text is at most 1 KiB** (a typed byte costs about 1000 tokens). A file the host writes (`Runtime.put_file`, the `persist` action, a fetch's `-o` file, `Runtime.build`'s source) goes straight into the files: up to 128 KiB (`FILE_MAX`), no tokens, any bytes but control ones below 32 other than tab and newline.
 - Context costs about 6 MB per million tokens on the compiled circuit, 550 MB with `--no-fused` (memory follows the tokens used, never
   `--max-gen`). The cockpit reopens its session from the state directory after 15M tokens (`REFRESH_TOKENS`), and before a build that
   would not fit in what is left. Budgets are in `tmk/runtime.py`: a user command may use 35M (`HARD_TOKENS`), the `tc` turn and the `tas`

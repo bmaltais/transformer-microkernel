@@ -89,7 +89,7 @@ def grown(rt):
     """The live Runtime holds `hi` (v1, tagged) and `keep`; `v2` is another `hi`, built in a shadow (the live one cannot build a name twice)."""
     rt.run("mkdir /home/u")
     rt.run("cd /home/u")
-    rt.write_file("/home/u/a.txt", "hello\n")
+    rt.put_file("/home/u/a.txt", b"hello\n")
     with Shadow(rt) as sh:
         s = sh.open()
         r = s.build("hi", V2, tag={"pack": "p2"})
@@ -209,7 +209,7 @@ def test_a_failed_swap_leaves_the_old_files_tools_and_session(rt, grown, monkeyp
 def test_a_kill_at_any_step_of_the_install_opens_with_the_old_or_the_new_tools(tmp_path, grown, monkeypatch):
     st = str(tmp_path / "s")
     r = Runtime(st)
-    r.write_file("/a.txt", "hello\n")
+    r.put_file("/a.txt", b"hello\n")
     assert r.swap_tools(grown["v1"])["ok"]
     code, real = r.state.code_dir, os.replace
 
@@ -251,7 +251,7 @@ def test_a_kill_at_any_step_of_the_install_opens_with_the_old_or_the_new_tools(t
 def test_wfs_entries_pass_through_and_source_and_tag_survive_a_restart_and_a_new_base_rom(tmp_path, grown):
     st = str(tmp_path / "s")
     r = Runtime(st)
-    r.write_file("/pf.txt", "kept\n")
+    r.put_file("/pf.txt", b"kept\n")
     assert r.shell.persist_file("/pf.txt", b"kept\n")["pass"]
     wfs = r.tool_entries()
     assert [e["kind"] for e in wfs] == ["wfs"]
@@ -280,7 +280,7 @@ def test_a_shadow_is_a_copy_in_which_anything_can_be_tried_and_the_live_state_is
         assert a.state.path != b.state.path and a.state.path.startswith(cache) and b.turn_max == 1_000_000
         assert a.run("pwd")["text"] == "/home/u\n" and a.run("cat a.txt")["text"] == "hello\n" and a.tools() == {"hi", "keep"}
         assert _files(a.state.path, skip=("cache", "slots")).keys() >= {"code/microkernel.bin", "user-fs.tmk", "user-code.tmk", "code/ext_tools.json"}
-        a.write_file("/home/u/only_a.txt", "a\n")
+        a.put_file("/home/u/only_a.txt", b"a\n")
         assert "no such file" in b.run("cat only_a.txt")["text"]
         assert a.build("fresh", 'int fresh() { puts("fresh"); return 0; }')["ok"] and "fresh" not in b.tools() and "fresh" not in rt.tools()
         assert a.swap_tools([grown["v2"]])["ok"] and a.run("hi")["text"] == "v2\nv2\n" and "keep" not in a.tools()
@@ -316,9 +316,9 @@ def test_a_swap_whose_last_step_cannot_save_the_old_journal_is_still_a_success(r
 @pytest.mark.slow
 def test_a_journal_that_holds_a_name_or_a_path_twice_still_swaps_and_a_new_repeat_is_refused(tmp_path):
     r = Runtime(str(tmp_path / "s"))
-    r.write_file("/pf.txt", "one\n")
+    r.put_file("/pf.txt", b"one\n")
     assert r.shell.persist_file("/pf.txt", b"one\n")["pass"]               # the later persist of a path overrides
-    r.write_file("/pf.txt", "two\n")
+    r.put_file("/pf.txt", b"two\n")
     assert r.shell.persist_file("/pf.txt", b"two\n")["pass"]
     assert r.build("hi", V1)["ok"] and r.shell.splice_frame(r.tool_entries()[-1]["frame"], {"source": "again"})["pass"]   # `tas` typed twice
     entries = r.tool_entries()

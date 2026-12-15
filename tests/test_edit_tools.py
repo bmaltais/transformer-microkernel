@@ -54,7 +54,7 @@ def rt(state):
     r = Runtime(state)
     r.run("mkdir /home/u")
     r.run("cd /home/u")
-    r.write_file("/home/u/a.txt", "hello\n")
+    r.put_file("/home/u/a.txt", b"hello\n")
     for name, src in (("htop", OLD), ("htop2", NEW), ("keep", KEEP)):
         assert r.build(name, src)["ok"]
     r._sync()
@@ -113,7 +113,7 @@ def test_delete_and_rename_into_the_name_is_one_swap_that_survives_a_reopen_and_
     with Runtime(state) as r:
         r.run("mkdir /home/u")
         r.run("cd /home/u")
-        r.write_file("/home/u/a.txt", "hello\n")
+        r.put_file("/home/u/a.txt", b"hello\n")
         assert r.build("htop", OLD)["ok"] and r.build("htop2", NEW)["ok"]
         res = r.edit_tools([("remove", "htop"), ("rename", "htop2", "htop")])
         assert res["ok"], res
@@ -193,7 +193,7 @@ def test_names_the_kernel_owns_and_names_that_are_not_grown_are_refused_before_a
 def _grow_typed(r, name, src, tag=None):
     """A tool the way a user grows one by hand: its source in /src, then typed tc and tas (the journal entry has no source). `tag`: what the
     cockpit adds to the entry of a tas that reads a file from the web."""
-    r.write_file(f"/src/{name}.c", src, parents=True)
+    r.put_file(f"/src/{name}.c", src.encode(), parents=True)
     assert "error" not in _out(r, f"tc /src/{name}.c -n {name} -o /tmp/{name}.s").lower()
     r.run(f"tas /tmp/{name}.s", tag)
     assert name in r.tools(), name
@@ -246,7 +246,7 @@ def test_f5_3_a_rebuild_from_src_keeps_the_web_tag_and_builds_no_web_file_nobody
     with Runtime(state) as r:
         _grow_typed(r, "evil", 'int evil() { puts("evil"); return 0; }', {"web": True})
         _grow_typed(r, "calm", 'int calm() { puts("calm"); return 0; }')
-        r.write_file("/src/never.c", 'int never() { puts("never"); return 0; }', parents=True)
+        r.put_file("/src/never.c", b'int never() { puts("never"); return 0; }', parents=True)
         assert [e.get("web") for e in r.tool_entries()] == [True, None]
         r._sync()
     sd = U.StateDir(state)

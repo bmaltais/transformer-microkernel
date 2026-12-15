@@ -30,7 +30,7 @@ def test_a_quiet_wc_result_reaches_the_state_of_an_app_and_leaves_the_session_al
     rt = Runtime(str(tmp_path / "state"))
     ck = C.Cockpit(rt, FakeRouter([]), DirStore(tmp_path / "docs"))
     try:
-        rt.write_file("/f", "one two three\nfour\n")
+        rt.put_file("/f", b"one two three\nfour\n")
         clock = Clock()
         desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=clock, thread=False)
         ck.desktop = desk
@@ -55,7 +55,7 @@ def test_a_use_reads_quietly_in_the_real_engine_and_names_the_line_that_would_re
     rt = Runtime(str(tmp_path / "state"))
     ck = C.Cockpit(rt, FakeRouter([]), DirStore(tmp_path / "docs"))
     try:
-        rt.write_file("/f", "one two\n")
+        rt.put_file("/f", b"one two\n")
         desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
         ck.desktop = desk
         desk.ui.put_app("w", {"title": "W", "state": {"out": ""}, "on": {"look": {"do": [{"run": "wc /f", "into": "out"}]}, "wipe": {"do": [{"run": "rm /f"}]}},
@@ -74,8 +74,8 @@ def test_a_use_names_every_visible_line_of_a_handler_and_takes_the_steps_between
     rt = Runtime(str(tmp_path / "state"))
     ck = C.Cockpit(rt, FakeRouter([]), DirStore(tmp_path / "docs"))
     try:
-        rt.write_file("/f", "one\n")
-        rt.write_file("/g", "two\n")
+        rt.put_file("/f", b"one\n")
+        rt.put_file("/g", b"two\n")
         desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
         ck.desktop = desk
         desk.ui.put_app("w", {"title": "W", "state": {"note": "", "out": ""}, "on": {"wipe": {"do": [{"run": "rm /f"}, {"set": {"note": "wiped"}}, {"run": "ls /", "into": "out"}, {"run": "rm /g"}]}},
@@ -115,7 +115,7 @@ def test_the_users_line_that_names_no_app_uses_and_reads_the_open_window_in_the_
     rt = Runtime(str(tmp_path / "state"))
     ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
     try:
-        rt.write_file("/f", "one two\n")
+        rt.put_file("/f", b"one two\n")
         ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
         rt.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition))
         ck.gate.windows = ck._window_trust
@@ -191,8 +191,8 @@ def test_a_delete_click_in_files_removes_the_file_at_once_with_no_brain_and_the_
     ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
     try:
         rt.run("mkdir /notes")
-        rt.write_file("/notes/a.txt", "one\n")
-        rt.write_file("/notes/b.txt", "two\n")
+        rt.put_file("/notes/a.txt", b"one\n")
+        rt.put_file("/notes/b.txt", b"two\n")
         desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
         ck.desktop = desk
         desk.ui.put_app("files", FILES_DELETE, "brain:claude")      # made by a brain on a typed line, as the owner's was
@@ -214,8 +214,8 @@ def _files(tmp_path, app=FILES_DELETE):
     rt = Runtime(str(tmp_path / "state"))
     ck = C.Cockpit(rt, FakeRouter([FakeBrain("b", [])]), DirStore(tmp_path / "docs"))
     rt.run("mkdir /notes")
-    rt.write_file("/notes/a.txt", "one\n")
-    rt.write_file("/notes/b.txt", "two\n")
+    rt.put_file("/notes/a.txt", b"one\n")
+    rt.put_file("/notes/b.txt", b"two\n")
     desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
     ck.desktop = desk
     desk.ui.put_app("files", app, "brain:claude")

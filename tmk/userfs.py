@@ -26,6 +26,7 @@ poke: no ramfs table is written and no token is spent (tmk/shell.py)."""
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import glob
 import hashlib
@@ -489,11 +490,12 @@ class PendingLines(RuntimeError):
 
 class PendingLine(str):
     """A line to run again, with the (read, write) scopes it ran under, or None when the file that held it kept none (written before
-    scopes bound typed lines): the caller then uses the scopes of the session."""
+    scopes bound typed lines): the caller then uses the scopes of the session. A put (`Pending.put`) is a PendingLine whose text is the
+    path and whose `data` is the bytes to write there again (None for a line)."""
 
-    def __new__(cls, line, scopes=None):
+    def __new__(cls, line, scopes=None, data=None):
         text = super().__new__(cls, line)
-        text.scopes = scopes
+        text.scopes, text.data = scopes, data
         return text
 
 
@@ -501,7 +503,7 @@ class Pending:
     """The write-ahead file: one JSON header with the tag of the state the lines ran on (UserFS.tag) and the kernel they ran on (`kernel`:
     the hex of the Base ROM's compute_base_abi_hash; a file with none is from before it was kept), then one JSON value per
     line, each after a newline and fsynced (a torn last line is skipped): a string, or {"line", "read", "write"} when the scopes it
-    ran under are kept. A tag that does not match the saved state means a sync wrote user-fs.tmk and died before clearing this file:
+    ran under are kept, or {"put": path, "b64": the bytes, "read", "write"} for a file the host wrote straight into the files. A tag that does not match the saved state means a sync wrote user-fs.tmk and died before clearing this file:
     the lines are in it already, so they are dropped, never run twice."""
 
     def __init__(self, path):
@@ -511,10 +513,14 @@ class Pending:
     def _row(value):
         if isinstance(value, str):
             return PendingLine(value)
-        if isinstance(value, dict) and isinstance(value.get("line"), str):
+        if isinstance(value, dict) and isinstance(value.get("line", value.get("put")), str):
             scopes = tuple(value.get(k) for k in ("read", "write"))
             if all(isinstance(s, list) and all(isinstance(x, str) for x in s) for s in scopes):
-                return PendingLine(value["line"], tuple(tuple(s) for s in scopes))
+                scopes = tuple(tuple(s) for s in scopes)
+                if "put" not in value:
+                    return PendingLine(value["line"], scopes)
+                with contextlib.suppress(TypeError, ValueError):   # binascii.Error is a ValueError
+                    return PendingLine(value["put"], scopes, base64.b64decode(value.get("b64"), validate=True))
         return None
 
     def lines(self, tag):
@@ -559,6 +565,10 @@ class Pending:
             os.fsync(f.fileno())
         if new:
             fsync_dir(os.path.dirname(self.path))
+
+    def put(self, tag, path, data, scopes, kernel=None):
+        """Append a file the host wrote into the files: `path`, its bytes and the scopes it was written under."""
+        self.add(tag, {"put": path, "b64": base64.b64encode(data).decode(), "read": list(scopes[0]), "write": list(scopes[1])}, kernel=kernel)
 
     def set_aside(self):
         """Keep lines that cannot be re-run as <path>.failed (a unique name when one is there already), out of the way of the
