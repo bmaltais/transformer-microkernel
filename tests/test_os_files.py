@@ -71,6 +71,15 @@ def changelog(ck, name):
     return M.Manifest.decode(L.read_layer(os.path.join(ck.runtime.state.path, name)).manifest).changelog
 
 
+def press_until(ck, wid, label, done):
+    """Press until `done()`: a press with the revision of a frame that the page's own tick has just replaced is dropped (the desktop of a real cockpit ticks by itself)."""
+    for _ in range(20):
+        press(ck, wid, label)
+        if wait_for(done, 1):
+            return True
+    return False
+
+
 def window(ck, wid):
     return next(w for w in ck.desktop.snapshot()["windows"] if w["win"] == wid)
 
@@ -112,15 +121,11 @@ def test_a_click_of_an_app_whose_handler_runs_the_write_restyles_with_no_brain_a
     desk.ui.put_app("todo", {"title": "Todo", "face": PIN}, "brain:claude")
     wid, todo = desk.open("settings"), desk.open("todo")
     stamp = window(ck, todo)["frame"]["face"]["stamp"]
-    press(ck, wid, "Dark")
-    assert wait_for(lambda: desk.style.doc.get("theme") == "dark"), texts(ck, "error")
-    press(ck, wid, "Light")
-    assert wait_for(lambda: desk.style.doc.get("theme") == "light")
-    press(ck, wid, "Green")
-    assert wait_for(lambda: desk.components.accent() == 150), texts(ck, "error")
+    assert press_until(ck, wid, "Dark", lambda: desk.style.doc.get("theme") == "dark"), texts(ck, "error")
+    assert press_until(ck, wid, "Light", lambda: desk.style.doc.get("theme") == "light")
+    assert press_until(ck, wid, "Green", lambda: desk.components.accent() == 150), texts(ck, "error")
     assert wait_for(lambda: window(ck, todo)["frame"]["face"]["stamp"] != stamp)      # the face is loaded again with the accent
-    press(ck, wid, "Default")
-    assert wait_for(lambda: desk.components.accent() is None) and wait_for(lambda: window(ck, todo)["frame"]["face"]["stamp"] == stamp)
+    assert press_until(ck, wid, "Default", lambda: desk.components.accent() is None) and wait_for(lambda: window(ck, todo)["frame"]["face"]["stamp"] == stamp)
     assert wait_for(lambda: not ck.telemetry()["busy"]) and texts(ck, "error") == []      # (nobody told to type)
 
 
@@ -183,10 +188,9 @@ def test_a_wrong_write_fails_the_line_with_the_layers_sentence_and_leaves_every_
 def test_a_press_that_writes_a_wrong_value_runs_the_failed_handler_and_skips_the_steps_behind_it(ck):
     ck.desktop.ui.put_app("settings", settings_app(), "brain:claude")
     wid, before = ck.desktop.open("settings"), snapshot(ck)
-    press(ck, wid, "Wrong")
-    assert wait_for(lambda: "no theme called nosuchtheme" in "".join(b.get("text", "") for b in window(ck, wid)["frame"]["blocks"])) and snapshot(ck) == before
-    press(ck, wid, "Dark")
-    assert wait_for(lambda: ck.desktop.style.doc.get("theme") == "dark") and wait_for(lambda: "ok" in "".join(b.get("text", "") for b in window(ck, wid)["frame"]["blocks"]))
+    said = lambda: "".join(b.get("text", "") for b in window(ck, wid)["frame"]["blocks"])
+    assert press_until(ck, wid, "Wrong", lambda: "no theme called nosuchtheme" in said()) and snapshot(ck) == before
+    assert press_until(ck, wid, "Dark", lambda: ck.desktop.style.doc.get("theme") == "dark") and wait_for(lambda: said() == "ok")
 
 
 def test_what_follows_a_wrong_write_with_and_still_runs_but_the_line_fails(ck):
