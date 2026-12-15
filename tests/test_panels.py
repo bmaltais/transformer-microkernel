@@ -187,7 +187,7 @@ def trace_calls():
     live = log.open("claude", "turn", 4, "Request: still working")
     log.event(live, "text", "a" * 20_000 + "\x1b[31mred\x1b[0m\x07 and \x1b]0;title\x07\u0085 more\nsecond line\n" + "b" * 500)
     log.event(live, "thinking", "pondering\x1b[3")
-    log.event(live, "thinking", "1m deeply")
+    log.event(live, "thinking", "1m deeply, still musing")      # a running call holds back its last unfinished word: a key may still be arriving
     return log.snapshot()
 
 
@@ -212,6 +212,7 @@ def test_a_running_call_shows_its_clock_a_spinner_and_the_tail_of_the_raw_stream
     head = [ln for ln in plain.split("\n") if ln.startswith("claude · turn") and "7.30 s" in ln]
     assert head and head[0].rstrip()[-1] in panels.SPIN
     assert "red and  more" in plain and "pondering" in plain and "deeply" in plain and "\x1b" not in plain and "1m deeply" not in plain
+    assert "deeply, still" in plain and "musing" not in plain          # the split escape is whole again, and the unfinished last word is not shown yet
     assert "characters earlier" in plain                                  # a stream that is longer than its tail says so
 
 
