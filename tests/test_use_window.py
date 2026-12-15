@@ -1,5 +1,6 @@
 """A brain uses the window (#80, slice B): the `use` action (`Cockpit._do_use`, `Desktop.using`, `appspec.play_lines`). Fakes for the runtime, the brains and the frontend;
 the clock of the desktop is the fake one (`pause` moves it and ticks), except in the one test of the real wait. The words shared with tests.spec are tested in test_appspec.py."""
+import copy
 import os
 import sys
 import threading
@@ -58,6 +59,13 @@ def inst(w):
     return next(x for x in w.desk._wins.values() if x.name == "life").inst
 
 
+def at_end(w):
+    """The state of the window at the end of each use, just before the scratch copy is put back (a use is a test: the presses are not kept)."""
+    seen, real = [], inst(w).rollback
+    inst(w).rollback = lambda snap: seen.append(copy.deepcopy(inst(w).state)) or real(snap)
+    return seen
+
+
 def wait_for(cond, seconds=5):
     end = time.time() + seconds
     while not cond() and time.time() < end:
@@ -69,15 +77,17 @@ def wait_for(cond, seconds=5):
 def test_what_the_app_would_do_beyond_a_quiet_read_is_named_and_never_made_also_when_it_comes_late_and_the_users_own_hand_still_does_it(world):  # noqa: F811
     w = life_world(world, FakeBrain("b", [reply(use("[Save] | ! run echo 1", "[Quit] | ! close", "[Arm] wait 1 | ~ running", "[Look] | ~ cols"))]))
     w.rt.apart_text["cat /f"] = "file text"
+    seen = at_end(w)
     res = w.ck.submit("test the life window")
     assert res["ok"]
     text = said(w)[0]
     assert text.startswith("use life: 4 of 4 as expected; would: run echo 1, open other, close, ask late question, ask about file text"), text
     assert w.rt.calls == [] and w.desk.names() == {"life"} and w.ck.brain_service.active() == {} and "[ui]" not in " ".join(texts(w.ck, "input"))      # nothing visible, no app, no window closed, no request
     assert w.rt.apart_calls == [("cat /f", 4_000_000)]                                  # the quiet read was made, and its answer went to the app (the question it led to was named)
-    assert inst(w).state["note"] == "file text" and inst(w).state["armed"] is True       # the state is for real
+    assert seen[0]["note"] == "file text" and seen[0]["armed"] is True                    # the state changed for the test...
+    assert inst(w).state["note"] == "" and inst(w).state["armed"] is False               # ...and is the person's again after it
     w.press(w.wid, "Save")                                                              # the user's own hand outside the action: made
-    assert wait_for(lambda: w.rt.calls == ["echo 2"]) and "other" in w.desk.names()
+    assert wait_for(lambda: w.rt.calls and w.rt.calls[0].startswith("echo ") and "other" in w.desk.names())
 
 
 def test_the_trust_goes_both_ways_the_turn_lowers_the_window_before_the_event_and_the_window_the_turn(world):  # noqa: F811
@@ -106,10 +116,11 @@ def test_a_refused_use_does_nothing_at_all(world):  # noqa: F811
     w.ck.app_event("ask", "do it", Trust.LOCAL, "life")                              # a request of an app is no line of the user's
     assert "nothing was changed" in brain.calls[3][1] and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
     held = life_world(world, FakeBrain("b", [reply(use("[Arm]"))]))
+    seen = at_end(held)
     web_page(held)
     assert held.ck.submit("test the life window")["ok"] and held.ck._held and inst(held).state["armed"] is False      # web text shaped it: held, not done
     held.ck.submit(":approve")
-    assert inst(held).state["armed"] is True      # approved: the `:approve` line names no app, and the held `use` still finds its window
+    assert seen[0]["armed"] is True and inst(held).state["armed"] is False      # approved: the `:approve` line names no app, and the held `use` still finds its window
 
 
 def test_words_that_invent_what_the_app_got_wait_beyond_ten_seconds_and_a_window_that_is_in_use_are_refused(world):  # noqa: F811
@@ -160,7 +171,8 @@ def test_a_cancel_is_looked_for_between_words_and_a_size_needs_a_size_to_go_back
 def test_a_size_with_no_frontend_that_told_one_goes_to_the_app_as_data_the_other_lines_go_on_and_the_answer_says_nothing_drew_it(world):  # noqa: F811
     brain = FakeBrain("b", [reply(use("[Arm]", "{size 40x20} | ~ cols 40", "{size 60x20} | fits", "[Save]")), reply(say="ok")])
     v = life_world(world, brain)      # (a page is open, and has told no size: the new desktop does not report one yet)
-    assert v.ck.submit("test the life window")["ok"] and inst(v).state["armed"] is True and "cols 60" in v.text(v.wid) and inst(v).size == (60, 20)
+    seen = at_end(v)
+    assert v.ck.submit("test the life window")["ok"] and seen[0]["armed"] is True and seen[0]["cols"] == 60 and inst(v).state["cols"] == 0 and inst(v).size == (60, 20)
     assert "1 of 2 as expected; line 3: cannot be known here: {size} told the app a size, and no terminal or page drew the window at it" in brain.calls[1][1]      # the others went on
 
 
@@ -193,8 +205,9 @@ BUSY = {"title": "Busy", "state": {"busy": False, "out": "", "two": ""},
 
 def test_a_request_that_was_only_named_is_refused_at_the_end_so_the_app_does_not_wait_for_ever(world):  # noqa: F811
     w = life_world(world, FakeBrain("b", [reply(use("[Go] | ~ waiting"))]), app=BUSY)
+    seen = at_end(w)
     assert w.ck.submit("test the life window")["ok"] and said(w) == ["use life: 1 of 1 as expected; would: ask q"]
-    assert inst(w).state["busy"] is False and "not asked" in inst(w).state["out"] and w.ck.brain_service.active() == {}
+    assert seen[0]["busy"] is False and "not asked" in seen[0]["out"] and w.ck.brain_service.active() == {}
 
 
 def test_a_tagged_call_that_lands_after_its_use_ended_is_refused_at_once_so_no_window_waits_for_ever_and_what_it_asks_stays_named(world):  # noqa: F811
@@ -207,6 +220,7 @@ def test_a_tagged_call_that_lands_after_its_use_ended_is_refused_at_once_so_no_w
         gate.wait(5)
         return real(name, values, epoch)
     inst(w).call = slow
+    seen = at_end(w)
     with w.desk.using("life", Trust.MODEL, lambda s: None) as use:
         token, epoch = "tok", w.desk.face_of(w.wid)["epoch"]
         use._press = {"token": token, "page": "p1", "epoch": epoch, "left": 4, "answer": None, "effects": [], "named": use.named, "use": use, "until": time.monotonic() + 30, "seen": None}
@@ -216,7 +230,7 @@ def test_a_tagged_call_that_lands_after_its_use_ended_is_refused_at_once_so_no_w
         use._press = None      # the press gave up
     gate.set()      # the use is over: the call has not asked yet
     t.join(5)
-    assert done == [None] and inst(w).state["busy"] is False and "not asked" in inst(w).state["out"]      # refused as at the end of the use, not left waiting
+    assert done == [None] and seen[-1]["busy"] is False and "not asked" in seen[-1]["out"] and inst(w).state["out"] == ""      # refused as at the end of the use, not left waiting
     assert [e.kind for e in use.named] == ["request"] and not w.ck.brain_service.active()      # and still only named: nothing was asked
 
 
@@ -258,7 +272,8 @@ def test_a_label_with_a_bar_is_a_button_and_two_buttons_of_a_name_are_told(world
     bar = {**LIFE, "view": [LIFE["view"][0], {"type": "buttons", "items": [{"label": "A|B", "on_click": {"on": "arm"}}, {"label": "Two", "on_click": {"on": "arm"}}, {"label": "Two", "on_click": {"on": "pause"}}]}]}
     brain = FakeBrain("b", [reply(use("[A|B] wait 1 | ~ running", "[Two] | ~ running")), reply(say="ok")])
     w = life_world(world, brain, app=bar)
-    assert w.ck.submit("test the life window")["ok"] and inst(w).state["armed"] is True
+    seen = at_end(w)
+    assert w.ck.submit("test the life window")["ok"] and seen[0]["armed"] is True
     assert "line 2: [Two]: there are 2 buttons with that name" in brain.calls[1][1] and "1 of 2 as expected" in brain.calls[1][1]
 
 
@@ -294,10 +309,10 @@ def test_a_fake_brain_finds_the_pause_that_does_nothing_in_the_same_answer_and_f
 
 
 def test_a_line_with_no_expected_side_tells_what_changed_and_asks_for_a_round_and_all_right_does_not(world):  # noqa: F811
-    brain = FakeBrain("b", [reply(use("[Arm]", "[Pause] wait 1")), reply(use("[Pause] wait 1 | ~ cols"))])
+    brain = FakeBrain("b", [reply(use("[Arm]", "[Pause] wait 1")), reply(use("[Arm]", "[Pause] wait 1 | ~ cols"))])
     w = life_world(world, brain)
     assert w.ck.submit("test the life window")["ok"] and len(brain.calls) == 2           # the first answer asked to see: a round; the second was right: none
-    assert said(w) == ["use life: now: running 2 cols 0; would: ask late question", "use life: 1 of 1 as expected; would: ask late question"]      # only the text that changed
+    assert said(w) == ["use life: now: running 2 cols 0; would: ask late question", "use life: 1 of 1 as expected; would: ask late question"]      # only the text that changed; each use starts from the person's state
 
 
 def test_the_size_is_told_to_the_app_and_comes_back_a_real_wait_ends_at_ctrl_c_and_the_users_hand_works_during_it(world):  # noqa: F811
@@ -355,9 +370,9 @@ def test_in_the_real_terminal_the_pane_shows_what_the_use_did_and_the_size_it_ha
                         with w.desk.using("go", Trust.MODEL, lambda s: None) as win:
                             return appspec.play_lines(win, list(lines), win.wait)
                     assert await asyncio.to_thread(play, "{size 30x8} | ~ 0 30", "[Go] | ~ 1 30") == (2, 2, [])
-                    await until(pilot, lambda: p.frame["blocks"][0]["text"] == f"1 {cols}", "the pane back at its size")
+                    await until(pilot, lambda: p.frame["blocks"][0]["text"] == f"0 {cols}", "the pane back at its size")
                     await settle(pilot, 0.2)
-                    assert p.room() == (cols, rows) and p.frame["blocks"][0]["text"] == f"1 {cols}"
+                    assert p.room() == (cols, rows) and p.frame["blocks"][0]["text"] == f"0 {cols}"      # (the press of [Go] was the test's: n is 0 again)
                     right, of, wrong = await asyncio.to_thread(play, "[Go] | fits", "[Grow] | fits")      # `fits` is of the window after the click, not of the one before it
                     assert (right, of) == (1, 2) and "line 2:" in wrong[0] and "out of sight" in wrong[0], wrong
             run(go())

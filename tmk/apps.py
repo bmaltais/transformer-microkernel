@@ -1136,6 +1136,17 @@ class Instance:
             self.lower(trust)
             return True
 
+    def snapshot(self):
+        """What a test may change and put back (`rollback`): the state and the triggers' memory, with the epoch they belong to."""
+        with self._lock:
+            return self.epoch, copy.deepcopy((self.state, self._was, self.error, self._error_from)), self._told
+
+    def rollback(self, snap) -> None:
+        """Put back what `snapshot` took: not when the instance started anew since (another state is there)."""
+        with self._lock:
+            if snap[0] == self.epoch and not self._closed:
+                (self.state, self._was, self.error, self._error_from), self._told, self._dirty = copy.deepcopy(snap[1]), snap[2], True
+
     def undrawable(self) -> str:
         """The sentence of why the definition cannot draw the state it holds (after a replace and a feed), else ''."""
         error = self.frame()["error"] or ""

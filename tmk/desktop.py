@@ -197,6 +197,7 @@ class _Using:
         self.cant = None      # the most a refused size could be ((0, 0): no report came)
         self._plock, self._press = threading.Lock(), None      # the press that is open (`press`), under its lock: the page's calls come on threads of the web server
         self._over, self._refused = False, set()      # the use has ended (`end`); the named requests that were refused already (by `id`: they stay in `named`)
+        self._snap = w.inst.snapshot()      # the person's state: a use presses a scratch copy, which `undo` takes back (`Desktop._saved` writes none of it)
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
         return getattr(self._inst, name)
@@ -299,6 +300,15 @@ class _Using:
             self._over = True
         self._refuse()
 
+    def undo(self):
+        """The state comes back as the person left it (not for a window that started anew meanwhile): a `use` is a test, its presses are on a scratch copy."""
+        self._inst.rollback(self._snap)
+
+    def discard(self):
+        """`undo`, and the window and its files are told."""
+        self.undo()
+        self._desk._after(self._w, [], hand=True)
+
     def _refuse(self):
         """The requests named so far that have a `failed` handler and were not refused yet: refused once each (what the handler asks for is named too, never made). Also for a request
         that a tagged call names after the use ended (`late`): the call had been let in while its press was open, and no one else would answer it."""
@@ -311,6 +321,7 @@ class _Using:
         """After a tagged call has run (`Desktop.call`, `Desktop.store`): when the use ended while it ran, what it named is refused now, as `end` did for the rest."""
         if self._over:
             self._refuse()
+            self.discard()
 
     # ---- a face pressed: `[Label]` and `(field=value)` on the page of a face (tmk/web/face/bridge.js `pressNow`) ---------------------------------------------------------
     def screen(self):
@@ -483,7 +494,7 @@ class Desktop:
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
-        self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
+        self._writer = _Writer({"save": self._save_job, "load": lambda j: self._load(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
                                self._note) if runtime is not None else None      # (what each kind of job does, on the writer's thread)
         cockpit.brain_service.on_change = self._busy_changed
         if thread:
@@ -754,6 +765,8 @@ class Desktop:
                 gone = self._wins.pop(win.id, None)
             if gone is not None:
                 if gone.inst is not None:
+                    if gone.using is not None:      # (a brain's use is working it: its presses are not the state to keep)
+                        gone.using.undo()
                     self._save(gone, True)
                     gone.inst.close()
                     self._drop_requests(gone)      # what it asked a brain is not wanted any more: a brain that is running is stopped
@@ -1028,6 +1041,7 @@ class Desktop:
                 use.end()
             finally:
                 w.using = None
+                use.discard()
 
     def _send_back(self, name):
         """The layer takes an app back to its previous definition, once for each change of it made in this session (the definition it goes back to is
@@ -1422,6 +1436,11 @@ class Desktop:
             except Exception as e:   # noqa: BLE001 - a state that cannot be read must not keep its window open
                 return self._note(f"{w.name}: its last state is not saved ({type(e).__name__}: {e})")
             self._writer.put(_Job("save", w, keep))
+
+    def _save_job(self, job):
+        """A save job: not while a brain's `use` presses the window (the state is a scratch copy then; the window's own save follows the end), but a closing window's last state, which is the person's."""
+        if job.arg or job.win.using is None:
+            self._write(job.win, job.arg or job.win.inst.keep())
 
     def _write(self, w, keep):
         """The state variables of `w` that differ from what was last written for it, as one `put_files` call (one batch, one fsync). A refused save is told once and is not tried again
