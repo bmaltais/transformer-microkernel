@@ -1307,12 +1307,9 @@ def dry_run_ok(out):
     return out.endswith("\x1e") and "command not found" not in out
 
 
-SPLICE_SCRATCH = ".splice"
-
-
 def _install(files):
     """Put each staged file {source: destination} in place, atomically. The stage may be on another filesystem than the
-    destination (a state dir on a mount): a rename cannot cross that, so the bytes are copied beside the destination first."""
+    destination: a rename cannot cross that, so the bytes are copied beside the destination first."""
     for src, dst in files.items():
         shutil.copyfile(src, dst + ".tmp")
     for dst in files.values():
@@ -1373,7 +1370,8 @@ class EvolvingShell:
             if need_rebuild and base_dir and os.path.abspath(live.out_dir) == self.state.code_dir:
                 lost = refresh_code(self.state, base_dir, live, left)   # the marker stays until rebuild_user_code is done
                 recovered = self.interrupted
-        shutil.rmtree(os.path.join(live.out_dir, SPLICE_SCRATCH), ignore_errors=True)   # what a killed splice left
+        self.scratch = os.path.join(live.out_dir, ".splice")   # a splice's staged weights go beside the kernel files, not in the shared /tmp: what a killed one left is swept here
+        shutil.rmtree(self.scratch, ignore_errors=True); os.makedirs(self.scratch)
         self.sh = LiveShell(live.path("bin"), live.path("txt"), threads=threads,
                             state_dir=self.state, base_abi=getattr(self, "base_abi", None), max_gen=self.max_gen, **({"engine": engine} if engine else {}))
         if self.state is not None:
@@ -1928,13 +1926,6 @@ class EvolvingShell:
         yield
         os.unlink(self.state.marker)
 
-    def _splice_dir(self, prefix):
-        """A scratch dir for one splice (the staged weights, the pre-splice copy): in the working kernel's folder, not the shared /tmp, so a killed
-        process leaves it in its own state (removed at the next open), on the filesystem the files are installed to."""
-        root = os.path.join(self.live.out_dir, SPLICE_SCRATCH)
-        os.makedirs(root, exist_ok=True)
-        return tempfile.mkdtemp(prefix=prefix, dir=root)
-
     def _splice(self, action, name, build, gate, entry, by="host"):
         from . import splice as S
         from .kernel import ksyms_path
@@ -1971,7 +1962,7 @@ class EvolvingShell:
                     self.ev.log(rec)
                     return rec
                 rec["gate_s"] = round(time.time() - t1, 3)
-            stage = self._splice_dir("stage-")
+            stage = tempfile.mkdtemp(prefix="stage-", dir=self.scratch)
             prev_dir = None
             try:
                 t1 = time.time()
@@ -2002,9 +1993,9 @@ class EvolvingShell:
                         rec["reason"] = "post-splice POST failed: " + pc["why"]
                         self.ev.log(rec)
                         return rec
-                prev_dir = self._splice_dir("prev-")
-                prev_files = {"bin": os.path.join(prev_dir, "microkernel.bin"), "txt": os.path.join(prev_dir, "microkernel.txt")}
                 if not r.get("ok"):   # M2: keep the pre-splice artifacts until the fallback hot-swap passed POST
+                    prev_dir = tempfile.mkdtemp(prefix="prev-", dir=self.scratch)
+                    prev_files = {"bin": os.path.join(prev_dir, "microkernel.bin"), "txt": os.path.join(prev_dir, "microkernel.txt")}
                     shutil.copy(binp, prev_files["bin"])
                     shutil.copy(txt, prev_files["txt"])
                 journal = os.path.join(self.live.out_dir, "ext_tools.json")
@@ -2017,13 +2008,11 @@ class EvolvingShell:
                         json.dump(tools, f)
                     os.replace(journal + ".tmp", journal)
             except BaseException:   # prev_dir outlives this block on the normal path; an error is its only other way out
-                if prev_dir:
-                    shutil.rmtree(prev_dir, ignore_errors=True)
+                shutil.rmtree(prev_dir or "", ignore_errors=True)   # (none made yet: nothing to remove)
                 raise
             finally:
                 shutil.rmtree(stage, ignore_errors=True)
         if r.get("ok"):
-            shutil.rmtree(prev_dir, ignore_errors=True)
             self.gen = self.live.generation
             rec.update({"pass": True, "live": True, "replay_tokens": 0, "splice_s": r["seconds"], "knots_set": r["knots_set"],
                         "l2_neurons": r["l2_neurons"], "instructions": r["program_n"], "generation": self.live.generation})

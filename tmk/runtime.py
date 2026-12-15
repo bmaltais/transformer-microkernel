@@ -623,8 +623,7 @@ class Runtime:
         self._scan(self.shell.sh)
 
     def _sync_if_costly(self):
-        sh = self.shell.sh
-        if self._pend_tokens > PENDING_SYNC_TOKENS and sh.halted is None and not sh.dead:   # a halted engine answers no peek; the pending lines stay and replay at the next open
+        if self._pend_tokens > PENDING_SYNC_TOKENS and self.shell.sh.halted is None and not self.shell.sh.dead:   # a halted engine answers no peek: the pending lines stay
             self._sync()
 
     def put_files(self, files: dict, parents=False, watch=None):

@@ -371,7 +371,6 @@ def test_b2_wedge_chained_revert_restores_to_the_engine_generation(monkeypatch, 
 
 
 def test_a_splice_whose_fallback_hot_swap_fails_its_post_leaves_no_scratch_dir(monkeypatch, tmp_path, kernel_copy):
-    from tmk import evolve
     from tmk.evolve import PostFailure
 
     live, tmp = kernel_copy
@@ -386,7 +385,7 @@ def test_a_splice_whose_fallback_hot_swap_fails_its_post_leaves_no_scratch_dir(m
     assert sp["pass"] is False and "fallback hot-swap POST failed" in sp["reason"], sp
     assert _sha_files(live) == gen0                                               # the pre-splice files are back
     assert list(shared.glob("tmk_splice*")) == []                                 # nothing in the shared tmp
-    assert os.listdir(os.path.join(live.out_dir, evolve.SPLICE_SCRATCH)) == []    # and nothing left in the kernel's own folder
+    assert os.listdir(sh.scratch) == []    # and nothing left in the kernel's own folder
     sh.close()
 
 
