@@ -167,3 +167,17 @@ def server():
     from fake_http import serve
 
     yield from serve()
+
+
+@pytest.fixture
+def ck(tmp_path):
+    """A real cockpit on a scratch state with no brain (tests/test_os_files.py, test_components.py, test_skills.py): a stray line must never reach the real `claude` of this machine."""
+    import types
+
+    from tmk import cockpit as C
+    (tmp_path / "brains.toml").write_text("")
+    ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=str(tmp_path / "brains.toml"), net=False, net_allow=[]))
+    ck.got = []
+    ck.desktop.subscribe(ck.got.append)
+    yield ck
+    ck.close()

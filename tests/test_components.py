@@ -1,5 +1,5 @@
-"""components.tmk (tmk/components.py): the layer, the elements that ship, the checks, the small edits, the files of /components, the `component` action and the
-`:component` lines, the skill's list. A scratch state dir per test; the faces in a browser are in tests/test_desk_page.py."""
+"""components.tmk (tmk/components.py): the layer, the elements that ship, the checks, the files of /components (the writes are in tests/test_os_files.py), the skill's list.
+A scratch state dir per test; the faces in a browser are in tests/test_desk_page.py."""
 
 import os
 import pathlib
@@ -11,13 +11,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeBrain, reply
 from test_desktop import World
-from test_skills import GUI
+from test_skills import GUI, switch
 
 from tmk import components as C
 from tmk import skills as S
-from tmk import uifiles
 from tmk import userfs as UF
-from tmk.runtime import Runtime
 from tmk.security import Trust
 
 H = bytes(range(32))
@@ -101,7 +99,7 @@ def test_the_layer_survives_a_restart_and_an_outside_edit_is_picked_up(tmp_path)
 
 
 @pytest.mark.parametrize("name,entry,why", [
-    ("Bad", own(), "an element name is"), ("on", own(), "an element name is"), ("x" * 33, own(), "an element name is"),
+    ("Bad", own(), "an element name is"), ("x" * 33, own(), "an element name is"),
     ("e1", own(css="a{b:url(x)}"), "may not hold url"), ("e1", own(css="@import 'x';"), "may not hold @import"), ("e1", own(css="a{b:c}</style><script>1</script>"), "may not hold </"),
     ("e1", own(css="a{content:'\\75rl(x)'}"), "backslash"), ("e1", own(css=" "), "css of e1 must be text"), ("e1", own(use=""), "`use` of e1 must be text"),
     ("e1", own(js="document.write('</script>')"), "js of e1 may not hold </"), ("e1", own(js="x = '<!--'"), "js of e1 may not hold <!--"), ("e1", own(js=3), "js of e1 is JS text|must be text"),
@@ -164,57 +162,40 @@ def test_a_file_is_read_against_its_own_elements_alone_and_a_change_against_them
 def test_the_bundle_is_the_elements_that_are_on_in_order_and_its_digest_moves_with_any_change(layer):
     b = layer.bundle()
     assert [p[0] for p in b.parts] == list(layer.elements()) and b.parts[0][0] == "tokens" and len(b.digest) == 12
-    layer.put("chip", "user", edits={"css": [["12px", "13px"]]})
+    put(layer, "chip", own("a chip", "tmk-chip{width:12px}"))
     assert layer.bundle().digest != b.digest
     d = layer.bundle().digest
-    layer.switch("chip", False, "user")
+    switch(layer, "chip", False)
     assert "chip" not in [p[0] for p in layer.bundle().parts] and layer.bundle().digest != d
     layer.undo("user")
     layer.undo("user")
     assert layer.bundle().digest == b.digest
 
 
-# ---- the files of /components ------------------------------------------------------------------------------------------------------
-@pytest.fixture(scope="module")
-def rt(tmp_path_factory):
-    layer = C.ComponentLayer(UF.StateDir(str(tmp_path_factory.mktemp("compfiles") / "s")), H)
-    put(layer, "rating", own("stars", "tmk-rating{color:red}", js="tmk.define('rating', class extends tmk.Element {})", example="<tmk-rating></tmk-rating>"))
-    put(layer, "theirs", own("brain wrote it", "x-y{color:red}", by="brain:b"))
+# ---- the files of /components (a real cockpit: the writes are in tests/test_os_files.py) --------------------------------------------
+def test_ls_and_cat_read_the_elements_that_are_on_and_the_off_file_of_one_that_is_off(ck):
+    put(ck.desktop.components, "rating", own("stars", "tmk-rating{color:red}", js="tmk.define('rating', class extends tmk.Element {})", example="<tmk-rating></tmk-rating>"))
+    ls = lambda path: ck.runtime.run(f"ls {path}")["text"].split()
+    cat = lambda path: ck.runtime.run(f"cat {path}")["text"]
+    assert {"switch/", "rating/"} <= set(ls("/components")) and ls("/components/switch") == ["element.css", "element.js", "element.md"] and ls("/components/rating") == ["element.css", "element.js", "element.md"]
+    assert ls("/components/chip") == ["element.css", "element.md"]      # no js: no file
+    assert "--sw:25px" in cat("/components/switch/element.css") and cat("/components/switch/element.md").startswith("---\nname: switch\nuse: ") and cat("/components/rating/element.css") == "tmk-rating{color:red}"
+    switch(ck.desktop.components, "chip", False)
+    assert sorted(ls("/components/chip")) == ["element.css", "element.md", "off"]      # an element that is off keeps its files and says so
+
+
+def test_a_file_made_at_a_lower_trust_says_so_when_read_and_the_shipped_and_the_users_do_not(ck):
+    put(ck.desktop.components, "rating", own())
+    put(ck.desktop.components, "theirs", own("brain wrote it", "x-y{color:red}", by="brain:b"), by="brain:b")
     noted = []
-    r = Runtime(str(tmp_path_factory.mktemp("compkernel")))
-    r.mount("/components", lambda vfs: uifiles.folders(vfs, lambda: {n: (e.files(), None if e.trust >= Trust.KEYBOARD else e.trust) for n, e in layer.elements().items()},
-                                                      lambda low, name: noted.append((low, name))))
-    r.noted, r.layer = noted, layer
-    yield r
-    r.close()
+    ck._window_read = lambda low, name: noted.append((low, name))
+    read = lambda path: ck.runtime.run(f"cat {path}")["text"]
+    read("/components/switch/element.css")
+    read("/components/rating/element.css")
+    assert noted == [] and "x-y" in read("/components/theirs/element.css") and set(noted) == {(Trust.MODEL, "theirs")}
 
 
-def read(rt, line):
-    res = rt.run(line)
-    assert not res["aborted"], res
-    return res["text"]
-
-
-def test_ls_and_cat_read_the_elements_that_are_on_and_nothing_can_be_written(rt):
-    assert "switch/" in read(rt, "ls /components").split() and "rating/" in read(rt, "ls /components").split()
-    assert read(rt, "ls /components/switch").split() == ["element.css", "element.js", "element.md"] and read(rt, "ls /components/rating").split() == ["element.css", "element.js", "element.md"]
-    assert read(rt, "ls /components/chip").split() == ["element.css", "element.md"]      # no js: no file
-    assert "--sw:25px" in read(rt, "cat /components/switch/element.css") and read(rt, "cat /components/switch/element.md").startswith("---\nname: switch\nuse: ")
-    assert read(rt, "cat /components/rating/element.css") == "tmk-rating{color:red}"
-    for line in ("echo x > /components/rating/element.css", "echo x > /components/new", "rm /components/rating/element.css", "mv /components/rating /components/other"):
-        read(rt, line)
-        assert read(rt, "cat /components/rating/element.css") == "tmk-rating{color:red}" and "new" not in read(rt, "ls /components").split(), line
-
-
-def test_a_file_made_at_a_lower_trust_says_so_when_read_and_the_shipped_and_the_users_do_not(rt):
-    rt.noted.clear()
-    read(rt, "cat /components/switch/element.css")
-    read(rt, "cat /components/rating/element.css")
-    assert rt.noted == []
-    assert "x-y" in read(rt, "cat /components/theirs/element.css") and rt.noted == [(Trust.MODEL, "theirs")]
-
-
-# ---- the cockpit: the action, the trust, the lines, the skill ----------------------------------------------------------------------
+# ---- the cockpit: the trust, the layer lines, the skill ----------------------------------------------------------------------
 @pytest.fixture
 def world(tmp_path):
     made = []
@@ -240,18 +221,13 @@ def prompt(w, line):
     return brain.calls[-1][1]
 
 
-EDIT = {"kind": "component", "name": "switch", "edit": {"css": [["--sw:25px", "--sw:36px"]]}}
-
-
-def test_components_are_a_layer_like_the_others_and_complete_by_name(world):
+def test_components_are_a_layer_like_the_others_and_explain_names_the_file_that_undoes_an_off(world):
     w = world(reply(say="ok"))
-    w.ck.submit(":component off chip")
+    switch(w.components, "chip", False)
     w.ck.submit(":layers")
     assert any(line.split()[0] == "components" for line in texts(w.ck)[-1].splitlines())
     w.ck.submit(":explain components")
-    assert "element chip off" in texts(w.ck)[-1] and ":component on chip" in texts(w.ck)[-1]
-    assert w.ck.complete(":component sw") == ["switch"] and w.ck.complete(":component o") == ["off", "on"] and w.ck.complete(":compo") == [":component"]
-    assert w.ck.complete(":component off ") == sorted(w.components.elements(only_on=False))
+    assert "element chip off" in texts(w.ck)[-1] and "rm /components/chip/off" in texts(w.ck)[-1]
     layers = prompt(w, "what is the weather").split("\n\n")[0]
     assert layers.startswith("Layers of this system") and "components.tmk" not in layers and "\ncomponents:" not in layers      # the layer lines leave it out, as they do ui and style
 
@@ -262,8 +238,8 @@ def test_a_read_of_components_takes_the_trust_of_the_element_and_the_shipped_one
     assert w.ck._window_trust("/components/switch/element.css") == (Trust.KEYBOARD, "")
     assert w.ck._window_trust("/components/theirs/element.css") == (Trust.MODEL, "theirs") and w.ck._window_trust("/components") == (Trust.MODEL, "theirs")
     assert w.ck._window_trust("/")[0] == Trust.MODEL      # (the gui-app skill lists their element, so it is MODEL too)
-    w.components.switch("theirs", False, "user")
-    assert w.ck._window_trust("/") == (Trust.KEYBOARD, "")
+    switch(w.components, "theirs", False)
+    assert w.ck._window_trust("/components/theirs/element.css") == (Trust.MODEL, "theirs")      # off or on, its files are there to read: the trust stays with them
 
 
 def test_the_gui_app_skill_lists_the_elements_that_are_on_from_the_layer_and_nowhere_else(world):
@@ -272,26 +248,23 @@ def test_the_gui_app_skill_lists_the_elements_that_are_on_from_the_layer_and_now
     assert C.MARKER in g.text and "- switch:" not in g.text      # the skill holds no element of its own
     matched = prompt(w, "make me an app to track my habits")
     assert "- switch: " in matched and "- tokens: " in matched and C.MARKER not in matched and "/skills/gui-app/ref/components.md" in matched
-    w.desk.recompose("rating", "user", values={"use": "five stars: <tmk-rating bind=\"stars\"></tmk-rating>", "css": "tmk-rating{color:red}"})
-    w.ck.submit(":component off chip")
+    put(w.components, "rating", own("five stars: <tmk-rating bind=\"stars\"></tmk-rating>"))
+    switch(w.components, "chip", False)
     again = prompt(w, "make me an app to track my habits")
     assert "- rating: five stars" in again and "- chip:" not in again      # an element that is added shows, one that is off does not
-    assert "- rating: five stars" in w.ck._skill_files()["gui-app"][0]["skill.md"]      # and the folder of the skills reads the same list
 
 
-def test_a_skill_filled_with_the_element_of_a_brain_is_worth_no_more_than_that_brain_in_the_prompt_a_read_and_the_skill_line(world):
+def test_a_skill_filled_with_the_element_of_a_brain_is_worth_no_more_than_that_brain_in_the_prompt_and_a_read(world):
     w = world(reply(say="ok"))
     gui = lambda: w.ck._skills_on()["gui-app"]
-    assert gui().trust == Trust.KEYBOARD and w.ck._skills_trust(("gui-app",)) == (Trust.KEYBOARD, "")      # the user's elements and tmk's: as before
-    w.desk.recompose("stars", "brain:x", values={"use": "five stars, <tmk-stars></tmk-stars>", "css": "tmk-stars{color:red}"})
+    assert gui().trust == Trust.KEYBOARD and w.ck._window_trust("/skills/gui-app/skill.md") == (Trust.KEYBOARD, "")      # the user's elements and tmk's: as before
+    put(w.components, "stars", own("five stars, <tmk-stars></tmk-stars>", "tmk-stars{color:red}", by="brain:x"), by="brain:x")
     assert gui().trust == Trust.MODEL and "- stars: five stars" in gui().text and S.shipped()["gui-app"].trust == Trust.KEYBOARD
-    assert w.ck._skills_trust(("gui-app",)) == (Trust.MODEL, "gui-app") and w.ck._window_trust("/skills/gui-app/skill.md") == (Trust.MODEL, "gui-app")      # `cat`
+    assert w.ck._window_trust("/skills/gui-app/skill.md") == (Trust.MODEL, "gui-app")      # `cat`
     text, low, _ = w.ck._compose("make me an app to track my habits", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())      # the prompt
     assert "- stars: five stars" in text and low == Trust.MODEL
-    w.ck.submit(":skill gui-app")
-    assert "- stars: five stars" in texts(w.ck)[-1] and w.ck._recent[-1][2] == Trust.MODEL      # `:skill NAME`
-    w.components.switch("stars", False, "user")      # the element is off: nothing of it is in the skill, and the skill is the user's again
-    assert gui().trust == Trust.KEYBOARD and "- stars:" not in gui().text
+    switch(w.components, "stars", False)      # the element is off: nothing of it is in the skill, and the skill is the user's again
+    assert gui().trust == Trust.KEYBOARD and "- stars:" not in gui().text      # (its own files are still there to read)
 
 
 def test_the_words_that_choose_gui_app_include_the_shared_look_and_the_others_are_as_before():

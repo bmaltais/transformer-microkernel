@@ -3,7 +3,6 @@ A line, a click's `run` and a brain's `run` all go through ONE seam (`Cockpit._a
 A real cockpit on a real engine with a scratch state and no brain; a fake brain where one is needed."""
 import os
 import sys
-import types
 
 import pytest
 
@@ -18,16 +17,6 @@ from tmk import manifest as M
 from tmk.security import Trust
 
 PIN = "<style>:root{--hue:258}</style><button>Add</button>"
-
-
-@pytest.fixture
-def ck(tmp_path):
-    (tmp_path / "brains.toml").write_text("")      # no brain at all: a stray line must never reach the real `claude` of this machine
-    ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=str(tmp_path / "brains.toml"), net=False, net_allow=[]))
-    ck.got = []
-    ck.desktop.subscribe(ck.got.append)
-    yield ck
-    ck.close()
 
 
 def line(ck, text):
