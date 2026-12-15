@@ -238,7 +238,7 @@ def draw(b, got, text, wait=3):
     """The offer for `text` that the thread delivers (ask, as a key does)."""
     while not got.empty():
         got.get()
-    b.ask(text)
+    b.offer(text)
     return got.get(timeout=wait)
 
 
@@ -261,7 +261,7 @@ def test_a_key_to_an_offer_goes_through_the_thread_and_an_older_text_is_dropped(
     assert draw(b, got, "cat /h").tab == ("/home/",)      # the one candidate that a past line used comes first; the host adds the rest
     stub.asked.clear()
     for t in ("c", "ca", "cat", "show m"):
-        b.ask(t)
+        b.offer(t)
     assert got.get(timeout=3).text == "show m" and got.empty() and stub.asked == ["show m"]      # the three before it were never drawn
 
 
@@ -319,7 +319,7 @@ def test_what_a_killed_process_or_older_weights_left_is_removed_at_the_next_star
     got = queue.Queue()
     b = bar.Bar(Stub(), got.put)
     assert started(b)
-    b.ask("ls /h")
+    b.offer("ls /h")
     got.get(timeout=30)
     b.close()
     b.thread.join(10)
@@ -340,7 +340,7 @@ def test_the_second_start_reuses_the_built_folder_and_writes_almost_nothing(tmp_
         got = queue.Queue()
         b = bar.Bar(Stub(), got.put)
         assert started(b)
-        b.ask("ls /h")
+        b.offer("ls /h")
         assert got.get(timeout=5).ghost == "ls /home"
         own = sum(f.stat().st_size for f in b.folder.rglob("*") if f.is_file() and f.stat().st_nlink == 1)      # what this start wrote
         assert own < 5e6 and (b.folder / "code" / "microkernel.bin").stat().st_nlink == 2      # the weights are one file, linked from the built folder
@@ -363,7 +363,7 @@ def test_a_cache_that_cannot_be_written_turns_the_bar_off_with_one_plain_message
     try:
         note = got.get(timeout=1)
         assert not b.thread.is_alive() and isinstance(note, str) and note.startswith("input bar off for this session: it could not start") and got.empty()
-        b.ask("ls")
+        b.offer("ls")
         assert b.q.empty()      # a bar that is off keeps no queue
     finally:
         ro.chmod(0o700)
@@ -374,7 +374,7 @@ def test_a_built_folder_that_does_not_open_is_dropped_and_the_next_start_builds_
     monkeypatch.setattr(bar, "START_WAIT", 0)
     got = queue.Queue()
     b = bar.Bar(Stub(), got.put)
-    b.ask("ls /h")
+    b.offer("ls /h")
     assert got.get(timeout=30).ghost == "ls /home"
     b.close()
     b.thread.join(10)
@@ -385,7 +385,7 @@ def test_a_built_folder_that_does_not_open_is_dropped_and_the_next_start_builds_
     b.thread.join(30)
     assert isinstance(got.get(timeout=1), str) and not list((tmp_path / "tmk-os").glob("built-*"))
     b = bar.Bar(Stub(), got.put)
-    b.ask("ls /h")
+    b.offer("ls /h")
     assert got.get(timeout=30).ghost == "ls /home" and len(list((tmp_path / "tmk-os").glob("built-*"))) == 1
     b.close()
     b.thread.join(10)
@@ -398,7 +398,7 @@ def test_a_kept_folder_with_zeroed_weights_hangs_nothing_the_start_ends_at_its_l
     monkeypatch.setattr(bar, "START_WAIT", 0)
     got = queue.Queue()
     b = bar.Bar(Stub(), got.put)
-    b.ask("ls /h")
+    b.offer("ls /h")
     assert got.get(timeout=30).ghost == "ls /home"
     b.close()
     b.thread.join(10)

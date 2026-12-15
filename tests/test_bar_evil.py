@@ -61,7 +61,7 @@ def evil(tmp_path_factory):
 def ask(b, got, text, wait=3):
     while not got.empty():
         got.get()
-    b.ask(text)
+    b.offer(text)
     return got.get(timeout=wait)
 
 

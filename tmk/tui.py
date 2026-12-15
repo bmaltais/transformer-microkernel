@@ -717,7 +717,7 @@ class Tui(App):
             self.hint = ""
             self.refresh_status()
         if self.inbar and text is not None:
-            self.inbar.ask(text)
+            self.inbar.offer(text)
 
     def base_prompt(self):
         """The prompt, also under the window of a question; None while the app ends."""

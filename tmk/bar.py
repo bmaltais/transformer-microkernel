@@ -228,7 +228,7 @@ class Bar:
         self.thread = threading.Thread(target=self.run, name="input-bar", daemon=True)
         self.thread.start()
 
-    def ask(self, text: str):
+    def offer(self, text: str):
         if not self.stopped.is_set():      # a bar that is off keeps no queue
             self.q.put(text)
 
