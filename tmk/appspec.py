@@ -10,7 +10,7 @@ load() reads a folder, compiles it and checks all of it: what the app does again
 writes nothing and runs nothing outside (the effects of a test are compared, never carried out). `[permissions] hosts` goes into the definition as `hosts`
 only when the app asks (`ask = true`): one that does not has no use for it. A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
 <answer> (to the last quiet read or request), {click ID} {open ID} {toggle ID} (a table row or a tree item, by its hidden id), {size 60x20} (the body of the window is that many columns and rows: in an open window a temporary size, `resized` runs),
-`fail` (the last request fails), `every` (the timers are due), `tick`, `wait SECONDS` (the clock ticks that long) and a key. A test sends no size unless it says so. A brain's `use` fires the same words at an open window (`play_lines`), and has `fits` too. The typed line `:app DIR` installs the result;
+`fail` (the last request fails), `every` (the timers are due), `tick`, `wait SECONDS` (the clock ticks that long) and a key. A test sends no size unless it says so. A brain's `use` fires the same words at an open window (`play_lines`), and has `fits` too; on the window of a face [Button] and (field=value) press the controls of its page (`_Using.press`), found by their label as `layout` shows it. The typed line `:app DIR` installs the result;
 `python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
 by line, with the real values, by `Gate.judge`."""
 
@@ -272,6 +272,8 @@ def _play(app, given, effects, wait, data=None, end=float("inf")):
     words = WORD.finditer(given)
     for m in words:
         button, form, answer, row, key = m.groups()
+        if key == "|" and "|" not in app.defn.get("keys", {}):      # (a bar between two words, as a brain writes `(name=milk) | [Save] | ~ milk`: the words are in order anyway; an app may still map the key `|`)
+            continue
         frame, why = app.frame(), ""
         if frame["error"] or time.thread_time() > end:
             break
@@ -329,7 +331,8 @@ def _expect(app, effects, expected) -> str:
         return "" if expected[2:].strip() in done else f"expected the app to {expected[2:].strip()!r}, it did {', '.join(map(repr, done)) or 'nothing'}"
     texts = [b for b in frame["blocks"] if b["type"] in ("display", "text")]
     if expected.startswith("~ "):
-        shown = [frame["title"], *(str(x) for b in frame["blocks"] if b["type"] != "pane" for x in uifiles.rows(b))]      # (what a person reads: texts, labels of buttons, fields, meters, rows of a table or tree)
+        shown = [frame["title"], *(str(x) for b in frame["blocks"] if b["type"] != "pane" for x in uifiles.rows(b)),      # (what a person reads: texts, labels of buttons, fields, meters, rows of a table or tree)
+                 *(app.face_shown() if frame.get("face") and hasattr(app, "face_shown") else [])]      # (and in a face, the text of its page and the label of each control)
         return "" if any(expected[2:].strip() in s for s in shown) else f"expected a text with {expected[2:].strip()!r}, the window shows {str(shown)[:300]}"
     main = next((b["text"] for b in sorted(texts, key=lambda b: b["type"] != "display")), None)
     return "" if main == expected else f"expected {expected!r}, got {main!r}"
@@ -356,7 +359,10 @@ def play_lines(app, lines, wait) -> tuple:
 
 
 def _click(app, frame, label):
-    """`[Label]`; two buttons with one label are told apart by their order in the window: `[Label #2]` is the second (a button that is itself called that wins)."""
+    """`[Label]`; two buttons with one label are told apart by their order in the window: `[Label #2]` is the second (a button that is itself called that wins). In the open
+    window of a face (`_Using.press`) it is a control of the page, found in the last look at it (`layout`), pressed as a person does."""
+    if frame.get("face") and hasattr(app, "press"):
+        return app.press("button", label)
     def named(text):
         return [(b, n) for b in frame["blocks"] for n, item in (enumerate(b["items"]) if b["type"] == "buttons" else [(None, b)] if b["type"] == "button" else []) if item["label"] == text]
     found, at = named(label), None
@@ -417,7 +423,25 @@ def _row(app, frame, word):
     return app.event(frame["rev"], block=b["id"], item=n, act=act), ""
 
 
+def _fill(app, text):
+    """`(field=value; ...)` on the face of an open window: each field of the page, found by its label (any case), is given its value as a person types it (`_Using.press`)."""
+    effects = []
+    for part in text.split(";"):
+        name, eq, value = (x.strip() for x in part.partition("="))
+        if not name or not eq:
+            return effects, f"{part.strip()!r} is not field=value"
+        if len(value) > A.TEXT_MAX:
+            return effects, f"{name!r}: the value is over {A.TEXT_MAX} characters"
+        done, why = app.press("field", name, value)
+        effects += done
+        if why:
+            return effects, why
+    return effects, ""
+
+
 def _submit(app, frame, text):
+    if frame.get("face") and hasattr(app, "press"):
+        return _fill(app, text)
     form = next((b for b in frame["blocks"] if b["type"] == "form"), None)
     if form is None:
         return [], "there is no form in the window"

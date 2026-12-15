@@ -40,9 +40,12 @@ function chart(s,o={}){
     return x.length<2?"":`<path class="area" style="fill:${c}" d="${p}L100 100L${((n-x.length)/(n-1)*100).toFixed(2)} 100Z"/><path style="stroke:${c}" d="${p}"/>`};
   return new Raw(`<svg class="chart" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${all.map(one).join("")}</svg>`)}
 // ---- to and from the body
-const call=(n,v)=>post({tmk:"call",name:String(n),values:v||{}});
+// While the bridge dispatches a brain's press (`pressNow`, below) `press` holds its token, and a call or a set made then goes up tagged with it and with this document's id: the page
+// forwards it on the server's word, not for a real click (blocks.js `fromFace`). Anything made after the dispatch (a timer, a promise) is untagged: a call of it needs a real gesture as ever, and a set goes up as any set does (declared state only, nothing runs: blocks.js `fromFace`).
+let press=null;const tag=m=>press?{...m,press,doc}:m;
+const call=(n,v)=>post(tag({tmk:"call",name:String(n),values:v||{}}));
 let k=0,loaded=false;const early=[];      // a set made before the document has loaded waits and goes after `ready`: the page takes an epoch only from that
-const set=v=>{now={...now,...v};const m={tmk:"set",values:v,n:++k};loaded?post(m):early.push(m);fns.forEach(run);seen()};
+const set=v=>{now={...now,...v};const m=tag({tmk:"set",values:v,n:++k});loaded?post(m):early.push(m);fns.forEach(run);seen()};
 window.tmk={call,set,draw,chart,on(f){fns.push(f);run(f);return()=>{const i=fns.indexOf(f);if(i>=0)fns.splice(i,1)}},get state(){return now},define:(n,c)=>customElements.get("tmk-"+n)||customElements.define("tmk-"+n,c)};
 // ---- tmk.Element: the base of an element with behaviour (<tmk-NAME>, made by the JS of an element of components.tmk with tmk.define). It is light DOM, so the CSS of the element styles it.
 // bind="x" is the declared state x (read through tmk.on, written with tmk.set); call="h" calls the handler h with {value}. A subclass has init() (once), sync(state) (paint; at each change and after a draw: only set what differs)
@@ -67,7 +70,8 @@ addEventListener("error",e=>oops(e.message+" line "+e.lineno));addEventListener(
 addEventListener("securitypolicyviolation",e=>oops("not allowed here: "+e.violatedDirective+" "+e.blockedURI));
 addEventListener("message",e=>{if(e.source!==up)return;const m=e.data||{};
   if(m.tmk==="state"){if((m.ack||0)<k)return;now=m.state;rev=m.rev|0;keys=m.keys||[];if(m.look)document.documentElement.dataset.look=m.look;fns.forEach(run);seen()}
-  else if(m.tmk==="look")document.documentElement.dataset.look=m.look});
+  else if(m.tmk==="look")document.documentElement.dataset.look=m.look
+  else if(m.tmk==="press"&&m.doc===doc&&typeof m.token==="string")pressNow(m)});
 // ---- data-call="handler" data-x="..": a button, a form, a field that calls by itself
 const vals=el=>{const {call,...v}=el.dataset;return v};
 addEventListener("click",e=>{const b=e.target.closest("[data-call]");if(b&&!/^(FORM|INPUT|SELECT|TEXTAREA)$/.test(b.nodeName))call(b.dataset.call,vals(b))});
@@ -105,11 +109,20 @@ function clips(x){const out=[];let e=x,skip=false;
   return out}
 // the document scrolls in an axis unless the root (or the body, whose value it takes) hides it
 const vscroll=a=>{const o=getComputedStyle(document.documentElement)["overflow"+a],v=o==="visible"?getComputedStyle(document.body)["overflow"+a]:o;return v!=="hidden"&&v!=="clip"};
+// An element that is where the flow of the page put it (no absolute, fixed or sticky place, no offset, no transform on it or above it). One that is not is put there on purpose
+// (a drawer at translateX(-100%), a skip link at left:-9999px), and is not a fault of the window when it is out of sight.
+const inflow=x=>{for(let a=x;a&&a!==document.documentElement;a=a.parentElement){const s=getComputedStyle(a);
+  if(/^(absolute|fixed|sticky)$/.test(s.position)||s.transform!=="none"||s.translate!=="none"||s.position==="relative"&&[s.left,s.top,s.right,s.bottom].some(v=>v!=="auto"&&parseFloat(v)))return false}return true};
 function check(x,r,W,H,k){const p=[],cl=clips(x),sx=vscroll("X"),sy=vscroll("Y"),cs=getComputedStyle(x);
   const ax=r.left+scrollX,ay=r.top+scrollY,out=[];      // the page's own coordinates: a scroll does not move them
   // Past the left or the top is no fault of a narrow window (a page grows to the right and down): it is a part of the page that a scroller has moved away (a list scrolled), or
-  // something put off the page on purpose (a drawer at translateX(-100%), a skip link at left:-9999px). Only what is partly in sight and partly not is cut.
-  if(ax<-1&&ax+r.width>1&&!cl.some(c=>c.sx))out.push(Math.round(-ax)+" px past the left");if(ay<-1&&ay+r.height>1&&!cl.some(c=>c.sy))out.push(Math.round(-ay)+" px past the top");
+  // something put off the page on purpose (a drawer, a skip link: `inflow`). What is cut is what a person could not reach: the part of the element that its scrollers and hiding boxes leave
+  // in sight (so a list scrolled away is no fault, and one that sits past the edge itself is), when part of it is in the page and part is not, or all of it is, where the flow put it
+  // (a row that is `justify-content:flex-end` and wider than the window).
+  const side=(lo,hi,boxes,lo0,hi0)=>{for(const c of boxes){lo=Math.max(lo,c[lo0]);hi=Math.min(hi,c[hi0])}return lo<-1&&hi>lo&&(hi>1||inflow(x))?Math.round(-lo):0};
+  const off=parseFloat(cs.marginLeft)<=-W||parseFloat(cs.marginTop)<=-H;      // (a negative margin of a window's width or more on the element itself puts it off the page on purpose, a skip link at margin-left:-9999px: its box, an inline one, still reaches back into sight)
+  const gx=off?0:side(ax,ax+r.width,cl.filter(c=>c.hx||c.sx).map(c=>({l:c.l+scrollX,r:c.r+scrollX})),"l","r"),gy=off?0:side(ay,ay+r.height,cl.filter(c=>c.hy||c.sy).map(c=>({t:c.t+scrollY,b:c.b+scrollY})),"t","b");
+  if(gx)out.push(gx+" px past the left");if(gy)out.push(gy+" px past the top");
   if(r.right+scrollX>W+1&&!(sx||cl.some(c=>c.sx)))out.push(Math.round(r.right+scrollX-W)+" px past the right");
   if(r.bottom+scrollY>H+1&&!(sy||cl.some(c=>c.sy)))out.push(Math.round(r.bottom+scrollY-H)+" px past the bottom");
   if(out.length)p.push(["cut",out.join(", ")]);
@@ -121,10 +134,9 @@ function check(x,r,W,H,k){const p=[],cl=clips(x),sx=vscroll("X"),sy=vscroll("Y")
   for(const c of cl){L=Math.max(L,c.l);T=Math.max(T,c.t);R=Math.min(R,c.r);B=Math.min(B,c.b)}
   if(R>L&&B>T&&cs.pointerEvents!=="none"){const hit=document.elementFromPoint((L+R)/2,(T+B)/2);if(hit&&!x.contains(hit))p.push(["covered","by "+named(hit)])}
   for(const y of /^(field|select)$/.test(k)?[]:[x,...x.querySelectorAll("*")].slice(0,30)){const s=getComputedStyle(y);
-    const lc=s.getPropertyValue("-webkit-line-clamp"),dots=s.textOverflow==="ellipsis"||(lc&&lc!=="none");      // an ellipsis (the `.cut` helper) or a line clamp cuts on purpose, and says so
-    if(dots)continue;
-    if((/^(hidden|clip)$/.test(s.overflowX)&&y.scrollWidth>y.clientWidth+1&&y.clientWidth)){p.push(["text","needs "+y.scrollWidth+" px, has "+y.clientWidth]);break}
-    if((/^(hidden|clip)$/.test(s.overflowY)&&y.scrollHeight>y.clientHeight+1&&y.clientHeight)){p.push(["text","needs "+y.scrollHeight+" px, has "+y.clientHeight]);break}}
+    const lc=s.getPropertyValue("-webkit-line-clamp"),dotsX=s.textOverflow==="ellipsis",clamp=lc&&lc!=="none";      // an ellipsis (the `.cut` helper) cuts a line on purpose, a line clamp the lines: each says so, and excuses only its own way
+    if(!dotsX&&/^(hidden|clip)$/.test(s.overflowX)&&y.scrollWidth>y.clientWidth+1&&y.clientWidth){p.push(["text","needs "+y.scrollWidth+" px, has "+y.clientWidth]);break}
+    if(!clamp&&/^(hidden|clip)$/.test(s.overflowY)&&y.scrollHeight>y.clientHeight+1&&y.clientHeight){p.push(["text","needs "+y.scrollHeight+" px, has "+y.clientHeight]);break}}
   return p.slice(0,4).map(([c,d])=>[c,clip(d,60)])}      // (the page and the server drop a whole report that holds a longer detail)
 const measure=()=>{const d=document.documentElement,b=document.body,W=innerWidth,H=innerHeight,all=[...b.querySelectorAll("*")].slice(0,4000),own=[],list=[];
   for(const x of all){const k=kindOf(x)||(x.children.length===0&&x.textContent.trim()&&!x.closest("button,a,select,textarea")?"text":"");
@@ -132,12 +144,34 @@ const measure=()=>{const d=document.documentElement,b=document.body,W=innerWidth
     if(k.startsWith("tmk-"))own.push(x);
     const r=x.getBoundingClientRect(),p=check(x,r,W,H,k);
     if(k==="text"&&!p.length)continue;
-    list.push({k,l:label(x),x:Math.round(r.left+scrollX),y:Math.round(r.top+scrollY),w:Math.round(r.width),h:Math.round(r.height),p,i:list.length})}
+    list.push({k,l:label(x),x:Math.round(r.left+scrollX),y:Math.round(r.top+scrollY),w:Math.round(r.width),h:Math.round(r.height),p,i:list.length,el:x})}
   const kept=list.length>200?[...list.filter(c=>c.p.length),...list.filter(c=>!c.p.length)].slice(0,200).sort((a,b)=>a.i-b.i):list;
+  lastEls=kept.map(c=>c.el);      // the control N of the report is the element N here: a press names its control by that number (`pressNow`)
   return{w:W,h:H,sw:Math.max(d.scrollWidth,b.scrollWidth),sh:Math.max(d.scrollHeight,b.scrollHeight),text:clip(b.innerText,6000),
-    controls:kept.map(({i,...c})=>c),errors:[...errs]}};
-let rev=0,last="";
+    controls:kept.map(({i,el,...c})=>c),errors:[...errs]}};
+let rev=0,last="",lastEls=[];
 const report=()=>{t=0;if(!document.body)return;const m=measure(),s=JSON.stringify([rev,m]);if(s===last)return;last=s;post({tmk:"seen",doc,rev,...m})};
 const seen=()=>{clearTimeout(t);t=setTimeout(report,100)};
 addEventListener("resize",seen);addEventListener("load",()=>{post({tmk:"ready",doc});loaded=true;early.splice(0).forEach(post);seen()});
+addEventListener("scroll",seen,true);      // a scroll moves what a sticky header covers, and what a list has in sight
+// ---- a brain's press (`use` `[Label]` and `(field=v)`): the page says {tmk:"press", doc, token, id, k, l, value?} when the server asked for one, id being the number of the control in the
+// last `seen`. The bridge finds that element again, checks it is still what the report said (kind and label) and that nothing cuts or covers it now, then does what a person does: a click,
+// or for a field the value and its `input` and `change` events. The events are made here and are not trusted (no gesture goes up), so what the face's handlers call or set during that
+// one dispatch goes up tagged with the token (`tag`, above), which the server takes only for the press it has open. It says `pressed` at the end, and measures again at once.
+const fill=(x,v)=>{const n=x.nodeName;
+  if(n==="SELECT"){const o=[...x.options].find(o=>o.value===v)||[...x.options].find(o=>o.text.trim()===v);
+    if(!o)return"it has no option "+JSON.stringify(clip(v,30))+" (it has "+[...x.options].slice(0,6).map(o=>JSON.stringify(clip(o.text.trim(),20))).join(", ")+")";x.value=o.value}
+  else if(/^(checkbox|radio)$/.test(x.type)){const on=!/^(false|off|no|0|)$/i.test(v);if(x.checked!==on&&(on||x.type==="checkbox"))x.click();return x.checked===on?"":"it would not be "+(on?"checked":"unchecked")}
+  else{x.value=v;if(x.value!==v)return"it would not hold "+JSON.stringify(clip(v,30))}
+  x.dispatchEvent(new Event("input",{bubbles:true}));x.dispatchEvent(new Event("change",{bubbles:true}));return""};
+function pressNow(m){
+  const done=why=>{post({tmk:"pressed",doc,token:m.token,ok:!why,why:clip(why||"",100)});last="";seen()},x=Number.isInteger(m.id)?lastEls[m.id]:null;
+  if(!x||!x.isConnected||!SHOWN(x)||kindOf(x)!==m.k||label(x)!==m.l)return done("the page changed since it was measured: that control is not there now");
+  const bad=check(x,x.getBoundingClientRect(),innerWidth,innerHeight,m.k).find(q=>/^(cut|clipped|covered)$/.test(q[0]));
+  if(bad)return done((bad[0]==="cut"?"it is cut by the window edge":bad[0]==="clipped"?"it is clipped by an ancestor":"it is covered")+" ("+bad[1]+")");
+  if(x.matches(":disabled")||x.getAttribute("aria-disabled")==="true")return done("it is disabled");      // (:disabled also holds for a control in a disabled fieldset)
+  if(m.value!==undefined&&x.readOnly===true&&!/^(checkbox|radio)$/.test(x.type))return done("it is read-only");      // (a person cannot type in it; a read-only checkbox still takes a click)
+  let why="";press=m.token;
+  try{if(m.value===undefined)x.click();else why=fill(x,String(m.value))}catch(e){why="the page raised an error";oops(e&&e.message||e)}finally{press=null}
+  done(why)}
 })();

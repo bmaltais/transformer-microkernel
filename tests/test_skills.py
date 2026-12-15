@@ -56,7 +56,7 @@ def test_every_skill_that_ships_checks_and_gui_app_is_the_first():
     g = S.shipped()["gui-app"]
     assert not g.own and g.on and g.by == "host" and g.trust == Trust.KEYBOARD
     assert len(g.text) <= S.TEXT_MAX and "/skills/gui-app/ref/reminders" in g.text
-    assert sorted(g.ref) == ["components.md", "reminders/app.json", "reminders/face.html", "terminal/app.json", "terminal/face.html"]
+    assert sorted(g.ref) == ["components.md", "reminders/app.json", "reminders/face.html", "terminal/app.json", "terminal/face.html", "testing.md"]
     assert g.files()["skill.md"].startswith("---\nname: gui-app\nwhen: ") and g.files()["ref/reminders/app.json"] == g.ref["reminders/app.json"]
 
 
@@ -171,7 +171,7 @@ def read(rt, line):
 
 def test_ls_and_cat_read_the_skills_that_are_on_and_nothing_can_be_written(rt):
     assert read(rt, "ls /skills").split() == ["gui-app/", "mine/", "theirs/"]
-    assert read(rt, "ls /skills/gui-app").split() == ["ref/", "skill.md"] and read(rt, "ls /skills/gui-app/ref").split() == ["components.md", "reminders/", "terminal/"]
+    assert read(rt, "ls /skills/gui-app").split() == ["ref/", "skill.md"] and read(rt, "ls /skills/gui-app/ref").split() == ["components.md", "reminders/", "terminal/", "testing.md"]
     assert read(rt, "ls /skills/gui-app/ref/reminders").split() == ["app.json", "face.html"]
     assert read(rt, "cat /skills/gui-app/skill.md").startswith("---\nname: gui-app\nwhen: ") and '"title":"Reminders"' in read(rt, "cat /skills/gui-app/ref/reminders/app.json")
     assert read(rt, "cat /skills/mine/ref/d/f.txt") == "ref text" and "my text" in read(rt, "cat /skills/mine/skill.md")
