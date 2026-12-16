@@ -3,7 +3,7 @@
 One record per typed turn: the line, the folder, the commands that ran, the brain that answered ("" when a reflex or memory did), whether
 the turn worked, whether the user then corrected it, the trust of the line, and whether a sleep pass has been through it. No outputs. A turn
 that asked more than one brain also has `tried`, their names in order (`brain` stays the last one: a sleep pass asks a line again of that
-brain only); why each failed is never stored here (an error can quote an outsider; the router's scorecard keeps it). `tokens` (also
+brain only); why each failed is never stored here (an error can quote an outsider; the outcome log holds no text either). `tokens` (also
 optional) is what each command cost, the kernel tokens `Runtime.run` returned, one number for each of `cmds`: a figure, never its output.
 At most MAX_RECORDS: the oldest slept one goes first, else the oldest. A line or command that looks like a secret, a line over MAX_LINE
 characters and a turn of more than MAX_CMDS commands are never stored (a cut line would be another line).

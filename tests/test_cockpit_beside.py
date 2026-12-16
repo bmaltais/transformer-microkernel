@@ -15,7 +15,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from test_cockpit import PAYLOAD, FakeBrain, FakeRouter, FakeRuntime, reply, run
+from test_cockpit import PAYLOAD, FakeBrain, FakePool, FakeRuntime, outcomes, reply, run
 
 from tmk import cockpit as C
 from tmk import memory as M
@@ -107,12 +107,12 @@ def mk(tmp_path):
         st = U.StateDir(str(tmp_path / "state"))
         rx, mem, tr = (R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H)) if layers else (None, None, None)
         gate = Gate.for_store(store, env={})
-        ck = C.Cockpit(rt, FakeRouter(brains), store, net, rx, mem, tr, gate=gate)
+        ck = C.Cockpit(rt, FakePool(brains), store, net, rx, mem, tr, gate=gate)
         made.append(ck)
         return ck, rt
     yield build
     for ck in made:
-        for brain in ck.router.brains:
+        for brain in ck.pool.brains:
             getattr(brain, "go", threading.Event()).set()
         ck.cancel()
         ck.close()
@@ -209,7 +209,7 @@ def outcome(ck, rt, brain, done, mine=("ls", "cat page", "cat a.txt")):
     return {"calls": [c for c in rt.calls if c not in mine], "prompts": brain.prompts, "done": (done["ok"], done["cancelled"]), "held": ck._held,
             "events": [(e["type"], e.get("text"), e.get("cmd"), e.get("brain")) for e in own],
             "records": [(r["line"], r["cmds"], r["brain"], r["ok"], r["trust"]) for r in ck.trace.records() if r["brain"]],
-            "scores": ck.router.records, "last": ck._last_ask is not None, "low": ck._turn_low, "trust": ck._trust, "causes": ck._causes}
+            "scores": outcomes(ck), "last": ck._last_ask is not None, "low": ck._turn_low, "trust": ck._trust, "causes": ck._causes}
 
 
 def test_a_waiting_turn_ends_as_it_would_have_without_the_lines_beside_it(mk):

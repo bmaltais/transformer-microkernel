@@ -71,7 +71,7 @@ def test_the_brains_app_draws_the_scorecard_with_rates():
     inst = A.Instance("brains", A.bundled()["brains"])
     inst.start({"sc": A.sample("tmk.scores")})
     rows = next(b for b in frame(inst)["blocks"] if b["type"] == "table")["rows"]
-    assert rows[0][:5] == ["build / sample", 4, 3, "75%", "2s"] and rows[1][3] == "0%" and rows[1][5] == "timed out"
+    assert rows[0][:5] == ["build / sample", 4, 3, "75%", "2s"] and rows[1][3] == "0%" and rows[1][5] == 2
     empty = A.Instance("brains", A.bundled()["brains"])
     empty.start({"sc": {"scores": [], "settings": [], "talks": []}})
     assert "no scores yet: ask a brain something first" in texts(empty)

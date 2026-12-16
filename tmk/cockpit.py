@@ -1,11 +1,11 @@
 """The cockpit: one object that owns a turn, its events, the history and the pins. Both frontends (tmk/tui.py, tmk/webui.py) only
 render its events and call submit() / ui_event() / cancel(); nothing about how a line is understood lives in them.
 
-A turn (docs/ARCHITECTURE.md): dialect.interpret() -> runtime for exact and translated commands, else router -> brain -> parse_reply
+A turn (docs/ARCHITECTURE.md): dialect.interpret() -> runtime for exact and translated commands, else pick -> brain -> parse_reply
 -> the actions. A brain is asked in its Conversation (tmk/conversation.py), one per brain, kept until the user types `:clear` (`one_shot`: a fresh
 call each time): the prompt shows it only the recent turns it has not seen, and the web mark of its conversation counts in the trust of every turn
 that asks it. Sleep, `:evolve` and the reflex prompt are one-shot, never in the conversation. A failure the brain can fix (bad JSON, unknown command, tc error, failed POST, rejected UI1 line, bad path or URL) goes
-back to the same brain with the exact error (REPAIRS times), then to the next brain in router.rank(). Actions that already ran are not
+back to the same brain with the exact error (REPAIRS times), then to the next brain (`_pick`). Actions that already ran are not
 run again: every repair prompt lists what was done. A brain that raises BrainError is not repaired (nothing it said is wrong): the
 next brain gets the task. An unexpected exception (engine died) ends the turn with an error: asking a brain again cannot help.
 
@@ -53,6 +53,7 @@ import difflib
 import functools
 import json
 import os
+import random
 import re
 import struct
 import threading
@@ -88,6 +89,7 @@ from .brains import (
     BrainError,
     attachment,
     classify_task,
+    pick_answer,
     use_model_file,
 )
 from .brainservice import BrainService, Read
@@ -98,6 +100,7 @@ from .gate import clip as _clip
 from .grown import followed_commands, replaceable
 from .manifest import body_digest
 from .memory import PLAIN
+from .outcomes import Outcomes
 from .prompting import ACTIONS_MAX, REPAIRS, ROUNDS, attachment_part, page_feedback
 from .prompting import data as _data
 from .prompting import is_image as _is_image
@@ -133,6 +136,9 @@ RETRY_SECONDS = 60
 SHOW_MAX = 20_000                  # characters of a fetched page shown as one output event
 _PIN = PIN_NAME      # (fullmatch)
 _SAFE_PATH = re.compile(r"^[\w./-]*$")
+_QUESTION = re.compile(r"\s*(how|what|whats|why|when|where|who|which|is|are|does|did)\b", re.IGNORECASE)      # a line that asks for an answer (`_honest`)
+_POLITE = re.compile(r"\s*(can|could|would|will)\s+you\b", re.IGNORECASE)      # "can you make an app?" asks for the app
+
 _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.IGNORECASE)
 LOWERING = "Only your typed line, your click, or a brain on your own request lowers it"
 _CODE_RULE = ("an element or a skill is read as code and instructions in every app, so it is never made from text the web shaped, and only a line you typed (or a brain's answer to one) writes it, "
@@ -159,6 +165,7 @@ TRACE_SAVE_SECONDS = 3.0           # the longest the newest turns of the trace w
 PREVIEW_WAIT = 0.25                # seconds `beside_problem` waits for a quiet read that holds the turn lock: it answers a frontend's key press
 COMMIT_WAIT = 2.0                  # seconds a turn waits for the commit of an idle pass that holds the turn lock (a few milliseconds)
 READ_WAIT = 0.1                    # seconds a request that attaches files waits for the turn lock before it looks at its cancel again
+PICK_TOKENS = 20_000_000          # kernel tokens the tool `pick` may use (a full log of 300 calls takes about 4M, 90 ms); past it the first brain answers
 QUIET_TOKENS = 4_000_000           # kernel tokens a quiet line of an app may use (about 80 ms): it holds the turn lock meanwhile
 DRAW_WAIT = 1.0                    # seconds the host waits for a frontend to draw the app a brain made or changed
 APP_CHARS = 70_000                 # characters of the definitions of the apps a request names, in a prompt and in a read of one or a source (a definition is at most 64 KB)
@@ -175,7 +182,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_shots", "_shot_n", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
-                "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth", "_via", "_hand", "_click", "_level_touched", "_persisting")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
+                "_last_ask", "_last_made", "_last_call", "_last_rx", "_logged", "_did", "_exit", "_write_gate", "_req_depth", "_via", "_hand", "_click", "_level_touched", "_persisting")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
 _APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps", **{f"/sys/{n}.json": what for n, what in PRIVATE_FACTS.items()}}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"help", "memory", "reflexes", "pins"})      # the `:` lines (with no argument) that look and change nothing
 _LOOKS = _BESIDE_LOOKS | {"recall", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
@@ -401,12 +408,15 @@ def _cell(v):
 
 
 class Cockpit:
-    def __init__(self, runtime, router, store, net=None, reflexes=None, memory=None, trace=None, reload=None, evolution=None, gate=None, one_shot=False):
+    def __init__(self, runtime, pool, store, net=None, reflexes=None, memory=None, trace=None, reload=None, evolution=None, gate=None, one_shot=False):
         """reflexes: a tmk.reflex.Reflexes, memory: a tmk.memory.Memory, trace: a tmk.trace.Trace, evolution: a tmk.evo.Evolution; None switches
         that part off. reload() gives a fresh (Reflexes, Memory) read from the files: the check at the end of a sleep pass. Sleep needs a trace and a reload.
         gate: a tmk.gate.Gate (the policy, the secret vault and the labels); without one the dev profile applies, so there is no ungated cockpit.
         one_shot: every brain call is a fresh one with no conversation (run.py --one-shot)."""
-        self.runtime, self.router, self.store, self.net = runtime, router, store, net
+        self.runtime, self.pool, self.store, self.net = runtime, pool, store, net
+        state = getattr(runtime, "state", None)
+        self.outcomes = Outcomes(os.path.join(state.path, "brains") if state is not None else None, lambda text: self._status(text))      # what each brain call came to (/var/brains/log): `pick` reads it
+        self._did, self._last_made, self._last_call = {}, False, None      # what this attempt made (`_honest`); the last brain turn changed a tool or an app (an `:undo` of it is a correction)
         self.gate = gate or Gate.for_store(store)
         self.gate.web_tools = self._web_tools
         self.gate.deny = self._model_denied
@@ -1109,6 +1119,7 @@ class Cockpit:
     def _line(self, line, atts):
         text = self._typed = sanitize(line).strip()
         self._atts = tuple(atts)
+        self._last_made &= text.startswith(":undo")      # a line in between: a later `:undo` may be of something else
         if self._answering is not None:      # the word that answers the question: no reflex, no correction, no trace of its own
             return self._answer_net(*self._answering)
         if "\n" in text and not atts:
@@ -1584,7 +1595,12 @@ class Cockpit:
                  and difflib.SequenceMatcher(None, prev[0], low).ratio() >= 0.8)
         # a habit typed again is served by its reflex: no sign that the brain that taught it was wrong
         habit = self.reflexes is not None and self.reflexes.serves(text, self.runtime.cwd(), self.runtime.reflex_commands())
-        if (explicit or (retry and not habit)) and self.router.correct_last() and self.trace is not None and self._logged:
+        if explicit or (retry and not habit):
+            self._blame()
+
+    def _blame(self):
+        """The last brain turn was wrong: its call is `corrected` in the log (once, when it had passed), and its trace record too."""
+        if self.outcomes.correct(self._last_call) and self.trace is not None and self._logged:
             self.trace.correct_last()          # only when that turn is in the trace: else this marks an older, good record
 
     # ---- reflexes and memory --------------------------------------------------------------------------------------------
@@ -1810,15 +1826,17 @@ class Cockpit:
         self._see = self._authority()      # the user's own act that asks a brain or replays a reflex: the open windows and the sources of the commands are the user's
         teach = learn and self.reflexes is not None and not ran
         before = (self.runtime.cwd(), self.runtime.reflex_commands()) if teach else None
-        reasons = []
+        reasons, tried = [], []
         try:
-            for i, brain in enumerate(brains):
-                ok, fail, cmds, shown = self._attempt(brain, task, text, atts, ran, fail)
+            while (pick := self._pick(brains, task, vision, tried)) is not None:
+                brain, model, effort = pick
+                ok, fail, cmds, shown = self._attempt(brain, task, text, atts, ran, fail, model, effort)
                 if ok:
                     if teach:
-                        self._learn(text, cmds if i == 0 and not self._held and not self._level_touched else None, *before)
+                        self._learn(text, cmds if not tried and not self._held and not self._level_touched else None, *before)
                     return True
                 reasons.append(shown)
+                tried.append(brain.name)
         except _Refused as r:
             self._emit("error", text=_no_brain_managed(reasons, str(r)))
             return False
@@ -1860,34 +1878,54 @@ class Cockpit:
             raw = self.runtime.read_file(MODEL_FILE, 4096)
         except Exception:  # noqa: BLE001 - no such file, a folder, the policy, over 4 KB: the default, never a failed turn
             raw = None
-        note = use_model_file(self.router.brains, raw)
+        note = use_model_file(self.pool.brains, raw)
         if note != self._model_note:
             self._model_note = note
             if note:
                 self._status(note)
 
     def _brains(self, task, vision=False):
-        """(the brains for `task`, best first, that the policy allows; why there is none)."""
-        brains = self.router.rank(task, vision=vision)
+        """(the brains for `task` that the policy allows, in the registry's order; why there is none). Which of them answers first is `_pick`'s."""
+        brains = [b for b in self.pool.brains if b.vision or not vision]
         if not brains:
             return [], self._no_brain(task, vision)
         blocked = [self.gate.brain_problem(b) for b in brains]
         return [b for b, why in zip(brains, blocked, strict=True) if not why], blocked[0]
 
+    def _pick(self, brains, task, vision, tried):
+        """(brain, model or None, effort or None) of the next call, None when `brains` are all `tried`: the answer of the tool `pick` when it checks out (`pick_answer`), else the first left."""
+        left = [b for b in brains if b.name not in tried]
+        if not left:
+            return None
+        if "pick" in self.runtime.tools() and "pick" not in self._web_tools() and "pick" not in self.runtime.writers():      # a tool that web text shaped, or one that writes, is not run
+            cmd = f"pick chat {task} {'vision' if vision else 'text'} {int(time.time())} {random.randrange(10**6)}" + (f" {','.join(tried)}" if tried else "")
+            held = dict(self._outbox)
+            try:
+                with contextlib.suppress(Exception):      # a tool that is gone, killed or too slow: the first brain answers, never a failed turn
+                    self.runtime.check_line(cmd)
+                    got = self.runtime.run_apart(cmd, PICK_TOKENS, "read")
+                    if got.get("ok") and (answer := pick_answer(got["text"], left)):
+                        return answer
+            finally:      # a write of `pick` into a folder of the OS lands in the outbox: dropped, never applied
+                self._outbox.clear()
+                self._outbox.update(held)
+        return next((b for b in left if not self.outcomes.recently_down(b.name)), left[0]), None, None      # a brain that was not reached a moment ago is passed over: no connect timeout in every turn
+
     def _no_brain(self, task, vision):
-        if vision and self.router.rank(task):
+        if vision and self.pool.brains:
             return "unsupported: images need a vision-capable brain; none is configured (mark one with vision = true in brains.toml)"
         return ("no brain is configured: install the claude CLI, write a brains file (--brains FILE, or "
                 "~/.local/state/tmk-os/brains.toml) with at least one [[brain]] entry, or type a brain into /etc/brains/NAME; commands the kernel knows still work")
 
-    def _attempt(self, brain, task, text, atts, ran, fail):
+    def _attempt(self, brain, task, text, atts, ran, fail, model=None, effort=None):
         """One brain's go at the turn: its answer, up to REPAIRS repairs in a row, and up to ROUNDS more rounds it asked for to act on
         what its own actions printed. Returns (worked, the failure for the next brain's prompt, the commands of the answer when it was one
         clean first answer of run actions alone, else None, why this brain failed as the user reads it: `_why_not`). The failure goes to the
         next brain's prompt at MODEL trust, so a brain's error (it can quote an HTTP body: an outsider's words) is only "<name> could not
         answer" there, added to the failure of the brains before it (a compile error is not lost because a later
-        brain merely could not answer); the detail is for the user and the scorecard."""
+        brain merely could not answer); the detail is for the user (the outcome log keeps no text)."""
         t0, first, raw, shown, self._brain = time.monotonic(), "", None, "", brain.name
+        gone, self._did, used = False, {}, self.gate.tokens.of_turn(self._turn)      # gone: not reached; `used`: the turn's figures before this attempt
         self._shots = []      # (what another brain's use made is not shown to this one)
         binary = tuple(a for a in atts if not _is_text(a))
         repairs = rounds = step = 0
@@ -1914,7 +1952,7 @@ class Cockpit:
             self._shots = []      # (a conversation keeps the pictures it was sent)
             try:
                 with self._waiting():
-                    ans = self.gate.ask(brain, system, prompt, parse_reply, files, cancel, conversation=talk, turn=turn)
+                    ans = self.gate.ask(brain, system, prompt, parse_reply, files, cancel, conversation=talk, turn=turn, model=model, effort=effort)
             except (P.Denied, BrainError) as e:
                 refused = isinstance(e, P.Denied)      # a refusal is no brain of this turn's record
                 if not refused:
@@ -1924,7 +1962,8 @@ class Cockpit:
                     break
                 if refused:
                     raise _Refused(str(e)) from None
-                why = str(e)      # the scorecard gets it as is (the router reads its "transport:" prefix, and scrubs what it keeps)
+                why = str(e)
+                gone = why.startswith(TRANSPORT)
                 shown = _why_not(brain.name, fail if step > 1 else "", why)      # before the first answer `fail` is the brains' before, not its own
                 fail, first = "; ".join(filter(None, (fail, f"{brain.name} could not answer"))), first or why
                 break
@@ -1960,11 +1999,21 @@ class Cockpit:
                 self._status(f"{brain.name} used its {ROUNDS} rounds with work left: it is asked to say what it found and what is left")
             else:
                 break
-        self.router.record(brain, task, not first, round(time.monotonic() - t0, 3), f"repaired: {first}" if first and not fail else first)
-        self._last_ask, self._logged = (text.lower(), time.monotonic()), False     # only a turn that left a record can be corrected
+        calls, tin, tout = (n - m for n, m in zip(self.gate.tokens.of_turn(self._turn)[:3], used[:3], strict=True))
+        self._last_call = self.outcomes.record(brain, "chat", task, "down" if gone else "ok" if not first and self._honest(task, text) else "fail", time.monotonic() - t0, tin, tout,
+                                               round(1000 * calls * (brain.cost_of(model) if hasattr(brain, "cost_of") else getattr(brain, "cost", 0.0))), model or "", effort or "")
+        self._last_ask, self._logged, self._last_made = (text.lower(), time.monotonic()), False, "tool" in self._did or "app" in self._did     # only a turn that left a record can be corrected
         clean = (not (first or fail or rounds or n0 or self._held) and self._turn_low >= Trust.MODEL and reply is not None
                  and bool(reply.actions) and all(a.kind == "run" for a in reply.actions))      # a prompt shaped by the web teaches nothing
         return not fail, fail, [a.args["cmd"] for a in reply.actions] if clean else None, shown or (_why_not(brain.name, fail) if fail else "")
+
+    def _honest(self, task, text):
+        """Did the attempt do what its task type asks (`_did`)? build: a tool was built or changed; ui: an app was made or changed and drew right, or a UI was drawn; else, when lines
+        ran: the last exited 0. A brain that only talked where a build or an app was asked fails. A question (a question word, or a `?` that is no polite request) or a picture has no check: the protocol pass stands."""
+        did = self._did
+        if _QUESTION.match(text) or (text.rstrip().endswith("?") and not _POLITE.match(text)):
+            return True      # (a question asks for words, not for a tool or an app)
+        return "tool" in did if task == "build" else did.get("app") == "ok" or "ui" in did if task == "ui" else did.get("run", 0) == 0
 
     def _tried(self, brain):
         """`brain` was asked: it is the brain the trace names (the last one asked) and `tried` lists it, in the order asked."""
@@ -2404,7 +2453,7 @@ class Cockpit:
         if not res.get("missing"):
             self._record_cmd(cmd, res.get("tokens", 0))
         res = {**res, "text": self._with_grown(cmd, res["text"])}
-        self._exit = res.get("exit", 0)
+        self._exit = self._did["run"] = res.get("exit", 0)
         bad = self._show(res["text"], cmd, res)
         if res.get("missing"):
             raise _Fail(f"unknown command: {', '.join(res['missing'])}")
@@ -2591,6 +2640,7 @@ class Cockpit:
         self._check_cancel()
         if not r.get("ok"):
             raise _Fail(f"build {name} failed at {r.get('stage')}: {r.get('error')}")
+        self._did["tool"] = True
         self._emit("output", trust=self._cur, text=f"built {name}" + (f" ({usage})" if usage else ""), cmd=f"build {name}", tokens=0, seconds=0)
         return f"build {name} -> ok"
 
@@ -2644,6 +2694,7 @@ class Cockpit:
             self._check_cancel()
             raise _Fail(r["error"] if r.get("stage") == "plan" else f"{r.get('stage')}: {r.get('error')}")
         lines, have = [], set(before)
+        self._did.update({"tool": True} if any(e[0] == "build" for e in edits) else {})
         for e in edits:
             if e[0] == "remove":
                 lines.append(f"removed {e[1]}")
@@ -2725,6 +2776,7 @@ class Cockpit:
         return still, unsaved
 
     def _do_ui(self, payload):
+        self._did["ui"] = True
         self._emit_ui(payload, trust=self._cur)
         return f"ui {payload['title']!r} -> drawn"
 
@@ -2781,6 +2833,7 @@ class Cockpit:
         report, frame, trust = self.desktop.seen(name, DRAW_WAIT)
         face = (report or {}).get("face") is not None
         bad = uifiles.problems(report, (frame or {}).get("error") or "")
+        self._did["app"] = "bad" if bad else "ok"
         if ((frame or {}).get("error") or face and bad) and trust is not None:      # the answer quotes the error of the window, or what the page of a face says of its controls
             self._read_window(trust, name)
         at = "drawn" + (f" at {report['cols']}x{report['rows']}" if report else "")
@@ -2799,7 +2852,7 @@ class Cockpit:
             raise _Fail(f"use: 'do' is a line or a list of 1 to {USE_LINES} lines, each of at most {USE_CHARS} characters: `input` or `input | expected`")
         try:
             with self._desk().using(name, self._cur, self._pause) as win:
-                win.eyes, win.room = any(b.name == self._brain and b.vision for b in self.router.brains), appspec.SHOTS - self._shot_n      # `{shot}` only for a brain that can look at images, and no more than a turn may have
+                win.eyes, win.room = any(b.name == self._brain and b.vision for b in self.pool.brains), appspec.SHOTS - self._shot_n      # `{shot}` only for a brain that can look at images, and no more than a turn may have
                 before = win.screen().split("\n")
                 right, of, wrong = appspec.play_lines(win, do, win.wait)
                 now = [x for x in win.screen().split("\n") if x not in before]
@@ -3420,13 +3473,13 @@ class Cockpit:
 
     def _has_brain(self, name):
         """The brain is configured and the policy lets it be asked (a record of a brain it forbids waits: no call, no note)."""
-        return any(b.name == name and not self.gate.brain_problem(b) for b in self.router.rank("command"))
+        return any(b.name == name and not self.gate.brain_problem(b) for b in self.pool.brains)
 
     def _sleep_ask(self, prompt, cancel, name):
         """The gate's Answer from the brain `name`, the one that answered the line (the record names it): a local brain's lines never go to a
-        cloud one. A transport failure counts against it on the scorecard; an answer does not (nobody judged it). BrainError when there is
+        cloud one. A transport failure is a `down` line in the outcome log; an answer does not (nobody judged it). BrainError when there is
         no brain, it is no longer configured, or it fails; P.Denied when the gate refuses the call."""
-        brains = self.router.rank("command")
+        brains = self.pool.brains
         if not brains:
             raise BrainError(self._no_brain("command", False))
         brain, t0 = next((b for b in brains if b.name == name), None), time.monotonic()
@@ -3449,7 +3502,7 @@ class Cockpit:
             raise
         except BrainError as e:
             if str(e).startswith(TRANSPORT):
-                self.router.record(brain, "command", False, round(time.monotonic() - t0, 3), str(e))
+                self.outcomes.record(brain, "sleep", "command", "down", time.monotonic() - t0)
             if own and not e.cancelled:      # a usage limit of a subscription looks like any other failure: the brain waits for the user
                 self._own_failed.add(brain.name)
                 self._tell_self_limit(failed)
@@ -3583,10 +3636,10 @@ class Cockpit:
         return "" if self._hand or endpoint else "only your own act changes a brain: a typed line, or a click or an answer on one"
 
     def brain_files(self):
-        """(the registry, may, secret, say) for osfiles.folders: /etc/brains. A new brain is in the router's list at once."""
+        """(the registry, may, secret, say) for osfiles.folders: /etc/brains. A new brain is in the pool's list at once."""
         def say(text):
             self._status(text)
-            self.router.brains      # noqa: B018 - reading it takes the new brain (`Router.brains`)
+            self.pool.brains      # noqa: B018 - reading it takes the new brain (`Pool.brains`)
         return self.brain_registry, self._brains_may, self.gate.credential, say
 
     def level_files(self):
@@ -3692,6 +3745,9 @@ class Cockpit:
             self.desktop.undone()
         if not r["ok"]:
             return self._say_out("\n".join(filter(None, [r["text"], r["error"]])), ":undo")
+        if self._last_made and self._last_ask is not None:      # the person took back what the last brain turn made: that call was wrong
+            self._last_made = False
+            self._blame()
         now, apps = self.runtime.commands(), self.desktop.follow if self.desktop else None
         mixed = [(b, a) for verb, b, a in (e for e in r["edits"] if e[0] == "rename") if b in now]      # a name that came back as well as went back: what runs it now may have meant either
         edits = [("build", e[1]) if e[0] == "rename" and e[1] in now else e for e in r["edits"]]      # (an app is not moved to the name it had: it may have run the one that came back)
@@ -3964,13 +4020,12 @@ class Cockpit:
             return lambda: fn(self.desktop) if self.desktop is not None else empty
 
         def scores():      # what the app `brains` shows; `tmk.brains` stays the tokens the brains used (`gate.tokens`)
-            rows = [{k: _cell(v) for k, v in r.items()} for r in self.router.scores()]
-            shown = [(b, b.model_shown() if hasattr(b, "model_shown") else "") for b in sorted(self.router.brains, key=lambda b: b.name)]
+            shown = [(b, b.model_shown() if hasattr(b, "model_shown") else "") for b in sorted(self.pool.brains, key=lambda b: b.name)]
             with self._lock:
                 talks = sorted(self._talks.items())
-            return ({"scores": rows, "settings": [{"brain": b.name, "model": model or "default", "effort": b.effort_shown() if hasattr(b, "effort_shown") else "default"} for b, model in shown],
+            return ({"scores": self.outcomes.tallies(), "settings": [{"brain": b.name, "model": model or "default", "effort": b.effort_shown() if hasattr(b, "effort_shown") else "default"} for b, model in shown],
                      "talks": [{"brain": n, "questions": t.count, "tokens": t.tokens(), "limit": t.brain.context, "web": t.low < Trust.MODEL, "summary": bool(t.recap)} for n, t in talks]},
-                    Trust.WEB if any(r.get("why") for r in rows) else None)      # (a row's `why` can quote a server's Content-Type or a page's words)
+                    None)      # (no text in a row: the log holds names and numbers)
 
         def layers():
             infos = self._infos()
@@ -4063,7 +4118,7 @@ def open_cockpit(opts):
     state dir limits it (tmk/policy.py); security.tmk is written beside it."""
     from . import security
     from .brainlayer import BrainLayer, Registry
-    from .brains import Router, load_brains, read_tables
+    from .brains import Pool, load_brains, read_tables
     from .net import Net
     from .runtime import Runtime
     from .userfs import StateDir, default_state_dir
@@ -4085,11 +4140,11 @@ def open_cockpit(opts):
     access = NA.NetAccess.open(runtime.state, abi, gate, net, flag=opts.net_allow or (), on=bool(opts.net))
     reflexes, memory, trace = Reflexes(runtime.state, abi), Memory(runtime.state, abi), Trace(runtime.state, abi)
     ck_registry = Registry(read_tables(brains_file), BrainLayer(runtime.state, abi))      # (brains.toml was read above: a typo fails at once)
-    router = Router(ck_registry.brains(), store, scrub=gate.scrub, registry=ck_registry)
-    ck = Cockpit(runtime, router, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
+    pool = Pool(ck_registry.brains(), ck_registry)
+    ck = Cockpit(runtime, pool, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
                  gate=gate, one_shot=getattr(opts, "one_shot", False))
     ck.access, ck.policy_dir = access, (runtime.state, abi)
-    ck.evolution = evolution = Evolution(runtime, lambda: router.brains, router, trace, runtime.state, abi, lambda: ck._system(("tiny-c",)), gate)
+    ck.evolution = evolution = Evolution(runtime, lambda: pool.brains, ck.outcomes, trace, runtime.state, abi, lambda: ck._system(("tiny-c",)), gate)
     from .components import ComponentLayer
     from .desktop import Desktop
     from .skills import SkillLayer
@@ -4110,6 +4165,7 @@ def open_cockpit(opts):
     for name in ck.facts.names:      # the OS facts (`cat /sys/telemetry.json`): read-only, at the trust of the text they quote
         where = f"/sys/{name}.json"
         runtime.mount(where, lambda vfs, name=name, where=where: uifiles.fact(vfs, ck.facts, name, lambda low: ck._window_note(low, where), (lambda: ck._reading(where)) if name in PRIVATE_FACTS else None))
+    runtime.mount("/var/brains", lambda vfs: uifiles.brain_log(vfs, ck.outcomes.files))      # the outcome log: read-only to lines, the host's alone
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)
     runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition, ck._desk_file, ck._outbox, live, ck.desktop.picture))      # what a brain reads of every open window on the user's own act (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust

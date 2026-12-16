@@ -46,7 +46,7 @@ def world(tmp_path):
     def make(*replies):
         w = World(tmp_path, [Talker(replies)])
         w.ck.net = FakeNet(Resp(body=b"22 degrees"))
-        w.brain = w.ck.router.brains[0]
+        w.brain = w.ck.pool.brains[0]
         made.append(w)
         return w
     yield make
@@ -181,7 +181,7 @@ def test_an_action_that_ran_is_not_run_again_by_a_second_ask_the_answer_that_wou
     a = FakeBrain("a", [reply(cmd("rm log1"), cmd("nosuch1")), reply(cmd("nosuch2")), reply(cmd("nosuch3")), reply(cmd("rm log1"))])
     w.ck.submit("look something up")                                   # the conversation with talker now holds the page
     w.ck._recent.clear()
-    w.ck.router.brains[:] = [a, w.brain]
+    w.ck.pool.brains[:] = [a, w.brain]
     w.rt.calls.clear()
     w.ck.submit("tidy up please")
     assert w.rt.calls.count("rm log1") == 1 and "rm fromB" not in w.rt.calls and len(a.calls) == 3      # a ran it once and failed its repairs: no restart
@@ -221,12 +221,12 @@ def test_a_second_ask_ends_only_the_conversations_that_read_web_text(world):
     w.rt.cmds |= {"rm"}
     clean, third = type(w.brain)([reply(say="hi")]), type(w.brain)([reply(cmd("rm victim")), reply(cmd("rm again"))])
     clean.name, third.name = "clean", "third"
-    w.ck.router.brains[:] = [clean]
+    w.ck.pool.brains[:] = [clean]
     w.ck.submit("hello there my friend")
-    w.ck.router.brains[:] = [w.brain]
+    w.ck.pool.brains[:] = [w.brain]
     w.ck.submit("look something up")
     assert w.ck._talks["talker"].low == Trust.WEB and w.ck._talks["clean"].low >= Trust.MODEL
     kept = w.ck._talks["clean"]
-    w.ck.router.brains[:] = [third, clean, w.brain]            # third is asked: its prompt holds the page, so it holds, and the line is asked again
+    w.ck.pool.brains[:] = [third, clean, w.brain]            # third is asked: its prompt holds the page, so it holds, and the line is asked again
     w.ck.submit("please tidy up now")
     assert w.rt.calls[-1] == "rm again" and "talker" not in w.ck._talks and w.ck._talks["clean"] is kept

@@ -8,7 +8,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import prompt_text as PT
-from test_cockpit import FakeBrain, FakeRouter, reply, run
+from test_cockpit import FakeBrain, FakePool, reply, run
 from test_desktop_cockpit import texts
 from test_gate import more
 
@@ -44,7 +44,7 @@ def put_core(ck, text=MINE):
 def asked(ck, line):
     """The prompt the scripted brain got for `line`."""
     brain = FakeBrain("b", [reply(say="ok")])
-    ck.router = FakeRouter([brain])
+    ck.pool = FakePool([brain])
     assert ck.submit(line)["ok"]
     return brain.calls[0][1]
 
@@ -76,7 +76,7 @@ def test_a_typed_write_to_core_is_the_next_system_text_and_undo_takes_it_back(ck
     assert mine.startswith("You are my own brain, ") and "cat, " in mine.partition("are mine")[0] and mine.endswith(C.GATE_RULES) and mine != before      # the holes are filled, the gate is kept
     assert "[/data]" in mine and "waits for the user's approval" in mine
     brain = FakeBrain("b", [reply(say="ok")])
-    ck.router = FakeRouter([brain])
+    ck.pool = FakePool([brain])
     ck.submit("hello")
     assert brain.calls[0][0].startswith("You are my own brain")      # a new conversation is told the new text
     assert "core:" not in brain.calls[0][1]      # (core is the system prompt, not a skill of the index)
@@ -124,11 +124,11 @@ def test_a_brains_write_to_core_is_denied_whether_it_persists_runs_or_asks_the_o
     for action in ({"kind": "persist", "path": CORE, "text": MINE}, run(f"cat /notes/core.md > {CORE}"), run("rm -r /skills/core"), run("touch /skills/core/off"),
                    run("wcore"), run(f'echo "@run cat /notes/core.md > {CORE}" > /sys/req')):
         brain = FakeBrain("b", [reply(action), *[reply(say="no") for _ in range(4)]])
-        ck.router = FakeRouter([brain])
+        ck.pool = FakePool([brain])
         ck.submit("change my system prompt")
         assert system(ck) == before and "core" not in ck.skills.doc["skills"], action
         assert any("system prompt of every brain" in c[1] or "never made" in c[1] or "denied" in c[1] or "type the redirect" in c[1] or "own line" in c[1] for c in brain.calls[1:]), (action, brain.calls)      # the brain is told why
-    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "persist", "path": "/skills/tip/skill.md", "text": "---\nname: tip\nwhen: always\n---\nbe brief"}), reply(say="done")])])
+    ck.pool = FakePool([FakeBrain("b", [reply({"kind": "persist", "path": "/skills/tip/skill.md", "text": "---\nname: tip\nwhen: always\n---\nbe brief"}), reply(say="done")])])
     ck.submit("make a skill")
     assert ck.skills.skills()["tip"].trust == Trust.MODEL      # (any other skill is still a brain's to write: a typed turn)
 
@@ -161,7 +161,7 @@ def test_a_grown_tool_that_writes_request_lines_cannot_make_the_os_write_a_skill
 
 
 def test_a_reflex_that_writes_a_skill_is_not_the_persons_own_write(ck):
-    ck.router = FakeRouter([FakeBrain("b", [reply(run("touch /skills/help/off"))] * 3 + [reply(say="no")])])
+    ck.pool = FakePool([FakeBrain("b", [reply(run("touch /skills/help/off"))] * 3 + [reply(say="no")])])
     for _ in range(3):      # (the brain answers the person's own line: accepted, and the line becomes a reflex)
         assert ck.submit("turn my help off")["ok"]
     assert ck.submit("rm /skills/help/off")["ok"] and ck.skills.doc["off"] == []
@@ -170,7 +170,7 @@ def test_a_reflex_that_writes_a_skill_is_not_the_persons_own_write(ck):
 
 
 def test_a_line_a_person_types_after_a_brain_answered_is_theirs_not_that_brains(ck):
-    ck.router = FakeRouter([FakeBrain("b", [reply(say="hi")])])
+    ck.pool = FakePool([FakeBrain("b", [reply(say="hi")])])
     assert ck.submit("hello there")["ok"]
     ck.runtime.put_files({"/notes/core.md": MINE.encode()}, parents=True)
     assert ck.submit(f'echo "@run cat /notes/core.md > {CORE}" > /sys/req')["ok"]      # a request line the person typed
@@ -205,7 +205,7 @@ def test_a_request_carries_the_skill_its_words_match_and_no_other(ck, line, want
 @pytest.mark.parametrize("line, path", [("switch to the dark theme", "/etc/style"), ("set the layout to split", "/etc/desk")])
 def test_a_request_about_the_look_the_keys_or_the_desk_needs_no_skill_because_core_names_the_files(ck, line, path):
     brain = FakeBrain("b", [reply(say="ok")])
-    ck.router = FakeRouter([brain])
+    ck.pool = FakePool([brain])
     assert ck.submit(line)["ok"]
     assert "this request needs it" not in brain.calls[0][1] and path in brain.calls[0][0]      # (no 12 KB skill for one echo: the brain's system text says where the setting is)
 
@@ -233,7 +233,7 @@ def skill_copies(brain):
 
 def test_a_skill_is_sent_once_per_conversation_then_named_and_sent_again_after_clear_or_an_edit(ck):
     brain = Chat("b", [reply(say="ok")] * 6)
-    ck.router = FakeRouter([brain])
+    ck.pool = FakePool([brain])
     for line in ("make a tally app", "make a timer app", "make a clock app"):
         assert ck.submit(line)["ok"]
     assert skill_copies(brain) == [1, 0, 0] and "Skill gui-app: as given earlier in this conversation." in brain.calls[1][1] and "Skill gui-app: as given" in brain.calls[2][1]
@@ -247,7 +247,7 @@ def test_a_skill_is_sent_once_per_conversation_then_named_and_sent_again_after_c
 def test_the_newest_copy_a_brain_holds_decides_whether_a_skill_is_named(ck):
     """An `:undo` back to an older text, and an edit that only cuts the end of the text, send the text whole: the brain holds the newest copy only."""
     brain = Chat("b", [reply(say="ok")] * 6)
-    ck.router = FakeRouter([brain])
+    ck.pool = FakePool([brain])
     v1 = ck._skills_on()["gui-app"].text
     assert ck.submit("make a tally app")["ok"]
     ck.runtime.put_files({"/notes/g.md": b"---\nname: gui-app\nwhen: make or open an app\n---\nmy own app guide\n"}, parents=True)
@@ -263,7 +263,7 @@ def test_the_newest_copy_a_brain_holds_decides_whether_a_skill_is_named(ck):
 
 def test_a_conversation_that_was_compacted_gets_the_skill_again(ck):
     brain = Chat("b", [reply(say="ok")] * 3)
-    ck.router = FakeRouter([brain])
+    ck.pool = FakePool([brain])
     assert ck.submit("make a tally app")["ok"]
     ck._talks["b"].compact(ck._system())
     assert ck.submit("make a timer app")["ok"] and skill_copies(brain) == [1, 1]
@@ -274,7 +274,7 @@ def test_a_skill_read_whole_with_cat_or_grep_is_not_cut_at_8000_but_other_reads_
     tail = ck._skills_on()["gui-app"].text.strip()[-200:-100]      # (the elements are filled in: the text a brain reads)
     for cmd, whole in (("cat /skills/gui-app/skill.md", True), ("cat /notes/big.txt", False), ("touch /notes/z; cat /skills/gui-app/skill.md", False)):
         brain = Chat("b", [more(run(cmd)), reply(say="ok")])
-        ck.router = FakeRouter([brain])
+        ck.pool = FakePool([brain])
         ck.submit("tell me about the weather")
         seen = brain.calls[1][1]
         assert ("more characters]" in seen) != whole and (tail in seen) == whole, (cmd, seen[-400:])

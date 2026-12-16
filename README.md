@@ -108,7 +108,7 @@ flowchart TD
     D -- yes --> K["The weights run it<br/>milliseconds, no LLM"]
     D -- no --> R{"A reflex or a<br/>remembered fact?"}
     R -- yes --> K2["Answered here<br/>no LLM"]
-    R -- no --> B["The router picks a brain"]
+    R -- no --> B["`pick` picks a brain"]
     B --> A["The brain answers<br/>with a list of actions"]
     A --> G{"The gate:<br/>is this allowed?"}
     G -- yes --> X["Run commands, grow a command,<br/>draw an app, keep a note"]
@@ -385,7 +385,7 @@ built dice (dice)
 
 - **Brains:** with no setup it uses the `claude` CLI if you have it. To add a local server (llama-server, ollama, vLLM) or Gemini,
   write `brains.toml` in the state directory; the top of [`tmk/brains.py`](tmk/brains.py) has an example. With several, the
-  router learns from a scorecard (the `brains` app, F4, or `cat /sys/scores.json`) which one to ask for which kind of task.
+  tool `pick` (grown inside tmk; without one, the first brain) chooses which one to ask, from the outcome log (`/var/brains/log`, the `brains` app, F4, or `cat /sys/scores.json`): what each brain did for each kind of task, checked by what the turn made.
   A `claude` brain with no `model` in its entry (and the one you get with no file at all) runs **sonnet**. To change that, write the model in the OS file `/etc/model`
   (one line: `sonnet`, `opus`, `haiku` or a full model id, and after a space an optional effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`), for example
   `echo opus high > /etc/model`, or ask a brain to; a missing or empty file is sonnet with the CLI's own effort, and a line that is not a model name, or an effort that is not on

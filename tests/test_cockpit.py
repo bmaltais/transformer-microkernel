@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+import types
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -16,7 +17,7 @@ import prompt_text as PT
 
 from tmk import cockpit as C
 from tmk import prompting
-from tmk.brains import Attachment, BrainError, Router
+from tmk.brains import Attachment, BrainError
 from tmk.net import NetError
 from tmk.security import Trust
 from tmk.store import DirStore
@@ -161,21 +162,19 @@ class FakeBrain:
         return r
 
 
-class FakeRouter:
+class FakePool:
     def __init__(self, brains):
-        self.brains, self.records, self.corrections = list(brains), [], 0
+        self.brains = list(brains)
 
-    def rank(self, task, vision=False):
-        return [b for b in self.brains if b.vision or not vision]
 
-    def record(self, brain, task, ok, seconds, why=""):
-        self.records.append((brain.name, task, ok, why))
+def corrected(ck):
+    """How many calls the outcome log says were wrong."""
+    return sum(o[2] == "corrected" for o in outcomes(ck))
 
-    def correct_last(self):
-        self.corrections += 1
 
-    def scores(self):
-        return [{"task": "command", "brain": b.name, "tries": 1, "passes": 1} for b in self.brains]
+def outcomes(ck):
+    """(brain, task, outcome) of each line of the outcome log."""
+    return [(w[3], w[2], w[6]) for w in (line.split() for line in ck.outcomes.files()["log"].splitlines())]
 
 
 def reply(*actions, say=""):
@@ -198,7 +197,7 @@ def make(tmp_path):
     def build(*brains, net=None, runtime=None, store=None):
         rt = runtime or FakeRuntime()
         store = store or DirStore(tmp_path / "docs")
-        return C.Cockpit(rt, FakeRouter(brains), store, net), rt
+        return C.Cockpit(rt, FakePool(brains), store, net), rt
     return build
 
 
@@ -221,7 +220,7 @@ def test_ask_runs_the_actions_and_scores_the_brain(make):
     ck, rt = make(brain)
     assert ck.submit("please do two things")["ok"]
     assert rt.calls == ["echo one", "echo two"] and texts(ck, "say") == ["done"]
-    assert ck._brain == "b" and ck.router.records == [("b", "command", True, "")]
+    assert ck._brain == "b" and outcomes(ck) == [("b", "command", "ok")]
 
 
 def test_bad_json_is_repaired_with_the_exact_error_on_the_same_brain(make):
@@ -229,7 +228,7 @@ def test_bad_json_is_repaired_with_the_exact_error_on_the_same_brain(make):
     ck, _rt = make(brain)
     assert ck.submit("do it")["ok"]
     assert len(brain.calls) == 2 and "has no JSON object" in brain.calls[1][1] and "sorry, no json" in brain.calls[1][1]
-    assert ck.router.records[0][2] is False and ck.router.records[0][3].startswith("repaired:")
+    assert outcomes(ck) == [("b", "command", "fail")]      # it answered, but not at the first try
 
 
 def test_a_round_that_went_well_gives_the_brain_its_repairs_back(make):
@@ -249,7 +248,7 @@ def test_repairs_then_escalates_to_the_next_brain(make):
     ck, _rt = make(a, b)
     assert ck.submit("do it")["ok"]
     assert len(a.calls) == 1 + C.REPAIRS and len(b.calls) == 1
-    assert [(n, ok) for n, _, ok, _ in ck.router.records] == [("a", False), ("b", True)]
+    assert [(n, o) for n, _, o in outcomes(ck)] == [("a", "fail"), ("b", "ok")]
     assert "has no JSON object" in b.calls[0][1]              # the next brain hears what went wrong
 
 
@@ -284,7 +283,7 @@ def test_a_compile_error_is_not_masked_by_the_timeout_of_its_repair(make):
     assert not ck.submit("make a roll tool")["ok"]
     [err] = texts(ck, "error")
     assert TC_ERROR in err and "then it could not answer: transport: timed out" in err and err.count("a: ") == 1
-    assert ck.router.records[0][3] == f"build roll failed at tc: {TC_ERROR}"      # the scorecard keeps the first failure
+    assert outcomes(ck) == [("a", "build", "down")]      # the last word was that it could not be reached
 
 
 def test_a_long_reason_is_clipped_alone_and_cannot_push_out_the_next_one(make):
@@ -323,7 +322,7 @@ def test_the_trace_names_the_brain_that_failed_when_the_next_one_is_refused_befo
     from tmk import trace as T
     from tmk import userfs as U
     tr = T.Trace(U.StateDir(str(tmp_path / "st")), bytes(range(32)))
-    ck = C.Cockpit(FakeRuntime(), FakeRouter([FakeBrain("a", [BrainError("down")]), FakeBrain("b", [reply(run("echo ok"))])]), DirStore(tmp_path / "docs"), None, trace=tr)
+    ck = C.Cockpit(FakeRuntime(), FakePool([FakeBrain("a", [BrainError("down")]), FakeBrain("b", [reply(run("echo ok"))])]), DirStore(tmp_path / "docs"), None, trace=tr)
     ck.gate.policy = P.effective(P.replace(P.DEV, name="capped", brain_calls=1))
     assert not ck.submit("do it please")["ok"]
     ck.close()
@@ -335,7 +334,7 @@ def test_a_line_typed_in_an_apps_bar_is_traced_with_the_app(make, tmp_path):
     from tmk import trace as T
     from tmk import userfs as U
     tr = T.Trace(U.StateDir(str(tmp_path / "st")), bytes(range(32)))
-    ck = C.Cockpit(FakeRuntime(), FakeRouter([]), DirStore(tmp_path / "docs"), None, trace=tr)
+    ck = C.Cockpit(FakeRuntime(), FakePool([]), DirStore(tmp_path / "docs"), None, trace=tr)
     ck.submit("ls", via="term")
     ck.submit("pwd")
     ck.close()
@@ -348,9 +347,9 @@ def test_a_record_names_the_brains_asked_only_when_there_were_several(make, tmp_
     from tmk import userfs as U
     tr = T.Trace(U.StateDir(str(tmp_path / "st")), bytes(range(32)))
     rt = FakeRuntime()
-    ck = C.Cockpit(rt, FakeRouter([FakeBrain("a", [BrainError("down")]), FakeBrain("b", [reply(run("echo ok"))])]), DirStore(tmp_path / "docs"), None, trace=tr)
+    ck = C.Cockpit(rt, FakePool([FakeBrain("a", [BrainError("down")]), FakeBrain("b", [reply(run("echo ok"))])]), DirStore(tmp_path / "docs"), None, trace=tr)
     assert ck.submit("do it please")["ok"]
-    ck.router.brains = [FakeBrain("c", [reply(run("echo ok"))])]
+    ck.pool.brains = [FakeBrain("c", [reply(run("echo ok"))])]
     assert ck.submit("do it again")["ok"]
     ck.close()
     first, second = tr.records()
@@ -378,19 +377,19 @@ def test_build_failure_comes_back_with_its_stage_and_error(make):
         return r
     rt.build = build
     assert ck.submit("make a roll tool")["ok"]
-    assert "failed at tc: tc: line 1: expected }" in ck.router.brains[0].calls[1][1] and rt.builds == ["roll", "roll"]
+    assert "failed at tc: tc: line 1: expected }" in ck.pool.brains[0].calls[1][1] and rt.builds == ["roll", "roll"]
 
 
 def test_brain_error_goes_to_the_next_brain_without_a_repair(make):
     a, b = FakeBrain("a", [BrainError("transport: down")]), FakeBrain("b", [reply(run("echo ok"))])
     ck, _rt = make(a, b)
     assert ck.submit("do it")["ok"] and len(a.calls) == 1
-    assert ck.router.records[0] == ("a", "command", False, "transport: down")
+    assert outcomes(ck)[0] == ("a", "command", "down")
 
 
 def test_empty_answer_is_a_failure(make):
     ck, _ = make(FakeBrain("b", [reply(), reply(run("echo ok"))]))
-    assert ck.submit("do it")["ok"] and "empty" in ck.router.brains[0].calls[1][1]
+    assert ck.submit("do it")["ok"] and "empty" in ck.pool.brains[0].calls[1][1]
 
 
 def test_prompt_marks_kernel_output_and_attachments_as_data_and_bounds_history(make):
@@ -420,7 +419,7 @@ def test_image_without_a_vision_brain_is_unsupported(make):
     img = Attachment("p.png", "image/png", b"\x89PNG")
     assert not ck.submit("what is this", [img])["ok"] and "unsupported" in texts(ck, "error")[0]
     ck2, _ = make(FakeBrain("v", [reply(say="a cat")], vision=True))
-    assert ck2.submit("what is this", [img])["ok"] and ck2.router.brains[0].calls[0][2] == (img,)
+    assert ck2.submit("what is this", [img])["ok"] and ck2.pool.brains[0].calls[0][2] == (img,)
     assert not ck2.submit("read this", [Attachment("x.pdf", "application/pdf", b"%PDF")])["ok"]
     assert "unsupported attachment" in texts(ck2, "error")[0]
 
@@ -433,7 +432,7 @@ def test_cancel_during_a_brain_call_records_nothing_and_runs_no_action(make):
     t.start()
     assert brain.asked.wait(5) and ck.cancel() is True
     t.join(5)
-    assert out[0]["cancelled"] and not out[0]["ok"] and rt.calls == [] and ck.router.records == []
+    assert out[0]["cancelled"] and not out[0]["ok"] and rt.calls == [] and outcomes(ck) == []
     assert ck.cancel() is False
 
 
@@ -446,7 +445,7 @@ def test_cancel_during_a_kernel_turn_starts_no_further_action(make):
     t.start()
     assert rt.started.wait(5) and ck.cancel()
     t.join(5)
-    assert out[0]["cancelled"] and rt.calls == ["echo one"] and ck.router.records == []
+    assert out[0]["cancelled"] and rt.calls == ["echo one"] and outcomes(ck) == []
 
 
 def test_a_cancelled_ask_is_not_a_retry_candidate(make):
@@ -459,7 +458,7 @@ def test_a_cancelled_ask_is_not_a_retry_candidate(make):
     assert brain.asked.wait(5) and ck.cancel()
     t.join(5)
     ck.submit("make a dice tool")               # typed again: the cancelled ask recorded nothing, so nothing is corrected
-    assert ck.router.corrections == 0
+    assert not [o for o in outcomes(ck) if o[2] == "corrected"]
 
 
 def test_a_line_over_the_kernel_limit_is_a_plain_error_and_repairable(make):
@@ -654,22 +653,23 @@ def test_meta_lines(make):
     assert not ck.submit(":open")["ok"] and not ck.submit(":nope")["ok"] and not ck.submit(":unpin")["ok"]
 
 
-def test_retry_and_correction_call_correct_last_once(make):
+def test_retry_and_correction_append_one_corrected_line_for_the_last_pass(make):
     brain = FakeBrain("b", [reply(say="a")] * 6)
     ck, _ = make(brain)
-    ck.submit("make a dice tool")
-    assert ck.router.corrections == 0
-    ck.submit("make a dice tool please")        # nearly the same, within 60 s
-    assert ck.router.corrections == 1
+
+    ck.submit("tell me a joke")
+    assert corrected(ck) == 0
+    ck.submit("tell me a joke please")        # nearly the same, within 60 s
+    assert corrected(ck) == 1
     ck.submit("something else entirely")
-    assert ck.router.corrections == 1
+    assert corrected(ck) == 1
     ck.submit("no, that's not what I meant")
-    assert ck.router.corrections == 2
+    assert corrected(ck) == 2
     ck.submit("wrong")
-    assert ck.router.corrections == 3
+    assert corrected(ck) == 3
     ck._last_ask = ("something else entirely", time.monotonic() - 120)
     ck.submit("something else entirely")        # too late to count as a retry
-    assert ck.router.corrections == 3
+    assert corrected(ck) == 3
 
 
 def test_persist_is_limited_to_memory_and_notes(make):
@@ -714,7 +714,7 @@ def test_a_brain_may_look_at_its_results_and_go_on(make):
     assert ck.submit("chart the sizes")["ok"] and rt.calls == ["wc a.txt"] and len(b.calls) == 2
     assert "run wc a.txt -> 1 1 6 a.txt" in b.calls[1][1] and "Answer with one JSON object holding what is left" in b.calls[1][1]
     assert [e["type"] for e in ck.events() if e["type"] == "ui"] == ["ui"]
-    assert ck.router.records == [("a", "ui", True, "")]
+    assert outcomes(ck) == [("a", "ui", "ok")]
     again = json.dumps({"actions": [run("ls")], "more": True})     # a brain that never finishes is stopped
     b.replies = [again] * (C.ROUNDS + 5)
     assert ck.submit("draw another chart")["ok"] and len(b.calls) == 2 + 1 + C.ROUNDS + 1      # the last call is the one that closes the turn
@@ -888,14 +888,17 @@ def test_window_option_requires_ui(monkeypatch):
     assert exc.value.code == 2
 
 
-def test_real_router_and_real_store_keep_a_scorecard_across_cockpits(tmp_path):
-    store = DirStore(tmp_path / "s")
-    brain = FakeBrain("b", [reply(say="x")] * 3)
-    ck = C.Cockpit(FakeRuntime(), Router([brain], store), store)
+def test_the_outcome_log_is_kept_across_cockpits_and_its_tallies_count_a_correction_as_one_pass_less(tmp_path):
+    rt = FakeRuntime()
+    rt.state = types.SimpleNamespace(path=str(tmp_path / "state"))
+    ck = C.Cockpit(rt, FakePool([FakeBrain("b", [reply(say="x")] * 3)]), DirStore(tmp_path / "s"))
     ck.submit("tell me a joke")
-    ck.submit("tell me a joke!")                       # a retry: the first pass turns into a fail
-    row = Router([brain], store).scores()[0]
-    assert (row["tries"], row["passes"]) == (2, 1)
+    ck.submit("tell me a joke!")                       # a retry: the first pass is corrected
+    [row] = C.Cockpit(rt, FakePool([]), DirStore(tmp_path / "t")).outcomes.tallies()
+    assert (row["brain"], row["task"], row["tries"], row["passes"], row["corrected"]) == ("b", "command", 2, 1, 1)
+    files = C.Cockpit(rt, FakePool([]), DirStore(tmp_path / "t")).outcomes.files()      # (read from the state dir at the start: no call was made here)
+    day = next(p for p in files if p.startswith("days/"))
+    assert files[day] == files["log"] and len(files["log"].splitlines()) == 3      # the day's file holds the same calls: two tries and a correction
 
 
 # ---- Issue #22: persist must reach the live kernel -------------------------------------------------------------------------
@@ -997,7 +1000,7 @@ def test_english_request_builds_a_tool_runs_it_and_it_survives_a_restart(tmp_pat
 
     def open_():
         store = DirStore(os.path.join(state, "docs"))
-        return C.Cockpit(rt_mod.Runtime(state), FakeRouter([brain]), store)
+        return C.Cockpit(rt_mod.Runtime(state), FakePool([brain]), store)
     ck = open_()
     try:
         ck.runtime.put_files({"/f": b"a\nb\nc\n"})

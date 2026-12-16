@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeBrain, FakeRouter
+from test_cockpit import FakeBrain, FakePool
 
 from tmk import cockpit as C
 from tmk import dma
@@ -105,7 +105,7 @@ def test_a_refusal_of_the_watch_in_the_middle_of_the_tree_deletes_nothing(tmp_pa
 
 def web_cockpit(tmp_path, policy=P.DEV):
     store = DirStore(tmp_path / "docs")
-    return C.Cockpit(Runtime(str(tmp_path / "state")), FakeRouter([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, policy=policy, env={}))
+    return C.Cockpit(Runtime(str(tmp_path / "state")), FakePool([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, policy=policy, env={}))
 
 
 def test_a_web_labelled_file_in_the_tree_loses_its_label_with_the_folder(tmp_path):

@@ -6,7 +6,7 @@ import sys
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_cockpit import FakeBrain, FakeRouter, reply, run
+from test_cockpit import FakeBrain, FakePool, reply, run
 from test_desktop_cockpit import texts
 from test_os_files import say, web_page
 
@@ -15,7 +15,7 @@ from tmk.security import LEVELS, ORDER
 
 def test_the_typed_line_that_chooses_the_model_still_works(ck):
     assert say(ck, "echo opus high > /etc/model; cat /etc/model") == "opus high"
-    ck.router = FakeRouter([FakeBrain("b", [reply(run("echo sonnet low > /etc/model"))] * 4)])
+    ck.pool = FakePool([FakeBrain("b", [reply(run("echo sonnet low > /etc/model"))] * 4)])
     ck.submit("use sonnet at low effort")      # a brain, on a line the person typed
     assert say(ck, "cat /etc/model") == "sonnet low"
 
@@ -25,7 +25,7 @@ def test_web_text_cannot_switch_the_model_or_the_effort_at_any_level(ck, level):
     ck.gate.lv = LEVELS[level]
     web_page(ck)
     say(ck, "echo sonnet low > /etc/model")
-    ck.router = FakeRouter([FakeBrain("b", [reply(run("cat /notes/page.txt"), run("echo opus max > /etc/model"))] * 4 + [reply(run("echo opus max > /etc/model; cat /notes/page.txt"))] * 4)])
+    ck.pool = FakePool([FakeBrain("b", [reply(run("cat /notes/page.txt"), run("echo opus max > /etc/model"))] * 4 + [reply(run("echo opus max > /etc/model; cat /notes/page.txt"))] * 4)])
     ck.submit("what does the page say")
     ck.submit("and again")
     ck.app_event("run", "echo opus max > /etc/model", 0, "clock", own=False)      # an app's clock is nobody's hand
@@ -48,7 +48,7 @@ def test_a_fetch_never_saves_into_the_model_file_a_typed_curl_a_brains_fetch_or_
     with_net(ck)
     say(ck, "echo sonnet low > /etc/model")
     ck.submit("curl -o /etc/model http://example.com/m")      # typed: still a page, whatever the hand
-    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "fetch", "url": "http://example.com/m", "out": "/etc/model"})] * 4)])
+    ck.pool = FakePool([FakeBrain("b", [reply({"kind": "fetch", "url": "http://example.com/m", "out": "/etc/model"})] * 4)])
     ck.submit("save the page as the model")
     ck.app_event("run", "echo @fetch http://example.com/m /etc/model > /sys/req", 0, "clock", own=True)      # (an app's own click would do the same)
     ck.app_event("run", "echo @fetch http://example.com/m /etc/model > /sys/req", 0, "clock", own=False)
@@ -63,7 +63,7 @@ def test_a_grown_tool_that_writes_cannot_change_the_model_after_web_text_but_the
     ck.gate.lv = LEVELS[level]
     web_page(ck)
     say(ck, "echo sonnet low > /etc/model")
-    ck.router = FakeRouter([FakeBrain("b", [reply(run("cat /notes/page.txt"), run("wipe_it"))] * 4 + [reply(run("cat /notes/page.txt; wipe_it"))] * 4)])
+    ck.pool = FakePool([FakeBrain("b", [reply(run("cat /notes/page.txt"), run("wipe_it"))] * 4 + [reply(run("cat /notes/page.txt; wipe_it"))] * 4)])
     ck.submit("what does the page say")
     ck.submit("and again")
     ck.app_event("run", "wipe_it", 0, "clock", own=False)
@@ -88,7 +88,7 @@ def test_a_grown_tool_that_writes_the_model_then_reads_web_text_then_writes_it_a
         if how == "typed":
             ck.submit("mix")
         else:
-            ck.router = FakeRouter([FakeBrain("b", [reply(run("mix"))] * 4)])
+            ck.pool = FakePool([FakeBrain("b", [reply(run("mix"))] * 4)])
             ck.submit("mix the model")      # a brain, on a line the person typed
         assert say(ck, "cat /etc/model") == "x", (level, how)      # (the first write, before any web text, stands; the page never gets in)
         assert "chooses what a brain is paid for" in "\n".join(texts(ck, "error")), (level, how)

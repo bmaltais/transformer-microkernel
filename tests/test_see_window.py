@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeBrain, reply
+from test_cockpit import FakeBrain, outcomes, reply
 from test_desktop import World, tiny
 from test_desktop_cockpit import texts, web_page
 from test_vfs import K
@@ -182,25 +182,25 @@ def test_a_brain_is_told_in_one_line_what_does_not_fit_sends_a_set_and_the_turn_
     fix = reply({"kind": "app", "name": "pad", "set": {"view.1.columns": 3}})
     w = world(FakeBrain("b", [first, fix]))
     assert w.ck.submit("make me a pad of six buttons")["ok"]
-    brain = w.ck.router.brains[0]
+    brain = w.ck.pool.brains[0]
     assert len(brain.calls) == 2 and w.ui.apps()["pad"].definition["view"][1]["columns"] == 3 and w.ui.apps()["pad"].definition["window"]["w"] == 400
     told = brain.calls[1][1]
     line = next(x for x in told.splitlines() if "out of sight" in x)
     assert "view.1: 5 of 18 rows out of sight" in line and "drawn at 40x14" in line
     seen, sent = tokens(line), tokens(fix)
     print(f"tokens of seeing: {seen}, of the set: {sent}")
-    assert seen + sent < 300 and w.ck.router.records[-1][2] is True and not [r for r in w.ck.router.records if not r[2]]      # no failure of the brain on the scorecard
+    assert seen + sent < 300 and [o[2] for o in outcomes(w.ck)] == ["ok"]      # the app was drawn right in the end: no failure of the brain in the log
     good = world(FakeBrain("b", [reply({"kind": "app", "name": "pad", "def": FIT})]))
-    assert good.ck.submit("make me a pad")["ok"] and len(good.ck.router.brains[0].calls) == 1
+    assert good.ck.submit("make me a pad")["ok"] and len(good.ck.pool.brains[0].calls) == 1
 
 
 def test_when_the_brain_cannot_be_asked_the_extra_round_the_app_stays_the_turn_ends_ok_and_no_other_brain_is_asked(world):
     w = world(FakeBrain("a", [reply({"kind": "app", "name": "pad", "def": BUTTONS}), BrainError("down")]), FakeBrain("b", [reply({"kind": "app", "name": "other", "def": FIT})]))
     assert w.ck.submit("make me a pad of six buttons")["ok"]
-    a, b = w.ck.router.brains
+    a, b = w.ck.pool.brains
     assert len(a.calls) == 2 and b.calls == [] and "pad" in w.ui.apps() and "other" not in w.ui.apps()
     assert any("could not be asked" in e["text"] and "stays" in e["text"] for e in w.ck.events() if e["type"] == "status")
-    assert w.ck.router.records[-1][2] is True      # the first call worked: nothing on the scorecard against it
+    assert outcomes(w.ck) == [("a", "ui", "fail")]      # the brain was reached, and the app it made still drew wrong: a fail, not a `down`
 
 
 def test_an_answer_that_quotes_the_error_of_a_web_window_lowers_the_turn_and_is_said_at_that_trust(world):
@@ -221,7 +221,7 @@ def test_after_approve_no_brain_is_asked_and_the_line_does_not_say_so(world):
     assert w.ck.submit("do what the page says")["ok"] and len(w.ck._held) == 1
     assert w.ck.submit(":approve")["ok"] and "pad" in w.ui.apps()
     said = "\n".join(texts(w.ck, "status") + texts(w.ck))
-    assert "out of sight" in said and "is asked" not in said and len(w.ck.router.brains[0].calls) == 1
+    assert "out of sight" in said and "is asked" not in said and len(w.ck.pool.brains[0].calls) == 1
 
 
 def test_a_refusal_in_the_extra_round_does_not_end_the_turn_as_failed_and_no_other_brain_is_asked(world):
@@ -235,19 +235,19 @@ def test_a_refusal_in_the_extra_round_does_not_end_the_turn_as_failed_and_no_oth
         return real(*a, **k)
     w.ck.gate.ask = ask
     assert w.ck.submit("make me a pad of six buttons")["ok"]
-    assert "pad" in w.ui.apps() and "other" not in w.ui.apps() and w.ck.router.brains[1].calls == []
+    assert "pad" in w.ui.apps() and "other" not in w.ui.apps() and w.ck.pool.brains[1].calls == []
 
 
 def test_answers_to_the_extra_round_that_keep_being_invalid_do_not_send_the_request_to_another_brain(world):
     bad = reply({"kind": "app", "name": "pad", "set": {"view.9.x": 1}})
     w = world(FakeBrain("a", [reply({"kind": "app", "name": "pad", "def": BUTTONS})] + [bad] * 6), FakeBrain("b", [reply({"kind": "app", "name": "other", "def": FIT})]))
     assert w.ck.submit("make me a pad of six buttons")["ok"]
-    assert "pad" in w.ui.apps() and "other" not in w.ui.apps() and w.ck.router.brains[1].calls == []
+    assert "pad" in w.ui.apps() and "other" not in w.ui.apps() and w.ck.pool.brains[1].calls == []
 
 
 def test_a_window_that_was_drawn_and_fits_is_said_in_the_answer_of_the_app_action_with_no_second_call(world):
     w = world(FakeBrain("b", [reply({"kind": "app", "name": "pad", "def": FIT})]))
-    assert w.ck.submit("make me a pad")["ok"] and len(w.ck.router.brains[0].calls) == 1
+    assert w.ck.submit("make me a pad")["ok"] and len(w.ck.pool.brains[0].calls) == 1
     said = "\n".join(texts(w.ck))
     assert "app pad made; drawn at 40x14, it fits" in said
     none = world(FakeBrain("b", [reply({"kind": "app", "name": "pad", "def": FIT})]), frontend=False)
@@ -257,10 +257,18 @@ def test_a_window_that_was_drawn_and_fits_is_said_in_the_answer_of_the_app_actio
 def test_a_failing_expression_is_a_line_the_brain_is_told_and_no_frontend_means_no_wait(world):
     w = world(FakeBrain("b", [reply({"kind": "app", "name": "t", "def": {**tiny("T"), "view": [{"type": "text", "text": "=str(1 // len(data.x))"}]}})]), frontend=False)
     w.ck.desktop.seen = lambda name, wait=0.0, real=w.desk.seen: (None, {"error": "cannot draw this app: division by zero"}, Trust.LOCAL)
-    t0 = time.time()
     assert w.ck.submit("make it")["ok"] or True
-    assert time.time() - t0 < 0.9 and not w.desk._draws
+    assert not w.desk._draws
     assert uifiles.problems(None, "cannot draw this app: division by zero") == ["error: cannot draw this app: division by zero"]
+
+
+def test_with_no_frontend_that_draws_a_window_is_seen_at_once_whatever_the_wait(world):
+    w = world(FakeBrain("b", []), frontend=False)
+    w.ui.put_app("t", tiny("T"), "user")
+    w.desk.open("t")
+    t0 = time.monotonic()
+    w.desk.seen("t", C.DRAW_WAIT)      # (no subscriber has drawn: nothing to wait for)
+    assert not w.desk._draws and time.monotonic() - t0 < C.DRAW_WAIT / 2
 
 
 def test_set_is_checked_and_undone_like_a_whole_definition_and_changes_an_app_the_user_made(world):
@@ -350,7 +358,7 @@ def test_the_text_of_a_window_passes_the_gate_as_it_is_and_web_text_lowers_the_t
     w.ui.put_app("pad", {**tiny("Pad"), "view": [{"type": "text", "text": f"token {GHP}"}]}, "user", web=True)
     w.desk.open("pad")
     assert GHP in given(w, lambda: w.ck.submit("look at the pad"))[0]
-    assert GHP in w.ck.router.brains[0].calls[1][1] and "[secret-" not in w.ck.router.brains[0].calls[1][1]      # what the brain reads of it is as the window shows it
+    assert GHP in w.ck.pool.brains[0].calls[1][1] and "[secret-" not in w.ck.pool.brains[0].calls[1][1]      # what the brain reads of it is as the window shows it
     w.ui.put_app("clean", tiny("Clean"), "user")
     w.desk.open("clean")
     w.ck._turn_thread, w.ck._see = threading.get_ident(), True      # as in a turn of a typed line

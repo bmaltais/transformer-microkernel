@@ -80,7 +80,7 @@ def test_an_app_binds_tmk_names_and_the_owners_apps_draw(ck, tmp_path):
     apps = {n: e.definition for n, e in UILayer(U.StateDir(str(tmp_path / "owner")), H).apps().items()}
     bound = {n: d for n, d in apps.items() if any(s.startswith("tmk.") for s in A.bindings(d).values())}
     assert {"aitop", "glassterm", "settings", "telemetry", "tokens"} <= set(bound), "the owner has apps on tmk.*"
-    ck.router.record("slow", "command", False, 0.1, why="a page's words")      # (what :brains shows is labelled, the tokens the owner's app draws are not)
+    ck.outcomes.record("slow", "chat", "command", "fail", 0.1)      # (the owner's apps draw the outcome tallies: names and numbers, no label)
     for n, d in bound.items():
         ck.desktop.ui.put_app("own_" + n[:20], d, "user")
         win = ck.desktop.open("own_" + n[:20])
@@ -135,9 +135,9 @@ def test_a_producer_runs_once_for_readers_that_ask_together():
 
 
 def test_a_fact_that_quotes_outside_text_is_scrubbed_and_labelled(ck):
-    ck.router.record("slow", "command", False, 0.1, why="the page said <b>hello</b>")
+    ck.outcomes.record("slow", "chat", "command", "fail", 0.1)
     obj, low = ck.facts.read("scores")
-    assert low == Trust.WEB and obj["scores"][0]["why"] == "the page said <b>hello</b>" and {"settings", "talks"} <= set(obj)
+    assert low is None and obj["scores"] == [{"task": "command", "brain": "slow", "tries": 1, "passes": 0, "corrected": 0, "down": 0, "avg_seconds": 0.1}] and {"settings", "talks"} <= set(obj)      # no text: the log holds names and numbers
     assert ck.facts.read("brains") == (ck.gate.tokens.snapshot(), None) and ck.facts.read("telemetry")[1] is None and "tokens" not in ck.facts.names
     assert ck.facts.read("calls") == ([], None)
     ck.gate.brainlog.open("claude", "turn", 1, "list files")
@@ -145,8 +145,8 @@ def test_a_fact_that_quotes_outside_text_is_scrubbed_and_labelled(ck):
 
 
 def test_an_app_that_binds_a_labelled_fact_is_lowered_to_its_trust(ck):
-    ck.router.record("slow", "command", False, 0.1, why="a page's words")
-    wid = shown(ck, "brainsapp", "=str(len(b.scores))", {"b": "tmk.scores"})
+    ck.gate.brainlog.open("claude", "turn", 1, "list files")
+    wid = shown(ck, "brainsapp", "=str(len(b))", {"b": "tmk.calls"})
     assert wait_for(lambda: window_text(ck, wid) == ["1"], 3), window_text(ck, wid)
     assert ck.desktop._wins[wid].inst.trust == Trust.WEB
     wid2 = shown(ck, "plain", "=str(t.tools)", {"t": "tmk.telemetry"})
@@ -154,8 +154,8 @@ def test_an_app_that_binds_a_labelled_fact_is_lowered_to_its_trust(ck):
 
 
 def test_a_line_that_reads_a_labelled_fact_is_lowered_and_says_which_file(ck):
-    ck.router.record("slow", "command", False, 0.1, why="a page's words")
-    ck.submit("cat /sys/scores.json | json - scores 0 why")
+    ck.gate.brainlog.open("claude", "turn", 1, "list files")
+    ck.submit("cat /sys/calls.json")
     assert ck._recent[-1][0] == "kernel" and ck._recent[-1][2] == Trust.WEB      # (what the prompts that quote the output count it as)
     ck.submit("cat /sys/telemetry.json")
     assert ck._recent[-1][2] == Trust.LOCAL
@@ -267,15 +267,15 @@ def test_changes_by_a_web_shaped_layer_change_are_labelled_web(ck):
     assert low == Trust.WEB and obj, obj
 
 
-def test_the_shipped_brains_app_draws_the_scores_fact_and_is_lowered_to_the_trust_of_what_it_quotes(ck):
-    ck.router.record("slow", "command", False, 0.1, why="a page said")
+def test_the_shipped_brains_app_draws_the_scores_fact_and_keeps_the_trust_of_the_owner(ck):
+    ck.outcomes.record("slow", "chat", "command", "fail", 0.1)
     ck.desktop.open("brains")
 
     def drawn():
         win = next((w for w in ck.desktop.snapshot()["windows"] if w["name"] == "brains"), None)
         return json.dumps(win["frame"]["blocks"]) if win else ""
-    assert wait_for(lambda: "a page said" in drawn() and "command / slow" in drawn(), 5), drawn()
-    assert ck.desktop._wins[next(w for w in ck.desktop.snapshot()["windows"] if w["name"] == "brains")["win"]].inst.trust == Trust.WEB      # (a failure quotes a server)
+    assert wait_for(lambda: "command / slow" in drawn(), 5), drawn()
+    assert ck.desktop._wins[next(w for w in ck.desktop.snapshot()["windows"] if w["name"] == "brains")["win"]].inst.trust >= Trust.MODEL      # (a row is a name and numbers: no outsider's text)
     assert ck.facts.read("scores", False)[0]["scores"][0]["brain"] == "slow"
 
 
@@ -318,3 +318,36 @@ def test_the_rate_is_over_the_last_seconds_and_zero_at_rest():
     assert r.add(1000, 1.0, now=102.0) == (500, 0.5, 2.0)
     assert r.add(1000, 1.0, now=110.0)[:2] == (0, 0.0)      # (the work is past the window)
     assert r.add(1000, 1.0, now=111.0)[:2] == (0, 0.0)
+
+
+# ---- the outcome log is a folder of the OS that only the host writes (brains layer PR 3) -------------------------------------------------------
+
+
+def test_the_outcome_log_is_read_by_a_line_and_no_line_can_write_remove_or_clear_it(ck):
+    ck.outcomes.record("slow", "chat", "command", "fail", 0.1)
+    assert say(ck, "cat /var/brains/log").split()[1:7] == ["chat", "command", "slow", "-", "-", "fail"]
+    assert say(ck, "ls /var/brains")
+    for line in ("rm /var/brains/log", "echo x > /var/brains/log", "echo x > /var/brains/days/other", "mkdir /var/brains/more", "rm -r /var/brains"):
+        ck.submit(line)
+    assert say(ck, "cat /var/brains/log").split()[3:7] == ["slow", "-", "-", "fail"] and len(ck.outcomes.files()["log"].splitlines()) == 1
+    assert os.path.isfile(os.path.join(ck.runtime.state.path, "brains", "log"))      # the host's file is where it was
+
+
+def test_a_call_recorded_while_a_line_reads_the_scores_blocks_neither(ck):
+    """The deadlock of the first design: the log took a lock of the runtime that the reading line already held."""
+    stop, errors = threading.Event(), []
+
+    def writer():
+        try:
+            while not stop.is_set():
+                ck.outcomes.record("slow", "sleep", "command", "down", 0.1)
+        except Exception as e:  # noqa: BLE001 - reported to the test below
+            errors.append(e)
+    t = threading.Thread(target=writer, daemon=True)
+    t.start()
+    done = threading.Thread(target=lambda: [ck.submit("cat /sys/scores.json") for _ in range(15)], daemon=True)
+    done.start()
+    done.join(60)
+    stop.set()
+    t.join(5)
+    assert not done.is_alive() and not t.is_alive() and not errors

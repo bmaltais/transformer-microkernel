@@ -15,7 +15,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import prompt_text as PT
-from test_cockpit import FakeBrain, FakeNet, Resp, reply, texts
+from test_cockpit import FakeBrain, FakeNet, Resp, outcomes, reply, texts
 from test_desktop import World
 
 from tmk import appspec
@@ -104,7 +104,7 @@ def untouched(w):
     """What a later prompt, the trace, the reflexes and the retry heuristic read."""
     ck = w.ck
     return (list(ck._recent), dict(ck._talks), ck.trace.records(), ck.reflexes.list(), ck.memory.all(), ck._last_ask, ck._asked, ck._said_q, list(ck._held),
-            list(ck.history), list(ck.router.records), ck.router.corrections, ck._rec)
+            list(ck.history), outcomes(ck), ck._rec)
 
 
 # ---- the answer lands in the window ---------------------------------------------------------------------------------------------------------
@@ -164,7 +164,7 @@ def test_a_lookup_makes_the_window_web_and_leaves_the_conversation_the_trace_and
     assert untouched(w) == before
     assert not [e for e in events(w, "output") if "curl" in e["cmd"]]      # the page is not shown in the transcript: only the brain and the window have it
     assert "Already done in this question" in brain.calls[1][1] and page in brain.calls[1][1]
-    assert w.rt.calls == ["echo before"] and not w.ck.router.records
+    assert w.rt.calls == ["echo before"] and not outcomes(w.ck)
     # the user's next typed line: full trust, none of the page, none of the app's words
     asked = len(brain.calls)
     assert w.ck.submit("hello there")["ok"]

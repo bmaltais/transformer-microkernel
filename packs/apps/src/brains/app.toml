@@ -3,6 +3,6 @@
 
 [app]
 name = "brains"
-version = "1.0.0"
-summary = "The brains: how each did on each task, what each is set to, and the conversations open with them."
+version = "1.1.0"
+summary = "The brains: how each did on each task (from the outcome log), what each is set to, and the conversations open with them."
 title = "Brains"

@@ -47,7 +47,7 @@ from .userfs import quote, usage_ok
 
 NAME = "evo.tmk"
 MISSING = "/tmp/.nofile"       # a file that is not there
-TASK = "evolve"               # the scorecard's task type
+TASK = "evolve"               # the outcome log's task type
 SAVING = 5                    # percent of the incumbent's tokens an optimization must save
 MAX_RUNS, MAX_CANDIDATES = 50, 8
 MAX_TRACE_CASES, MAX_FILE_CASES, FILE_MAX = 4, 2, 2048
@@ -279,7 +279,6 @@ class _Cand:
     verdict: str = "brain"
     why: str = ""
     detail: str = ""
-    noted: str = ""         # what the scorecard keeps instead of `why` when `why` may hold the user's text (a mismatch of the live check)
     tokens: int | None = None
     source: str = ""
     entry: dict | None = field(default=None, repr=False)
@@ -295,12 +294,12 @@ class _Cand:
 
 class Evolution:
     """The arena of one state dir. note: what the user should know about evo.tmk after a recovery, else "". `system()` gives the Tiny C
-    description a brain is told (the system prompt plus the skill tiny-c); `trace` is a tmk.trace.Trace; `router` a tmk.brains.Router; `gate` the
+    description a brain is told (the system prompt plus the skill tiny-c); `trace` is a tmk.trace.Trace; `outcomes` a tmk.outcomes.Outcomes (each candidate's call is a line of the log: a won, lost or benchmark verdict is a pass); `gate` the
     tmk.gate.Gate every brain call goes through (the policy, the day's calls, the secret check). `brains`: the list of brains, or a function that gives the list in use now (the person adds brains while it runs)."""
 
-    def __init__(self, runtime, brains, router, trace, state, base_abi, system, gate=None):
+    def __init__(self, runtime, brains, outcomes, trace, state, base_abi, system, gate=None):
         self._brains = brains if callable(brains) else list(brains)
-        self.rt, self.router, self.trace, self._system = runtime, router, trace, system
+        self.rt, self.outcomes, self.trace, self._system = runtime, outcomes, trace, system
         self.gate = gate or Gate()     # the dev profile: there is no ungated way to ask a brain
         self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty, SUMMARY, CAPABILITIES)
         self._doc, self.note = self._file.load()
@@ -390,7 +389,7 @@ class Evolution:
         run = self._new_run(request, incumbent, cands)
         promoted, why = (False, "no candidate was both right and cheaper" if todo else "no brain gave a usable program") if winner is None else self._promote(request, incumbent, snap, winner, cases, cancel, say)
         if not promoted and winner is not None:
-            winner.why, winner.noted = why, "its version won the trial but was not installed"
+            winner.why = why
         self._record(run, cands)
         return Result(promoted, [c.row() for c in cands], why, self._text(request, incumbent, cands, base, winner if promoted else None, why))
 
@@ -635,8 +634,8 @@ class Evolution:
                 "candidates": [{k: c.row()[k] for k in ("brain", "digest", "tokens", "verdict")} for c in cands]}
 
     def _record(self, run, cands):
-        for c in cands:   # every candidate is on the scorecard: a pass is a program that gave the right output
-            self.router.record(c.brain, TASK, c.verdict in ("won", "lost", "benchmark"), c.seconds, c.noted or c.why or c.verdict)
+        for c in cands:   # every candidate is in the outcome log: a pass is a program that gave the right output (no text goes there: why it failed is in the report)
+            self.outcomes.record(c.brain, "evolve", TASK, "ok" if c.verdict in ("won", "lost", "benchmark") else "fail", c.seconds)
         self._doc["runs"].append(run)
         self._save()
 

@@ -1,7 +1,6 @@
-"""tmk/brains.py: brains (fake claude script, local http.server), TOML registry, scorecard and ranking. No real model, no network."""
+"""tmk/brains.py: brains (fake claude script, local http.server), TOML registry, the pool and the check of what `pick` answers. No real model, no network."""
 import json
 import os
-import random
 import stat
 import sys
 import threading
@@ -18,9 +17,10 @@ from tmk.brains import (
     ClaudeBrain,
     CommandBrain,
     OpenAIBrain,
-    Router,
+    Pool,
     classify_task,
     load_brains,
+    pick_answer,
 )
 from tmk.store import DirStore
 
@@ -286,13 +286,6 @@ def test_secrets_never_reach_errors_or_reprs(server, monkeypatch, tmp_path):
     with pytest.raises(BrainError, match="NAME of an environment variable") as e:
         load_brains(cfg)
     assert SECRET not in str(e.value)
-    store = DirStore(tmp_path / "s")
-    r = Router([b], store)
-    monkeypatch.setenv("TEST_KEY", SECRET)
-    with pytest.raises(BrainError) as e:
-        b.ask("s", "x")
-    r.record(b, "command", False, 1.0, str(e.value))
-    assert SECRET not in store.get(brains.SCORECARD).decode() and SECRET not in json.dumps(r.scores())
 
 
 # ---- registry ---------------------------------------------------------------------------------------------------------
@@ -304,7 +297,7 @@ def _load(tmp_path, text):
 
 
 def test_docstring_example_loads(tmp_path):
-    example = "\n".join(row[4:] for row in brains.__doc__.split("Registry")[1].split("\n\n", 1)[1].split("\n\nThe Router")[0].splitlines())
+    example = "\n".join(row[4:] for row in brains.__doc__.split("Registry")[1].split("\n\n", 1)[1].split("\n\nA brain is remote")[0].splitlines())
     got = _load(tmp_path, example)
     assert [b.name for b in got] == ["claude", "local", "ollama", "gemini"]
     claude, local, ollama, gemini = got
@@ -357,149 +350,56 @@ def test_classify_task():
     assert classify_task("") == "command"
 
 
-# ---- the router -------------------------------------------------------------------------------------------------------
+# ---- the pool, and the answer of `pick` ------------------------------------------------------------------------------
 
 class Fake(brains.Brain):
-    pass
+    def __init__(self, name, **kw):
+        super().__init__(name, **kw)
+        self._cost = {"opus": 5.0, "sonnet[1m]": 1.0}      # the models the person priced
 
 
-def firsts(router, task, n, **kw):
-    out = {}
-    for _ in range(n):
-        name = router.rank(task, **kw)[0].name
-        out[name] = out.get(name, 0) + 1
-    return out
-
-
-def test_router_learns_the_better_brain_and_keeps_it_after_a_reload(tmp_path):
-    good, weak = Fake("good"), Fake("weak")
-    store, world = DirStore(tmp_path), random.Random(7)
-    r = Router([good, weak], store, rng=random.Random(1))
-    picks = []
-    for _ in range(80):
-        b = r.rank("build")[0]
-        picks.append(b.name)
-        ok = world.random() < (0.9 if b is good else 0.3)
-        r.record(b, "build", ok, 1.0, "" if ok else "tc failed")
-    assert picks[-40:].count("good") >= 34
-    assert "weak" in picks                      # it was tried at least once
-    again = Router([good, weak], store, rng=random.Random(2))
-    assert firsts(again, "build", 100)["good"] >= 90
-    assert {(s["brain"], s["task"]) for s in again.scores()} == {("good", "build"), ("weak", "build")}
-    assert firsts(again, "ui", 200).get("weak", 0) > 60    # another task type starts even: nothing carries over
-
-
-def test_uncertain_brains_still_get_probed(tmp_path):
-    known, fresh = Fake("known"), Fake("fresh")
-    r = Router([known, fresh], DirStore(tmp_path), rng=random.Random(3))
-    for _ in range(20):
-        r.record(known, "command", True, 0.5)
-    got = firsts(r, "command", 300)
-    assert 0 < got["fresh"] < 100 and got["known"] > 200
-
-
-def test_cost_breaks_ties(tmp_path):
-    local, cloud = Fake("local", cost=0), Fake("cloud", cost=1)
-    r = Router([cloud, local], DirStore(tmp_path), rng=random.Random(4))
-    for b in (local, cloud):
-        for _ in range(20):
-            r.record(b, "command", True, 1.0)
-    assert firsts(r, "command", 200)["local"] >= 170
-
-
-def test_latency_breaks_ties(tmp_path):
-    quick, slow = Fake("quick"), Fake("slow")
-    r = Router([slow, quick], DirStore(tmp_path), rng=random.Random(5))
-    for _ in range(30):
-        r.record(quick, "command", True, 1.0)
-        r.record(slow, "command", True, 60.0)
-    assert firsts(r, "command", 200)["quick"] >= 150
-
-
-def test_vision_filter_and_single_brain(tmp_path):
-    eye, blind = Fake("eye", vision=True), Fake("blind")
-    r = Router([blind, eye], DirStore(tmp_path), rng=random.Random(6))
-    assert [b.name for b in r.rank("vision", vision=True)] == ["eye"]
-    assert sorted(b.name for b in r.rank("command")) == ["blind", "eye"]
-    assert Router([blind], DirStore(tmp_path / "x")).rank("vision", vision=True) == []
-    solo = Router([blind], DirStore(tmp_path / "y"))
-    solo.record("blind", "command", False, 1.0, f"{brains.TRANSPORT} down")
-    assert solo.rank("command") == [blind]      # the only brain is never left out
-    assert Router([], DirStore(tmp_path / "z")).rank("command") == []
-
-
-def test_transport_failure_sits_out_for_a_minute(tmp_path):
-    now = [1000.0]
+def test_pick_answer_takes_a_brain_a_model_and_an_effort_or_dashes():
     a, b = Fake("a"), Fake("b")
-    r = Router([a, b], DirStore(tmp_path), rng=random.Random(8), clock=lambda: now[0])
-    r.record(a, "command", False, 5.0, f"{brains.TRANSPORT} a: timed out")
-    assert {r.rank("command")[0].name for _ in range(30)} == {"b"} and len(r.rank("command")) == 1
-    now[0] += 59
-    assert len(r.rank("command")) == 1
-    now[0] += 2
-    assert len(r.rank("command")) == 2
-    r.record(a, "command", False, 5.0, f"{brains.TRANSPORT} a: timed out")     # out again; a good answer ends it
-    r.record(a, "command", True, 1.0)
-    assert len(r.rank("command")) == 2
-    r.record(b, "command", False, 1.0, "bad json")                              # a bad answer is not a transport failure
-    assert len(r.rank("command")) == 2
+    assert pick_answer("b opus high\n", [a, b]) == (b, "opus", "high")
+    assert pick_answer("a - -", [a, b]) == (a, None, None)
+    assert pick_answer("  a   sonnet[1m]  -  ", [a, b]) == (a, "sonnet[1m]", None)
 
 
-def test_correct_last_turns_one_pass_into_a_fail(tmp_path):
-    store = DirStore(tmp_path)
-    a = Fake("a")
-    r = Router([a], store)
-    assert r.correct_last() is False
-    r.record(a, "build", True, 2.0)
-    assert r.correct_last() is True and r.correct_last() is False
-    s = r.scores()[0]
-    assert (s["tries"], s["passes"], s["why"]) == (1, 0, "corrected by the user")
-    saved = json.loads(store.get(brains.SCORECARD))
-    assert saved["calls"][-1]["ok"] is False and Router([a], store).scores() == r.scores()
-    r.record(a, "build", False, 1.0, "tc failed")
-    assert r.correct_last() is False            # the last call was not a pass
+def test_pick_answer_takes_no_model_the_person_did_not_price_and_no_dear_effort_that_is_not_the_entrys_own():
+    own = Fake("a")
+    own.model, own.effort = "haiku", "max"
+    assert pick_answer("a haiku max", [own]) == (own, "haiku", "max")      # its own model and effort
+    assert pick_answer("a opus high", [own]) == (own, "opus", "high")      # a model of its price table
+    plain = Fake("b")
+    for text in ("b gpt-9 -", "b - max", "b - xhigh", "b opus max", "b haiku -"):
+        assert pick_answer(text, [plain]) is None, text
+    assert pick_answer("b opus xhigh", [plain]) is None and pick_answer("b opus high", [plain]) == (plain, "opus", "high")
 
 
-def test_calls_are_kept_and_capped(tmp_path):
-    store = DirStore(tmp_path)
-    r = Router([Fake("a")], store)
-    for i in range(brains.KEEP_CALLS + 5):
-        r.record("a", "command", i % 2 == 0, 0.1, f"why {i}")
-    calls = json.loads(store.get(brains.SCORECARD))["calls"]
-    assert len(calls) == brains.KEEP_CALLS and calls[-1]["why"] == f"why {brains.KEEP_CALLS + 4}"
-    assert set(calls[-1]) == {"time", "task", "brain", "ok", "seconds", "why"}
-    assert r.scores()[0]["tries"] == brains.KEEP_CALLS + 5       # the tally keeps counting past the log
+@pytest.mark.parametrize("text", ["", "-", "c - -", "a", "a - - -", "a --foo -", "a $(id) -", "a x" * 40 + " -", "a opus extreme", "a - HIGH", "a ../x -"])
+def test_pick_answer_refuses_what_is_not_a_brain_of_the_list_a_model_name_and_an_effort_of_the_scale(text):
+    assert pick_answer(text, [Fake("a"), Fake("b")]) is None
 
 
-@pytest.mark.parametrize("junk", [b"", b"{not json", b"[]", b'{"tally": 3, "calls": []}', b'{"tally": {"t": {"b": {"tries": 1}}}, "calls": []}',
-                                  b'{"tally": {"t": {"b": {"tries": 1, "passes": 5, "seconds": 1, "why": ""}}}, "calls": []}',
-                                  b'{"tally": {}, "calls": [{"x": 1}]}', b"\xff\xfe"])
-def test_corrupt_scorecard_starts_fresh(tmp_path, junk):
-    store = DirStore(tmp_path)
-    store.put(brains.SCORECARD, junk)
-    r = Router([Fake("a")], store)
-    assert r.scores() == []
-    r.record("a", "command", True, 1.0)
-    assert Router([Fake("a")], store).scores()[0]["passes"] == 1
+def test_pick_answer_never_takes_a_brain_that_is_not_left():
+    assert pick_answer("a - -", [Fake("b")]) is None
 
 
-def test_router_is_thread_safe(tmp_path):
-    r = Router([Fake("a"), Fake("b")], DirStore(tmp_path))
-    errors = []
+def test_the_pool_swaps_in_a_new_list_when_its_registry_changes():
+    class Reg:
+        n, made = 0, [[Fake("a")], [Fake("b"), Fake("c")]]
 
-    def turn(n):
-        try:
-            for i in range(25):
-                r.record(r.rank("command")[0], "command", i % 2 == 0, 0.01)
-                r.scores()
-        except Exception as e:      # noqa: BLE001
-            errors.append(e)
+        def generation(self):
+            return self.n
 
-    ts = [threading.Thread(target=turn, args=(n,)) for n in range(6)]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
-    assert not errors and sum(s["tries"] for s in r.scores()) == 150
-    assert len(json.loads(r.store.get(brains.SCORECARD))["calls"]) == 150
+        def brains(self):
+            return self.made[self.n]
+    reg = Reg()
+    pool = Pool(reg.brains(), reg)
+    held = pool.brains
+    assert [b.name for b in held] == ["a"] and pool.brains is held
+    reg.n = 1
+    assert [b.name for b in pool.brains] == ["b", "c"] and [b.name for b in held] == ["a"]
 
 
 def test_cancel_while_the_connect_hangs(monkeypatch):

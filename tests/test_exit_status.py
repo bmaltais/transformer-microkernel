@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeBrain, FakeRouter
+from test_cockpit import FakeBrain, FakePool
 
 from tmk import cockpit as C
 from tmk import dma
@@ -46,7 +46,7 @@ def test_the_kernel_shell_chains_on_the_status_and_keeps_the_status_of_the_line(
 
 def test_a_turn_says_the_exit_status_of_its_line_in_done(tmp_path):
     rt = Runtime(str(tmp_path / "state"))
-    ck = C.Cockpit(rt, FakeRouter([FakeBrain("b", [])]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([FakeBrain("b", [])]), DirStore(tmp_path / "docs"))
     try:
         assert ck.submit("echo hi")["exit"] == 0 and ck.submit("rm /missing")["exit"] == 1 and ck.submit("echo a && rm /missing || echo b")["exit"] == 0
         assert ck.submit("echo ok")["exit"] == 0      # the turn before it does not leak
@@ -57,7 +57,7 @@ def test_a_turn_says_the_exit_status_of_its_line_in_done(tmp_path):
 def test_a_line_the_engine_aborts_exits_124_with_a_reason_and_a_normal_line_still_exits_0(tmp_path):
     """A line over the turn's token limit is rolled back: it never happened, so it is no success (it gave 0 and printed nothing, and an app said "Copied")."""
     rt = Runtime(str(tmp_path / "state"), turn_max_tokens=60_000)
-    ck = C.Cockpit(rt, FakeRouter([FakeBrain("b", [])]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([FakeBrain("b", [])]), DirStore(tmp_path / "docs"))
     big = "cat " + "/big " * 8 + "> /copy"
     try:
         rt.put_files({"/big": (b"y" * 99 + b"\n") * 100})

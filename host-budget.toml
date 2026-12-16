@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40444
+lines = 40555
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -125,6 +125,7 @@ why = "the panel key: an OS app that is the Dock (9d). Its tiles are the state o
 "tmk/netaccess.py" = "net"
 "tmk/offload.py" = "net"
 "tmk/osfiles.py" = "files"
+"tmk/outcomes.py" = "brain"      # the outcome log of the brain calls (P6): the host alone sees what a call cost
 "tmk/packs.py" = "files"      # pack files: hostile input, read and written here
 "tmk/panels.py" = "draw"
 "tmk/policy.py" = "gate"
@@ -397,3 +398,10 @@ pr = 197
 by = 56
 service = "engine"
 why = "an app's `open` with text for the opened app's state: the kernel's app builtin writes it into the request line (OS side, 16 lines of C); the host only checks it against the other app's declared text variables, lowers it to the opener's trust and lets its triggers look (apps.py, desktop.py), since the instances live in the host"
+
+[[raise]]
+date = "2026-12-16"
+pr = 200
+by = 111
+service = "brain"
+why = "the Router (about 130 lines of Thompson sampling and a scorecard) is gone; the outcome log (outcomes.py: the host alone sees the time, tokens and cost of a call; it keeps the files in the state dir and shows them to the OS as the read-only folder /var/brains, so no line can write them and no runtime lock is taken), the seam that runs the tool `pick` and checks its answer against what the person priced and set, and the honest pass (what a turn made: a tool, an app that drew, a line exit) replace it; the choice itself is the grown tool `pick`, so only what the OS cannot see or do stays"

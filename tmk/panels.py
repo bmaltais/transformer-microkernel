@@ -147,7 +147,7 @@ def _pairs(p, rows, width, keyw=None, key_role="accent") -> list[Text]:
 # ---- F1 help ------------------------------------------------------------------------------------------------------------------
 HELP_ROWS = (
     ("Function keys", (("F1", "this help"), ("F2", "the telemetry app: tokens, speed, brains, latency"),
-                       ("F3", "canvas: the UIs drawn this session, and the pinned ones"), ("F4", "the brains app: their scorecard"),
+                       ("F3", "canvas: the UIs drawn this session, and the pinned ones"), ("F4", "the brains app: how each did"),
                        ("F5", "the layers app: each layer and what it offers"), ("F6", "apps: open one (with a desktop); F7-F9 can open an app or a pin"),
                        (":app calls", "watch a brain work: prompt, thinking, answer, checks (also while it works); a key in /etc/keys gives it one"),
                        ("F10", "leave, even with text on the line"),

@@ -184,7 +184,7 @@ def world(tmp_path):
 
 
 def prompt(w, line):
-    brain = w.ck.router.brains[0]
+    brain = w.ck.pool.brains[0]
     assert w.ck.submit(line)["ok"]
     return brain.calls[-1][1]
 
@@ -211,7 +211,7 @@ def test_every_request_lists_the_skills_that_are_on_and_a_request_that_needs_one
 def test_the_text_of_a_skill_a_brain_wrote_is_not_above_model_trust_and_nothing_gives_it_rights(world):
     w = world(reply(say="ok"))
     put(w.skills, "pottery", own("make pottery", "throw it on the wheel", by="brain:b"))
-    brain = w.ck.router.brains[0]
+    brain = w.ck.pool.brains[0]
     text, low, _ = w.ck._compose("please make pottery", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())
     assert "throw it on the wheel" in text and low == Trust.MODEL
     assert w.ck._compose("please make bread", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())[1] == Trust.KEYBOARD
@@ -229,7 +229,7 @@ def test_a_follow_up_of_the_same_turn_does_not_repeat_the_text(world):
 
 def prompt_of(w, line):
     assert w.ck.submit(line)["ok"]
-    return w.ck.router.brains[0].calls[-1][1]
+    return w.ck.pool.brains[0].calls[-1][1]
 
 
 def test_the_trust_of_a_skill_is_its_makers_and_a_users_skill_is_not_web_text(world):

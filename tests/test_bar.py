@@ -167,14 +167,14 @@ def test_a_candidate_completes_a_line_only_as_a_plain_name():
 
 
 def test_the_cockpit_gives_the_bar_its_view_and_keeps_the_switch(tmp_path):
-    from test_cockpit import FakeRouter, FakeRuntime
+    from test_cockpit import FakePool, FakeRuntime
 
     from tmk.store import DirStore
     rt = FakeRuntime()
     rt.cmds |= {"grep"}
     rt.grown = {"webby", "mine"}
     rt.tool_entries = lambda: [{"kind": "tas", "name": "webby", "web": True, "usage": "webby X"}, {"kind": "tas", "name": "mine", "usage": "mine FILE"}]
-    ck = C.Cockpit(rt, FakeRouter(()), DirStore(tmp_path / "docs"), None)
+    ck = C.Cockpit(rt, FakePool(()), DirStore(tmp_path / "docs"), None)
     ck.submit("echo hi")
     v = ck.bar_view("echo")
     assert v.history == ["echo hi"] and "echo" in v.known and v.looks is C._LOOKS and v.usage.startswith("echo hello")
@@ -198,9 +198,9 @@ def test_the_cockpit_gives_the_bar_its_view_and_keeps_the_switch(tmp_path):
     assert ck.bar_view("echo") is None            # a question waits
     ck._answering = None
     ck.submit(":bar off")
-    assert ck.bar_view("echo") is None and not ck.bar_on and C.Cockpit(rt, FakeRouter(()), DirStore(tmp_path / "docs"), None).bar_on is False
+    assert ck.bar_view("echo") is None and not ck.bar_on and C.Cockpit(rt, FakePool(()), DirStore(tmp_path / "docs"), None).bar_on is False
     ck.submit(":bar on")
-    assert ck.bar_on and ck.bar_view("echo") is not None and C.Cockpit(rt, FakeRouter(()), DirStore(tmp_path / "docs"), None).bar_on is True
+    assert ck.bar_on and ck.bar_view("echo") is not None and C.Cockpit(rt, FakePool(()), DirStore(tmp_path / "docs"), None).bar_on is True
     assert [e["text"] for e in ck.events() if e.get("cmd") == ":bar"] == ["the input bar is off", "the input bar is on"]
     ck.submit(":bar maybe")
     assert any("usage: :bar" in e.get("text", "") for e in ck.events())

@@ -13,7 +13,16 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import prompt_text as PT
-from test_cockpit import PAYLOAD, FakeBrain, FakeRouter, FakeRuntime, reply, run
+from test_cockpit import (
+    PAYLOAD,
+    FakeBrain,
+    FakePool,
+    FakeRuntime,
+    corrected,
+    outcomes,
+    reply,
+    run,
+)
 
 from tmk import cockpit as C
 from tmk import evo as E
@@ -71,12 +80,6 @@ class Runtime(FakeRuntime):
         return self.apart
 
 
-class Router(FakeRouter):
-    def correct_last(self):
-        self.corrections += 1
-        return True
-
-
 class Evolution:
     """What Cockpit asks of tmk.evo.Evolution: run(request, cancel, status), devolve(name), rows()."""
 
@@ -106,13 +109,13 @@ class Evolution:
 def mk(tmp_path):
     made = []
 
-    def build(*brains, runtime=None, root=None, evolution=None, layers=True, router=None):
+    def build(*brains, runtime=None, root=None, evolution=None, layers=True, pool=None):
         for b in brains:
             b.remote = False       # these tests are about the idle pass, not about its budget (tests/test_self_spend.py): a local brain is not limited
         rt, root = runtime or Runtime(), root or tmp_path
         st = U.StateDir(str(root / "state"))
         rx, mem, tr = (R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H)) if layers else (None, None, None)
-        ck = C.Cockpit(rt, router or Router(brains), DirStore(root / "docs"), None, rx, mem, tr,
+        ck = C.Cockpit(rt, pool or FakePool(brains), DirStore(root / "docs"), None, rx, mem, tr,
                        (lambda: (R.Reflexes(st, H), M.Memory(st, H))) if layers else None, evolution)
         made.append(ck)
         return ck, rt
@@ -140,7 +143,7 @@ def fresh(tmp_path):
 
 
 def teach(ck, n, line=LINE, cmds=("ls",)):
-    ck.router.brains[0].replies += [reply(*[run(c) for c in cmds])] * n
+    ck.pool.brains[0].replies += [reply(*[run(c) for c in cmds])] * n
     for _ in range(n):
         assert ck.submit(line)["ok"]
 
@@ -238,7 +241,7 @@ def test_a_correction_marks_the_last_brain_record(mk):
     ck, _rt = mk(FakeBrain("b", [reply(run("ls")), reply(run("ls"))]))
     ck.submit(LINE)
     ck.submit("no, that is wrong")
-    assert ck.router.corrections == 1 and [x["corrected"] for x in ck.trace.records()] == [True, False]
+    assert corrected(ck) == 1 and [x["corrected"] for x in ck.trace.records()] == [True, False]
 
 
 def test_without_a_trace_nothing_is_recorded_and_sleep_says_so(mk):
@@ -295,7 +298,7 @@ def test_forget_removes_a_fact_only_the_trace_holds_and_says_how_many_lines(mk, 
     assert ck.submit(":forget my salary is ninety thousand")["ok"] and "1 typed line" in texts(ck)[-1] and "nothing to forget" not in texts(ck)[-1]
     assert [r["line"] for r in ck.trace.records()] == ["show the salary review"] and "ninety" not in Path(os.path.join(state(tmp_path).path, T.NAME)).read_text(errors="replace")
     assert ck.history == ["show the salary review"] and not any("ninety" in str(e) for e in ck.events())
-    brain = ck.router.brains[0]
+    brain = ck.pool.brains[0]
     n = len(brain.calls)
     assert ck.submit(":sleep")["ok"] and "nothing learned" in texts(ck)[-1] and ck.memory.count() == 0 and len(brain.calls) == n   # no line left to ask about
 
@@ -358,10 +361,10 @@ def test_the_criterion_two_answers_then_sleep_then_no_brain_even_after_reopening
     assert ck.submit(LINE)["ok"] and len(brain.calls) == 3          # served by the reflex
     assert ck.close() is None
     ck2, _rt2 = mk(FakeBrain("b", []), root=tmp_path)                # the same state dir, opened again
-    assert ck2.submit(LINE)["ok"] and ck2.router.brains[0].calls == [] and "ran ls" in texts(ck2)[-1]
+    assert ck2.submit(LINE)["ok"] and ck2.pool.brains[0].calls == [] and "ran ls" in texts(ck2)[-1]
 
 
-def test_sleep_asks_the_brain_the_router_puts_first_and_says_what_it_learned_in_a_table_free_line(mk):
+def test_sleep_asks_the_brain_that_answered_the_line_and_says_what_it_learned_in_a_table_free_line(mk):
     first, second = FakeBrain("first", [reply(run("ls"))]), FakeBrain("second", [])
     ck, _rt = mk(first, second)
     first.replies = [reply(run("ls"))] * 2
@@ -396,8 +399,8 @@ def test_a_transport_failure_of_the_sleep_brain_is_scored_an_answer_is_not(mk):
     ev = threading.Event()
     with pytest.raises(BrainError):
         ck._sleep_ask("p", ev, "b")
-    assert ck.router.records == [("b", "command", False, "transport: connection refused")]
-    assert ck._sleep_ask("p", ev, "b").value.say == "" and len(ck.router.records) == 1 and ck.telemetry()["brain_calls"] == 2
+    assert outcomes(ck) == [("b", "command", "down")]
+    assert ck._sleep_ask("p", ev, "b").value.say == "" and len(outcomes(ck)) == 1 and ck.telemetry()["brain_calls"] == 2
     with pytest.raises(BrainError, match="no brain"):
         mk(layers=True)[0]._sleep_ask("p", ev, "b")
     with pytest.raises(BrainError, match="no longer configured"):
@@ -451,7 +454,7 @@ def test_a_brain_that_is_not_configured_any_more_is_not_asked_by_sleep(mk):
     first, second = FakeBrain("first", [BrainError("transport: down")]), FakeBrain("second", [reply(say="ok")])
     ck, _rt = mk(first, second)
     assert ck.submit(FACT_LINE)["ok"]
-    ck.router.brains.remove(second)
+    ck.pool.brains.remove(second)
     n = len(first.calls)
     assert ck.submit(":sleep")["ok"] and "nothing learned" in texts(ck)[-1] and len(first.calls) == n and len(second.calls) == 1
     assert [r["line"] for r in ck.trace.records()] == [FACT_LINE]
@@ -602,7 +605,7 @@ def test_a_forget_wins_over_a_pass_that_is_asking_a_brain(mk, tmp_path):
             self.asked.set()
             gate.wait(5)
             return answer
-    ck.router.brains[0] = slow = Slow("b", [])
+    ck.pool.brains[0] = slow = Slow("b", [])
     slow.remote = False
     cancel = threading.Event()
     box = []
@@ -887,7 +890,7 @@ def engine(tmp_path):
     def open_(*brains):
         st = U.StateDir(str(tmp_path / "state"))
         rt = Real(st.path)
-        ck = C.Cockpit(rt, Router(brains), DirStore(tmp_path / "docs"), None, R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H),
+        ck = C.Cockpit(rt, FakePool(brains), DirStore(tmp_path / "docs"), None, R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H),
                        lambda: (R.Reflexes(st, H), M.Memory(st, H)))
         opened.append(ck)
         return ck, rt
@@ -940,11 +943,11 @@ def test_evolve_with_scripted_brains_installs_the_cheaper_tool_and_devolve_puts_
     rt = Real(st.path)
     chat = FakeBrain("chat", [reply(run("lines /home/a.txt"))] * 3)
     trace = T.Trace(st, abi)
-    ck = C.Cockpit(rt, Router([chat]), DirStore(tmp_path / "docs"), None, R.Reflexes(st, H), M.Memory(st, H), trace,
+    ck = C.Cockpit(rt, FakePool([chat]), DirStore(tmp_path / "docs"), None, R.Reflexes(st, H), M.Memory(st, H), trace,
                    lambda: (R.Reflexes(st, H), M.Memory(st, H)))
     try:
         assert rt.build("lines", LINES_SLOW)["ok"]
-        ck.evolution = E.Evolution(rt, [EvoBrain("fast", fenced(LINES_FAST)), EvoBrain("off", fenced(LINES_OFF_BY_ONE))], Router([]), trace, st, abi, ck._system)
+        ck.evolution = E.Evolution(rt, [EvoBrain("fast", fenced(LINES_FAST)), EvoBrain("off", fenced(LINES_OFF_BY_ONE))], ck.outcomes, trace, st, abi, ck._system)
         for _ in range(3):
             assert ck.submit(LINE)["ok"]                                            # a reflex that runs the tool, and the trace that uses it
         assert ck.reflexes.live() == 1 and len(chat.calls) == 3
@@ -979,7 +982,7 @@ def test_sleep_on_the_real_runtime_reads_the_folder_from_the_cache_and_serves_th
     assert ck.submit(":sleep")["ok"] and "1 reflex live" in texts(ck)[-1]
     ck.close()
     ck2, _ = engine(FakeBrain("b", []))
-    assert ck2.submit(LINE)["ok"] and ck2.router.brains[0].calls == []
+    assert ck2.submit(LINE)["ok"] and ck2.pool.brains[0].calls == []
 
 
 # ---- the calls the OS starts by itself: `:budget` (#82) ---------------------------------------------------------------------------------
