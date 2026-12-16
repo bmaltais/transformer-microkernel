@@ -273,7 +273,7 @@ class Runtime:
         self.pending = Pending(self.state.pending_path)
         self._tag = ""                      # UserFS.tag of the saved state the pending lines ran on
         self._npend = self._pend_tokens = 0
-        self.mounts, self.unmounted = {}, set()      # path -> `make(vfs)`: the nodes this session's VFS has grafted on (`mount`; a new engine gets them again); the paths a folder of the user's kept
+        self.mounts, self.unmounted = {}, set()      # path -> (`make(vfs)`, displace): the nodes this session's VFS has grafted on (`mount`; a new engine gets them again); the paths a folder of the user's kept
         self.shell, self._repair = None, None     # _repair: (by, reason) of the next open's description of the tools (swap_tools)
         self._lockfd = lock_state(self.state)
         try:
@@ -291,16 +291,19 @@ class Runtime:
                 self.shell.sh.kill()
             raise
 
-    def mount(self, path, make):
-        """Graft the node `make(vfs)` makes at `path` in the session's files (see `VFS.mount`), now and in every engine that is opened after this one."""
-        self.mounts[path] = make
-        self._graft(path, make)
+    def mount(self, path, make, displace=False):
+        """Graft the node `make(vfs)` makes at `path` in the session's files (see `VFS.mount`), now and in every engine that is opened after this one.
+        `displace`: the host's own folder, always mounted: what a state from before it held there is moved aside (`VFS.mount`), not left to hide the mount."""
+        self.mounts[path] = (make, displace)
+        self._graft(path, make, displace)
 
-    def _graft(self, path, make):
-        """A file of the user's where the mount goes is a note, and the session goes on without it: nothing of theirs is moved or deleted."""
+    def _graft(self, path, make, displace=False):
+        """A file of the user's where the mount goes is a note, and the session goes on without it: nothing of theirs is moved or deleted
+        (a `displace` mount moves it beside the mount and says where: the files are kept, and the folder is the host's)."""
         sh = self.shell.sh
         try:
-            sh.vfs.mount(path, make(sh.vfs))
+            if moved := sh.vfs.mount(path, make(sh.vfs), displace):
+                self._note(f"{path} is now a folder of the host's, read-only: what you had there is in {moved}")
             self.unmounted.discard(path)
         except ValueError as e:
             self.unmounted.add(path)
@@ -337,8 +340,8 @@ class Runtime:
                                    max_gen=ENGINE_MAX_GEN, repair=self._repair)
         self.shell.ledger.max_failures = 0   # nothing is ever "ready" to grow or optimize
         sh = self.shell.sh
-        for path, make in self.mounts.items():      # a new engine has a new VFS
-            self._graft(path, make)
+        for path, (make, displace) in self.mounts.items():      # a new engine has a new VFS
+            self._graft(path, make, displace)
         self._announce(sh.mounted, self.shell)
         self._ctx = self._base_ctx = sh.steps[-1]["context_tokens"] if sh.steps else (sh.mounted.get("context") or sh.boot["context"])
         self._publish_kernel()

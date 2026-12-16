@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40555
+lines = 40571
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -405,3 +405,10 @@ pr = 200
 by = 111
 service = "brain"
 why = "the Router (about 130 lines of Thompson sampling and a scorecard) is gone; the outcome log (outcomes.py: the host alone sees the time, tokens and cost of a call; it keeps the files in the state dir and shows them to the OS as the read-only folder /var/brains, so no line can write them and no runtime lock is taken), the seam that runs the tool `pick` and checks its answer against what the person priced and set, and the honest pass (what a turn made: a tool, an app that drew, a line exit) replace it; the choice itself is the grown tool `pick`, so only what the OS cannot see or do stays"
+
+[[raise]]
+date = "2026-12-16"
+pr = 201
+by = 16
+service = "files"
+why = "/var/brains is the host's read-only mount: a state from before it holds a plain folder there, which the host must move aside (VFS.mount displace), since only the host knows the folder is its own; plus the pick effort cap, the outcome log's prune order and its memory trim"

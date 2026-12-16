@@ -31,6 +31,7 @@ class _Tail:
 
     def add(self, line):
         self.lines.append(line)
+        del self.lines[:-self.keep]      # (before the write: a file that cannot be written must not let the memory grow)
         if self.path:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             with open(self.path, "a", encoding="ascii") as f:
@@ -42,7 +43,6 @@ class _Tail:
                     f.write("".join(f"{ln}\n" for ln in self.lines[-self.keep:]))
                 os.replace(tmp, self.path)
                 self.stored = len(self.lines[-self.keep:])
-        del self.lines[:-self.keep]
 
     def text(self):
         return "".join(f"{ln}\n" for ln in self.lines)
@@ -86,11 +86,15 @@ class Outcomes:
         if call[6] == "down":
             self._down[call[3]] = call[0]
         try:
-            if day not in self._days:
+            new = day not in self._days
+            if new:
                 self._days[day] = _Tail(self._path("days", day), DAY_KEEP)
-                self._prune()
-            self._log.add(line)
-            self._days[day].add(line)
+            try:
+                self._log.add(line)
+                self._days[day].add(line)
+            finally:
+                if new:      # after the add: a clock that went back more than DAYS days would prune the day just made
+                    self._prune()
         except OSError as e:      # a folder that cannot be written (a full disk, the rights): said once, and the turn goes on with the log it has in memory
             if not self._told:
                 self._told = True

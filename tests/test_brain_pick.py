@@ -1,5 +1,6 @@
 """P5 and P6 of the brains layer: the seam that asks the tool `pick` which brain answers next, and the outcome log with its honest pass (docs/ARCHITECTURE.md, "The brains' outcome log").
 Fakes only: the runtime says what `pick` printed (the real tool is built inside tmk by its own brain), so no engine runs here."""
+import json
 import re
 import sys
 import types
@@ -227,6 +228,14 @@ def test_a_question_has_no_check_and_a_polite_request_has(make):
     for text, outcome in (("how do I make an app?", "ok"), ("is it hard to make an app", "ok"), ("can you make me a tally app?", "fail"), ("make me a tally app", "fail")):
         ck, _ = make(None, Brain("a", [reply(say="an app would do it")]))
         assert ck.submit(text)["ok"] and outcomes(ck) == [("a", "ui", outcome)], text
+
+
+def test_a_ui_drawn_by_a_grown_tool_the_brain_ran_is_a_ui_ok(make):
+    ck, rt = make(None, Brain("a", [reply(run("chart"), say="here")]))
+    rt.cmds.add("chart")
+    rt.grown.add("chart")
+    rt.outputs["chart"] = "UI1 " + json.dumps(PAYLOAD) + "\n"
+    assert ck.submit("show me a chart of the sizes")["ok"] and [e["type"] for e in ck.events()].count("ui") == 1 and outcomes(ck) == [("a", "ui", "ok")]
 
 
 def test_a_file_listing_is_no_ui_the_brain_drew(make):

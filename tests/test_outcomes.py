@@ -127,3 +127,23 @@ def test_an_unwritable_folder_is_said_once_and_the_log_goes_on_in_memory(tmp_pat
     o.record("a", "chat", "command", "ok")
     o.record("a", "chat", "command", "fail")
     assert len(told) == 1 and "cannot be kept" in told[0] and len(o.tallies()) == 1 and o.tallies()[0]["tries"] >= 1
+
+
+def test_a_clock_that_went_back_over_the_kept_days_does_not_lose_the_call(log, monkeypatch):
+    o, clock, told = log
+    monkeypatch.setattr(O, "DAYS", 3)
+    for d in range(5, 9):
+        clock.t = T0 + d * DAY + 5
+        o.record("a", "chat", "command", "ok")
+    clock.t = T0 + 5      # more than DAYS days back
+    o.record("a", "chat", "command", "fail")      # (the day just made is the oldest, and pruned: the call is still in the log)
+    assert not told and len(lines(o)) == 5 and lines(o)[-1].split()[6] == "fail" and len([k for k in o.files() if k.startswith("days/")]) == 3
+
+
+def test_a_log_that_cannot_be_written_does_not_grow_in_memory(tmp_path, monkeypatch):
+    (tmp_path / "f").write_text("a file")
+    monkeypatch.setattr(O, "KEEP", 5)
+    o = O.Outcomes(str(tmp_path / "f"), lambda t: None)
+    for i in range(40):
+        o.record("a", "chat", "command", "ok", i)
+    assert len(lines(o)) == 5 and len(o._log.lines) == 5
