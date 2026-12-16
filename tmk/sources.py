@@ -23,7 +23,6 @@ import time
 
 import psutil
 
-from .apps import SOURCES
 from .runtime import Held
 
 FRESH = 0.25          # seconds a reading is shared by apps that tick together
@@ -107,11 +106,11 @@ class _Gpu:
 
 
 class Sources:
-    """`tmk`: {"tmk.telemetry": fn, "tmk.stats": fn}, the cockpit's own readings, cut to the keys of their sample in `apps.SOURCES`; `facts` (`uifiles.Facts`): every `tmk.NAME` is the fact /sys/NAME.json
-    as it is, with the trust it carries (`low`); `file(path)` gives (text, trust) of a file for a source named "/PATH" (None for no text; `Held`: the last text stays). `clock` is monotonic seconds; `gpu` gives one host.gpu reading."""
+    """`facts` (`uifiles.Facts`): every `tmk.NAME` is the fact /sys/NAME.json as it is, with the trust it carries (`read` gives it); `file(path)` gives (text, trust) of a file for a source named "/PATH"
+    (None for no text; `Held`: the last text stays). `clock` is monotonic seconds; `gpu` gives one host.gpu reading."""
 
-    def __init__(self, tmk=None, clock=time.monotonic, gpu=_gpu_reading, facts=None, file=None):
-        self._tmk, self._clock, self._file, self._low = dict(tmk or {}), clock, file, {}
+    def __init__(self, clock=time.monotonic, gpu=_gpu_reading, facts=None, file=None):
+        self._clock, self._file, self._low = clock, file, {}
         self._lock = threading.Lock()
         self._seen = {}            # name -> (time, value)
         self._prev = {}            # what a rate needs: name -> (time, counters)
@@ -119,8 +118,8 @@ class Sources:
         self._static = {}          # host name, CPU name: they do not change
         self._gpu = _Gpu(gpu, clock)
         self._readers = {"host.cpu": self._cpu, "host.mem": self._mem, "host.disk": self._disk, "host.net": self._net, "host.procs": self._procs,
-                         "host.gpu": lambda now: self._gpu.value(), "host.info": self._info, **{n: self._outer(n) for n in self._tmk},
-                         **{f"tmk.{n}": self._fact(facts, n) for n in (facts.names if facts else ()) if f"tmk.{n}" not in self._tmk}}
+                         "host.gpu": lambda now: self._gpu.value(), "host.info": self._info,
+                         **{f"tmk.{n}": self._fact(facts, n) for n in (facts.names if facts else ())}}
 
     def close(self):
         self._gpu.close()
@@ -131,8 +130,9 @@ class Sources:
             for n in names or [n for n in self._seen if not n.startswith("host.")]:
                 self._seen.pop(n, None)
 
-    def read(self, names):
-        """{name: value} of each source in `names`. One reader runs at a time (they keep what a rate needs), and none touches a cockpit lock."""
+    def read(self, names, lows=None):
+        """{name: value} of each source in `names`. One reader runs at a time (they keep what a rate needs), and none touches a cockpit lock. `lows` (a dict) is given, for each name, the trust
+        its reading was labelled with (None: none): what an app that bound it is no more trusted than, taken with the reading and not after it."""
         out = {}
         with self._lock:
             for n in dict.fromkeys(names):
@@ -154,11 +154,9 @@ class Sources:
                 self._cost[n] = time.perf_counter() - t0
                 self._seen[n] = (now, value)
                 out[n] = value
+            if lows is not None:
+                lows.update({n: self._low.get(n) for n in out})
         return out
-
-    def low(self, names):
-        """The lowest trust of the readings of these sources, None when none is lowered: what an app that bound them is no more trusted than."""
-        return min((t for n in names if (t := self._low.get(n)) is not None), default=None)
 
     # ---- the machine ------------------------------------------------------------------------------------------------------------
     def _cpu(self, now):
@@ -233,13 +231,6 @@ class Sources:
         return {"name": self._static["host"][0], "system": self._static["host"][1], "uptime": max(0, int(time.time() - boot)) if boot else None}
 
     # ---- the cockpit ------------------------------------------------------------------------------------------------------------
-    def _outer(self, name):
-        """The reader of a tmk.* source: the callable's dict cut to the keys of the source's shape (no key it does not name leaves)."""
-        def read(now):
-            got = self._tmk[name]()
-            return {k: got.get(k) for k in SOURCES[name]} if isinstance(got, dict) else None
-        return read
-
     def _fact(self, facts, name):
         def read(now):
             obj, self._low[f"tmk.{name}"] = facts.read(name, False)

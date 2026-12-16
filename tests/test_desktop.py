@@ -52,16 +52,13 @@ class Sources:
     def __init__(self):
         self.values, self.asked = {}, []
 
-    def read(self, names):
+    def read(self, names, lows=None):
         names = list(dict.fromkeys(names))
         self.asked.append(names)
         return {n: self.values.get(n) for n in names}
 
     def close(self):
         pass
-
-    def low(self, names):
-        return None
 
     def drop(self, *names):
         self.dropped = [*getattr(self, "dropped", []), *names]

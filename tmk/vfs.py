@@ -955,15 +955,15 @@ class VFS:
         """The given paths that hold nothing (the root is never absent)."""
         return {p for p in paths if (r := self._find(p)).node is None and r.path != "/"}
 
-    def listing(self, path):
+    def listing(self, path, sizes=True):
         """[(name, type, size)] of a folder in creation order (type 1 file, 2 folder; size -1 for a folder), None when it is not a folder.
-        VFSError -3 when the scope forbids it."""
+        VFSError -3 when the scope forbids it. `sizes` False: 0 for a file (a size may be made by running something: a fact)."""
         with self._host():
             res = self._find(path)
             self._guard(res.path, False)
         if res.node is None or res.node.kind != DIR:
             return None
-        return [(name, child.kind, child.size) for name, child in res.node.names(0)]
+        return [(name, kind := child.kind, child.size if sizes or kind == DIR else 0) for name, child in res.node.names(0)]
 
     def _tree(self):
         """(path, node) of every memory node under the root, a folder before what it holds, each folder's children in creation order."""

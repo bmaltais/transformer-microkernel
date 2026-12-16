@@ -203,13 +203,9 @@ SOURCES = {
 
 
 # The OS facts (tmk/cockpit.py `_fact_producers`, a test holds the two together): `tmk.NAME` reads the file /sys/NAME.json, as a line does. `"/PATH"` is the text of any file.
-FACT_SOURCES = tuple(f"tmk.{n}" for n in ("apps", "brains", "calls", "changes", "evolution", "layers", "net", "requests", "stats", "telemetry", "tokens"))
+FACT_SOURCES = tuple(f"tmk.{n}" for n in ("apps", "brains", "calls", "changes", "evolution", "layers", "net", "requests", "scores", "stats", "telemetry"))
+PRIVATE_FACTS = {"calls": "the brain trace", "net": "the hosts the user allowed", "requests": "what the apps asked the brains"}      # an app that web text shaped is given none, a line only on the user's own act
 PATH_SOURCE = re.compile(r"/[^\x00-\x1f\x7f]{1,199}")
-
-
-def sample(source):
-    """The data of `source` that a check gives an app (None for a fact with no sample here, and for a file)."""
-    return SOURCES.get(source)
 
 
 def _located(e, where, expr=None):
@@ -859,6 +855,11 @@ class Instance:
         """(epoch, bindings): the host asks the sources for these names and hands the readings back with the epoch."""
         with self._lock:
             return self.epoch, bindings(self.defn)
+
+    @property
+    def shaped(self) -> bool:
+        """Web text shaped the definition (its entry's trust, not what the state has touched)."""
+        return self._entry < Trust.MODEL
 
     def live(self, epoch=None) -> bool:
         """False when the instance was replaced, reset or closed since `epoch`: what was made or asked for then is not for this instance."""
@@ -1737,7 +1738,7 @@ def trial(defn) -> list:
     problems, end = [], time.thread_time() + TRIAL_SECONDS
     wall = time.monotonic() + TRIAL_WALL if kernel_engine() or needs_kernel(defn) else float("inf")
     try:
-        for label, data in (("with sample data", {n: sample(s) for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
+        for label, data in (("with sample data", {n: SOURCES.get(s) for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
             found = _try(defn, data, end, wall)
             problems += [f"{label}: {p}" for p in found if f"{label}: {p}" not in problems]
     except _TooLong:
@@ -1869,7 +1870,7 @@ _SOURCE_NOTES = {
 }
 
 
-_FACTS_NOTE = 'tmk.NAME (apps calls changes evolution layers net requests tokens): the file /sys/NAME.json. "/PATH": the text of a file.'
+_FACTS_NOTE = f'tmk.NAME ({" ".join(s[4:] for s in FACT_SOURCES if s not in SOURCES)}): /sys/NAME.json (a web-shaped app gets no {", ".join(PRIVATE_FACTS)}). "/PATH": the file text.'
 
 
 def _shape(v) -> str:

@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import apps as A
 from tmk import sources as S
+from tmk import uifiles
 
 
 class Clock:
@@ -169,9 +170,7 @@ def test_nvidia_smi_is_parsed_and_every_failure_is_none():
     assert S._gpu_reading(lambda argv, **kw: NS(stdout=""), lambda n: "x") is None
 
 
-def test_the_cockpits_sources_are_cut_to_the_shape_and_a_broken_one_is_none():
-    tele = {**{k: 1 for k in A.SOURCES["tmk.telemetry"]}, "dma_hits": 9, "secret_extra": "x"}
-    s = S.Sources({"tmk.telemetry": lambda: tele, "tmk.stats": lambda: 1 / 0}, gpu=lambda: None)
-    got = s.read(["tmk.telemetry", "tmk.stats"])
-    assert set(got["tmk.telemetry"]) == set(A.SOURCES["tmk.telemetry"]) and got["tmk.stats"] is None
+def test_a_fact_is_a_source_and_a_broken_one_is_none():
+    s = S.Sources(gpu=lambda: None, facts=uifiles.Facts({"telemetry": lambda: ({"tools": 3}, None), "stats": lambda: 1 / 0}))
+    assert s.read(["tmk.telemetry", "tmk.stats", "tmk.nothing"]) == {"tmk.telemetry": {"tools": 3}, "tmk.stats": None, "tmk.nothing": None}
     s.close()

@@ -445,9 +445,10 @@ class Facts:
         return json.dumps(obj, ensure_ascii=False, default=str) + "\n", low
 
 
-def fact(vfs, facts, name, note):
-    """The file /sys/NAME.json for `vfs`: made when it is opened, as `facts` has it then; `note(trust)` is called when its text goes to a reader of a lowered trust."""
-    return _File(vfs, lambda: facts.text(name), note)
+def fact(vfs, facts, name, note, allowed=None):
+    """The file /sys/NAME.json for `vfs`: made when it is opened, as `facts` has it then; `note(trust)` is called when its text goes to a reader of a lowered trust. `allowed()` False (a fact that
+    is private: `apps.PRIVATE_FACTS`): the file is empty for this reader. A listing or a stat of it asks nothing (`VFS.listing(sizes=False)`)."""
+    return _File(vfs, lambda: facts.text(name) if allowed is None or allowed() else ("", None), note)
 
 
 def sources(vfs, get):

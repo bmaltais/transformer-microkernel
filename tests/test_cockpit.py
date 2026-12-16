@@ -79,7 +79,7 @@ class FakeRuntime:
     def refresh(self, extra=0):
         pass
 
-    def read_file(self, path, limit):
+    def read_file(self, path, limit, wait=True):
         if path in self.dirs:
             raise IsADirectoryError(path)
         if path not in self.data:

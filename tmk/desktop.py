@@ -38,7 +38,8 @@ a request that waits for the user's word about a host TRY-takes the turn lock ev
      a run or a build. Everyone else only queues a job (`Save`, `Load`, `Forget`, `Erase`: a queue's own lock, a leaf, taken under any lock above) or, on `open`, tries one read without waiting. Its jobs take the sync lock to hand what they read to a window (`Load`),
      and nothing under the sync lock waits for the writer; `shutdown` is the one that does, with no lock held
   3. a layer's lock (UILayer, StyleLayer)    held for one change or one poll: a stat, a trial and a write
-  4. Sources._lock    held while a source is read (one reader at a time); a reader of `tmk.*` calls the cockpit's data lock (telemetry) or `_mlock` (stats)
+  4. Sources._lock    held while a source is read (one reader at a time); a reader of `tmk.*` is a fact (`uifiles.Facts`): its producer calls the cockpit's data lock, `_mlock` (stats) and the UILayer's lock (3: `apps`,
+     `changes` and `layers` take it under this lock, so a holder of a layer's lock never waits for the sources); a reader of "/PATH" only TRIES the Runtime's lock (`Held`: the last text stays)
   5. Desktop._mlock    guards the metrics of `tmk.stats`; it calls the cockpit's data lock (the replay of its events) and nothing of this module
   6. Desktop._rlock    guards the requests every window has out and is held for one claim: a request is put in, replaced, delivered or stopped, and the instance is told (`reply`,
      `refused`) in the same step, so that what was replaced never lands after what replaced it. It calls an Instance's lock (8) and the leaf (7). Never held while a ticket is cancelled, a
@@ -1560,10 +1561,17 @@ class Desktop:
     def _readings(self, inst):
         """(epoch, data): the latest reading of each source an app binds (None for what cannot be read), by the app's own names for them, asked for
         the app as it is now. They go back to it with the epoch: an app replaced, forgotten or closed meanwhile takes none of them."""
-        epoch, bound = inst.ticket()
-        got = self.sources.read(bound.values()) if bound else {}
-        inst.lower(self.sources.low(bound.values()))      # (what a reading quotes of outside text is no more trusted than that text)
+        epoch, bound = self._asked(inst)
+        lows = {}
+        got = self.sources.read(bound.values(), lows) if bound else {}
+        inst.lower(min((t for t in lows.values() if t is not None), default=None))      # (what a reading quotes of outside text is no more trusted than that text)
         return epoch, {n: got.get(s) for n, s in bound.items()}
+
+    @staticmethod
+    def _asked(inst):
+        """(epoch, the sources the app is given): an app that web text shaped is given no private fact (`apps.PRIVATE_FACTS`: the brain trace, the requests, the user's hosts) and no path of one."""
+        epoch, bound = inst.ticket()
+        return epoch, {n: s for n, s in bound.items() if not (inst.shaped and s.removeprefix("tmk.") in A.PRIVATE_FACTS)}
 
     def _loop(self):
         while not self._closed:
@@ -1599,13 +1607,13 @@ class Desktop:
                 after = self._mono()
                 t[2] = t[2] + t[1] if t[2] + t[1] > after else after + t[1]       # a late one fires once; the ones it missed are skipped, never queued
         if due:
-            asked = [(w, *w.inst.ticket()) for w in due]
-            names = {s for _, _, bound in asked for s in bound.values()}
-            readings = self.sources.read(names) if names else {}
+            asked = [(w, *self._asked(w.inst)) for w in due]
+            names, lows = {s for _, _, bound in asked for s in bound.values()}, {}
+            readings = self.sources.read(names, lows) if names else {}
             for w, epoch, bound in asked:
                 if w.id not in self._wins:      # closed since the list was made: nothing to tick
                     continue
-                w.inst.lower(self.sources.low(bound.values()))
+                w.inst.lower(min((t for s in bound.values() if (t := lows.get(s)) is not None), default=None))
                 t0 = time.perf_counter()
                 effects = w.inst.tick({n: readings.get(s) for n, s in bound.items()}, epoch)
                 self._after(w, effects)
