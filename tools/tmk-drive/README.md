@@ -38,6 +38,9 @@ Flags (anywhere on the command line) or env. Nothing is fixed to one trial.
 ## Use from your own script
 `lib.mjs` exports `cfg`, `connect()` (`ev`, `face`, `key`, `click`, `drag`, `look`, `mouse`, `send`) and `events()`. Read `examples/dockperf.mjs` and `ask.mjs`.
 
+## After the session
+`tools/tmk-export/export.py` copies what the session built (apps, skills, components, themes, grown tools) out of the scratch state dir into a worktree of the repo: see "Keep what you build: export" in [docs/DEVELOPING-INSIDE.md](../../docs/DEVELOPING-INSIDE.md).
+
 ## Notes
 - `ask` finds the Terminal's line by the class `.tmk-line`. If the page's markup changes, fix it in `ask.mjs`.
 - tmk's TUI is needed only to start and stop it (F10 quits) and for the token URL printed at start; do not read idle or busy off the TUI's status line, wait for `done`.
