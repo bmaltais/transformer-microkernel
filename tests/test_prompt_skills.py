@@ -127,7 +127,7 @@ def test_a_brains_write_to_core_is_denied_whether_it_persists_runs_or_asks_the_o
         ck.router = FakeRouter([brain])
         ck.submit("change my system prompt")
         assert system(ck) == before and "core" not in ck.skills.doc["skills"], action
-        assert any("system prompt of every brain" in c[1] or "never made" in c[1] or "denied" in c[1] or "type the redirect" in c[1] for c in brain.calls[1:]), (action, brain.calls)      # the brain is told why
+        assert any("system prompt of every brain" in c[1] or "never made" in c[1] or "denied" in c[1] or "type the redirect" in c[1] or "own line" in c[1] for c in brain.calls[1:]), (action, brain.calls)      # the brain is told why
     ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "persist", "path": "/skills/tip/skill.md", "text": "---\nname: tip\nwhen: always\n---\nbe brief"}), reply(say="done")])])
     ck.submit("make a skill")
     assert ck.skills.skills()["tip"].trust == Trust.MODEL      # (any other skill is still a brain's to write: a typed turn)
@@ -161,13 +161,12 @@ def test_a_grown_tool_that_writes_request_lines_cannot_make_the_os_write_a_skill
 
 
 def test_a_reflex_that_writes_a_skill_is_not_the_persons_own_write(ck):
-    ck.router = FakeRouter([FakeBrain("b", [reply(run("touch /skills/help/off"))] * 3)])
-    for _ in range(3):
+    ck.router = FakeRouter([FakeBrain("b", [reply(run("touch /skills/help/off"))] * 3 + [reply(say="no")])])
+    for _ in range(3):      # (the brain answers the person's own line: accepted, and the line becomes a reflex)
         assert ck.submit("turn my help off")["ok"]
     assert ck.submit("rm /skills/help/off")["ok"] and ck.skills.doc["off"] == []
-    assert ck.submit("turn my help off")["ok"] and ck.skills.doc["off"] == ["help"]      # a reflex replay: no brain is asked
-    last = ck.facts.read("changes", False)[0][-1]      # /sys/changes.json
-    assert last["who"] == "brain:reflex" and last["why"].startswith("skill"), last
+    ck.submit("turn my help off")      # the replay is no brain answering the person's line (owner, 2026-12-16): nothing is written, and the brain is asked
+    assert ck.skills.doc["off"] == [] and any("reflex" in e.get("text", "") for e in ck.events() if e["type"] in ("error", "status"))
 
 
 def test_a_line_a_person_types_after_a_brain_answered_is_theirs_not_that_brains(ck):
