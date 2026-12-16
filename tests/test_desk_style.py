@@ -106,8 +106,8 @@ def test_the_radius_the_fonts_the_density_and_the_accent_reach_a_face_and_a_face
     assert start["r"] == "18px" and start["card"] == "18px"
     for key, value, field, want in (("radius", 6, "card", "6px"), ("font-mono", "Hack", "mono", None), ("font-sans", "Georgia", "sans", None), ("density", "roomy", "gap", "16px"), ("accent", 20, "hue", "20")):
         send_line(page, f"echo {value} > /etc/style/{key}")
-        got = until(page, f"{key} in the face", lambda field=field: (now := in_face(page, FACE, "faced")) and now[field] != start[field] and now)
-        assert (want is None and got[field].startswith(value) or got[field] == want), (key, got)
+        landed = (lambda v, value=value: v.startswith(value)) if want is None else (lambda v, want=want: v == want)
+        until(page, f"{key} in the face", lambda field=field, landed=landed: (now := in_face(page, FACE, "faced")) and landed(now[field]))      # (wait for the value itself: after font-mono the face's sans already differs from the start)
     assert in_face(page, FACE, "faced")["accent"] != start["accent"]
     send_line(page, "echo default > /etc/style/radius")
     until(page, "the shipped corners", lambda: (in_face(page, FACE, "faced") or {}).get("card") == "18px")
