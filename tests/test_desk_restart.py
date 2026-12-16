@@ -63,3 +63,28 @@ def test_the_dock_of_a_restarted_tmk_is_drawn_by_a_page_that_stayed_open(tmp_pat
         browser.close()
         ui.stop()
         ck.close()
+
+
+def test_the_terminal_keeps_the_place_and_size_a_person_gave_it_across_a_reload(tmp_path):
+    ck, ui = start(tmp_path)
+    browser = Browser(tmp_path / "chromium" / "profile", IN_PROCESS)
+    try:
+        page = browser.page(1280, 800)
+        page.goto(desk_url(ui), 1280, 800)
+        page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
+        box = "(() => { const r = document.getElementById('win-tmk-console').getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); })()"
+        x, y, w, h = page.eval(box)
+        page.drag(x + w - 2, y + h - 2, x + w + 118, y + h + 78)      # the corner
+        page.pump(0.3)
+        page.drag(x + 200, y + 18, x + 260, y + 58)      # the title bar
+        page.pump(0.3)
+        given = page.eval(box)
+        assert given[2] > w + 80 and given[3] > h + 40 and given[0] > x and given[1] > y, (given, [x, y, w, h])
+        page.goto(desk_url(ui), 1280, 800)
+        page.wait("document.querySelector('.tmk-line')", 10, "the Terminal")
+        page.pump(0.5)
+        assert page.eval(box) == given
+    finally:
+        browser.close()
+        ui.stop()
+        ck.close()

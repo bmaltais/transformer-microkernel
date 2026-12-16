@@ -103,10 +103,21 @@ function paintLine(v: View, frame: Frame) {
 	v.bar.input.placeholder = frame.line.hint;
 }
 
+// The Terminal keeps the place and size the person gave it across a reload of the page (the page's own memory: nothing of tmk's).
+const BOX_KEY = "tmk-terminal-box";
+function terminalBox(): Geom {
+	try {
+		const b = JSON.parse(localStorage.getItem(BOX_KEY) || "null"), { area } = wm$.get();
+		if (b && ["x", "y", "w", "h"].every((k) => Number.isFinite(b[k]) && b[k] >= 0)) { const w = Math.min(Math.max(b.w, 320), area.w), h = Math.min(Math.max(b.h, 200), area.h); return { w, h, x: clamp(b.x, 0, area.w - w), y: clamp(b.y, 0, area.h - h) }; }
+	} catch { /* not there, or not ours: the default */ }
+	return TERMINAL.box;
+}
+let boxSaved = "";
+
 /** Where a new window goes: the first corner of a grid of places that no open window covers much, else a cascade. */
 function place(w: number, hgt: number) {
 	const { area } = wm$.get(), open: { x: number; y: number; w: number; h: number }[] = wm.list().filter((o) => !o.minimized);
-	if (!wm.get(CONSOLE)) open.push(TERMINAL.box);      // the Terminal opens after the first snapshot, where it will be
+	if (!wm.get(CONSOLE)) open.push(terminalBox());      // the Terminal opens after the first snapshot, where it will be
 	const covered = (x: number, y: number) => open.reduce((n, o) => n + Math.max(0, Math.min(x + w, o.x + o.w) - Math.max(x, o.x)) * Math.max(0, Math.min(y + hgt, o.y + o.h) - Math.max(y, o.y)), 0);
 	let best = { x: 24 + 28 * open.length, y: 24 + 28 * open.length, c: Infinity };
 	for (let y = 16; y + hgt <= area.h; y += 40) for (let x = 16; x + w <= area.w; x += 40) {
@@ -219,6 +230,8 @@ wm$.subscribe(() => {
 		else if (!same(now, to) && !(mine && same(mine, to))) { asked.set(o.id, to); back.push([o.id, to]); }
 	}
 	for (const [id, to] of back) wm.resize(id, to);
+	const g = given.get(CONSOLE), saved = g && JSON.stringify(g);
+	if (saved && saved !== boxSaved) { boxSaved = saved; try { localStorage.setItem(BOX_KEY, saved); } catch { /* a page that may not keep anything */ } }
 	for (const id of [...given.keys()]) if (!s.windows.some((o) => o.id === id)) for (const m of [given, prev, asked]) m.delete(id), shrunk.delete(id);
 });
 
@@ -453,7 +466,7 @@ consoleEl.addEventListener("click", (e) => { if (!getSelection()?.toString() && 
 export function openConsole(keys = true) {
 	if (wm.get(CONSOLE)) { wm.focus(CONSOLE); if (keys) setTimeout(() => input.focus(), 0); return; }
 	const meta = { id: TERMINAL.id, title: TERMINAL.title, icon: glyph(TERMINAL.icon, true), glyph: glyph(TERMINAL.icon, true) };
-	wm.open({ id: CONSOLE, appId: TERMINAL.id, title: TERMINAL.title, meta: meta as never, content: consoleEl, ...TERMINAL.box, minW: 320, minH: 200, onFocus: () => follow(true) });
+	wm.open({ id: CONSOLE, appId: TERMINAL.id, title: TERMINAL.title, meta: meta as never, content: consoleEl, ...terminalBox(), minW: 320, minH: 200, onFocus: () => follow(true) });
 	if (keys) setTimeout(() => input.focus(), 50);
 }
 
