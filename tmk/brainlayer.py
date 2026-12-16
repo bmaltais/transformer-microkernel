@@ -4,7 +4,7 @@
 
 A file is the `key = value` lines of one `[[brain]]` table of brains.toml (a pasted table with its `[[brain]]` line works), checked as brains.toml is (`brains._brain_from`: an unknown key is an
 error). The brains in use are brains.toml's, each replaced by the entry of the same name here, plus the new ones; /etc/brains/off (one name a line) hides one (hidden by the person's typed line or own click; shown again only by a typed line; never by a brain). Nothing migrates.
-/etc/brains/refresh (`parse_refresh`) is the one line, a grown tool and its words, that the host runs read-only when Omarchy's files change (docs/ARCHITECTURE.md "Found brains"): what it prints is /var/brains/found, capability data
+/etc/brains/refresh (`parse_refresh`) is the one line, the name of a grown tool, that the host runs read-only when Omarchy's files change (docs/ARCHITECTURE.md "Found brains"): what it prints is /var/brains/found, capability data
 that makes no endpoint. Absent: `brains-scan`, when a tool of that name is installed; empty: none. A typed line, or a brain on the person's own act, writes it (never after web text); it is no endpoint key.
 /etc/brains/roles (`parse_roles`) is lines `ROLE BRAIN|- MODEL|- EFFORT|-`: which brain, model and effort a role asks for (`-`: the tool `pick` decides, or the brain's own). It is the person's alone, a typed line (it chooses which brain gets a prompt).
 An entry that stands over a brains.toml table keeps that table as it was when written (`over`): a key the writer did not change follows brains.toml afterwards (`merged`), so a line that only appends `effort` does not freeze the url.
@@ -40,7 +40,8 @@ RESERVED = ("off", "roles", "agents", "refresh")      # files of /etc/brains tha
 ENDPOINT = frozenset({"kind", "url", "command", "exe", "profile", "api_key_env", "api_key_file", "local", "cost", "accept_reads", "start"})
 MAX_BRAINS, TEXT_MAX = 32, 4096
 MAX_ROLES = 16
-REFRESH_DEFAULT, REFRESH = "brains-scan", re.compile(r"[A-Za-z_][A-Za-z0-9_-]*( [A-Za-z0-9_./=:@%+,-]{1,64}){0,8}")      # a tool and up to 8 plain words: no operator, so what runs is that tool alone
+FOUND = "found, "      # how the source of a brain the host found starts
+REFRESH_DEFAULT, REFRESH = "brains-scan", re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")      # one tool name: no word, no operator, so what runs is that tool alone, on nothing
 VERBS = ("run", "fetch", "open", "ask", "call", "start", "stop")      # the request verbs: never a role, so a typed `@run` stays what it was
 USED = ("chat", "apps", "evolve")      # the roles tmk asks for: typed turns, an app's request, `:evolve`
 ROLES_HEAD = f"# ROLE BRAIN MODEL EFFORT, a - lets pick (or the brain's own) decide. tmk asks for: {', '.join(USED)}. Any other name is yours: type @NAME and a line to use it.\n"
@@ -68,7 +69,7 @@ def _check(doc):
     brains, off = doc.get("brains"), doc.get("off")
     roles = doc.get("roles", {})
     if not isinstance(doc.get("refresh", ""), str) or (doc.get("refresh") and not REFRESH.fullmatch(doc["refresh"])):
-        raise ValueError("refresh must be one line: a tool and up to 8 plain words, or empty")
+        raise ValueError("refresh must be one tool name, or empty")
     if not isinstance(roles, dict) or len(roles) > MAX_ROLES:
         raise ValueError(f"roles must be an object of at most {MAX_ROLES} roles")
     for r, row in roles.items():
@@ -139,10 +140,10 @@ def parse_roles(text):
 
 
 def parse_refresh(text):
-    """The line of the text of /etc/brains/refresh ("" for none: an empty file turns the hook off); ValueError, one sentence, when it is more than a tool and plain words."""
+    """The tool name of the text of /etc/brains/refresh ("" for none: an empty file turns the hook off); ValueError, one sentence, when it is more than one tool name."""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     if len(lines) > 1 or (lines and not REFRESH.fullmatch(lines[0])):
-        raise ValueError("/etc/brains/refresh is one line: a tool and up to 8 plain words (letters, digits and . _ / = : @ % + , -), or nothing to turn it off")
+        raise ValueError("/etc/brains/refresh is one tool name (letters, digits, _ and -), or nothing to turn it off")
     return lines[0] if lines else ""
 
 
@@ -218,7 +219,7 @@ class Registry:
 
     def __init__(self, tables, layer, checks=None, omarchy=None):
         self.toml, self.layer, self._made, self.checks = {t["name"]: t for t in tables}, layer, {}, checks      # `checks`: the folder where an agent CLI's tool check is kept (state dir)
-        self.omarchy, self.forced = omarchy, 0      # `omarchy`: what finds brains (tmk/omarchy.py); `forced`: how often /etc/brains/refresh was written (a write runs the hook again)
+        self.omarchy = omarchy      # what finds brains (tmk/omarchy.py)
 
     def generation(self):
         self.layer.poll()
@@ -245,7 +246,7 @@ class Registry:
         gone = {target(t) for t, _ in out.values()} - {None}      # (what a hidden brain points at too: `off` hides a found one of the same place)
         for n, (t, source) in (self.omarchy.found() if self.omarchy else {}).items():
             if n not in out and target(t) not in gone:
-                out[n] = (t, f"found, {source}")
+                out[n] = (t, f"{FOUND}{source}")
         return {n: v for n, v in out.items() if n not in doc["off"]}
 
     def merged(self, name, entry):
@@ -272,7 +273,7 @@ class Registry:
                 continue
             try:
                 made[n] = (key, _brain_from(t, 0, set()))
-                made[n][1].found = src if src.startswith("found") else ""
+                made[n][1].found = src if src.startswith(FOUND) else ""
                 if isinstance(made[n][1], AgentBrain):
                     made[n][1].checks = self.checks
                     made[n][1].prewarm()

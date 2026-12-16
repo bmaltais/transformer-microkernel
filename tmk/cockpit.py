@@ -2002,20 +2002,20 @@ class Cockpit:
         return None
 
     def _refresh_found(self):
-        """P7: the refresh hook (/etc/brains/refresh, `brains-scan` when it is not set), run before a pick when it has not run in this session, a file of Omarchy changed (`Omarchy.stamp`) or the file was written. It
+        """P7: the refresh hook (/etc/brains/refresh, `brains-scan` when it is not set), run before a pick when it has not run in this session, what Omarchy's files say changed (`Omarchy.poll`: content, not a write of the file) or the file was written (`Omarchy.reload`). It
         makes capability data and no endpoint (the brains the host finds come from Omarchy's files alone): its output, cut and with no control bytes, is `/var/brains/found`. A run that fails leaves it as it was, with one note."""
-        reg = self.brain_registry
-        if reg is None or reg.omarchy is None:
+        if (reg := self.brain_registry) is None or reg.omarchy is None:
             return
-        line = reg.refresh()
-        ready = bool(line) and line.split()[0] in self.runtime.tools()      # (a tool installed later makes the hook run then)
-        if (key := (reg.omarchy.stamp(), reg.forced, line, ready)) == self._found_key:
+        line, om = reg.refresh(), reg.omarchy
+        ready = bool(line) and line in self.runtime.tools()      # (a tool installed later makes the hook run then)
+        if (key := (om.poll(), line, ready)) == self._found_key:      # (`poll`: the content of Omarchy's files, which the hook is about, not the times a file was written)
             return
         self._found_key = key
-        reg.omarchy.reload()      # (the accounts are asked again, and the found brains made again)
         if ready:
+            om.reload()      # (the accounts are asked again, and the found brains made again: only when the hook really runs)
+            self._found_key = (om.poll(), line, ready)
             if (out := self._quiet_tool(line, REFRESH_TOKENS)) is None:
-                self._status(f"the refresh hook ({line.split()[0]}) could not run, was cut off, or is shaped by web text or writes files: the brains found stay as they were")
+                self._status(f"the refresh hook ({line}) could not run, was cut off, or is shaped by web text or writes files: the brains found stay as they were")
             else:
                 self.outcomes.set_found(sanitize_text(out)[:FOUND_MAX])
 

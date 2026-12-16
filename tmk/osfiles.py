@@ -153,7 +153,8 @@ def _brains(reg, may, secret, say) -> Folder:
                 new[name] = bl.parse(name, t)
                 if secret(*bl.words(new[name])):
                     raise ValueError(f"/etc/brains/{name} holds what looks like a secret: name the environment variable that holds the key (api_key_env) or the file (api_key_file), never the key")
-        added = [n for n, t in new.items() if t is not None and (n not in now or bl.endpoint(t) != bl.endpoint(now[n][0]))]
+        # (an entry over a found brain that holds an endpoint key is a new brain too: it would outlive the model or the pairing it was found from)
+        added = [n for n, t in new.items() if t is not None and (n not in now or bl.endpoint(t) != bl.endpoint(now[n][0]) or (bl.endpoint(t) and now[n][1].startswith(bl.FOUND)))]
         # a removal brings back another endpoint (the entry of brains.toml), so it changes where a prompt goes as an added url does: typed only. /etc/brains/off only narrows the prompts to brains the person set up,
         # turning one back on re-opens a destination they may have hidden: a typed line only
         on = off is not None and bool(set(reg.layer.doc["off"]) - set(off))      # (a write that adds and removes names turns some on)
@@ -180,8 +181,8 @@ def _brains(reg, may, secret, say) -> Folder:
             elif refresh is not ...:
                 doc["refresh"] = refresh
         reg.layer.change(edit, by, f"brains: {', '.join(sorted(writes))}", dry=dry)
-        if refresh is not ... and not dry:
-            reg.forced += 1      # (a write of the file runs the hook again, whatever it says)
+        if refresh is not ... and not dry and reg.omarchy:
+            reg.omarchy.reload()      # (a write of the file runs the hook again, whatever it says)
         for name in () if dry else added:
             say(bl.said({"name": name, **new[name]}))
     return Folder(lambda: ["off", "roles", "refresh", *reg.tables()], text, apply, free=True)

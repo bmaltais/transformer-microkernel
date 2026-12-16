@@ -37,7 +37,7 @@ ACCOUNTS = [
 
 
 def model(rid, kind="text", unit="active", endpoint=None, port=11440):
-    return {"recipe": rid, "kind": kind, "unit": unit, "endpoint": endpoint or f"http://127.0.0.1:{port}/v1", "ctx": 65536}
+    return {"recipe": rid, "kind": kind, "unit": unit, "endpoint": endpoint or f"http://127.0.0.1:{port}/v1", "ctx": 65536, "error": "/home/me/secret/path", "observed": {"gpu_used_gib": 3.5}}
 
 
 def plant(tmp_path, running=None, remotes=True):
@@ -52,7 +52,7 @@ def plant(tmp_path, running=None, remotes=True):
     (catalog / "weights.lock.json").write_text("{}")
     models = running if running is not None else {r: model(r, unit="active" if r == "qwen-a" else "inactive") for r in ("qwen-a", "qwen-b")} | {
         "flux": model("flux", "image"), "outside": model("outside", endpoint="https://example.com/v1"), "../evil": model("../evil")}
-    (state / "status.json").write_text(json.dumps({"models": models, "last": None}))
+    (state / "status.json").write_text(json.dumps({"models": models, "last": None, "share_error": "tailnet-name", "link": {"state": "none"}, "vram_device": "GPU-d601dad8"}))
     if remotes:
         r = conf / "remotes"
         pair = {"host": "gx10", "dns": "gx10.tail.ts.net", "models": ["remote-big", "remote-img", "remote-vision", "absent-recipe", "../x"], "ssh": "gx10", "paired_ms": 1, "gateway": False, "email": "me@example.com"}
@@ -79,6 +79,12 @@ def test_the_folder_holds_the_allowlist_and_nothing_else(tmp_path):
     assert sorted(files) == ["accounts.json", "recipes/flux.toml", "recipes/qwen-a.toml", "recipes/qwen-b.toml", "recipes/remote-big.toml", "recipes/remote-img.toml", "recipes/remote-vision.toml",
                              "remotes/gx10.json", "remotes/whole.json", "status.json"]
     assert json.loads(files["status.json"])["models"]["qwen-a"]["endpoint"] == "http://127.0.0.1:11440/v1" and files["recipes/qwen-a.toml"].startswith('name = "A"')
+
+
+def test_status_json_is_cut_to_the_fields_a_brain_needs(tmp_path):
+    text = every(omarchy(tmp_path))["status.json"]
+    assert json.loads(text)["models"]["qwen-a"] == {"recipe": "qwen-a", "kind": "text", "unit": "active", "endpoint": "http://127.0.0.1:11440/v1", "name": "", "ctx": 65536, "expected_load_seconds": 0, "edit": False}
+    assert not any(w in text for w in ("secret", "tailnet-name", "GPU-d601", "share_error", "link", "vram_device", "observed", "../evil"))
 
 
 def test_a_pairing_shows_only_its_four_keys_and_only_when_omarchy_accepts_it(tmp_path):
@@ -161,10 +167,47 @@ def test_at_most_sixteen_are_found_and_a_name_over_63_characters_is_left_out(tmp
     assert len(found) == OM.MAX_FOUND and "omarchy-m00" in found and not any(len(n) > 63 for n in found) and f"omarchy-{'x' * 60}" not in found
 
 
+@pytest.mark.parametrize("status", ["null", "[]", '"x"', "7", '{"models": []}', '{"models": {"a": 1, "qwen-a": []}}', "{not json", "\udcff"])
+def test_a_status_json_that_is_not_what_omarchy_writes_is_no_crash_and_no_brain(tmp_path, status):
+    om = omarchy(tmp_path)
+    (Path(om.state) / "status.json").write_text(status, errors="replace")
+    (Path(om.catalog) / "qwen-a.toml").write_bytes(b"\xff\xfe not toml = [")
+    (Path(om.catalog) / "remote-big.toml").write_bytes(b'kind = 7\ninput = "image"\n')
+    assert not [n for n in om.found() if n.startswith("omarchy-")] and json.loads(om.read("status.json")) == {"models": {}}
+    assert om.read("recipes/qwen-a.toml") and "gx10-remote-big" not in om.found()      # (a kind that is no text: left out; a recipe that is no TOML is read as it is, not parsed)
+
+
+def test_a_recipe_that_is_not_toml_or_has_a_odd_input_is_no_crash(tmp_path):
+    om = omarchy(tmp_path)
+    (Path(om.catalog) / "qwen-a.toml").write_bytes(b"\xff\xfe not toml = [")
+    (Path(om.catalog) / "remote-vision.toml").write_text('input = "image"\n')
+    found = om.found()
+    assert "vision" not in found["omarchy-qwen-a"][0] and "vision" not in found["gx10-remote-vision"][0]
+
+
+def test_a_status_json_rewritten_with_the_same_models_changes_nothing_and_asks_nothing_again(tmp_path):
+    asked = []
+    home, catalog = plant(tmp_path)
+    om = OM.Omarchy(str(home), str(catalog), accounts=lambda: asked.append(1) or json.dumps(ACCOUNTS), which=lambda exe: f"/bin/{exe}")
+    gen, found = om.poll(), om.found()
+    status = Path(om.state) / "status.json"
+    for step in range(1, 4):      # (Omarchy publishes the progress of a download every half second)
+        doc = json.loads(status.read_text())
+        doc["models"]["qwen-b"]["progress"] = step
+        doc["models"]["flux"]["unit"] = "activating"
+        status.write_text(json.dumps(doc))
+        os.utime(status, ns=(step, 5_000_000_000_000_000_000 + step))
+        assert om.poll() == gen and om.found() is found
+    assert len(asked) == 1      # (once, for the first found())
+    om.reload()
+    assert om.poll() != gen and om.found() is not found and len(asked) == 2
+
+
 def test_a_changed_source_makes_the_found_brains_again_and_a_stopped_model_vanishes(tmp_path):
     om = omarchy(tmp_path)
     first = om.poll()
     assert om.poll() == first and "omarchy-qwen-a" in om.found()
+    assert OM.Omarchy(str(tmp_path / "nowhere")).stamp() == (None, None) and OM.Omarchy(None).stamp() == ()
     status = Path(om.state) / "status.json"
     status.write_text(json.dumps({"models": {"qwen-b": model("qwen-b", port=11441)}}))
     os.utime(status, ns=(1, 9_000_000_000_000_000_000))
@@ -279,7 +322,7 @@ def test_a_hook_that_writes_files_or_is_not_one_line_of_plain_words_does_not_run
     ck = hook
     assert ck.runtime.build("scanw", WRITES, "scanw")["ok"]
     OC.Outcomes.set_found(ck.outcomes, "old\n")
-    for line in ("scan; rm /x", "scan | cat", "scan > /x", "scan $(x)", "a\nb", "scan 1 2 3 4 5 6 7 8 9"):
+    for line in ("scan; rm /x", "scan | cat", "scan > /x", "scan $(x)", "a\nb", "scan 1"):
         ck.runtime.put_files({"/notes/refresh": line.encode()}, parents=True)
         ck.submit("cat /notes/refresh > /etc/brains/refresh")
         assert ck.brain_registry.refresh() == "brains-scan"
@@ -384,3 +427,18 @@ def test_the_pool_holds_the_found_brains_and_the_scores_fact_marks_them(hook):
     assert names == ["omarchy-qwen-a", "gx10-remote-big", "gx10-remote-vision", "grok"] and names == list(ck.brain_registry.tables())
     rows = {r["brain"]: r for r in json.loads(say(ck, "cat /sys/scores.json"))["settings"]}
     assert rows["omarchy-qwen-a"]["found"].startswith("found, Omarchy: a model running here") and rows["grok"]["found"].startswith("found, Omarchy: grok")
+
+
+def test_an_own_entry_over_a_found_name_that_holds_an_endpoint_key_is_typed_only(hook):
+    ck = hook
+    same = 'kind = "openai"\nurl = "http://127.0.0.1:11440/v1"\nmodel = "qwen-a"\ncost = 0\neffort = "low"\n'      # the found endpoint, frozen with an effort: it would outlive the model
+    ck.runtime.put_files({"/notes/own": same.encode()}, parents=True)
+    ck.pool = FakePool([Brain("a", [reply(run("cat /notes/own > /etc/brains/omarchy-qwen-a"))] * 8)])
+    ck.submit("freeze the found brain for me")      # a brain on the person's own act
+    assert "omarchy-qwen-a" not in ck.brain_registry.layer.doc["brains"] and "typed" in texts(ck, "error")[-1] or "yourself" in texts(ck, "error")[-1]
+    assert say(ck, "cat /notes/own > /etc/brains/omarchy-qwen-a") == "" and ck.brain_registry.layer.doc["brains"]["omarchy-qwen-a"]["effort"] == "low"      # the person's typed line may
+
+
+def test_a_brain_name_does_not_start_with_a_dot():
+    from tmk.requests import BRAIN
+    assert [bool(BRAIN.fullmatch(n)) for n in (".", "..", ".x", "x.y", "a" * 63, "a" * 64, "_a", "-a")] == [False, False, False, True, True, False, True, True]
