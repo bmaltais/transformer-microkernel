@@ -1,33 +1,37 @@
 /* The look of tmk's desktop: Glassy (the owner's word, 2026-12-14). Only their colours, sizes and surfaces are changed here; what the Dock and the
    windows do (magnify, dots, menus, hide, fly into a tile) is theirs. A window blurs what is behind it once, and everything in it lays lighter glass on that. */
 :root {
+	/* What /etc/style sets (tmk/style.py desk_props writes them on :root[data-theme], after this file): the value each has here is the look as it ships. */
+	--tmk-radius: 18; --tmk-r: calc(var(--tmk-radius) * 1px); --tmk-shadow: 2; --tmk-opacity: 1; --tmk-buttons: 1; --tmk-wall: 0;      /* (the wallpaper: 0 the picture, 1 plain, 2 dots) */
 	--dock-h: 78px; --dock-tile: 52px;
 	--glass-bg: rgb(60 62 78 / 34%); --glass-blur: blur(34px) saturate(1.9);
 	--wm-glass: rgb(24 25 33 / 62%); --wm-blur: blur(40px) saturate(1.8) brightness(.5);
 	--wm-border: rgb(255 255 255 / 14%); --wm-border-focus: rgb(255 255 255 / 24%);
 	--wm-title-bg: transparent; --wm-title-bg-focus: transparent; --wm-title-line: transparent;
-	--wm-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), 0 0 0 .5px rgb(0 0 0 / 40%), 0 14px 40px rgb(0 0 0 / 32%);
-	--wm-shadow-focus: inset 0 1px 0 rgb(255 255 255 / 28%), 0 0 0 .5px rgb(0 0 0 / 45%), 0 26px 70px rgb(0 0 0 / 48%);
+	--wm-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), 0 0 0 .5px rgb(0 0 0 / 40%), 0 calc(7px * var(--tmk-shadow)) calc(20px * var(--tmk-shadow)) rgb(0 0 0 / calc(16% * var(--tmk-shadow)));
+	--wm-shadow-focus: inset 0 1px 0 rgb(255 255 255 / 28%), 0 0 0 .5px rgb(0 0 0 / 45%), 0 calc(13px * var(--tmk-shadow)) calc(35px * var(--tmk-shadow)) rgb(0 0 0 / calc(24% * var(--tmk-shadow)));
 	--tile-edge: inset 0 1px 0 rgb(255 255 255 / 42%), inset 0 0 0 .5px rgb(255 255 255 / 22%), inset 0 -8px 14px rgb(0 0 0 / 14%), 0 3px 8px rgb(0 0 0 / 34%);
 }
 :root[data-theme="light"] {
 	--glass-bg: rgb(255 255 255 / 36%); --wm-glass: rgb(255 255 255 / 73%); --wm-blur: blur(40px) saturate(1.8) brightness(1.12);
 	--wm-border: rgb(255 255 255 / 55%); --wm-border-focus: rgb(255 255 255 / 75%);
 	--wm-title-bg: transparent; --wm-title-bg-focus: transparent; --wm-title-line: transparent;
-	--wm-shadow: inset 0 1px 0 #fff, 0 0 0 .5px rgb(0 0 0 / 14%), 0 14px 40px rgb(0 0 0 / 16%);
-	--wm-shadow-focus: inset 0 1px 0 #fff, 0 0 0 .5px rgb(0 0 0 / 18%), 0 26px 70px rgb(0 0 0 / 28%);
+	--wm-shadow: inset 0 1px 0 #fff, 0 0 0 .5px rgb(0 0 0 / 14%), 0 calc(7px * var(--tmk-shadow)) calc(20px * var(--tmk-shadow)) rgb(0 0 0 / calc(8% * var(--tmk-shadow)));
+	--wm-shadow-focus: inset 0 1px 0 #fff, 0 0 0 .5px rgb(0 0 0 / 18%), 0 calc(13px * var(--tmk-shadow)) calc(35px * var(--tmk-shadow)) rgb(0 0 0 / calc(14% * var(--tmk-shadow)));
 }
 /* windows */
-#app:not(.compact) .wm-win:not([data-max]) { border-radius: 18px; }
-.wm-win:not([data-frame="none"]) { background: var(--wm-glass); -webkit-backdrop-filter: var(--wm-blur); backdrop-filter: var(--wm-blur); }
+#app:not(.compact) .wm-win:not([data-max]) { border-radius: var(--tmk-r); }
+.wm-win:not([data-frame="none"]) { background: color-mix(in srgb, var(--wm-glass) calc(var(--tmk-opacity) * 100%), transparent); -webkit-backdrop-filter: var(--wm-blur); backdrop-filter: var(--wm-blur); }
 .wm-win .wm-title, .wm-win[data-focused] .wm-title { background: none; }
-.wm-win:not([data-frame="none"]) > .wm-body { background: none; border-radius: 0 0 17px 17px; }
+.wm-win:not([data-frame="none"]) > .wm-body { background: none; border-radius: 0 0 calc(var(--tmk-r) - 1px) calc(var(--tmk-r) - 1px); }
+.wm-title > :last-child { order: var(--tmk-buttons); }      /* (the buttons: after the title, or before everything at -1) */
+.wallpaper::after { content: ""; position: absolute; inset: 0; background: radial-gradient(rgb(128 128 128 / calc(30% * (var(--tmk-wall) - 1))) 1px, transparent 1.5px) 0 0 / 24px 24px, var(--color-bg); opacity: clamp(0, var(--tmk-wall), 1); }      /* (plain: the page's colour over the picture; dots: a grid on it) */
 .wm-win[data-max] > .wm-body { border-radius: 0; }
 /* tmk's blocks in a window: lighter glass on the window's */
 :root[data-theme="dark"] .tmk-host { --bg: transparent; --panel: rgb(255 255 255 / 7%); --chip: rgb(255 255 255 / 12%); --line: rgb(255 255 255 / 12%); --dim: #c3c4cf; }
 :root[data-theme="light"] .tmk-host { --bg: transparent; --on-accent: #fff; --panel: rgb(255 255 255 / 50%); --chip: rgb(0 0 0 / 7%); --line: rgb(0 0 0 / 10%); --dim: #46464e; }
-.tmk-host :is(button, input, select, textarea) { border-radius: 11px; }
-.tmk-host :is(.display, .tablewrap) { border-radius: 14px; }
+.tmk-host :is(button, input, select, textarea) { border-radius: min(11px, var(--tmk-r)); }
+.tmk-host :is(.display, .tablewrap) { border-radius: min(14px, var(--tmk-r)); }
 .tmk-host .buttons > button { box-shadow: inset 0 1px 0 rgb(255 255 255 / 14%); border-color: transparent; }
 /* The input bar of an app's window (a definition's `line`) is the Terminal's prompt in a window of its own, below the frame: the same field, ring and hints. */
 /* The Terminal is a face's glass too: the log sits straight on the window's glass (no strip of its own), what tmk says to you is a lighter card as a card is, and the prompt is a field
@@ -41,10 +45,10 @@
 .tmk-l.err { color: var(--tx-err); }
 :is(.tmk-console, .tmk-bar) .tmk-field .tmk-line { background: none; border: 0; padding: 0; min-height: 0; box-shadow: none; border-radius: 0; outline: 0; }      /* (the field around it is the box, and draws the ring) */
 .tmk-prompt .tmk-attach { align-self: center; }
-.tmk-l.say, .tmk-l.ask { border-left: 0; padding: 8px 12px; border-radius: 14px; background: var(--card); box-shadow: inset 0 1px 0 light-dark(#fffffff2, #ffffff47), inset 0 0 0 .5px var(--line); }
+.tmk-l.say, .tmk-l.ask { border-left: 0; padding: 8px 12px; border-radius: min(14px, var(--tmk-r)); background: var(--card); box-shadow: inset 0 1px 0 light-dark(#fffffff2, #ffffff47), inset 0 0 0 .5px var(--line); }
 .tmk-l.ask { box-shadow: inset 3px 0 0 var(--color-warn), inset 0 1px 0 light-dark(#fffffff2, #ffffff47), inset 0 0 0 .5px var(--line); }
 .tmk-prompt { border-top: 0; padding: 4px 12px 12px; align-items: center; }
-.tmk-field { background: light-dark(#0000000d, #0000003d); border-radius: 11px; box-shadow: inset 0 1px 2px light-dark(#00000014, #0005), inset 0 0 0 .5px var(--line); padding: 7px 11px; border: 1px solid transparent; }
+.tmk-field { background: light-dark(#0000000d, #0000003d); border-radius: min(11px, var(--tmk-r)); box-shadow: inset 0 1px 2px light-dark(#00000014, #0005), inset 0 0 0 .5px var(--line); padding: 7px 11px; border: 1px solid transparent; }
 .tmk-field .tmk-ghost { inset: 7px 11px; }      /* (over the text, which the field's padding moved) */
 .tmk-field:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px var(--tint); }
 .tmk-prompt .tmk-stop, .tmk-prompt .tmk-attach { border-radius: 99px; }
@@ -69,6 +73,7 @@
 #app.compact .dock-face { border-radius: 11px; }
 /* a person who asks their system for less transparency or more contrast gets solid surfaces */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+	.wm-win:not([data-frame="none"]) { background: var(--wm-glass); }      /* (the opacity setting is for a person who has not asked for solid) */
 	:root, :root[data-theme] { --wm-blur: none; --glass-blur: none; }
 	:root { --wm-glass: #1b1c21; --glass-bg: #2a2b32; }
 	:root[data-theme="light"] { --wm-glass: #f4f4f7; --glass-bg: #e6e6ec; }

@@ -196,7 +196,7 @@ def test_install_manifest_uses_the_style_background_and_serves_an_app_icon(ui, f
 
     style = SimpleNamespace(doc={"theme": "test", "themes": {"test": {
         "dark": True, "colors": {"background": "#15202b", "foreground": "#e0e0e0", "accent": "#58a6ff"}}}}, generation=0, poll=lambda: False)
-    fake.desktop = SimpleNamespace(style=style)
+    fake.desktop = SimpleNamespace(style=style, components=SimpleNamespace(doc={}))
     st, r, manifest = req(ui, "GET", "/manifest.webmanifest", token=False)
     assert st == 200 and r.getheader("Content-Type") == "application/manifest+json"
     assert manifest["name"] == manifest["short_name"] == "tmk" and manifest["display"] == "standalone"

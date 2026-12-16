@@ -304,10 +304,11 @@ def _props(theme, extra):
 
 
 # The same palette for the desk page (/desk/theme.css): its variables are unkernel's, not style.css's. A name of `props` -> the variables it sets there.
-# What has no counterpart there (density `pad` and `row`, the window tokens but the title's height) is not written. The glass of the windows is theirs and ours (desktop/overlay/glass.css): only its colour follows the theme.
+# The window tokens (tmk/style.py desk_props) are `--tmk-*`, which desktop/overlay/glass.css reads; density is `--pad` and `--row` of tmk's blocks (tmk/web/style.css). The glass of the windows is theirs and ours (glass.css): its colour follows the theme.
 DESK_NAMES = {"bg": ("--color-bg",), "panel": ("--color-surface",), "chip": ("--color-hover",), "fg": ("--color-fg", "--color-ink"),
               "dim": ("--color-muted", "--color-faint", "--color-off"), "accent": ("--color-accent",), "err": ("--color-err",), "ok": ("--color-ok",),
-              "warn": ("--color-warn",), "mono": ("--font-mono",), "sans": ("--font-sans",), "win-title": ("--wm-title",)}
+              "warn": ("--color-warn",), "mono": ("--font-mono",), "sans": ("--font-sans",), "win-title": ("--wm-title",),
+              **{n: (f"--tmk-{n[4:]}",) for n in ("win-radius", "win-shadow", "win-opacity", "win-buttons", "win-wall")}, "pad": ("--pad",), "row": ("--row",)}
 
 
 def desk_css(theme, extra=None):

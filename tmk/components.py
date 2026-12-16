@@ -40,6 +40,7 @@ ELEMENT_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 CORE = ("tokens", "base")              # first in every face, replaced but never turned off
 USE_MAX, TEXT_MAX, ELEMENT_MAX, ALL_MAX, MAX_ELEMENTS = 200, 16 * 1024, 16 * 1024, 96 * 1024, 48
 FIELDS = ("use", "css", "js", "example")
+STYLE_PART = "_style"      # the style of the settings (tmk/style.py face_css), after the accent's
 ACCENT_PART = "_accent"      # the name of that style in a frame (an element is never called this: ELEMENT_NAME has no underscore)
 SHIPPED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "components")
 MARKER = "{{components}}"      # where a skill wants the list of the elements that are on (`fill`)
@@ -225,14 +226,16 @@ class ComponentLayer(LiveLayer):
         with self._lock:
             return {n: e for n, e in self._all.items() if e.on or not only_on}
 
-    def bundle(self):
-        """The Bundle of the elements that are on."""
+    def bundle(self, tail=""):
+        """The Bundle of the elements that are on. `tail` is more CSS for the last style of a face (the settings of tmk/style.py: the radius, the fonts), after the accent."""
         self.poll()
         with self._lock:      # (the elements and the accent of one state of the document)
             parts = tuple((e.name, e.css, e.js) for e in self._all.values() if e.on)
             accent = self._doc.get("accent")
         if accent is not None:
             parts += ((ACCENT_PART, f":root{{--hue:{accent}!important}}", None),)
+        if tail:
+            parts += ((STYLE_PART, tail, None),)
         digest = hashlib.sha256("\0".join(f"{n}\1{c}\1{j or ''}" for n, c, j in parts).encode()).hexdigest()[:12]
         return Bundle(parts, digest)
 

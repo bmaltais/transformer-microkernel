@@ -20,3 +20,18 @@ AN ELEMENT WITH BEHAVIOUR is a custom tag in the light DOM, made with tmk.define
 Example, a rating of stars (css and js to write as files; the app uses <tmk-rating bind="stars"></tmk-rating> and declares state stars: 0):
   css: tmk-rating{display:inline-flex;gap:2px;font-size:22px;line-height:1}tmk-rating>span{cursor:pointer;color:var(--faint);transition:color var(--dur)}tmk-rating>span.on{color:var(--accent)}
   js:  tmk.define("rating", class extends tmk.Element { init() { this.keepKids = true; for (let i = 1; i <= 5; i++) { const s = document.createElement("span"); s.textContent = "★"; s.dataset.n = i; this.append(s); } this.addEventListener("click", e => { const n = +e.target.dataset.n; if (n) this.put(n === this.value ? 0 : n); }); } sync() { this.attr("role", "img"); this.attr("aria-label", (+this.value || 0) + " of 5"); [...this.children].forEach((s, i) => s.classList.toggle("on", i < (+this.value || 0))); } });
+
+THE LOOK: one file per setting, /etc/style/KEY. echo VALUE > /etc/style/KEY sets it, echo default (or rm) puts it back, ls lists them, :undo goes back. The page redraws at once; a face is an app's own page.
+Setting (values, default)       desktop page                              faces                                      terminal
+theme (auto, light, dark, a name)   colours, light or dark                    light or dark                              colours
+accent (hue 0-360)              accent colour                             accent colour (wins over a face's --hue)   -
+font-mono, font-sans (a family) fonts (a mono alone sets the sans too)    fonts                                      -
+radius (0-24, 18)               corners of windows and of what is in them corners of cards and fields (a face that sets its own :root{--r:..} keeps it)   -
+title (24-48, 34)               height of the title bar                   -                                          -
+shadow (0-3, 2)                 shadow of windows                         -                                          -
+opacity (0.6-1, 1)              glass of windows: lower shows more wallpaper   -                                     -
+buttons (right, left)           side of the title bar buttons             -                                          the same
+wallpaper (gradient, plain, dots)   the desktop background                -                                          -
+density (compact, normal, roomy)    spacing and line height of blocks     the gap between things                     the padding
+A value out of range or unknown is refused with the range, so a saved value always shows. A "-" is a setting with nothing to change there.
+To see a change: the page applies it within a second; look at it with the use action of an app, or ask the person.

@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39779
+lines = 39814
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -52,7 +52,7 @@ why = "rm -r: the kernel parses the flag (OS side); the VFS deletes the subtree 
 [[raise]]
 date = "2026-12-15"
 pr = 150
-by = 344
+by = 354
 service = "files"
 why = "app state is OS data, one file per variable under /apps/NAME/state, written with put_files; the host only turns a variable into its file text (apps.py), pairs it with the gate's label, and one state-writer thread (desktop.py) is the only one that waits for the runtime, so no click, tick or open ever does, and a window that opens before its files are read refuses input until they are (runtime.py, userfs.py)"
 
@@ -163,3 +163,10 @@ pr = 157
 by = 454
 service = "engine"
 why = "step 7a: apps' events run in the kernel (the `app` builtin), so the host gains the lane that owns its engine (applane.py, about 230: one thread, the snapshot mount of /app, the request box), the facade that turns an event into a snapshot and its lines into effects (apps.py KernelInstance, about 80), the fetch served by the brain service, Desktop.reread, and the request keys; 7c deletes the Python interpreter (-1,250)"
+
+[[raise]]
+date = "2026-12-15"
+pr = 0      # TODO: the PR number of fix/style-keys-reach
+by = 35
+service = "draw"
+why = "style keys reach the desk and the faces: the values that /etc/style holds are carried to the page's stylesheet and to every face's last style (style.py desk_props, face_css; the drawing is glass.css)"

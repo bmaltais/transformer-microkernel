@@ -142,7 +142,7 @@ def test_a_theme_of_the_document_that_is_not_valid_is_refused(layer):
 
 
 # ---------------------------------------------------------------- fonts, density, window
-def test_the_fonts_and_the_title_height_reach_the_desk_and_density_and_the_other_window_tokens_stay_tokens(home, layer):
+def test_the_fonts_the_window_tokens_the_density_and_the_accent_reach_the_desk_as_what_is_set(home, layer):
     look = S.Look(layer)
     setting(layer, "font-mono", '"JetBrains Mono"')
     assert look.poll() and look.theme is None                                           # no palette: only what is set
@@ -151,16 +151,36 @@ def test_the_fonts_and_the_title_height_reach_the_desk_and_density_and_the_other
     assert "color-scheme" not in look.desk_css()
     setting(layer, "font-sans", "Inter")
     setting(layer, "density", "roomy")
-    for k, v in (("radius", "12"), ("title", "40"), ("gap", "6"), ("shadow", "3"), ("opacity", "0.9"), ("buttons", "left"), ("wallpaper", "dots")):
+    for k, v in (("radius", "12"), ("title", "40"), ("shadow", "3"), ("opacity", "0.9"), ("buttons", "left"), ("wallpaper", "dots")):
         setting(layer, k, v)
     assert look.poll()
     p = props(look.desk_css())
     assert p["font-sans"].startswith('"Inter", system-ui') and p["wm-title"] == "40px"
-    assert look.tokens == {"density": "roomy", "radius": 12, "title": 40, "gap": 6, "shadow": 3, "opacity": 0.9, "buttons": "left", "wallpaper": "dots"}
-    assert set(p) == {"font-mono", "font-sans", "wm-title"}   # only what is set, and has a counterpart there
+    assert look.tokens == {"density": "roomy", "radius": 12, "title": 40, "shadow": 3, "opacity": 0.9, "buttons": "left", "wallpaper": "dots"}
+    assert {k: p[k] for k in p if k.startswith("tmk-") or k in ("pad", "row")} == {"tmk-radius": "12", "tmk-shadow": "3", "tmk-opacity": "0.9", "tmk-buttons": "-1", "tmk-wall": "2", "pad": "12px", "row": "1.65"}
+    assert set(p) == {"font-mono", "font-sans", "wm-title", "tmk-radius", "tmk-shadow", "tmk-opacity", "tmk-buttons", "tmk-wall", "pad", "row"}   # only what is set
     setting(layer, "title", "default")
     setting(layer, "radius", "default")
-    assert look.poll() and "wm-title" not in props(look.desk_css()) and look.tokens["radius"] == 10 and look.tokens["title"] == 34
+    assert look.poll() and "wm-title" not in props(look.desk_css()) and "tmk-radius" not in props(look.desk_css()) and look.tokens["radius"] == 18 and look.tokens["title"] == 34
+    hue = [None]
+    assert S.Look(layer, hue=lambda: hue[0]).desk_css() == look.desk_css()      # (no accent set: the sheet is what it was)
+    mine = S.Look(layer, hue=lambda: hue[0])
+    hue[0] = 20
+    assert mine.poll() and props(mine.desk_css())["color-accent"] == "light-dark(oklch(.55 .2 20), oklch(.72 .16 20))"
+
+
+def test_the_settings_that_reach_a_face_are_its_last_style_and_only_what_is_set():
+    assert S.face_css({}) == "" and S.face_css({"theme": "dark", "window": {"title": 40, "buttons": "left"}}) == ""
+    assert S.face_css({"window": {"radius": 4}, "density": "compact", "font": {"mono": "Hack", "sans": "Inter"}}) == (
+        ':root{--r:4px;--mono:"Hack", ui-monospace, "SF Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;--sans:"Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;--gap:8px}')
+
+
+def test_a_gap_of_the_first_desktop_loads_but_no_line_sets_it(layer):
+    layer.configure({"window": {"gap": 4}}, "user")      # (a style.tmk written before: it still loads)
+    assert layer.doc["window"] == {"gap": 4} and S.desk_props(layer.doc) == {} and "gap" not in S.SETTINGS
+    with pytest.raises(S.StyleError, match="no style setting 'gap' .the desktop draws no gap between windows.; the settings are theme"):
+        S.parse_setting("gap", "4")
+    assert [c.name for c in S._capabilities(layer.doc)] == []
 
 
 def test_the_users_font_wins_over_the_detected_one(home, layer):
@@ -239,7 +259,7 @@ def test_a_value_that_is_not_json_never_gets_as_far_as_the_file(layer):
     ("density", "roomy", {"density": "roomy"}),
     ("font-mono", '"JetBrains Mono"', {"font": {"mono": "JetBrains Mono"}}), ("font-mono", "Fira Code", {"font": {"mono": "Fira Code"}}),
     ("font-sans", "'Inter'", {"font": {"sans": "Inter"}}), ("radius", "12", {"window": {"radius": 12}}), ("TITLE", " 40 ", {"window": {"title": 40}}),
-    ("gap", "0", {"window": {"gap": 0}}), ("shadow", "1", {"window": {"shadow": 1}}), ("opacity", "0.9", {"window": {"opacity": 0.9}}),
+    ("shadow", "1", {"window": {"shadow": 1}}), ("opacity", "0.9", {"window": {"opacity": 0.9}}),
     ("buttons", "left", {"window": {"buttons": "left"}}), ("wallpaper", "dots", {"window": {"wallpaper": "dots"}}),
     ("radius", "default", {"window": {"radius": None}}), ("theme", "default", {"theme": None}), ("theme", "mine", {"theme": "mine"})])
 def test_parse_setting(key, value, patch):
@@ -270,12 +290,12 @@ def test_parse_setting_names_the_known_keys_for_an_unknown_one():
 
 def test_value_is_the_text_of_a_file_and_patch_of_turns_the_writes_of_a_line_into_one_patch(layer):
     assert {k: S.value(layer.doc, k) for k in ("theme", "density", "font-mono", "radius", "opacity", "buttons")} == {
-        "theme": "auto", "density": "normal", "font-mono": "default", "radius": "10", "opacity": "1", "buttons": "right"}
+        "theme": "auto", "density": "normal", "font-mono": "default", "radius": "18", "opacity": "1", "buttons": "right"}
     layer.configure(S.patch_of({"theme": "nord", "font-mono": "Fira Code", "wallpaper": "plain", "opacity": "0.8", "radius": "3"}), "user")
     assert [S.value(layer.doc, k) for k in S.SETTINGS if k in ("theme", "font-mono", "wallpaper", "opacity", "radius")] == ["nord", "Fira Code", "3", "0.8", "plain"]
     assert layer.doc["window"] == {"radius": 3, "opacity": 0.8, "wallpaper": "plain"}      # one change: the sections are merged, not replaced
     layer.configure(S.patch_of({"radius": None, "theme": "\n  dark \n"}), "user")       # a removed file is the default; a value is read like a typed one
-    assert layer.doc["theme"] == "dark" and "radius" not in layer.doc["window"] and S.value(layer.doc, "radius") == "10"
+    assert layer.doc["theme"] == "dark" and "radius" not in layer.doc["window"] and S.value(layer.doc, "radius") == "18"
     with pytest.raises(S.StyleError, match="no style setting 'accent'"):
         S.patch_of({"accent": "150"})      # (the accent is components.tmk's: osfiles.py takes it out first)
     for k in S.SETTINGS:      # every setting the files list has a value to show
@@ -314,11 +334,11 @@ def test_undo_goes_back_through_the_settings_and_the_look_follows(home, layer):
     assert look.poll()
     layer.undo("user")
     layer.undo("user")
-    assert look.poll() and look.tokens["density"] == "roomy" and look.tokens["radius"] == 10 and "win-radius" not in look.desk_css()
+    assert look.poll() and look.tokens["density"] == "roomy" and look.tokens["radius"] == 18 and "tmk-radius" not in look.desk_css()
 
 
 def test_two_threads_that_change_the_style_at_once_lose_nothing(layer):
-    keys = [("radius", "5"), ("title", "30"), ("gap", "4"), ("shadow", "1"), ("buttons", "left"), ("wallpaper", "dots"), ("density", "roomy"),
+    keys = [("radius", "5"), ("title", "30"), ("shadow", "1"), ("buttons", "left"), ("wallpaper", "dots"), ("density", "roomy"),
             ("font-mono", "Fira")]
     errors = []
 
@@ -332,7 +352,7 @@ def test_two_threads_that_change_the_style_at_once_lose_nothing(layer):
     [t.start() for t in ts]
     [t.join(30) for t in ts]
     assert not errors
-    assert layer.doc["window"] == {"radius": 5, "title": 30, "gap": 4, "shadow": 1, "buttons": "left", "wallpaper": "dots"}
+    assert layer.doc["window"] == {"radius": 5, "title": 30, "shadow": 1, "buttons": "left", "wallpaper": "dots"}
     assert layer.doc["density"] == "roomy" and layer.doc["font"] == {"mono": "Fira"}
 
 

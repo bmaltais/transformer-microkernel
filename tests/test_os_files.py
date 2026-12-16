@@ -100,8 +100,8 @@ def test_a_line_that_writes_and_reads_in_the_same_line_agrees_with_itself_and_on
 
 
 def test_the_files_list_the_settings_and_rm_puts_the_default_back(ck):
-    assert say(ck, "ls /etc/style").split() == ["accent", "buttons", "density", "font-mono", "font-sans", "gap", "opacity", "radius", "shadow", "theme", "title", "wallpaper"]
-    assert say(ck, "cat /etc/style/radius /etc/style/opacity /etc/style/buttons /etc/style/font-mono /etc/style/accent").split() == ["10", "1", "right", "default", "default"]
+    assert say(ck, "ls /etc/style").split() == ["accent", "buttons", "density", "font-mono", "font-sans", "opacity", "radius", "shadow", "theme", "title", "wallpaper"]
+    assert say(ck, "cat /etc/style/radius /etc/style/opacity /etc/style/buttons /etc/style/font-mono /etc/style/accent").split() == ["18", "1", "right", "default", "default"]
     ck.submit("echo 150 > /etc/style/accent; echo nord > /etc/style/theme; echo 3 > /etc/style/radius")
     assert ck.desktop.components.doc.get("accent") == 150 and ck.desktop.style.doc["theme"] == "nord" and say(ck, "cat /etc/style/accent") == "150"
     ck.submit("rm /etc/style/theme; rm /etc/style/radius; rm /etc/style/accent")

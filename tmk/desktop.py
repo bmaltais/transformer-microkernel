@@ -84,6 +84,7 @@ from typing import NamedTuple
 
 from . import applane, face, uifiles
 from . import apps as A
+from . import style as styles
 from .appspec import WAIT_MAX, Cant
 from .brainservice import Request
 from .cockpit import DRAW_WAIT, Busy
@@ -784,13 +785,17 @@ class Desktop:
                 use.hit = w.report if (w.report.get("cols"), w.report.get("rows")) == use.asked else use.hit
             self._drawn.notify_all()
 
+    def _bundle(self):
+        """The elements of components.tmk and the settings of style.tmk that every face gets (a change of either is a new stamp)."""
+        return self.components.bundle(styles.face_css(self.style.doc))
+
     def _view(self, w, bundle=None):
         """(frame, trust, definition) of an app window, as `Instance.shown` has them; the frame of a face carries the stamp of what the page loads (the face and the
         elements of components.tmk, the `bundle` given or the one now), so that a change of either is a new frame."""
         frame, trust, d = w.inst.shown()
         frame["title"] += TEST_TITLE * w.test
         if "face" in frame:
-            frame["face"]["stamp"] = face.stamp(d["face"], (bundle or self.components.bundle()).digest, frame["face"]["epoch"])
+            frame["face"]["stamp"] = face.stamp(d["face"], (bundle or self._bundle()).digest, frame["face"]["epoch"])
         return frame, trust, d
 
     def face_of(self, win):
@@ -800,7 +805,7 @@ class Desktop:
             w = self._wins.get(win)
         if w is None or w.kind != "app":
             return None
-        bundle = self.components.bundle()      # once: the stamp and the parts come from the same elements
+        bundle = self._bundle()      # once: the stamp and the parts come from the same elements
         frame, _, d = self._view(w, bundle)
         if "face" not in frame:
             return None
@@ -1654,10 +1659,9 @@ class Desktop:
         for _ in range(3):         # a revert is a change too: look again, at most twice more
             gen = (self.ui.generation, self.style.generation, self.components.generation)
             before, self._seen = self._seen, gen
-            if gen[1] != before[1]:
+            if gen[1:] != before[1:]:      # (components.tmk holds the accent of the desk too)
                 self._send({"type": "look", "gen": self._next_gen()})
-            if gen[2] != before[2]:
-                for w in self._windows():      # the elements are in every face: a face is loaded again when they changed (its stamp)
+                for w in self._windows():      # the elements and the settings are in every face: a face is loaded again when they changed (its stamp)
                     if w.kind == "app" and "face" in w.defn:
                         self._draw(w)
             if gen[0] != before[0]:

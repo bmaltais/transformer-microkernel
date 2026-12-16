@@ -20,7 +20,7 @@ The window is glass already (it blurs the wallpaper, your page is see-through) a
 - No Apple names and no SF fonts anywhere: the font is var(--sans).
 - An empty app says what to do first.
 
-SETTINGS APP: a button that changes the look asks no brain, its handler is one step {"run": "echo dark > /etc/style/theme"} (auto, light, a theme) or {"run": "echo 150 > /etc/style/accent"} (hue 0-360).
+SETTINGS APP: a button that changes the look asks no brain, its handler is one step {"run": "echo dark > /etc/style/theme"} (auto, light, a theme) or {"run": "echo 150 > /etc/style/accent"} (hue 0-360). All the settings (radius, fonts, density, ...) and where each shows: /skills/gui-app/ref/components.md.
 
 DATA FROM THE NET with no brain (weather, rates): /skills/gui-app/ref/fetch.md
 
