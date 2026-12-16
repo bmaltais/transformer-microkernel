@@ -2,6 +2,7 @@
 Fakes only: the runtime says what `pick` printed (the real tool is built inside tmk by its own brain), so no engine runs here."""
 import re
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,7 @@ class Brain(FakeBrain):
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
-        self.over = []
+        self.over, self._cost = [], {"opus": 5.0, "sonnet": 1.0, "haiku": 0.2}      # the models the person priced
 
     def ask(self, system, prompt, attachments=(), cancel=None, model=None, effort=None):
         self.over.append((model, effort))
@@ -59,8 +60,10 @@ class Runtime(FakeRuntime):
 
 @pytest.fixture
 def make(tmp_path):
-    def build(says, *brains):
+    def build(says, *brains, state=None):
         rt = Runtime(says)
+        if state:
+            rt.state = types.SimpleNamespace(path=str(state))
         return C.Cockpit(rt, FakePool(brains), DirStore(tmp_path / "docs")), rt
     return build
 
@@ -75,7 +78,7 @@ def test_a_good_answer_is_used_with_its_model_and_effort(make):
     assert ck.submit("tell me a joke")["ok"] and not a.calls and len(b.calls) == 1 and b.over == [("opus", "high")]
     cmd, limit = rt.apart[0]
     assert re.fullmatch(r"pick chat command text \d{10} \d+", cmd) and limit == C.PICK_TOKENS      # the role, the task type, what is needed, the time and a random number
-    assert outcomes(ck) == [("b", "command", "ok")] and rt.logs["/var/brains/log"].split()[4:6] == ["opus", "high"]
+    assert outcomes(ck) == [("b", "command", "ok")] and ck.outcomes.files()["log"].split()[4:6] == ["opus", "high"]
 
 
 def test_a_dash_is_the_brains_own_model_and_effort(make):
@@ -134,20 +137,20 @@ def test_a_brain_the_policy_does_not_allow_is_not_chosen(make):
 
 def test_a_log_line_has_the_eleven_fields_and_no_text(make):
     a = Brain("a", [reply(run("echo hi"), say="the secret sauce is paprika")])
-    ck, rt = make(None, a)
+    ck, _rt = make(None, a)
     assert ck.submit("please do a thing")["ok"]
-    [line] = rt.logs["/var/brains/log"].splitlines()
+    files = ck.outcomes.files()
+    [line] = files["log"].splitlines()
     assert LINE.fullmatch(line) and "paprika" not in line and "echo" not in line
-    day = next(v for k, v in rt.logs.items() if k.startswith("/var/brains/days/"))
-    assert day == rt.logs["/var/brains/log"]
+    assert next(v for k, v in files.items() if k.startswith("days/")) == files["log"]
 
 
 def test_the_log_keeps_the_last_300_lines(make):
     a = Brain("a", [reply(say="x")] * 305)
-    ck, rt = make(None, a)
+    ck, _rt = make(None, a)
     for i in range(305):
         assert ck.submit(f"tell me joke {i}")["ok"]
-    lines = rt.logs["/var/brains/log"].splitlines()
+    lines = ck.outcomes.files()["log"].splitlines()
     assert len(lines) == 300 and lines[0].split()[0].isdigit()
 
 
@@ -210,8 +213,58 @@ def test_undo_of_what_the_last_turn_made_corrects_that_call(make):
     assert ck.submit("tell me a joke")["ok"] and ck.submit(":undo")["ok"] and outcomes(ck) == [("a", "command", "ok")]      # it made nothing: not its undo
 
 
-def test_a_log_that_cannot_be_written_is_said_once_and_the_turn_goes_on(make):
-    ck, rt = make(None, Brain("a", [reply(say="x")] * 2))
-    rt.put_files = lambda files, parents=False: (_ for _ in ()).throw(ValueError("no room left"))
+def test_a_log_that_cannot_be_written_is_said_once_and_the_turn_goes_on(make, tmp_path):
+    (tmp_path / "file").write_text("a file where the state folder should be")
+    ck, _rt = make(None, Brain("a", [reply(say="x")] * 2), state=tmp_path / "file")
     assert ck.submit("tell me a joke")["ok"] and ck.submit("tell me another joke")["ok"]
     assert len([t for t in (e["text"] for e in ck.events() if e["type"] == "status") if "outcome log" in t]) == 1
+
+
+# ---- the review of the host side ------------------------------------------------------------------------------------------------------------
+
+
+def test_a_question_has_no_check_and_a_polite_request_has(make):
+    for text, outcome in (("how do I make an app?", "ok"), ("is it hard to make an app", "ok"), ("can you make me a tally app?", "fail"), ("make me a tally app", "fail")):
+        ck, _ = make(None, Brain("a", [reply(say="an app would do it")]))
+        assert ck.submit(text)["ok"] and outcomes(ck) == [("a", "ui", outcome)], text
+
+
+def test_a_file_listing_is_no_ui_the_brain_drew(make):
+    ck, _ = make(None, Brain("a", [reply(run("ls -l"), say="here are the files")]))
+    assert ck.submit("make a chart of my files")["ok"] and outcomes(ck) == [("a", "ui", "fail")]      # the host drew the listing, not the brain
+
+
+def test_pick_may_not_name_a_model_the_person_did_not_price_nor_a_dear_effort(make):
+    for says in ("b gpt-9 -", "b - max", "b opus xhigh"):
+        a, b = two()
+        ck, _ = make(says, a, b)
+        assert ck.submit("tell me a joke")["ok"] and len(a.calls) == 1 and not b.calls and a.over == [(None, None)], says      # the first brain, with its own defaults
+
+
+def test_a_brain_that_was_down_a_moment_ago_is_passed_over_when_no_pick_chooses(make):
+    a, b = two()
+    ck, _ = make(None, a, b)
+    ck.outcomes.record("a", "chat", "command", "down")
+    assert ck.submit("tell me a joke")["ok"] and not a.calls and len(b.calls) == 1
+    a, b = two()
+    ck, _ = make(None, a, b)
+    ck.outcomes.record("a", "chat", "command", "down")
+    ck.outcomes.record("b", "chat", "command", "down")
+    assert ck.submit("tell me a joke")["ok"] and len(a.calls) == 1      # every one is down: the first is tried
+
+
+def test_a_down_in_between_does_not_lose_the_correction_of_the_turn(make):
+    ck, _ = make(None, Brain("a", [reply(say="x")] * 2))
+    assert ck.submit("tell me a joke")["ok"]
+    ck.outcomes.record("a", "sleep", "command", "down")      # the sleep pass, after the turn
+    assert ck.submit("no, tell me another joke")["ok"] and [o[2] for o in outcomes(ck)] == ["ok", "down", "corrected", "ok"]
+
+
+def test_what_pick_writes_into_a_folder_of_the_os_is_dropped(make):
+    a, b = two()
+    ck, rt = make("b - -", a, b)
+    run_apart = rt.run_apart
+    rt.run_apart = lambda *x, **k: (ck._outbox.update({"/etc/style/theme": b"dark"}), run_apart(*x, **k))[1]      # (a mount's write lands here)
+    ck._outbox["/skills/x/"] = b""      # something a line of the turn made earlier stays
+    assert ck.submit("tell me a joke")["ok"] and len(b.calls) == 1
+    assert "/etc/style/theme" not in ck._outbox and "/skills/x/" in ck._outbox

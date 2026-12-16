@@ -353,7 +353,9 @@ def test_classify_task():
 # ---- the pool, and the answer of `pick` ------------------------------------------------------------------------------
 
 class Fake(brains.Brain):
-    pass
+    def __init__(self, name, **kw):
+        super().__init__(name, **kw)
+        self._cost = {"opus": 5.0, "sonnet[1m]": 1.0}      # the models the person priced
 
 
 def test_pick_answer_takes_a_brain_a_model_and_an_effort_or_dashes():
@@ -361,6 +363,17 @@ def test_pick_answer_takes_a_brain_a_model_and_an_effort_or_dashes():
     assert pick_answer("b opus high\n", [a, b]) == (b, "opus", "high")
     assert pick_answer("a - -", [a, b]) == (a, None, None)
     assert pick_answer("  a   sonnet[1m]  -  ", [a, b]) == (a, "sonnet[1m]", None)
+
+
+def test_pick_answer_takes_no_model_the_person_did_not_price_and_no_dear_effort_that_is_not_the_entrys_own():
+    own = Fake("a")
+    own.model, own.effort = "haiku", "max"
+    assert pick_answer("a haiku max", [own]) == (own, "haiku", "max")      # its own model and effort
+    assert pick_answer("a opus high", [own]) == (own, "opus", "high")      # a model of its price table
+    plain = Fake("b")
+    for text in ("b gpt-9 -", "b - max", "b - xhigh", "b opus max", "b haiku -"):
+        assert pick_answer(text, [plain]) is None, text
+    assert pick_answer("b opus xhigh", [plain]) is None and pick_answer("b opus high", [plain]) == (plain, "opus", "high")
 
 
 @pytest.mark.parametrize("text", ["", "-", "c - -", "a", "a - - -", "a --foo -", "a $(id) -", "a x" * 40 + " -", "a opus extreme", "a - HIGH", "a ../x -"])

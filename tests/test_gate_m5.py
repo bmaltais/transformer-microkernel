@@ -566,7 +566,7 @@ def test_f4_4_a_failed_live_check_puts_no_text_in_the_outcome_log_only_what_the_
     ar.w.hook = lies
     res = ar.run("lines", EvoBrain("a", fenced(GOOD)))
     assert not res.promoted and "garbled" in res.why                                       # the user is told what differed
-    log = "\n".join(v.decode() for v in ar.outcomes.runtime.files.values())
+    log = "\n".join(ar.outcomes.files().values())
     assert "garbled" not in log and "lines /home/a" not in log and re.search(r" evolve evolve a - - (ok|fail) ", log)
 
 

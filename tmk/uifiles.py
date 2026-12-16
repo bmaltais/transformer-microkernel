@@ -515,6 +515,13 @@ def sources(vfs, get):
     return _Dir(vfs, lambda: sorted(get()), lambda name: _File(vfs, lambda: (get().get(name, ""), None), lambda low: None))
 
 
+def brain_log(vfs, files):
+    """The folder /var/brains for `vfs`: `log` and `days/DATE`, read-only (no line writes, removes or clears them: they are the host's), as `files()` has them when one is opened."""
+    def one(name):
+        return _File(vfs, lambda: (files().get(name, ""), None), lambda low: None)
+    return _Dir(vfs, lambda: ["days", "log"], lambda name: one("log") if name == "log" else _Dir(vfs, lambda: sorted(n[5:] for n in files() if n.startswith("days/")), lambda day: one(f"days/{day}")))
+
+
 class Place:
     """What a writable folder of the OS shows and takes. `names()` the files of the layer (paths under `root`), `text(path)` the (text, trust) of one (None: it holds none; the trust is None
     unless a brain wrote it), `note(trust, name)` called when a file made at a trust gives its text to a reader. A line writes into `box` ({full path: bytes, None for a removal, and

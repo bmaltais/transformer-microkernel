@@ -257,10 +257,18 @@ def test_a_window_that_was_drawn_and_fits_is_said_in_the_answer_of_the_app_actio
 def test_a_failing_expression_is_a_line_the_brain_is_told_and_no_frontend_means_no_wait(world):
     w = world(FakeBrain("b", [reply({"kind": "app", "name": "t", "def": {**tiny("T"), "view": [{"type": "text", "text": "=str(1 // len(data.x))"}]}})]), frontend=False)
     w.ck.desktop.seen = lambda name, wait=0.0, real=w.desk.seen: (None, {"error": "cannot draw this app: division by zero"}, Trust.LOCAL)
-    t0 = time.time()
     assert w.ck.submit("make it")["ok"] or True
-    assert time.time() - t0 < 0.9 and not w.desk._draws
+    assert not w.desk._draws
     assert uifiles.problems(None, "cannot draw this app: division by zero") == ["error: cannot draw this app: division by zero"]
+
+
+def test_with_no_frontend_that_draws_a_window_is_seen_at_once_whatever_the_wait(world):
+    w = world(FakeBrain("b", []), frontend=False)
+    w.ui.put_app("t", tiny("T"), "user")
+    w.desk.open("t")
+    t0 = time.monotonic()
+    w.desk.seen("t", C.DRAW_WAIT)      # (no subscriber has drawn: nothing to wait for)
+    assert not w.desk._draws and time.monotonic() - t0 < C.DRAW_WAIT / 2
 
 
 def test_set_is_checked_and_undone_like_a_whole_definition_and_changes_an_app_the_user_made(world):

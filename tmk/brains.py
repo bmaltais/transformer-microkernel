@@ -1085,14 +1085,22 @@ def classify_task(text, attachments=()) -> str:
     return "ui" if _UI.search(text) else "build" if _BUILD.search(text) else "command"
 
 
+def _own_models(brain):
+    """The models a call may name for `brain`: the entry's own and the keys of its cost table (what the person priced)."""
+    cost = getattr(brain, "_cost", None)
+    return {m for m in (getattr(brain, "model", None), getattr(brain, "using", None), *(cost if isinstance(cost, dict) else ())) if m}
+
+
 def pick_answer(text, left):
     """(brain, model or None, effort or None) of the line `BRAIN MODEL EFFORT` that the tool `pick` printed (`-` is the brain's own default), or None when it is not such a line:
-    the brain must be one of `left` (the ones the policy allows and that were not tried), the model a model name and the effort a word of the scale."""
+    the brain must be one of `left` (the ones the policy allows and that were not tried), the model one the person gave it (`_own_models`) and the effort a word of the scale, never
+    `xhigh` or `max` unless that is the entry's own: a tool a brain grew cannot spend more than the person set."""
     words = text.split()
     if len(words) != 3 or not (brain := next((b for b in left if b.name == words[0]), None)):
         return None
     model, effort = (None if w == "-" else w for w in words[1:])
-    if (model and not _MODEL_NAME.fullmatch(model)) or (effort and effort not in _EFFORTS):
+    own = getattr(brain, "effort", None) or getattr(brain, "default_effort", None)
+    if (model and (not _MODEL_NAME.fullmatch(model) or model not in _own_models(brain))) or (effort and (effort not in _EFFORTS or (effort in _EFFORTS[-2:] and effort != own))):
         return None
     return brain, model, effort
 

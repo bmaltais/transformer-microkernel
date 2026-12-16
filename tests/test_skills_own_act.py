@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeBrain, FakeRouter, reply, run
+from test_cockpit import FakeBrain, FakePool, reply, run
 from test_desktop_cockpit import texts
 
 from tmk.security import LEVELS, Trust
@@ -35,7 +35,7 @@ def brain_turn(ck, *rounds, line="make me a skill"):
     (`more`), then says ok to anything it is told. The brain, to read what it was asked."""
     answers = [json.dumps({"actions": list(r), "more": i < len(rounds) - 1}) for i, r in enumerate(rounds)]
     brain = FakeBrain("b", [*answers, *[reply(say="ok")] * 4])
-    ck.router = FakeRouter([brain])
+    ck.pool = FakePool([brain])
     ck.submit(line)
     return brain
 
@@ -104,7 +104,7 @@ def test_an_apps_clock_a_reflex_and_a_brains_request_line_write_no_skill(ck):
     assert ck.submit('echo "@run touch /skills/help/off" > /sys/req')["ok"] and ck.skills.doc["off"] == ["help"]      # (the person's own is theirs)
     ck.submit("rm /skills/help/off")
     brain = FakeBrain("b", [reply(run("touch /skills/help/off"))] * 3 + [reply(say="no")])
-    ck.router = FakeRouter([brain])
+    ck.pool = FakePool([brain])
     for _ in range(3):
         ck.submit("turn my help off")      # (the brain's answer to the person's own line is accepted, and a reflex learns it)
         ck.submit("rm /skills/help/off")

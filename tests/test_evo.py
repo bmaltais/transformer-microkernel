@@ -205,23 +205,8 @@ INCUMBENT = src("3 lines\n", 1000)
 FILES = {"/home/a": "one\ntwo\nthree\n", "/home/b": "x\n", "/home/sub/c": "y"}
 
 
-class LogFiles:
-    """The two calls of a runtime that the outcome log makes, over a dict."""
-
-    def __init__(self):
-        self.files = {}
-
-    def read_file(self, path, limit, wait=True):
-        if path not in self.files:
-            raise FileNotFoundError(path)
-        return self.files[path]
-
-    def put_files(self, files, parents=False):
-        self.files.update(files)
-
-
 def outcome_log():
-    return Outcomes(LogFiles(), lambda text: None)
+    return Outcomes(None, lambda text: None)
 
 
 class Arena:

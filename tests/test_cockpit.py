@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import time
+import types
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -38,7 +39,6 @@ class FakeRuntime:
         self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
         self.unreadable = set()                                        # folders the policy does not let a line read: a brain is shown none of their names
         self.data = {}                                                 # path -> bytes: what Runtime.read_file gives (the files an app may attach)
-        self.logs = {}                                                 # path -> text: the outcome log files (/var/brains), kept apart from `written`
 
     def mount(self, path, make):
         self.mounted = {**getattr(self, "mounted", {}), path: make}
@@ -69,9 +69,6 @@ class FakeRuntime:
         for path, data in files.items():
             if len(data) > 131072 or any(b < 32 and b not in (9, 10) for b in data):
                 raise ValueError("file too big or has control bytes")
-            if path.startswith("/var/brains/"):
-                self.logs[path] = data.decode()
-                continue
             if self.on_write:
                 self.on_write(path)
             self.written[path] = data.decode()
@@ -84,8 +81,6 @@ class FakeRuntime:
         pass
 
     def read_file(self, path, limit, wait=True):
-        if path in self.logs:
-            return self.logs[path].encode()
         if path in self.dirs:
             raise IsADirectoryError(path)
         if path not in self.data:
@@ -178,8 +173,8 @@ def corrected(ck):
 
 
 def outcomes(ck):
-    """(brain, task, outcome) of each line of the outcome log that the cockpit wrote through its runtime."""
-    return [(w[3], w[2], w[6]) for w in (line.split() for line in ck.runtime.logs.get("/var/brains/log", "").splitlines())]
+    """(brain, task, outcome) of each line of the outcome log."""
+    return [(w[3], w[2], w[6]) for w in (line.split() for line in ck.outcomes.files()["log"].splitlines())]
 
 
 def reply(*actions, say=""):
@@ -895,13 +890,15 @@ def test_window_option_requires_ui(monkeypatch):
 
 def test_the_outcome_log_is_kept_across_cockpits_and_its_tallies_count_a_correction_as_one_pass_less(tmp_path):
     rt = FakeRuntime()
+    rt.state = types.SimpleNamespace(path=str(tmp_path / "state"))
     ck = C.Cockpit(rt, FakePool([FakeBrain("b", [reply(say="x")] * 3)]), DirStore(tmp_path / "s"))
     ck.submit("tell me a joke")
     ck.submit("tell me a joke!")                       # a retry: the first pass is corrected
     [row] = C.Cockpit(rt, FakePool([]), DirStore(tmp_path / "t")).outcomes.tallies()
     assert (row["brain"], row["task"], row["tries"], row["passes"], row["corrected"]) == ("b", "command", 2, 1, 1)
-    day = next(p for p in rt.logs if p.startswith("/var/brains/days/"))
-    assert rt.logs[day].splitlines() == rt.logs["/var/brains/log"].splitlines()      # the day's file holds the same calls
+    files = C.Cockpit(rt, FakePool([]), DirStore(tmp_path / "t")).outcomes.files()      # (read from the state dir at the start: no call was made here)
+    day = next(p for p in files if p.startswith("days/"))
+    assert files[day] == files["log"] and len(files["log"].splitlines()) == 3      # the day's file holds the same calls: two tries and a correction
 
 
 # ---- Issue #22: persist must reach the live kernel -------------------------------------------------------------------------

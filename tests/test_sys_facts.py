@@ -318,3 +318,36 @@ def test_the_rate_is_over_the_last_seconds_and_zero_at_rest():
     assert r.add(1000, 1.0, now=102.0) == (500, 0.5, 2.0)
     assert r.add(1000, 1.0, now=110.0)[:2] == (0, 0.0)      # (the work is past the window)
     assert r.add(1000, 1.0, now=111.0)[:2] == (0, 0.0)
+
+
+# ---- the outcome log is a folder of the OS that only the host writes (brains layer PR 3) -------------------------------------------------------
+
+
+def test_the_outcome_log_is_read_by_a_line_and_no_line_can_write_remove_or_clear_it(ck):
+    ck.outcomes.record("slow", "chat", "command", "fail", 0.1)
+    assert say(ck, "cat /var/brains/log").split()[1:7] == ["chat", "command", "slow", "-", "-", "fail"]
+    assert say(ck, "ls /var/brains")
+    for line in ("rm /var/brains/log", "echo x > /var/brains/log", "echo x > /var/brains/days/other", "mkdir /var/brains/more", "rm -r /var/brains"):
+        ck.submit(line)
+    assert say(ck, "cat /var/brains/log").split()[3:7] == ["slow", "-", "-", "fail"] and len(ck.outcomes.files()["log"].splitlines()) == 1
+    assert os.path.isfile(os.path.join(ck.runtime.state.path, "brains", "log"))      # the host's file is where it was
+
+
+def test_a_call_recorded_while_a_line_reads_the_scores_blocks_neither(ck):
+    """The deadlock of the first design: the log took a lock of the runtime that the reading line already held."""
+    stop, errors = threading.Event(), []
+
+    def writer():
+        try:
+            while not stop.is_set():
+                ck.outcomes.record("slow", "sleep", "command", "down", 0.1)
+        except Exception as e:  # noqa: BLE001 - reported to the test below
+            errors.append(e)
+    t = threading.Thread(target=writer, daemon=True)
+    t.start()
+    done = threading.Thread(target=lambda: [ck.submit("cat /sys/scores.json") for _ in range(15)], daemon=True)
+    done.start()
+    done.join(60)
+    stop.set()
+    t.join(5)
+    assert not done.is_alive() and not t.is_alive() and not errors

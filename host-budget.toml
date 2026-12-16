@@ -398,3 +398,10 @@ pr = 197
 by = 56
 service = "engine"
 why = "an app's `open` with text for the opened app's state: the kernel's app builtin writes it into the request line (OS side, 16 lines of C); the host only checks it against the other app's declared text variables, lowers it to the opener's trust and lets its triggers look (apps.py, desktop.py), since the instances live in the host"
+
+[[raise]]
+date = "2026-12-16"
+pr = 198
+by = 30
+service = "brain"
+why = "the Router (about 130 lines of Thompson sampling and a scorecard) is gone; the outcome log (outcomes.py: the host alone sees time, tokens and cost of a call, and `pick` reads it as a file), the seam that runs the tool `pick` and checks its answer, and the honest pass (what a turn made: a tool, an app that drew, a line's exit) replace it; the choice itself is the grown tool `pick`, so only what the OS cannot see or do stays"

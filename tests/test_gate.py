@@ -172,7 +172,7 @@ def test_a_secret_in_a_failure_text_reaches_neither_the_outcome_log_nor_a_status
     b = FakeBrain("b", [reply(say="fine")])
     ck, _ = make(a, b)
     assert ck.submit("do it")["ok"]
-    assert KEY not in json.dumps(ck.outcomes.tallies()) and not any(KEY in text for text in ck.runtime.logs.values()) and KEY not in sent(b)
+    assert KEY not in json.dumps(ck.outcomes.tallies()) and not any(KEY in text for text in ck.outcomes.files().values()) and KEY not in sent(b)
     assert KEY not in json.dumps([e for e in ck.events() if e["type"] in ("status", "error")])
 
 
