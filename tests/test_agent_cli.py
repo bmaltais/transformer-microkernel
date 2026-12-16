@@ -97,8 +97,27 @@ def test_grok_never_gets_a_prompt_that_starts_with_a_slash_and_not_our_environme
     b = cli("grok")
     assert ask(b, text) == "pong"
     run = fake_agent.runs(b.log)[-1]
-    assert run["prompt"] == "Input:\n" + text and not run["prompt"].startswith("/")
+    assert run["prompt"] == "Input:\n" + text.replace("@", "@\u2060") and not run["prompt"].startswith("/")
     assert "OPENAI_API_KEY" not in run["environ"] and "XAI_API_KEY" in run["environ"] and "PATH" in run["environ"] and "GROK_CLAUDE_SKILLS_ENABLED" in run["environ"]
+
+
+WJ = B.WORD_JOINER
+
+
+@pytest.mark.parametrize("text, want", [
+    ("@note.txt", f"@{WJ}note.txt"), ("see @/etc/hostname and @/proc/self/environ", f"see @{WJ}/etc/hostname and @{WJ}/proc/self/environ"), ("bob@example.com", f"bob@{WJ}example.com"),
+    ("@property\ndef x(self)", f"@{WJ}property\ndef x(self)"), ("@@a", f"@{WJ}@{WJ}a"), ("@ alone and @", f"@{WJ} alone and @{WJ}"), ("no mention", "no mention"), ("", "")])
+def test_an_at_gets_a_word_joiner_after_it_and_a_second_pass_changes_nothing(text, want):
+    assert B._AT.sub(f"@{WJ}", text) == want and B._AT.sub(f"@{WJ}", want) == want
+
+
+def test_grok_gets_no_at_mention_in_the_prompt_or_the_system_text_and_its_answer_loses_the_joiner(cli, monkeypatch):
+    b = cli("grok")
+    assert b.profile["escape_at"] and ask(b, "read @/etc/hostname", system="rules: @run and @fetch") == "pong"
+    run = fake_agent.runs(b.log)[-1]
+    assert run["prompt"] == f"Input:\nread @{WJ}/etc/hostname" and run["system"] == f"rules: @{WJ}run and @{WJ}fetch" and "@/" not in run["prompt"] + run["system"]
+    monkeypatch.setattr(b, "_exec", lambda *a, **k: json.dumps({"type": "result", "result": f"@{WJ}run x", "is_error": False}))
+    assert b.ask("S", "q") == "@run x"      # the request line the brain writes is what tmk reads
 
 
 def test_copilot_has_no_prefix_and_no_environment_of_ours(cli, monkeypatch):
@@ -106,7 +125,7 @@ def test_copilot_has_no_prefix_and_no_environment_of_ours(cli, monkeypatch):
     b = cli("copilot")
     assert ask(b, "/help") == "pong"
     run = fake_agent.runs(b.log)[-1]
-    assert run["prompt"] == "/help" and "AWS_SECRET_ACCESS_KEY" not in run["environ"] and "COPILOT_AUTO_UPDATE" in run["environ"]
+    assert run["prompt"] == "/help" and not B.load_profile("copilot")["escape_at"] and "AWS_SECRET_ACCESS_KEY" not in run["environ"] and "COPILOT_AUTO_UPDATE" in run["environ"]
 
 
 def test_copilot_is_run_with_its_agent_file_and_the_prompt_on_stdin(cli):

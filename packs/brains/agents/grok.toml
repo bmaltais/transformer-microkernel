@@ -5,10 +5,11 @@
 exe = "grok"
 parser = "claude-stream-json"          # a tool call is an event of its own here, so an ordinary call can show that the lock failed (the json format has no events); no cost: a subscription
 # grok reads the prompt TEXT before the model sees it (measured 2026-12-16, every tool off, 0 tool events): a prompt that starts with `/name` runs that skill (`/review x` loaded 15,000 tokens of it), and
-# `@path` ANYWHERE in it attaches the file (`@note.txt`, `@/etc/hostname`, `@/proc/self/status` came back quoted; `--prompt-json` blocks and `--verbatim` do not stop either). Three nets: `prompt_prefix` (a
+# `@path` ANYWHERE in it attaches the file (`@note.txt`, `@/etc/hostname`, `@/proc/self/status` came back quoted; `--prompt-json` blocks and `--verbatim` do not stop either). Four nets: `escape_at`, `prompt_prefix` (a
 # first line that is not a slash), `--sandbox strict` (a file in the home folder was not read with it, was without it), and `clean_env` (what `@/proc/self/environ` would read is only the few names it keeps).
 # The prompt is a file (stdin does not work in 1.0.106; argv is 128 KB a word).
 prompt_prefix = "Input:\n"
+escape_at = true                       # `@` gets U+2060 after it, in the prompt and the system text (a real call: `@note.txt`, `@/etc/hostname` attach without it, not with it; email and `@property` read as before)
 clean_env = true
 env_pass = ["XAI_API_KEY", "GROK_HOME"]
 argv = ["{exe}", "--prompt-file", "prompt.txt", "--system-prompt-file", "system.txt"]

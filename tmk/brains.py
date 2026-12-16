@@ -618,8 +618,10 @@ class _Live:
 PROFILE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "brains", "agents")
 _PARSERS = ("claude-stream-json", "copilot-jsonl")
 _PROFILE_KEYS = {"exe", "parser", "argv", "tools_off", "format", "model_argv", "effort_argv", "env", "files", "stdin", "live", "vision",
-                 "model", "models", "efforts", "model_efforts", "probe", "version_argv", "credit_usd", "prompt_prefix", "clean_env", "env_pass"}
+                 "model", "models", "efforts", "model_efforts", "probe", "version_argv", "credit_usd", "prompt_prefix", "clean_env", "env_pass", "escape_at"}
 _ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_", "TERM", "TMPDIR", "XDG_", "DBUS_SESSION_BUS_ADDRESS", "SSL_CERT", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")      # what a `clean_env` CLI gets of ours (by start of name)
+WORD_JOINER = "\u2060"      # invisible, and a model reads `@` + it + `path` as the path (grok's mention parser does not)
+_AT = re.compile(f"@(?!{WORD_JOINER})")
 _HOLE = re.compile(r"\{(exe|system|prompt|model|effort)\}")
 ASKS = 5      # times the self-check asks for the tool list before it gives up on a NONE
 MAX_WORD = 131_000      # bytes: a system or prompt text on argv longer than this does not fit one word of a command line (the limit is 128 KB); a profile puts it in a file or on stdin
@@ -644,7 +646,7 @@ def load_profile(name) -> dict:
     except tomllib.TOMLDecodeError as e:
         raise BrainError(f"profile {name!r} is not valid TOML: {e}") from None
     p = {"exe": "", "parser": "", "argv": [], "tools_off": [], "format": [], "model_argv": [], "effort_argv": [], "env": {}, "files": {},
-         "stdin": False, "live": False, "vision": False, "model": "", "models": [], "efforts": [], "model_efforts": {}, "probe": "", "version_argv": ["--version"], "credit_usd": 0.0, "prompt_prefix": "", "clean_env": False, "env_pass": [], **table}
+         "stdin": False, "live": False, "vision": False, "model": "", "models": [], "efforts": [], "model_efforts": {}, "probe": "", "version_argv": ["--version"], "credit_usd": 0.0, "prompt_prefix": "", "clean_env": False, "env_pass": [], "escape_at": False, **table}
     efforts = [p["efforts"], *p["model_efforts"].values()]
     why = ("is not a key of a profile" if (stray := sorted(set(table) - _PROFILE_KEYS)) else "must start with {exe}" if p["argv"][:1] != ["{exe}"]
            else f"must be one of {', '.join(_PARSERS)}" if p["parser"] not in _PARSERS else "needs the claude-stream-json parser" if p["live"] and p["parser"] != "claude-stream-json"
@@ -808,6 +810,8 @@ class AgentBrain(Brain):
         """One run of the CLI: its stdout. The folder it runs in is empty but for the profile's files, and goes with the call. A run that fails after it showed a tool turns the brain off too."""
         p = self.profile
         prompt = p["prompt_prefix"] + prompt      # (a prompt that starts with `/name` runs a skill in grok)
+        if p["escape_at"]:      # (`@path` in the text of a prompt attaches the file in grok, whoever wrote it: the person, a page, a file)
+            system, prompt = _AT.sub(f"@{WORD_JOINER}", system), _AT.sub(f"@{WORD_JOINER}", prompt)
         holes = {"system": system, "prompt": prompt}
         with tempfile.TemporaryDirectory(prefix="tmk-brain-") as empty:
             for rel, text in p["files"].items():
@@ -842,9 +846,10 @@ class AgentBrain(Brain):
         except BrainError as e:
             raise BrainError(f"{self.name}: {e}") from None
         self.answered = _answering(got.model)
-        _tell(on_event, "text", got.text)
+        text = got.text.replace(WORD_JOINER, "") if self.profile["escape_at"] else got.text      # (a model may echo it into a request line)
+        _tell(on_event, "text", text)
         _tell_figures(on_event, got.tokens_in, got.tokens_out, got.cost)
-        return got.text
+        return text
 
     # ---- the self-check
     def _version(self, cancel):
