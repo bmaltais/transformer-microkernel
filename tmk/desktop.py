@@ -1062,7 +1062,7 @@ class Desktop:
         with self._lock:
             wins = list(self._wins.values())
         gone = {x["id"] for x in (scene or {"wins": []})["wins"] if x["min"]}
-        want = {"wins": [f"tmk-{x.id}" for x in wins if f"tmk-{x.id}" not in gone], "of": None if whole else f"tmk-{w.id}"}
+        want = {"wins": [f"tmk-{x.id}" for x in wins if f"tmk-{x.id}" not in gone and not x.panel], "of": None if whole else f"tmk-{w.id}"}
         if label is not None:
             face_report = (report or {}).get("face") or {"controls": []}
             found, why = uifiles.face_control(face_report, "button", label, False)

@@ -374,6 +374,18 @@ def test_a_cancelled_turn_tells_its_shot_job_to_stop(eyes):
     assert stopped.wait(2) and not turn.is_alive()
 
 
+def test_a_shot_of_the_desk_waits_for_no_panel_app_it_has_no_window_in_the_page(eyes):
+    """The Dock (a panel app) is a window of the desktop that the page draws nowhere: the copy of the page is asked for the windows of the person's only."""
+    w, _, _ = eyes
+    w.ui.put_app("tiny", tiny("Tiny"), "user")
+    w.desk.panels()
+    w.desk.open("tiny")
+    seen = []
+    w.desk.shooter = lambda want, scene, stop: (seen.append(want) or PNG, "")
+    w.desk.shoot(w.desk._named("tiny"), True, None, None, 3)
+    assert seen and len(seen[0]["wins"]) == 1 and any(x.panel for x in w.desk._wins.values())
+
+
 # ---- the newest picture is a file: /sys/ui/NAME/shot.png (a window) and /sys/ui/shot.png (the desk) ------------------------------------------------------------------------------
 def with_pictures(world, *replies):
     """`with_files`, with the folder that has the files of the pictures (`Desktop.picture`)."""
