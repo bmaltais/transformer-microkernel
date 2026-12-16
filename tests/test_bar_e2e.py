@@ -35,7 +35,7 @@ def go(coro):
 
 
 async def ready(pilot, app):
-    await until(pilot, lambda: app.inbar and hasattr(app.inbar, "name") and app.inbar.rt is not None, "the engine")
+    await until(pilot, lambda: app.inbar and hasattr(app.inbar.bar, "name") and app.inbar.bar.rt is not None, "the engine")
 
 
 async def type_keys(pilot, text):

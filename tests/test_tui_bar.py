@@ -20,7 +20,7 @@ from tmk import bar, tui
 
 
 class ScriptedBar:
-    """What `tui.Bar` is in these tests: it records what it is asked and does nothing else."""
+    """What `tui.lease` is in these tests: it records what it is asked and does nothing else."""
     made: ClassVar[list] = []
 
     def __init__(self, cockpit, deliver):
@@ -44,7 +44,7 @@ class BarCockpit(FakeCockpit):
 @pytest.fixture(autouse=True)
 def scripted(monkeypatch):
     ScriptedBar.made = []
-    monkeypatch.setattr(tui, "Bar", ScriptedBar)
+    monkeypatch.setattr(tui, "lease", ScriptedBar)
 
 
 def put(p, text, at=None):
@@ -280,7 +280,7 @@ def test_a_key_to_the_ghost_through_the_real_thread_and_tool(monkeypatch, tmp_pa
     async def go():
         async with session(Real()) as (app, pilot):
             p = prompt(app)
-            await until(pilot, lambda: app.inbar and hasattr(app.inbar, "name"), "the engine")
+            await until(pilot, lambda: app.inbar and hasattr(app.inbar.bar, "name"), "the engine")
             ts = []
             for i in range(8):
                 put(p, "")
@@ -379,3 +379,29 @@ def test_an_enter_that_met_the_window_of_a_question_is_not_sent_later():
             await until(pilot, lambda: fc.sent, "the send")
             assert fc.sent == [("new line", [])], fc.sent
     run(go())
+
+
+def test_the_screen_and_the_page_ask_one_bar_not_two(monkeypatch):
+    """`--tui --ui` made a bar engine for the screen and another for the page: one cockpit has one."""
+    from tmk import webui
+    made = []
+
+    class Counting(ScriptedBar):
+        def __init__(self, cockpit, deliver):
+            super().__init__(cockpit, deliver)
+            made.append(self)
+    monkeypatch.setattr(bar, "Bar", Counting)
+    monkeypatch.setattr(tui, "lease", bar.lease)
+
+    async def go():
+        fc = BarCockpit()
+        async with session(fc) as (app, pilot):
+            await typed(pilot, app, "ls /h", "ls /home")
+            page = webui._BarAnswers(fc)
+            page.WAIT = 0.05
+            page.ask("ls /h")
+            assert len(made) == 1 and made[0].asked.count("ls /h") >= 2
+            page.close()
+            assert not made[0].stopped      # the screen still holds it
+    run(go())
+    assert made[0].stopped or made[0].closed

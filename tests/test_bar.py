@@ -463,3 +463,58 @@ def test_a_stop_while_the_builder_runs_ends_it_with_its_engine_and_leaves_no_fol
         with contextlib.suppress(psutil.Error):      # a zombie, or one that just went, is gone
             left += [c] if c.status() != psutil.STATUS_ZOMBIE and str(tmp_path) in " ".join(c.cmdline()) else []
     assert not left      # no builder, no engine
+
+
+def engines(tmp_path):
+    import psutil
+    return [c for c in psutil.Process().children(recursive=True) if "tmk_engine" in " ".join(c.cmdline()) and str(tmp_path) in " ".join(c.cmdline())]
+
+
+def test_the_screen_and_the_page_hold_one_engine_that_ends_with_the_last_of_them(tmp_path, monkeypatch):
+    """A tmk with the terminal and the page (`--tui --ui`) kept one bar engine for each, 27 MB and a process and a state folder apiece: they share the cockpit's."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(bar, "START_WAIT", 0)
+    ck, screen, page = Stub(), queue.Queue(), queue.Queue()
+    a, b = bar.lease(ck, screen.put), bar.lease(ck, page.put)
+    end = time.monotonic() + 30
+    while not hasattr(a.bar, "name") and time.monotonic() < end:
+        time.sleep(0.05)
+    assert a.bar is b.bar and len(engines(tmp_path)) == 1 and len(list((tmp_path / "tmk-os").glob("bar-*-*"))) == 1
+    a.offer("cat /h")
+    assert isinstance(screen.get(timeout=5), bar.Offer) and isinstance(page.get(timeout=5), bar.Offer)      # an answer reaches both; each keeps the text it holds
+    a.stop()
+    a.offer("ls")                                       # a holder that left asks nothing
+    assert a.bar is None and b.bar.thread.is_alive() and len(engines(tmp_path)) == 1      # the page still holds it
+    bar_ = b.bar
+    b.close()
+    bar_.thread.join(30)
+    assert not bar_.thread.is_alive() and not engines(tmp_path) and not list((tmp_path / "tmk-os").glob("bar-*-*"))
+    c = bar.lease(ck, lambda o: None)                   # after the last, the next holder starts a new one
+    assert c.bar is not bar_
+    c.close()
+    assert c.bar is None
+
+
+def test_a_bar_that_turned_itself_off_is_replaced_for_the_next_holder_and_told_to_all(monkeypatch):
+    made = []
+
+    class Fake:
+        def __init__(self, cockpit, deliver):
+            self.deliver = deliver
+            made.append(self)
+
+        def offer(self, text):
+            pass
+
+        def stop(self):
+            pass
+    monkeypatch.setattr(bar, "Bar", Fake)
+    ck, got = Stub(), []
+    a, b = bar.lease(ck, got.append), bar.lease(ck, got.append)
+    assert len(made) == 1
+    made[0].deliver("input bar off for this session")
+    assert got == ["input bar off for this session"] * 2
+    c = bar.lease(ck, got.append)
+    assert len(made) == 2
+    for x in (a, b, c):
+        x.stop()
