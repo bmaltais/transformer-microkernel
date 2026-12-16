@@ -20,6 +20,7 @@ class Folder(NamedTuple):
     text: Callable | None      # (text, trust) of a path
     apply: Callable            # ({path: text, None for a removed file}, who, dry, web): change the layer or ValueError; `dry` only checks; `web`: web text shaped the line
     code: bool = False         # runs in every face or is read as instructions: never from web text
+    free: bool = False         # its own writer says who may write it (the level): the OS-file rule of the cockpit does not hold it
 
 
 def _style(desk) -> Folder:
@@ -116,16 +117,22 @@ def _apps(desk) -> Folder:
     return Folder(None, None, apply)
 
 
-def folders(desk, skills) -> dict[str, Folder]:
-    """{root: its Folder} for the Desktop `desk` and the SkillLayer `skills`."""
+def _security(read, write) -> Folder:
+    """/etc/security/level: the security level (`read()` its word; `write(writes, by, dry, web)` changes it by the cockpit's rule of who may lower it). `rm` is the default level."""
+    return Folder(lambda: ["level"], lambda name: (read() + "\n", None), write, free=True)
+
+
+def folders(desk, skills, level=None) -> dict[str, Folder]:
+    """{root: its Folder} for the Desktop `desk` and the SkillLayer `skills`; `level`: (read, write, own_rules) of /etc/security and whether the level keeps `core` for the person, when there is a level layer."""
+    own_rules = level[2] if level else (lambda: True)
     def parse_skill(name, files):      # (a skill that a brain read has the list of the elements where its marker was: the marker comes back before the checks)
         return skilllib.parse(name, {**files, "skill.md": complib.unfill(files.get("skill.md", ""), desk.components.elements())})
     skill_folder = _named(lambda: skills.skills(only_on=False), skills, "skills", "skill", parse_skill, lambda s: complib.fill_skill(s, desk.components.elements()))
 
     def skill_apply(writes, by, dry, web):      # `core` is the system prompt of every brain: a brain does not write its own (the person's typed line does)
-        if by.startswith("brain:") and any(p.partition("/")[0] == skilllib.CORE for p in writes):
+        if own_rules() and by.startswith("brain:") and any(p.partition("/")[0] == skilllib.CORE for p in writes):
             raise ValueError(f"/skills/{skilllib.CORE} is the system prompt of every brain: only a line you typed changes it, not a brain's answer")
         skill_folder.apply(writes, by, dry, web)
-    return {"/etc/style": _style(desk), "/etc/keys": _keys(desk), "/etc/desk": _desk_config(desk), "/sys/ui": _apps(desk),
+    return {**({"/etc/security": _security(*level[:2])} if level else {}), "/etc/style": _style(desk), "/etc/keys": _keys(desk), "/etc/desk": _desk_config(desk), "/sys/ui": _apps(desk),
             "/components": _named(lambda: desk.components.elements(only_on=False), desk.components, "elements", "component", complib.parse),
             "/skills": skill_folder._replace(apply=skill_apply)}

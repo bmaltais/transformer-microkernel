@@ -140,13 +140,13 @@ def _quoted(text):
     return json.dumps(text, ensure_ascii=False)
 
 
-def _person(w, known):
-    """(its name, its title, what is said after it, its trust, the app whose window it is) for the window `w` of a scene, as the server knows it (`known`: window id -> name, kind, title, trust)."""
+def _person(w, known, quiet=False):
+    """(its name, its title, what is said after it, its trust, the app whose window it is) for the window `w` of a scene, as the server knows it (`known`: window id -> name, kind, title, trust; `quiet`: the level shows no trust text, so no `[web]` in the title, the trust itself stays)."""
     if not (m := _OWN.fullmatch(w["id"])):      # (the Terminal, a window of the page's own: its title is the page's)
         return w["id"].removeprefix("tmk-"), w["t"], "", Trust.KEYBOARD, ""
     if (k := known.get(m[1])) is None:
         return m[1], w["t"], " (not open any more)", Trust.WEB, ""
-    return k["name"], (WEB_LABEL + " " if k["trust"] < Trust.MODEL else "") + k["title"], "", k["trust"], k["name"] if k["kind"] == "app" else ""
+    return k["name"], (WEB_LABEL + " " if k["trust"] < Trust.MODEL and not quiet else "") + k["title"], "", k["trust"], k["name"] if k["kind"] == "app" else ""
 
 
 def _lowest(view, people):
@@ -159,7 +159,7 @@ def _lowest(view, people):
 def desktop_trust(view):
     """(the lowest trust of what `desktop(view)` shows, the app whose window has it) without making the text: it takes the windows and the Dock only, so a check before every read of `/`, `/sys` or
     `/sys/ui` costs no more than a pass over the windows."""
-    return (Trust.KEYBOARD, "") if view is None else _lowest(view, (_person(w, view["known"]) for w in view["wins"]))
+    return (Trust.KEYBOARD, "") if view is None else _lowest(view, (_person(w, view["known"], view.get("quiet", False)) for w in view["wins"]))
 
 
 def desktop(view):
@@ -174,7 +174,7 @@ def desktop(view):
     if view is None:
         return "not reported: no page of the desktop has said how it looks\n", Trust.KEYBOARD, ""
     order, known = list(reversed(view["wins"])), view["known"]      # (top first)
-    who = {w["id"]: _person(w, known) for w in order}
+    who = {w["id"]: _person(w, known, view.get("quiet", False)) for w in order}
     low, app = _lowest(view, who.values())
     page, drawn, lines = (view["area"]["w"], view["area"]["h"]), [w for w in order if w["shown"] and not w["min"]], []
     for n, w in enumerate(order):

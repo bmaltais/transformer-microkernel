@@ -33,6 +33,7 @@ rm -r /sys/ui/NAME   remove an app and its keys        :undo-ui   take back the 
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
 :net [on|off]  the network, the hosts a brain may fetch and where each came from; on or off for this session
 :net-allow HOST [--save] [--lan]   let a brain fetch from HOST (--save keeps it after a restart; --lan: this machine's own network too, also after web text)
+:security [LEVEL]   how far tmk trusts what a page shaped: open (off), low (the default), moderate, tight; typed, a click or the person asking a brain lowers it, a raise never asks (also echo LEVEL > /etc/security/level; a brain's action {"kind":"security","level":"open"}, only when the person asks)
 :net-deny HOST   take a host out again (for a request you typed that no web text shaped, a brain reaches any host for that turn)
 :requests stop [APP]   stop what apps still have out with a brain (of one app, or all); what they asked is /sys/requests.json
 :bar [on|off]  the input bar of the prompt (grey hint after the cursor, Tab's order); kept

@@ -573,13 +573,13 @@ def test_trial_runs_nothing_and_does_not_change_the_definition():
 def test_the_bundled_apps_are_valid_and_pass_the_trial():
     notes = []
     b = bundled(notes)
-    assert sorted(b) == ["brains", "calc", "calls", "layers", "sysmon", "telemetry"] and notes == []
+    assert sorted(b) == ["brains", "calc", "calls", "layers", "security", "sysmon", "telemetry"] and notes == []
     for name, d in b.items():
         assert validate_app(d) is d and trial(d) == [], name
         assert len(json.dumps(d)) < 20_000 and d["title"] and d["about"] and d["window"]
     assert bindings(b["calc"]) == {} and "tick" not in b["calc"] and b["sysmon"]["tick"] == 1000
     assert set(bindings(b["sysmon"]).values()) == {"host.cpu", "host.mem", "host.disk", "host.net", "host.procs", "host.gpu", "host.info"}
-    assert set(bindings(b["telemetry"]).values()) == {"tmk.telemetry", "tmk.stats"}
+    assert set(bindings(b["telemetry"]).values()) == {"tmk.telemetry", "tmk.stats"} and set(bindings(b["security"]).values()) == {"/etc/security/level"}
     assert not any("host." in json.dumps(b[n]) for n in ("calc", "telemetry"))
 
 
@@ -596,7 +596,7 @@ def test_bundled_skips_damaged_files_with_a_note_and_rereads_only_changed_ones(t
     monkeypatch.setattr(apps, "_seen", {})
     notes = []
     b = bundled(notes)
-    assert sorted(b) == ["brains", "calc", "calls", "layers", "sysmon", "telemetry"] and len(notes) == 6 and all(n.startswith("app file skipped, ") for n in notes)
+    assert sorted(b) == ["brains", "calc", "calls", "layers", "security", "sysmon", "telemetry"] and len(notes) == 6 and all(n.startswith("app file skipped, ") for n in notes)
     assert any("broken.json" in n for n in notes) and any("baddef.json" in n and "needs 'view'" in n for n in notes) and any("extra.json" in n for n in notes)
     assert bundled() == b                                   # no notes list: still fine
     reads = []

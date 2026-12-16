@@ -12,6 +12,7 @@ export const appId = (name: string) => `tmk-${name}`;
 
 /** Said first in the title of what web text shaped: the title bar cuts a long title at its end, so this stays. */
 export const WEB_LABEL = "[web]";
+export const DEFAULT_LEVEL = "low";      // the security level that gets no mark (tmk/security.py DEFAULT)
 /** What tmk adds after the title of a test window of a brain's `use` (tmk/desktop.py TEST_TITLE). */
 export const TEST_TITLE = " (test)";
 

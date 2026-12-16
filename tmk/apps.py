@@ -203,7 +203,7 @@ SOURCES = {
 
 
 # The OS facts (tmk/cockpit.py `_fact_producers`, a test holds the two together): `tmk.NAME` reads the file /sys/NAME.json, as a line does. `"/PATH"` is the text of any file.
-FACT_SOURCES = tuple(f"tmk.{n}" for n in ("apps", "brains", "calls", "changes", "evolution", "layers", "net", "requests", "scores", "stats", "telemetry"))
+FACT_SOURCES = tuple(f"tmk.{n}" for n in ("apps", "brains", "calls", "changes", "evolution", "layers", "net", "requests", "scores", "security", "stats", "telemetry"))
 PRIVATE_FACTS = {"calls": "the brain trace", "net": "the hosts the user allowed", "requests": "what the apps asked the brains"}      # an app that web text shaped is given none, a line only on the user's own act
 # What the OS facts that the shipped panel apps draw (packs/apps: brains, layers, calls) look like, for their tests and trials: not in SOURCES, so a brain is not told their shapes (it reads the file
 # /sys/NAME.json for them). The other facts have none: an app of theirs is tried with no reading.
@@ -1078,15 +1078,15 @@ class Instance:
                 raise AppError(f"tmk.set: not plain JSON, or the state would pass {STATE_MAX // 1024} KB") from None
             self._dirty = True
 
-    def line(self, epoch) -> str:
+    def line(self, epoch, lifted=False) -> str:
         """The state variable that a line typed in this window's bar goes into (`line_out`), when the window may run one: the app has a `line`, the entry is not web
-        (web text never gives a face, so never a line: checked again here), the instance is open and `epoch` is the one the page was drawn in (a stale page is
+        (web text never gives a face, so never a line: checked again here, unless the security level lifts it: `lifted`), the instance is open and `epoch` is the one the page was drawn in (a stale page is
         refused, as for `call`). AppError says why not."""
         with self._lock:
             self._face_epoch(epoch)
             if "line" not in self.defn:
                 raise AppError("this app has no input line")
-            if self._entry < Trust.MODEL:
+            if self._entry < Trust.MODEL and not lifted:
                 raise AppError("an app that web text shaped cannot run a line")
             return self.defn["line"]["into"]
 

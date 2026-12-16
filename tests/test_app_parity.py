@@ -2,7 +2,7 @@
 through the same events on both, in lock step: opened, ticked, sized, every button, row, form and key its frames offer, every handler with a few sample values, every
 timer, every quiet read and request answered (or failed), every visible line run (or failed), two rounds in a row so a state that one round made is the next round's. After each
 event the state, the effects, the frame (blocks and title) and whether an error shows are equal; numbers are equal after `round(x, 9)` (the kernel holds decimal text where Python holds floats: 0.1 + 0.2 is 0.3).
-The apps: the examples of examples/apps, the bundled apps of packs/apps (calc, sysmon, telemetry and the panels brains, layers and calls), and a copy of the owner's own apps made from the real state dir into a scratch one (never written; none
+The apps: the examples of examples/apps, the bundled apps of packs/apps (calc, security, sysmon, telemetry and the panels brains, layers and calls), and a copy of the owner's own apps made from the real state dir into a scratch one (never written; none
 is skipped when there is no such dir). A definition that fetches or uses json() is for the kernel alone: the Python engine says so."""
 import json
 import os
@@ -109,7 +109,7 @@ def untied(v):
 
 
 def walk(name, defn, data=None):
-    data = data if data is not None else {n: untied(A.sample(s)) for n, s in A.bindings(defn).items()}
+    data = data if data is not None else {n: untied("low\n" if A.PATH_SOURCE.fullmatch(s) else A.sample(s)) for n, s in A.bindings(defn).items()}      # (a file bound by its path reads as text)
     p = Pair(name, defn, data)
     p.drive("start", lambda i: i.start(data))
     p.drive("opened", lambda i: i.opened())

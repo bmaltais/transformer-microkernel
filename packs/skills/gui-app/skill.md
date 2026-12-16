@@ -20,7 +20,7 @@ The window is glass already (it blurs the wallpaper, your page is see-through) a
 - No Apple names and no SF fonts anywhere: the font is var(--sans).
 - An empty app says what to do first.
 
-SETTINGS APP: a button that changes the look asks no brain, its handler is one step {"run": "echo dark > /etc/style/theme"} (auto, light, a theme) or {"run": "echo 150 > /etc/style/accent"} (hue 0-360). All the settings (radius, fonts, density, ...) and where each shows: /skills/gui-app/ref/components.md.
+SETTINGS APP: a button that changes the look asks no brain, its handler is one step {"run": "echo dark > /etc/style/theme"} (auto, light, a theme) or {"run": "echo 150 > /etc/style/accent"} (hue 0-360). All the settings (radius, fonts, density, ...) and where each shows: /skills/gui-app/ref/components.md. The security level is a four-way control: bind "/etc/security/level" for the current word and give four buttons (off, low, moderate, tight) with {"run": ":security off"} (a click of the person lowers it; an app's own timer never does).
 
 DATA FROM THE NET with no brain (weather, rates): /skills/gui-app/ref/fetch.md
 
@@ -70,6 +70,6 @@ host.info {name:text,system:text,uptime}
 tmk.telemetry {tok_s,instructions,tools,weights_mb,post,refreshes,context_tokens,busy:bool,notes[],engine_mb,brain:text,net:bool,reflexes,reflex_hits,brain_calls,memories,sleep:text,idle} (the kernel and the cockpit now)
 tmk.stats {turns{local,brain,other,local_pct},series[{t,turn,label:text,tokens,seconds,kind:text,ok:bool,cancelled:bool}],tokens,speed[{t,tok_s}],latency[],brain_seconds} (tokens and speed are the KERNEL's, not a brain's: bind tmk.brains for those)
 tmk.brains {calls,input,output,cost,brains[{brain:text,calls,input,output,cost}],recent[{t,brain:text,input,output,cost}]} (tokens and cost the BRAINS used since tmk started: input and output per call and in total, `recent` up to 300 calls, cost null when a brain does not say)
-tmk.NAME (apps calls changes evolution layers net requests scores): /sys/NAME.json (a web-shaped app gets no calls, net, requests). "/PATH": the file text.
+tmk.NAME (apps calls changes evolution layers net requests scores security): /sys/NAME.json (a web-shaped app gets no calls, net, requests). "/PATH": the file text.
 A host.* app can neither ask nor run a visible line. Example (valid):
 {"title":"Tally","state":{"n":0,"note":""},"tick":1000,"keys":{"+":["inc",1]},"on":{"inc":{"args":["by"],"do":[{"set":{"n":"=n + by"}}]},"tick":{"do":[{"run":"wc notes","into":"note"}]}},"view":[{"type":"display","text":"=str(n)","sub":"=note"},{"type":"buttons","items":[{"label":"+1","on_click":{"on":"inc","with":[1]}}]}]}

@@ -491,8 +491,8 @@ you type or attach goes to the brain you configured as it is, like Claude Code d
 ### App windows (`--tui`, `--ui`)
 
 The cockpit can show small **apps** as windows next to the prompt, in the terminal and in the browser alike. An app is data, never code: a
-view, a little state and what each click or key does. Three ship with tmk-os and are installed the first time you open them: a calculator
-(`calc`), a system monitor (`sysmon`: CPU, memory, disk, network, GPU and processes) and `telemetry` (tokens, speed, brain calls). With no
+view, a little state and what each click or key does. Four ship with tmk-os and are installed the first time you open them: a calculator
+(`calc`), a system monitor (`sysmon`: CPU, memory, disk, network, GPU and processes), `telemetry` (tokens, speed, brain calls) and `security` (the security level, and a button for each). With no
 `ui.tmk` yet, the cockpit looks as it always did, plus one way in: F6 in the terminal, the launcher in the browser.
 
 - **Open and close:** F6 (or the launcher) lists them, `:app calc` opens one, `:close calc` (or `:close all`) closes. F6 opens the Apps list in the terminal

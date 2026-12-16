@@ -16,6 +16,8 @@
 .tmk-l.ask { border-left: 3px solid var(--color-warn); padding-left: 8px; margin: 6px 0; }
 .tmk-l.ask ul { margin: 4px 0; padding-left: 18px; }
 .tmk-l.ask pre { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--dim); }
+.tmk-level { padding: 2px 10px; color: var(--dim); font-size: 12px; }
+.tmk-level[hidden] { display: none; }
 .tmk-working { padding: 3px 10px; color: var(--dim); font-size: 12px; }
 .tmk-working::before { content: "\2026 "; }
 .tmk-prompt { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--color-line); }

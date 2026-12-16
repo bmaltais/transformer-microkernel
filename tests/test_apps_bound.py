@@ -255,10 +255,10 @@ def test_a_reload_of_an_open_hostile_window_and_a_source_bound_under_many_names_
     assert cpu(lambda: inst.tick({n: big for n in names})) < X.CPU_SECONDS      # (a source's 20,000 values, under 300 names: once, not 300 times)
 
 
-@pytest.mark.parametrize("name", ["calc", "sysmon", "telemetry"])
+@pytest.mark.parametrize("name", ["calc", "security", "sysmon", "telemetry"])
 def test_a_bundled_app_uses_under_a_tenth_of_the_budget(name):
     defn = A.bundled()[name]
-    data = {n: A.SOURCES[s] for n, s in A.bindings(defn).items()}
+    data = {n: A.SOURCES.get(s, "low\n") for n, s in A.bindings(defn).items()}      # (a file, bound by its path, reads as text)
     inst = A.Instance(name, defn, clock=lambda: 1.8e9)
     spent = cpu(lambda: (inst.start(data), inst.tick(data), inst.frame()))
     for act in A._actions(inst.frame(), defn):

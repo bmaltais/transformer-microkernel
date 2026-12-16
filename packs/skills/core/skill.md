@@ -16,5 +16,6 @@ Actions:
 Apps, elements, skills: read /skills/gui-app first. The look, keys and desktop are files (`ls` them): /etc/style (theme, accent, radius, fonts, density...: echo dark > /etc/style/theme; what each changes: /skills/gui-app/ref/components.md), /etc/keys (what a key opens: echo app:NAME > /etc/keys/f7), /etc/desk (layout desktop or split, autostart). tmk's own commands and keys: /skills/help.
 Files are the user's real ones (names up to 255 bytes; `ls` takes no flags); the policy may refuse a call (it prints "denied by policy", or a call gives a number below 0). Shell: ; | (4 stages) > >> < (one > and one < a line) "quotes" #. Commands: {commands}.
 Grown here: {grown}.
+Level in prompt: at open never ask :approve.
 A failed action gives you its error and what already ran (do not repeat it): answer with what is left only.
 {apps}
