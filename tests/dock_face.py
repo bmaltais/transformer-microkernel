@@ -98,7 +98,7 @@ def wait_win(page, label, f=None, m=None):
 
 def reveal(page):
     """A hidden Dock (autohide, or a maximized window) comes out when the pointer reaches its edge: put the pointer there and wait for it."""
-    pos, w, h = in_dock(page, "[document.documentElement.dataset.pos, innerWidth, innerHeight]")
+    pos, w, h = wait_dock(page, "[document.documentElement.dataset.pos, innerWidth, innerHeight]", "the Dock's face")
     if not in_dock(page, "document.getElementById('all').classList.contains('hid')"):
         return
     x, y = {"bottom": (w / 2, h - 1), "left": (1, h / 2), "right": (w - 1, h / 2)}[pos]

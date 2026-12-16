@@ -2748,7 +2748,7 @@ class Cockpit:
             self._again = True
             return f"; {at}: " + "; ".join(bad)
         if (frame or {}).get("face") and not face:
-            return f"; it has a face, drawn in the desktop at /desk/" + ("" if self.desktop.is_panel(name) else f" (no page said how it was drawn in time: cat /sys/ui/{name}/layout)")
+            return "; it has a face, drawn in the desktop at /desk/" + ("" if self.desktop.is_panel(name) else f" (no page said how it was drawn in time: cat /sys/ui/{name}/layout)")
         return f"; {at}, it fits" if report else ""
 
     def _do_use(self, name, do):

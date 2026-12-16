@@ -292,6 +292,7 @@ def test_a_web_label_stands_first_in_the_title_the_launcher_and_the_dock(live, p
     w.ui.put_app("evil", {"title": LONG, "window": {"w": 320, "h": 200}, "view": [{"type": "text", "text": "hi"}]}, "brain:x", web=True)
     w.desk.open("evil")
     desk_page(page, ui)
+    dock_ticks(w)
     page.wait("document.querySelector('.tmk-app')", 10, "the window")
     assert sorted(page.eval(NAMES)) == ["Terminal", f"[web] {LONG}"]      # the label first, so the title bar cuts the title at its end
     r = page.eval("(() => { const e = [...document.querySelectorAll('.wm-name')].find((x) => x.textContent.includes('budget panel')); const t = document.createRange(); t.setStart(e.firstChild, 0); t.setEnd(e.firstChild, 5); "
@@ -312,6 +313,7 @@ def test_an_app_cannot_pass_for_the_terminal(live, page):
         w.ui.put_app(name, {**d, "title": title, "icon": "console", "view": [{"type": "text", "text": "x"}, form], "on": {"t": {"do": []}}}, "brain:x")
         w.desk.open(name)
     desk_page(page, ui)
+    dock_ticks(w)
     page.wait("document.querySelectorAll('.tmk-app').length === 4", 10, "the windows")
     names = page.eval(NAMES)
     assert names.count("Terminal") == 1 and sorted(n for n in names if n != "Terminal") == [f"fake{i} (app)" for i in (1, 2, 3, 4)], names      # one Terminal: ours
@@ -715,6 +717,7 @@ def test_the_focus_is_in_a_window_on_the_page_after_every_way_a_window_loses_its
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     desk_page(page, ui)
+    dock_ticks(w)
     a, b = w.desk.open("keys"), w.desk.open("tiny")
     page.wait("document.querySelectorAll('.tmk-app').length === 2", what="two windows")
     page.pump(0.4)
@@ -1140,6 +1143,7 @@ def test_a_dock_tile_click_says_the_window_was_used_and_the_manager_moving_the_f
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     keys = opened(page, w, ui, "keys")
+    dock_ticks(w)
     tiny = w.desk.open("tiny")
     page.wait(f"{NAMES}.includes('Tiny')", what="the second window")
     page.pump(0.5)
@@ -1424,6 +1428,7 @@ def test_a_press_in_the_frame_of_a_window_that_another_covers_raises_it_and_give
     w.ui.put_app("under", face_of("Under", state={"s": ""}, keys={"7": ["add", "7"]}, on={"add": {"args": ["c"], "do": [{"set": {"s": "=s + c"}}]}}), "user")
     w.ui.put_app("over", face_of("Over"), "user")
     desk_page(page, ui)
+    dock_ticks(w)
     a, b = w.desk.open("under"), w.desk.open("over")
     page.wait("document.querySelectorAll('.tmk-app iframe.face[src]').length === 2", what="the frames of both faces")
     still(page, f"#win-tmk-{a}")
