@@ -1,0 +1,12 @@
+[pack]
+name = "brains"
+version = "1.0"
+summary = "Which brain answers next: pick reads the outcome log and chooses by passes, cost and time."
+
+[[tool]]
+name = "pick"
+source = "pick.c"
+usage = "pick ROLE TASK NEED NOW RAND [AFTER [LOG]]"
+
+[[file]]
+path = "README.md"
