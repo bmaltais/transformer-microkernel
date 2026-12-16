@@ -1,6 +1,6 @@
 ---
 name: help
-when: questions about tmk itself: its :verbs, keys, undo, approval and pins (not about making something new)
+when: help, how do I: questions about tmk itself: :verbs, keys, shortcuts, undo, revert, approval, trust, pins, security, network, memory, budget (not about making something new)
 ---
 :approve       run what was held because web text shaped it (shown above); any other line drops it, and so does :no
 :trust PATH    the file, folder, note or pin at PATH and under it is yours again (it was labelled as from the web)
@@ -28,7 +28,7 @@ Type a command (ls -al, cat f), plain English, or ! to force the kernel and ? to
 rm -r /sys/ui/NAME   remove an app and its keys        :undo-ui   take back the last change of the look, keys or elements
 /etc/keys/KEY   what a key opens (echo app:NAME > /etc/keys/f7; rm puts the default back; ls lists them)    /etc/style/KEY   the look (echo dark > /etc/style/theme; ls /etc/style lists the settings, accent included)
 /etc/desk/layout   how the page lays out the windows (echo desktop > /etc/desk/layout, or split)    /etc/desk/autostart   the apps that open at start (echo "clock pin:notes" > /etc/desk/autostart)
-/components/NAME, /skills/NAME, /sys/ui/NAME/definition   the elements of the look, the skills and the apps as files (ls, cat; echo > f; rm -r NAME; touch NAME/off turns one off, rm NAME/off on)
+/components/NAME, /skills/NAME, /sys/ui/NAME/definition   the elements of the look, the skills and the apps as files (ls, cat; echo > f; rm -r NAME; touch NAME/off turns one off, rm NAME/off on; a skill.md starts with name and when: one line of at most 200 characters, matched by its words outside brackets)
 :pack add FILE   install a pack (a .tmk file) and show its sources; :pack add NAME then builds its tools
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it
 :net [on|off]  the network, the hosts a brain may fetch and where each came from; on or off for this session
