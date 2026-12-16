@@ -16,6 +16,8 @@ builds the region that tmk/splice.py turns into knot rows. Frame:
 from __future__ import annotations
 
 import bisect
+import functools
+import os
 import re
 
 from .splice import IMM_OPS, _ins, _region
@@ -105,6 +107,25 @@ def parse_frame(text):
 FILE_WRITERS = frozenset({"tmk_fopen", "tmk_unlink", "tmk_mkdir", "tmk_rename", "tmk_wfs_open"})
 
 
+_TC_SOURCE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "kernel", "builtins", "tc.c")
+# The two stores that stay for a frame saved before tool.store: by call, tool RAM only like tool.store8 / tool.store (kernel/microkernel.c tmk_sb, tmk_sw).
+_RAM_STORES = frozenset({"tmk_sb", "tmk_sw"})
+
+
+@functools.cache
+def tc_externs() -> frozenset:
+    """The kernel exports a tool without raw stores (one built by tc, or installed from a .tas file by `build`) may call: exactly what tc emits, read from tc's own source
+    (kernel/builtins/tc.c): each `call tmk_NAME` it writes (the runtime helpers) and each name of its list of runtime functions (`tc_reg(..., 4)`: putc ... hash, each a
+    `call tmk_<name>`; the aliases that tc turns into other calls, and names the kernel does not export, are none to the verifier, which also asks ksyms). One source: the
+    boot-only exports (tmk_wfs_open, tmk_wbuf: the materializer) and ext_dispatch are not in it."""
+    with open(_TC_SOURCE) as f:
+        src = f.read()
+    names = set(re.findall(r"call tmk_(\w+)", src))
+    for lst in re.findall(r'tc_reg\("((?:\d\w+ )+)", 4\)', src):
+        names.update(w[1:] for w in lst.split())
+    return frozenset(f"tmk_{n}" for n in names) | _RAM_STORES
+
+
 def writes_files(entry) -> bool:
     """True when the grown tool of this journal entry may create, change, move or remove a file: its frame calls one of FILE_WRITERS. The
     one place that says so, and from the spliced code alone (never the name, the usage or the source). Fails closed: an entry without a
@@ -122,7 +143,8 @@ def verify_body(fr, ksyms, raw_stores=False):
     return must declare the nearest start at or before it, a branch stays in its function, and no function falls into the next.
     Stack: a function starts with its parameters on the stack (the `local.set`s it opens with: the count `tc` writes) and ends each
     path with one value; the depth at an instruction is the same on every path, never negative, and 1 at a return. An extern is a
-    kernel export but ext_dispatch (the tool ABI: ksyms `funcs`, with its parameters and results). Only ops of `_EFFECT` run: no
+    kernel export but ext_dispatch (the tool ABI: ksyms `funcs`, with its parameters and results); a tool without raw stores calls only what tc emits
+    (`tc_externs`: never the boot-only exports such as tmk_wfs_open). Only ops of `_EFFECT` run: no
     `output`, `input_base`, `halt`, and no raw store unless `raw_stores` (a tool typed in `tas`; a tool built by `tc` has none)."""
     ins = fr["ins"]
     n = len(ins)
@@ -155,7 +177,7 @@ def verify_body(fr, ksyms, raw_stores=False):
                 raise ValueError(f"tas verify: pc {i} {op} target {t} leaves its function")
         if rel is not None and op != "call":   # linking would replace the immediate that is checked here
             raise ValueError(f"tas verify: relocation on {op} at {i}")
-        if rel is not None and (rel not in funcs or rel == "ext_dispatch"):
+        if rel is not None and (rel not in funcs or rel == "ext_dispatch" or (not raw_stores and rel not in tc_externs())):
             raise ValueError(f"tas verify: unknown extern {rel}")
         if op == "return" and declared[i] != mine:
             raise ValueError(f"tas verify: return at {i} has imm {_s32(imm)}, not ~({i} - {mine}) for its function")
@@ -211,8 +233,9 @@ def verify_body(fr, ksyms, raw_stores=False):
 
 
 def typed(entry) -> bool:
-    """True for a journal entry (or the extra keys of one) of a tool typed in `tas`: the entry of a tool built by tc keeps its Tiny C source."""
-    return "source" not in (entry or {})
+    """True for a journal entry (or the extra keys of one) of a tool typed in `tas`: the entry of a tool built by tc keeps its Tiny C source, and
+    one built from a file (`build {from}`, any .tas, whatever made it) keeps its assembly: neither may store raw, a tc tool cannot either."""
+    return not ({"source", "asm"} & (entry or {}).keys())
 
 
 def frame_program(prog, ksyms, fr, raw_stores=False):

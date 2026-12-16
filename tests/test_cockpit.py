@@ -46,7 +46,7 @@ class FakeRuntime:
         if len(cmd.encode()) > self.limit:
             raise ValueError(f"a line is at most {self.limit} bytes")
 
-    def run(self, cmd, tag=None, watch=None):
+    def run(self, cmd, tag=None, watch=None, before_retry=None):
         self.check_line(cmd)
         self.watch = watch
         self.calls.append(cmd)
@@ -507,7 +507,7 @@ def test_a_subscriber_that_raises_does_not_break_the_turn_and_done_always_comes(
     off = ck.subscribe(seen.append)
     assert ck.submit("echo hi")["ok"] and seen[-1]["type"] == "done"
     off()
-    rt.run = lambda cmd, tag=None, watch=None: (_ for _ in ()).throw(RuntimeError("engine died"))
+    rt.run = lambda cmd, tag=None, watch=None, before_retry=None: (_ for _ in ()).throw(RuntimeError("engine died"))
     done = ck.submit("echo again")
     assert done["type"] == "done" and not done["ok"] and "engine died" in texts(ck, "error")[0] and len(seen) == 3
 

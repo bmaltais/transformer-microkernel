@@ -20,7 +20,7 @@ Paths are resolved as namei() does: '.' and '..' and '//' are lexical, '..' stop
 walks through something missing makes the operation fail, so the lexical result is always a superset of what can really change.
 `ls`, `stat` and `cd` only look: their paths are `Effects.listed`, not `reads` (a scope binds both, a label taints only what is read).
 What cannot be known is said, never guessed: `opaque` (a line the model does not cover) is refused under a narrow scope, a grown tool
-reads "/" (and, when its frame opens a file for writing, removes or moves one, writes "anywhere": `Effects.writer`), a command the kernel does not have may be grown by the evolver and counts as code.
+`opens` any path (a scope treats that as a read of "/", a label hears of each file it really opens: `gate.Watch.read`) (and, when its frame opens a file for writing, removes or moves one, writes "anywhere": `Effects.writer`), a command the kernel does not have may be grown by the evolver and counts as code.
 
 Not covered here (the wiring in tmk/gate.py decides): the host-side `curl`, which the cockpit answers before the kernel sees it."""
 
@@ -514,7 +514,7 @@ def _host_sees_code(text):
 
 @dataclass(frozen=True)
 class Effects:
-    reads: tuple[str, ...]      # absolute paths the line may open to read ("/" = a grown tool may read anything)
+    reads: tuple[str, ...]      # absolute paths the line names to read: what a builtin opens (a grown tool is `opens`)
     writes: tuple[str, ...]     # absolute paths it may create, change or remove (a superset of what really changes)
     code: bool                  # the line may splice or grow code: tas, persist, a command the kernel does not have (a superset of splice)
     opaque: str                 # why the effects are NOT fully known ("" = known)
@@ -526,6 +526,7 @@ class Effects:
     names: tuple[str, ...] = ()     # folders and paths whose names it may print (ls, stat, and pwd: where the shell stands): web text can have chosen them
     unknown: tuple[str, ...] = ()   # the words it runs as a command that no builtin and no grown tool answers to (each is also why `code` is set)
     removes: tuple[str, ...] = ()   # the paths of `writes` that only an `rm` names: no content is written there, so a web line labels nothing for them (the VFS tells the watch of a removal)
+    opens: bool = False         # it runs a grown tool, which opens any path it likes: the scopes treat that as a read of "/", the labels hear of each file it really opens (`gate.Watch.read`)
 
 
 class _Eval:
@@ -538,7 +539,7 @@ class _Eval:
         self.writers, self.writer = frozenset(writers), False
         self.reads, self.listed, self.writes, self.added, self.removed, self.used, self.names, self.unknown = set(), set(), set(), set(), set(), set(), set(), set()
         self.stored = set()      # what a line writes in any way but `rm`
-        self.code, self.splice, self.opaque = False, False, ""
+        self.code, self.splice, self.opaque, self.opens = False, False, "", False
 
     def stop(self, why):
         self.opaque = self.opaque or why
@@ -606,7 +607,7 @@ class _Eval:
                 if any(inside(c, m) for m in made - {"/"} for c in self.cwd):   # its inode is free (rm -r: or one above it): the next mkdir may reuse it, so "here" means something else
                     self.cwd = frozenset()
         elif cmd in self.tools:
-            self.reads.add("/")                      # a grown tool opens any path it likes
+            self.opens = True                        # a grown tool opens any path it likes
             self.used.add(cmd)
             self.writer |= cmd in self.writers       # and one that opens for writing, removes or moves is a `>` to anywhere
         else:
@@ -659,7 +660,7 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects
             if then:
                 ev.keep(before)
     return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
-                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)), tuple(sorted(ev.unknown)), tuple(sorted(ev.removed - ev.stored)))
+                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)), tuple(sorted(ev.unknown)), tuple(sorted(ev.removed - ev.stored)), ev.opens)
 
 
 BUILDS = ("tc", "tas", "persist", "post")      # commands that compile, splice or test code: never beside a turn that waits for a brain
@@ -693,7 +694,7 @@ def check_line(policy: Policy, line: str, cwd="/", tools=(), dirs=None, writers=
     for a session that has none."""
     fx = line_effects(line, cwd, tools, dirs, writers)
     why = [f"it may {verb} {p!r}, outside {' '.join(scope) or 'every folder'}"
-           for verb, scope, paths in (("read", policy.read, (*fx.reads, *fx.listed)), ("write", policy.write, fx.writes))
+           for verb, scope, paths in (("read", policy.read, (*fx.reads, *fx.listed, *(("/",) if fx.opens else ()))), ("write", policy.write, fx.writes))
            for p in paths if not in_scope(p, scope)]
     if fx.writer and not in_scope("/", policy.write):
         why.append(f"it runs a tool that may write anywhere, outside {' '.join(policy.write) or 'every folder'}")

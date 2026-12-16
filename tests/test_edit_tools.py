@@ -93,7 +93,7 @@ def compiled(monkeypatch):
     """The names of the tools that were compiled."""
     names = []
     real = Runtime._compile
-    monkeypatch.setattr(Runtime, "_compile", lambda self, name, source: names.append(name) or real(self, name, source))
+    monkeypatch.setattr(Runtime, "_compile", lambda self, name, source, *a, **k: names.append(name) or real(self, name, source, *a, **k))
     return names
 
 

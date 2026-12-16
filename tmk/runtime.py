@@ -42,7 +42,14 @@ from .selfcheck import RESERVED
 from .session import changes_state
 from .shell import missing_commands, sanitize, strip_echo
 from .splice import read_program, verify_append
-from .tas import find_frame, frame_program, parse_frame, typed, writes_files
+from .tas import (
+    find_frame,
+    frame_program,
+    parse_frame,
+    rename_frame,
+    typed,
+    writes_files,
+)
 from .userfs import (
     CODE_NAME,
     FS_NAME,
@@ -84,7 +91,7 @@ _PATH = re.compile(r"[A-Za-z0-9_./-]{1,200}")
 _ANY_PATH = re.compile(r"[^\x00-\x1f\x7f]{1,200}")   # a path for details(): spaces and the like are fine
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 TOOL_FILES = ("microkernel.bin", "microkernel.txt", "ext_tools.json")   # what a swap replaces in code/, in this order
-ENTRY_KEYS = frozenset({"kind", "name", "frame", "source", "generation", "usage"})   # a build tag may not use these
+ENTRY_KEYS = frozenset({"kind", "name", "frame", "source", "asm", "generation", "usage"})   # a build tag may not use these
 
 
 def _tag_problem(tag):
@@ -547,6 +554,12 @@ class Runtime:
         """The most one user command may add to the context, whatever is left of the session."""
         return min(self.turn_max, HARD_TOKENS) if self.turn_max else HARD_TOKENS
 
+    def _retry_room(self, cmd):
+        """True when a line cut off at the 35M-token limit may run once more with a build step's budget: it runs tc or a grown tool (never a name: any
+        tool), nobody (the person, the policy) set a limit of their own, and the session has the room. The cut line left nothing behind, so the second run is exact."""
+        return (self.turn_max == HARD_TOKENS and self._budget(BUILD_TURN_TOKENS) > self._budget()
+                and bool(P.refused_word(cmd, ("tc", *self.tools()))))
+
     def _budget(self, cap=None):
         """Tokens one turn may use. A user command: the user's limit, never past HARD_TOKENS. A build step passes its own `cap`
         (BUILD_TURN_TOKENS) and is not held to the user's limit. Never past the end of the session: a tool that loops for ever
@@ -586,18 +599,27 @@ class Runtime:
         if (n := len(sanitize(cmd).encode())) > LINE_MAX:
             raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and refuses a longer one: shorten the line ({n} bytes)")
 
-    def run(self, cmd, tag=None, watch=None):
+    def run(self, cmd, tag=None, watch=None, before_retry=None):
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ..., "exit": the line's exit status}.
         An aborted line was rolled back: it never happened. ValueError for a line the kernel would refuse (over LINE_MAX bytes).
         `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True}).
-        `watch` (gate.Watch): its write(path) and move(old, new) are called by the VFS before a file changes; an exception refuses the change."""
+        `watch` (gate.Watch): its write(path) and move(old, new) are called by the VFS before a file changes; an exception refuses the change.
+        `before_retry`: a line cut off at the usual limit that runs tc or a grown tool runs once more with a build step's budget, but only for a caller that gives this: it
+        is called before the second run and must put back whatever the line changed outside the VFS (which the abort rolled back itself), so the line happens once. A caller
+        with no such state to reset, or one that must not pay twice (an :evolve case), runs the line once."""
         self.check_line(cmd)
         cmd = sanitize(cmd)
         with self._op("run"):
             self._refresh(self._budget_cap())
             self.shell.turn_max_tokens = self._budget()
+            retried = 0
             with (watch.hooked(self.shell.sh.vfs) if watch is not None else contextlib.nullcontext()), self._cancellable_turns():
                 step = self.shell.run(cmd, tag)
+                if step.get("aborted") == "max_tokens" and before_retry is not None and self._retry_room(cmd):
+                    before_retry()
+                    retried = self._budget(BUILD_TURN_TOKENS)      # the line was rolled back: it runs again from the same state, with what a build step may use
+                    self.shell.turn_max_tokens = retried
+                    step = self.shell.run(cmd, tag)
             miss = missing_commands(step["stdout"])
             self._ctx = step["context_tokens"]
             if not step.get("aborted"):
@@ -616,7 +638,7 @@ class Runtime:
             refused = [f"{r.get('tool_name')}: not added to the weights: {_plain_reason(r.get('reason', 'rejected'))}\n"
                        for r in (*(step.get("persist") or ()), *([step["tas"]] if step.get("tas") else ())) if not r.get("pass")]
             return {"text": strip_echo(step["stdout"]) + "".join(refused), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
-                    "missing": miss, "aborted": step.get("aborted"), "exit": 0 if step.get("aborted") or self.shell.sh.halted is not None else dma.status(self.shell.sh)}   # a halted engine answers no peek
+                    **({"retried": retried} if retried else {}), "missing": miss, "aborted": step.get("aborted"), "exit": 0 if step.get("aborted") or self.shell.sh.halted is not None else dma.status(self.shell.sh)}   # a halted engine answers no peek
 
     def _rescan(self):
         """The completion cache after a line that ran and was recorded."""
@@ -674,12 +696,24 @@ class Runtime:
         `usage` is one line that starts with the tool's name ("wc2 FILE"): it goes into the manifest of user-code.tmk with the
         tool. `by` is "user" or "brain:<name>"; a brain must give a usage, the user may leave it out. A usage or an author that is
         refused (stage "name") stops the build before anything is written or spliced."""
+        return self._build(name, usage, by, tag, {"source": source})
+
+    def build_asm(self, name, asm, usage="", by="user", tag=None):
+        """Install a tool from assembly text (the content of any .tas file: tc's output, a tool's, a brain's own; the caller read it and judged the
+        read): `tas` assembles it, the frame is renamed `name`, and then everything `build` does follows (the name, the usage, the author, the
+        tag, the verifier, the dry run, POST, the live splice, the journal and the history, so `:undo` takes it back). The journal entry keeps `asm`
+        where `build` keeps `source`, and `tas.typed` reads that as a tool without raw stores: the verifier holds it to what a tc tool may do, now
+        and at every later re-splice. Same result as `build`."""
+        return self._build(name, usage, by, tag, {"asm": asm})
+
+    def _build(self, name, usage, by, tag, text):
+        """`build` and `build_asm`: `text` is {"source": Tiny C} or {"asm": assembly}."""
         if not _NAME.fullmatch(name) or len(name) > NAME_MAX:
             return _fail("name", f"{name!r}: a tool name is a letter or _ then letters, digits, _ or -, at most {NAME_MAX} characters")
         if bad := _tag_problem(tag := tag or {}):
             return _fail("tag", bad)
         try:
-            usage = check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage, by)
+            usage = check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage or "", by)
         except ValueError as e:
             return _fail("name", str(e))
         with self._op("build"):
@@ -688,7 +722,7 @@ class Runtime:
                                      "a grown command is replaced, renamed or removed as a whole: edit_tools)")
             def splice(frame):   # still inside the armed, cancellable turns of the compile, as before edit_tools existed
                 self._stop_if_cancelled()
-                entry = {"source": source, **tag, **({"usage": usage} if usage else {})}
+                entry = {**text, **tag, **({"usage": usage} if usage else {})}
                 rec = self.shell.splice_frame(frame, entry, by)   # verifier + dry-run gate + POST + live splice, journaled, described
                 post = rec.get("post")
                 if post is not None:
@@ -704,37 +738,41 @@ class Runtime:
                 if self.history.record(self._journal(), by, f"built the tool {name}"):
                     self._note(f"{name} is built but {HISTORY_NAME} could not be written, so :undo cannot take it back (:rm-cmd {name} does)")
                 return {"ok": True, "stage": "done", "error": "", "post": post, "aborted": None}
-            res, bad = self._compile(name, source, splice)
+            res, bad = self._compile(name, text.get("source"), splice, text.get("asm"))
             return bad or res
 
-    def _compile(self, name, source, then=None):
+    def _compile(self, name, source, then=None, asm=None):
         """(the TMKS1 frame of the tool `name` that `source` makes, None) or (None, the failure of build()'s shape). Under the caller's
         _op: the source goes to a scratch file, tc and tas run on it, the scratch files are removed. Nothing of the session changes.
+        `asm` instead of `source`: assembly text, so only tas runs (on a scratch file too) and the frame is named `name`.
         `then(frame)`, when given, runs before that, inside the armed and cancellable turns: the pair is then (its result, None)."""
+        text = source if asm is None else asm
         try:
-            check_text(SCRATCH_C, source)   # what a kernel file can hold: the same refusal for build() and edit_tools()
+            check_text(SCRATCH_S if asm is not None else SCRATCH_C, text)   # what a kernel file can hold: the same refusal for build() and edit_tools()
         except ValueError as e:
             return None, _fail("write", str(e))
-        need = min(BUILD_FIXED_TOKENS + len(source) * BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS)
+        need = min(BUILD_FIXED_TOKENS + len(text) * BUILD_BYTE_TOKENS, BUILD_MAX_TOKENS)
         self._refresh(need)   # a build never starts in a session it could not finish in
         if self._ctx + need > SESSION_TOKENS:
-            return None, _fail("write", f"the source is {len(source)} bytes: building it takes about {need // 10**6}M tokens and a session "
+            return None, _fail("write", f"the source is {len(text)} bytes: building it takes about {need // 10**6}M tokens and a session "
                                         f"holds {(SESSION_TOKENS - self._ctx) // 10**6}M. Split the program into two tools, or shorten it")
         stage, limit = "write", 0
         vfs = self.shell.sh.vfs
         try:
             # the source goes into the host's files directly (no tokens, no line limit); host work is not bound by the policy's scopes
             with vfs.unscoped(), self._armed(BUILD_TURN_TOKENS) as sh, self._cancellable_turns():
+                where = SCRATCH_S if asm is not None else SCRATCH_C
                 try:
-                    vfs.write_file(SCRATCH_C, source.encode())
+                    vfs.write_file(where, text.encode())
                 except VFSError as e:
-                    return None, _fail("write", f"the source could not be written to {SCRATCH_C} ({e})")
-                stage = "tc"
-                self._stop_if_cancelled()
-                limit = self._step_limit(sh)
-                err = strip_echo(self._raw(sh, f"tc {SCRATCH_C} -n {name} -o {SCRATCH_S}")["stdout"]).strip()
-                if err:
-                    return None, _fail("tc", err)
+                    return None, _fail("write", f"the source could not be written to {where} ({e})")
+                if asm is None:
+                    stage = "tc"
+                    self._stop_if_cancelled()
+                    limit = self._step_limit(sh)
+                    err = strip_echo(self._raw(sh, f"tc {SCRATCH_C} -n {name} -o {SCRATCH_S}")["stdout"]).strip()
+                    if err:
+                        return None, _fail("tc", err)
                 stage = "tas"
                 self._stop_if_cancelled()
                 limit = self._step_limit(sh)
@@ -742,6 +780,7 @@ class Runtime:
                 frame = find_frame(out)
                 if frame is None:
                     return None, _fail("tas", strip_echo(out).strip() or "tas produced no frame")
+                frame = rename_frame(frame, name)
                 return (then(frame) if then else frame), None
         except Aborted as a:
             return None, _fail(stage, _abort_text(a.reason, stage, limit), aborted=a.reason)
@@ -953,7 +992,7 @@ class Runtime:
 
     def edit_tools(self, edits, by="user", reason=None):
         """Remove, rename and replace grown tools by name, in one request: `edits` are ("remove", name), ("rename", old, new) and
-        ("build", name, source, usage, tag), applied in order (tmk/grown.py plan(): the names, the frames, the sources and the usage lines;
+        ("build", name, source, usage, tag[, asm: assembly text, then `source` is None]), applied in order (tmk/grown.py plan(): the names, the frames, the sources and the usage lines;
         `usage` and `tag` as build() takes them, both may be left out). What has no frame yet is compiled once under its final name (a build
         that a later edit renames is compiled as the new name, one that is removed not at all), a cancel is looked for, then ONE swap_tools
         puts everything in, checks it cold and rolls it all back on any failure. {"ok", "stage": "plan"|"write"|"tc"|"tas"|"swap"|"done",
@@ -970,7 +1009,7 @@ class Runtime:
                 return _fail("plan", why)
             for i, e in enumerate(new):
                 if "frame" not in e:
-                    frame, bad = self._compile(e["name"], e["source"])
+                    frame, bad = self._compile(e["name"], e.get("source"), asm=e.get("asm"))
                     if bad:
                         return {**bad, "error": f"{e['name']}: {bad['error']}"}
                     new[i] = {**e, "frame": frame}
@@ -1036,11 +1075,11 @@ class Runtime:
                     "edits": edits + [("build", k) for k in was if k in now and was[k] != now[k]]}
 
     def _checked_build(self, edit, by):
-        """The build edit with its usage and tag as build() checks them (ValueError says what to fix): ("build", name, source, usage, tag)."""
-        _, name, source, usage, tag = (*edit, "", None)[:5]     # a shorter tuple has no usage or no tag
+        """The build edit with its usage and tag as build() checks them (ValueError says what to fix): ("build", name, source, usage, tag, asm)."""
+        _, name, source, usage, tag, asm = (*edit, *(None,) * 6)[:6]     # a shorter tuple has no usage, no tag, no assembly
         if bad := _tag_problem(tag := tag or {}):
             raise ValueError(f"{name}: {bad}")
-        return ("build", name, source, check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage, by), tag)
+        return ("build", name, source, check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage or "", by), tag, *([asm] if asm is not None else []))
 
     def snapshot(self, dest):
         """A copy of the state that a new Runtime(dest) opens with the same files, cwd and tools: the saved files (after a sync) and their

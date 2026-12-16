@@ -83,8 +83,8 @@ def _put(entries, name, entry):
 
 def owns_name(entry):
     """True for a tool entry that wins over a /src/NAME.c at a Base ROM change: it has its own source (it was built by a brain or by edit_tools),
-    or it was renamed (a typed `tas` tool has no source, so plan() marks the rename). Used by evolve.refresh_code and rebuild_user_code."""
-    return entry.get("kind") != "wfs" and bool(entry.get("source") or entry.get("renamed"))
+    or its own assembly (`build {from}`), or it was renamed (a typed `tas` tool has no source, so plan() marks the rename). Used by evolve.refresh_code and rebuild_user_code."""
+    return entry.get("kind") != "wfs" and bool(entry.get("source") or entry.get("asm") or entry.get("renamed"))
 
 
 def _of(entry, name):
@@ -96,7 +96,7 @@ def plan(entries, edits, base):
     """(the entries after the edits, "") or (None, what is refused). `entries`: the journal; `base`: every name that is never touched (the
     kernel's own commands and the reserved ones: Runtime.base_names()). The edits run in order on a copy, so a delete frees a name for a
     later rename, a rename chain or a swap of two names through a third works, and a tool built earlier in the list can be renamed or
-    removed. Edits: ("remove", name), ("rename", old, new), ("build", name, source).
+    removed. Edits: ("remove", name), ("rename", old, new), ("build", name, source) or ("build", name, None, usage, tag, asm) for a tool made from assembly text (`build {from}`: no source, its own `asm`).
     A build of a new name appends an entry that has no frame yet; a build of a grown name replaces it in place, and keeps none of its tags:
     the entry is the source, the usage and the tag of the edit only. A rename keeps every key of the entry (its usage under the new name, or the new name alone when it has none, the
     `web` tag, a key a later feature adds).
@@ -117,8 +117,9 @@ def plan(entries, edits, base):
                 return None, f"{name} is a tool of the pack {e['pack']}: it can be removed, not replaced"
             if not TOOL_NAME.fullmatch(name):
                 return None, f"{name!r} is not a tool name: [a-z][a-z0-9_]{{0,11}}"
-            _, source, usage, tag = (*names, "", None)[:4]
-            new = {"kind": "tas", "name": name, "source": source, **({"usage": usage} if usage else {}), **(tag or {})}
+            _, source, usage, tag, asm = (*names, *(None,) * 5)[:5]
+            new = {"kind": "tas", "name": name, **({"source": source} if source is not None else {}), **({"asm": asm} if asm is not None else {}),
+                   **({"usage": usage} if usage else {}), **(tag or {})}
             cur = _put(cur, name, new) if e is not None else [*cur, new]
             continue
         if e is None:

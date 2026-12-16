@@ -105,7 +105,7 @@ from .prompting import no_brain_managed as _no_brain_managed
 from .prompting import textual as _textual
 from .prompting import why_not as _why_not
 from .reflex import key as reflex_key
-from .runtime import Held
+from .runtime import FILE_MAX, HARD_TOKENS, Held
 from .security import Trust
 from .shell import sanitize
 from .sleep import IdleLoop, Sleeper
@@ -786,7 +786,7 @@ class Cockpit:
                 return found.append(Quiet(None, trust, f"an app's line only reads: what it does is not known ({fx.opaque})"))
             if why or (why := P.quiet_problem(cmd)):
                 return found.append(Quiet(None, trust, f"an app's line only reads ({why}; what a person types in the app goes to a brain with an ask step)"))
-            low = min(trust, self.gate.read_trust(fx))
+            low = min(trust, self.gate.read_trust(fx, deep=True))      # (no watch hears what a quiet read opens: a tool may have read any file)
             try:
                 self.runtime.refresh(QUIET_TOKENS)      # (a new engine's replay and scan are none of the line's reads)
                 self._app_hits = set()      # from here on, what the line itself reads (`_app_read`): the judgement above asks of the windows too
@@ -2329,13 +2329,16 @@ class Cockpit:
         self._window_read = lambda low, app: self._read_window(low, app, began.watch)
         try:
             try:
-                res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch)    # what a grown tool writes is labelled by the VFS, before the data lands
+                res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch, self._outbox.clear)    # (a rerun at the larger limit starts from an empty outbox: its OS writes and requests come once) # what a grown tool writes is labelled by the VFS, before the data lands
             except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
                 self._check_cancel()
                 raise _Fail(str(e)) from None
             self._check_cancel()
+            big = res.get("retried", 0) // 10**6      # a line that passed the usual limit ran once more with a build step's: its cost is said
             if res.get("aborted"):
-                raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
+                raise _Fail(f"`{cmd}` was aborted ({res['aborted']}{f', also with the larger limit of {big}M kernel tokens it was run again with' if big else ''}) and its state rolled back")
+            if big:
+                self._status(f"`{_clip(cmd, 60)}` passed the usual limit of {HARD_TOKENS // 10**6}M kernel tokens, so it ran again with up to {big}M, and used {res['tokens'] // 10**6}M")
         finally:       # whatever happened, a path the ramfs does not hold takes its label with it (a line that failed wrote nothing)
             self._window_read = None
             for note in self.gate.end(began, self.runtime.absent, self.runtime.folders):
@@ -2345,6 +2348,8 @@ class Cockpit:
             self._outbox.clear()
             if states and self.desktop is not None:      # (whatever the line did next, even one that printed a rejected line: what it wrote is in the files)
                 self.desktop.reread(states)
+        if began.watch is not None and began.watch.web_read:      # a grown tool really opened a file that web text wrote
+            read, why = min(read, Trust.WEB), why or self.gate.opened_cause(began.watch.web_read)
         self._res = min(self._cur, read, self._res)      # its output is as trusted as the files it read, and the windows it read
         if self._res < Trust.MODEL and why:
             self._cause(why)
@@ -2478,11 +2483,42 @@ class Cockpit:
             self._emit_ui(payload, trust=self._res)
         return bad
 
-    def _do_build(self, name, source, usage=""):
+    def _tas_text(self, name, path):
+        """The text of the .tas file of a `build {name, from}`, read under the session's scopes as a `cat` is (the gate judged it). _Fail when it cannot be read."""
+        try:
+            text = self.runtime.read_file(P.norm(path, self.runtime.cwd()), FILE_MAX).decode("ascii")
+        except FileNotFoundError:
+            raise _Fail(f"build {name}: {path} is not a file") from None
+        except IsADirectoryError:
+            raise _Fail(f"build {name}: {path} is a folder, not a .tas file") from None
+        except PermissionError:
+            raise _Fail(f"build {name}: {path} may not be read under this policy") from None
+        except (ValueError, UnicodeDecodeError):
+            raise _Fail(f"build {name}: {path} is not assembly text (ASCII, at most {FILE_MAX} bytes)") from None
+        if not text.strip():
+            raise _Fail(f"build {name}: {path} is empty: there is no assembly to install")
+        return text
+
+    def _from_trust(self, group, trust):
+        """`trust`, lowered to the label of every .tas file a build of `group` installs from (a file from the web holds the build for :approve, as web text read
+        before it does); the cause is told to the user."""
+        for a in group:
+            if "from" in a.args:
+                fx = P.line_effects(f"cat {a.args['from']}", self.runtime.cwd())
+                if (low := self.gate.read_trust(fx)) < Trust.MODEL:
+                    self._cause(self.gate.read_cause(fx) or "the file is from the web")
+                    trust = min(trust, low)
+        return trust
+
+    def _do_build(self, name, source=None, usage="", **more):
         usage = usage if self._cur >= Trust.MODEL else name       # an approved web text must not become a LOCAL line of `explain user-code` or of a prompt
         self._status(f"compiling {name}")
         tag = {"web": True} if self._cur < Trust.MODEL else None     # an approved build that web text shaped: :evolve never feeds it to a brain
-        r = self.runtime.build(name, source, usage, by=f"brain:{self._brain}", tag=tag)      # a brain's build needs a usage: a repairable failure
+        by = f"brain:{self._brain}"
+        if "from" in more:      # a .tas file: assembled and installed with every check of a build, as a tool with no raw stores
+            r = self.runtime.build_asm(name, self._tas_text(name, more["from"]), usage, by=by, tag=tag)
+        else:
+            r = self.runtime.build(name, source, usage, by=by, tag=tag)      # a brain's build needs a usage: a repairable failure
         self._check_cancel()
         if not r.get("ok"):
             raise _Fail(f"build {name} failed at {r.get('stage')}: {r.get('error')}")
@@ -2503,6 +2539,7 @@ class Cockpit:
         first: a denied action denies it, a held one holds it."""
         self._check_typed(group)
         tools, names = self.runtime.tools(), [a.args["name"] for a in group]
+        trust = self._from_trust(group, trust)
         self._judge(group, trust, approved)
         self._acted = True
         try:
@@ -2511,7 +2548,8 @@ class Cockpit:
                     ran.append(self._perform(a, trust, approved=True))     # judged above
                 return
             web = trust < Trust.MODEL     # an approved web text must not become a LOCAL usage line, and what it shaped is tagged
-            edits = [("build", a.args["name"], a.args["source"], a.args["name"] if web else a.args.get("usage", ""), {"web": True} if web else None)
+            edits = [("build", a.args["name"], a.args.get("source"), a.args["name"] if web else a.args.get("usage", ""), {"web": True} if web else None,
+                      *([self._tas_text(a.args["name"], a.args["from"])] if "from" in a.args else []))
                      if a.kind == "build" else ("remove", a.args["name"]) if a.kind == "remove_tool" else ("rename", a.args["name"], a.args["to"])
                      for a in group]
             try:
@@ -2742,7 +2780,7 @@ class Cockpit:
         """The state of the apps is real files, so what an app that web text shaped may not read of it (as of /sys/ui) is decided on the paths the line names: any under /apps, or
         "/" (a grown tool or a recursive read may open them) when it reads; a listing (`ls`, `stat`) of /apps or below it shows the names and sizes of the state, so it is denied as well (`ls /` is not)."""
         if self._app_hits is not None and self._app_reader == (threading.get_ident(), False) and fx and (
-                fx.opaque or any(p in ("/", "/apps") or p.startswith("/apps/") for p in fx.reads) or any(p == "/apps" or p.startswith("/apps/") for p in fx.listed)):
+                fx.opaque or fx.opens or any(p in ("/", "/apps") or p.startswith("/apps/") for p in fx.reads) or any(p == "/apps" or p.startswith("/apps/") for p in fx.listed)):
             self._app_hits.add("/apps")
 
     @contextlib.contextmanager
@@ -3447,7 +3485,7 @@ class Cockpit:
         self._brain_calls += len(res.candidates)
         cwd, tools = self.runtime.cwd(), {*self.runtime.tools(), request.name}      # a typed example runs the tool, installed or not
         failed = any(c.get("verdict") == "brain" and c.get("why") for c in res.candidates)       # a brain's error can quote a server
-        read = any(self.gate.read_trust(P.line_effects(cmd, cwd, tools)) < Trust.MODEL for cmd, _ in request.examples)     # a mismatch quotes what a typed case printed
+        read = any(self.gate.read_trust(P.line_effects(cmd, cwd, tools), deep=True) < Trust.MODEL for cmd, _ in request.examples)     # a mismatch quotes what a typed case printed
         outsider = Trust.WEB if failed or read else None
         self._say_out(res.text, ":evolve", outsider)
         if res.candidates:
