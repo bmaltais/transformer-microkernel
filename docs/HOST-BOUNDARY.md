@@ -6,6 +6,14 @@ services. Behaviour goes into the OS. The host does not grow to hold it.
 `host-budget.toml` records the line count of `tmk/**/*.py`, the service of each file, and every raise.
 `tests/test_host_budget.py` runs in the fast suite and fails when the host grows past it.
 
+## Where the host is going
+
+The host outside tmk is kept to an absolute minimum, as light and fast as possible (the owner, 2026-12-16). The aim is that it can later be rewritten in a more fitting language, as a single binary, the way unkernel.dev runs a whole system from one page or one program, but with a transformer-based OS where Linux would be. So each host change also asks:
+- **Can it move into the OS instead?** If yes, it moves (see AGENTS.md, "Develop tmk from inside tmk").
+- **Is it small, and is its seam language-neutral?** That means files, JSON over HTTP, the event stream and the kernel's own formats, never Python objects or Python-only tricks that a rewrite would have to imitate.
+- **Does it add a dependency?** A new library in the host is a cost for the single binary. Say why the OS cannot do without it.
+- **Is it fast?** Start time, memory and the felt 100 ms (below) are measured, not assumed.
+
 ## The services
 
 Like a syscall table: a short list that changes rarely, each row with a reason to sit outside the OS.

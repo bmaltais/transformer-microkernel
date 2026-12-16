@@ -28,7 +28,7 @@ Full method and tools: [docs/DEVELOPING-INSIDE.md](docs/DEVELOPING-INSIDE.md), `
 Behaviour goes into the OS (kernel code, grown tools, layers, files). The host is a fixed list of services; the list, the felt
 100 ms limit and what stays host on purpose are in [docs/HOST-BOUNDARY.md](docs/HOST-BOUNDARY.md). Only the five limits above stay in
 the host, and a layer must not be able to loosen them. Before adding host code, ask whether a layer or grown tool can do it; if not,
-offer the smallest general primitive and leave the judgement to the layer.
+offer the smallest general primitive and leave the judgement to the layer. The host is kept as small, light and fast as possible, with language-neutral seams, so it can later be rewritten as a single binary (HOST-BOUNDARY.md, "Where the host is going").
 
 `tests/test_host_budget.py` fails when `tmk/**/*.py` grows past `host-budget.toml` (or sits more than its slack under it). A new
 service changes the doc and the toml in the same PR, a raise adds a `[[raise]]` to the toml, and the PR states its host line delta and the OS route it considered.
