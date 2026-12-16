@@ -31,7 +31,7 @@ function desk() {
  * page's user activation (blocks.js `spend`), so a face written by a brain could close, undo or remove many things after one click. A press or a key that the page sees itself starts the count anew. */
 const KILL_GAP = 1500;
 let killed = -KILL_GAP;
-for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { killed = -KILL_GAP; }, true);
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, (e) => { if (e.isTrusted) killed = -KILL_GAP; }, true);      // (a face can dispatch events: blocks.js `fromFace` makes a `keydown` of `{tmk:"up", key:"Meta"}`)
 const kill = () => { const now = performance.now(); if (now - killed < KILL_GAP) return false; killed = now; return true; };
 let said = "";
 function tell() {

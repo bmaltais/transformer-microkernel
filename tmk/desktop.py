@@ -1872,6 +1872,8 @@ class Desktop:
             self._arm(w)
             if fresh:
                 todo.append((w, self._started(inst, data, epoch)))
+                if w.panel != panel:      # (a restart draws the window anew, but the page must still be told it is no panel, or the reverse)
+                    self._resort(w)
             else:
                 told = inst.sized()      # (a definition with a `resized` that the old one lacked, or a new one: it is told the size)
                 if gone:      # the state stayed: the app hears that what it had out ended

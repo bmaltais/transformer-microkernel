@@ -281,6 +281,25 @@ def test_a_dock_that_web_text_shaped_is_closed_and_opened_again_as_a_window_and_
     assert [m["type"] for m in sorted_] == ["close", "open"] and sorted_[1]["win"]["panel"] == "dock"
 
 
+def test_a_dock_edit_that_starts_its_state_anew_is_sorted_by_the_page_as_well(ck, monkeypatch):
+    """The restart (`fresh`: the kept state cannot be drawn, so the retry keeps none) is a way of reloading too: the close and the open must go out in it, in both directions."""
+    dock = dock_open(ck)
+    inst, undrawable, once = dock.inst, type(dock.inst).undrawable, []
+
+    def forced(self):      # (the kept state cannot be drawn, once: the retry with `keep=False` can)
+        return "forced" if self is inst and not once and not once.append(1) else undrawable(self)
+    got = []
+    ck.desktop.subscribe(got.append)
+    monkeypatch.setattr(type(inst), "undrawable", forced)
+    ck.desktop.ui.put_app("dock", {**A.bundled()["dock"], "about": "changed"}, "brain:x", web=True)      # (a new definition, not the trust alone)
+    ck.desktop.sync()
+    assert once and [m["type"] for m in got if m["type"] in ("close", "open")] == ["close", "open"] and "panel" not in next(m for m in got if m["type"] == "open")["win"]
+    got.clear()
+    once.clear()
+    ck.desktop.undo("user")
+    assert once and [m["type"] for m in got if m["type"] in ("close", "open")] == ["close", "open"] and next(m for m in got if m["type"] == "open")["win"]["panel"] == "dock"
+
+
 def test_a_good_write_of_the_dock_opens_it_again_after_a_bad_edit_closed_it(tmp_path):
     """The `:undo` of a bad edit is not the only way back: the next edit that can be drawn opens the Dock too (a sync that sees its definition change)."""
     ck = session(tmp_path)

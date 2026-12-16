@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39547
+lines = 39551
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -277,3 +277,17 @@ pr = 177
 by = 7
 service = "brain"
 why = "a turn's done figures count the calls the turn itself made (TokenUse.of_turn, by the turn Gate.ask is given), not an app's request of a brain that ran meanwhile"
+
+[[raise]]
+date = "2026-12-16"
+pr = 177
+by = 2
+service = "draw"
+why = "a restart of a window's state (Desktop._reload, `fresh`) also closes and opens the window again when its edit turned it into a plain window or back, or the page keeps the Dock closed and never gets the web window"
+
+[[raise]]
+date = "2026-12-16"
+pr = 177
+by = 2
+service = "brain"
+why = "a typed :evolve passes its turn to Gate.ask (Evolution.run), so the brains' figures of the round count on that turn's done event like any turn's own calls"

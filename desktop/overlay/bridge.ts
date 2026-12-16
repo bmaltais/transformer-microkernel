@@ -160,7 +160,7 @@ function takeDock(rec: Rec, frame: Frame) {
 }
 function openRec(rec: Rec, take = false) {
 	if (rec.win === dockWin && rec.panel !== "dock") closeRec(rec.win);      // (the window that was the Dock is a plain window now: it keeps nothing it drew as the Dock)
-	if (rec.panel) { if (rec.panel === "dock") takeDock(rec, rec.frame); return; }
+	if (rec.panel) { if (rec.panel === "dock") { if (views.has(rec.win)) closeRec(rec.win); takeDock(rec, rec.frame); } return; }      // (a snapshot says the window that the page holds as a plain view is the Dock: the view goes first)
 	const id = wid(rec.win), web = rec.trust === "web";
 	let v = views.get(rec.win);
 	if (v) { v.web = web; wm.update(id, { title: shownTitle(v) }); if (take) { wm.focus(id); tellScene(true); } paint(v, rec.frame); return; }      // (a raise says the desktop again, whether or not it changed: tmk waits for it to tell a brain what came of it)

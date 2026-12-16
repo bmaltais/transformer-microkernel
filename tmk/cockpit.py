@@ -3578,7 +3578,7 @@ class Cockpit:
             request = parse_request(rest)
         except ValueError as e:
             raise ValueError(f"{e}\nusage: {EVOLVE_USAGE}") from None
-        res = evo.run(request, self._cancel, lambda t: self._status(t, working=True, brain="evolve"))
+        res = evo.run(request, self._cancel, lambda t: self._status(t, working=True, brain="evolve"), self._turn)
         self._brain_calls += len(res.candidates)
         cwd, tools = self.runtime.cwd(), {*self.runtime.tools(), request.name}      # a typed example runs the tool, installed or not
         failed = any(c.get("verdict") == "brain" and c.get("why") for c in res.candidates)       # a brain's error can quote a server

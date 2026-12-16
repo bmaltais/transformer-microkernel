@@ -304,8 +304,10 @@ def test_the_tile_menu_quits_removes_and_undoes_and_a_window_that_waits_for_a_br
     items = menu_of(page, "Calculator")
     assert items[:3] == ["Show", "Hide", "Quit"] and items[-2:] == ["Remove Calculator", "Undo last change"], items
     page.call("Input.dispatchMouseEvent", type="mouseMoved", x=5, y=5)
-    choose(page, "Calculator", "Quit")      # closes the app's windows
-    until(page, "the window to close", lambda: page.eval(windows) == 0)
+    with ck.desktop.using("calc", Trust.KEYBOARD, lambda s: None):      # (a brain's `use` makes a second window of the app)
+        until(page, "its test window", lambda: page.eval(windows) == 2)
+        choose(page, "Calculator", "Quit")      # the shipped face's Quit closes both windows of the app as one act
+        until(page, "both windows to close", lambda: page.eval(windows) == 0)
     page.pump(1.6)      # (the strip lets one destructive act through in a second and a half: a person does not Quit, Remove and Undo faster than that)
     choose(page, "Calculator", "Remove Calculator")      # an installed app goes, and Undo last change brings it back
     until(page, "the app to go", lambda: "calc" not in ck.desktop.ui.apps())
@@ -357,11 +359,12 @@ def test_a_face_that_forges_its_gestures_gets_one_destructive_act_for_a_click(si
     ids = [w["win"] for w in ck.desktop.snapshot()["windows"] if w["name"] in ("calc", "sysmon")]
     page.pump(1.6)
     menu_of(page, "Terminal")      # (a real click in the frame: the page has its activation and the frame has the focus)
-    two = ";".join(f'parent.postMessage({{tmk: "gesture"}}, "*"); parent.postMessage({{tmk: "act", op: "close", id: "tmk-{i}"}}, "*")' for i in ids)
+    forged = 'parent.postMessage({tmk: "up", key: "Meta"}, "*")'      # (blocks.js `fromFace` turns it into a `keydown` of the page: it must not start the count anew)
+    two = ";".join(f'{forged}; parent.postMessage({{tmk: "gesture"}}, "*"); parent.postMessage({{tmk: "act", op: "close", id: "tmk-{i}"}}, "*")' for i in ids)
     in_dock(page, f"{two}; true")
     until(page, "one window to close", lambda: page.eval(windows) == 1)
     page.pump(0.7)
-    assert page.eval(windows) == 1      # the second act of the same click was refused
+    assert page.eval(windows) == 1      # the second act of the same click was refused, forged Meta or not
     page.pump(1.2)
     menu_of(page, "Terminal")      # (another click, after the gap)
     in_dock(page, f"{two}; true")
