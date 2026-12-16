@@ -61,9 +61,9 @@ def test_records_come_and_go_as_copies(st):
 
 
 @pytest.mark.parametrize("line, cmds, trust", [
-    ("x" * 401, ["ls"], T.KEYBOARD),
-    ("show it", ["ls"] * 17, T.KEYBOARD),
-    ("show it", ["x" * 1000, "y" * 1001], T.KEYBOARD),
+    ("x" * (T.MAX_LINE + 1), ["ls"], T.KEYBOARD),
+    ("show it", ["ls"] * (T.MAX_CMDS + 1), T.KEYBOARD),
+    ("show it", ["x" * (T.MAX_CMD_BYTES // 2), "y" * (T.MAX_CMD_BYTES // 2 + 1)], T.KEYBOARD),
     ("", ["ls"], T.KEYBOARD),
     ("my password is hunter2", ["ls"], T.KEYBOARD),
     ("show it", ["echo token: abc"], T.KEYBOARD),

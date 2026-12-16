@@ -1,11 +1,11 @@
 CHANGE OR MAKE AN ELEMENT FOR EVERY APP (files of the OS; not from a mini-app or a web page's button)
 
-An element is the files /components/NAME/element.md (front matter `name`, `use` of at most 200 characters, then an example), element.css and, for behaviour, element.js. Read them first: cat /components/NAME/element.css.
+An element is the files /components/NAME/element.md (front matter `name`, `use` of at most 1000 characters, then an example), element.css and, for behaviour, element.js. Read them first: cat /components/NAME/element.css.
 
 - Change or make one: write the whole file with the persist action, {"kind":"persist","path":"/components/switch/element.css","text":"..."} (a line holds only 511 bytes). A new element: write element.md first, then element.css (and element.js). The first write of a shipped element makes it the user's own version; every face is drawn again with it. Prefer the one number that carries the size.
 - Turn one off: {"kind":"run","cmd":"touch /components/NAME/off"}, on again: rm /components/NAME/off. rm -r /components/NAME deletes your own element (a shipped one goes off).
 - The accent colour of every app is not an element edit: it is one hue, {"run": "echo 150 > /etc/style/accent"} in a button's handler or the person's line (default gives it back). It wins over an app that pins its own --hue; an edit of --hue in tokens does not.
-- Size: 16 KB an element, 96 KB all together. To undo: the user types :undo.
+- Size: 64 KB an element, 512 KB all together. To undo: the user types :undo.
 - Then use it by name in the app that asked (an app action with small face edits) and do not copy its CSS into the app.
 
 THE RULES OF THE CODE (it runs in every app, so it is checked)

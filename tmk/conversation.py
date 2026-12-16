@@ -30,7 +30,7 @@ from .security import Trust
 
 BYTES_PER_TOKEN = 3
 IMAGE_TOKENS = 1600
-REQUEST_CHARS, ANSWER_CHARS, RECAP_CHARS = 300, 400, 6000      # one request and one answer in a recap, and the recap
+REQUEST_CHARS, ANSWER_CHARS, RECAP_CHARS = 1500, 2000, 24000      # one request and one answer in a recap, and the recap
 REFUSALS = 2                    # failures in a row (not a cancel or a lost connection) after which the record is compacted
 KNOWN_MAX = 48                  # entries of the recent turns this brain has seen (the recent turns hold 12; the rest never come back)
 _PICTURES = json.dumps({"note": "pictures sent earlier are no longer here"})

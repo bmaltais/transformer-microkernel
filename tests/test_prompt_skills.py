@@ -270,8 +270,8 @@ def test_a_conversation_that_was_compacted_gets_the_skill_again(ck):
     assert ck.submit("make a timer app")["ok"] and skill_copies(brain) == [1, 1]
 
 
-def test_a_skill_read_whole_with_cat_or_grep_is_not_cut_at_1500_but_other_reads_are(ck):
-    ck.runtime.put_files({"/notes/big.txt": b"y" * 5000}, parents=True)
+def test_a_skill_read_whole_with_cat_or_grep_is_not_cut_at_8000_but_other_reads_are(ck):
+    ck.runtime.put_files({"/notes/big.txt": b"y" * 20000}, parents=True)
     tail = ck._skills_on()["gui-app"].text.strip()[-200:-100]      # (the elements are filled in: the text a brain reads)
     for cmd, whole in (("cat /skills/gui-app/skill.md", True), ("cat /notes/big.txt", False), ("touch /notes/z; cat /skills/gui-app/skill.md", False)):
         brain = Chat("b", [more(run(cmd)), reply(say="ok")])

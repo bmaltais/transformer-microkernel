@@ -324,7 +324,6 @@ def test_a_source_too_long_to_show_is_not_cut_and_a_tool_without_source_is_said(
     prompt = brain.calls[0][1]
     assert f"big: the source is {len(long)} characters, too long to show here" in prompt and "a" * 100 not in prompt
     assert "Do not replace big from memory" in prompt and "whether to build a new command under another name" in prompt
-    assert C.SOURCE_CHARS == 32000
     assert "small: no source is stored" in prompt
     two = Tools("p", "q")
     two.entries[0]["source"] = "x" * (C.SOURCE_CHARS - 10)

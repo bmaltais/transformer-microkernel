@@ -1,4 +1,4 @@
-"""skills.tmk: know-how a brain gets only when a request needs it. A skill is a name, `when` (one line: what requests need it), `text` (what to do, 16 KB at
+"""skills.tmk: know-how a brain gets only when a request needs it. A skill is a name, `when` (one line: what requests need it), `text` (what to do, 64 KB at
 most) and reference files (each a bounded text, in at most two folders deep). A TMK2 PACK layer in the root of the state dir, mode 0600, one canonical JSON
 document (tmk/livelayer.py holds what it shares with ui.tmk and style.tmk: the change, the rollback slot per change, undo, the quarantine of a damaged
 file, poll).
@@ -33,7 +33,7 @@ NAME = "skills.tmk"
 CORE = "core"      # the skill that is the system prompt of every brain (`Cockpit._system`)
 SKILL_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 REF_PATH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}(/[A-Za-z0-9][A-Za-z0-9_.-]{0,39}){0,2}")
-WHEN_MAX, TEXT_MAX, REF_FILE_MAX, REF_FILES_MAX, MAX_SKILLS = 200, 16384, 8192, 8, 32
+WHEN_MAX, TEXT_MAX, REF_FILE_MAX, REF_FILES_MAX, MAX_SKILLS = 1000, 65536, 32768, 32, 64      # `when` is in the index of every request (64 x 1000 = 64 KB at worst); the text comes in only when a request matches
 SHIPPED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "skills")
 SUMMARY = ("Know-how that a brain reads only when a request needs it: skills of text and reference files, as /skills/NAME/skill.md and ref/... "
            "The ones tmk ships are read from its folder; yours replace them by name.")

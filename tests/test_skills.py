@@ -105,10 +105,10 @@ def test_the_layer_survives_a_restart_and_an_outside_edit_is_picked_up(tmp_path)
 
 @pytest.mark.parametrize("name,entry,why", [
     ("Bad", own(), "skill name"), ("a" * 40, own(), "skill name"),
-    ("ok", {**own(), "extra": 1}, "no setting called extra"), ("ok", own(when="two\nlines"), "plain text on one line"), ("ok", own(when="x" * 201), "at most 200"),
+    ("ok", {**own(), "extra": 1}, "no setting called extra"), ("ok", own(when="two\nlines"), "plain text on one line"), ("ok", own(when="x" * (S.WHEN_MAX + 1)), f"at most {S.WHEN_MAX}"),
     ("ok", own(text=""), "must be text"), ("ok", own(text="x" * (S.TEXT_MAX + 1)), f"at most {S.TEXT_MAX}"), ("ok", own(text="a\x01b"), "plain text"),
     ("ok", own(by="web"), "by: user, host or brain"), ("ok", own(ref={"../x": "t"}), "reference file is named"), ("ok", own(ref={"a/b/c/d": "t"}), "reference file is named"),
-    ("ok", own(ref={"f": "x" * 8193}), "at most 8192"), ("ok", own(ref={f"f{i}": "t" for i in range(9)}), "at most 8 files")])
+    ("ok", own(ref={"f": "x" * (S.REF_FILE_MAX + 1)}), f"at most {S.REF_FILE_MAX}"), ("ok", own(ref={f"f{i}": "t" for i in range(S.REF_FILES_MAX + 1)}), f"at most {S.REF_FILES_MAX} files")])
 def test_a_skill_that_is_not_valid_is_refused_and_the_file_is_as_it_was(layer, name, entry, why):
     switch(layer, "gui-app", False)
     before = pathlib.Path(layer._file.path).read_bytes()
@@ -120,8 +120,8 @@ def test_a_skill_that_is_not_valid_is_refused_and_the_file_is_as_it_was(layer, n
 def test_a_document_with_a_name_off_twice_or_too_many_skills_is_refused(layer):
     with pytest.raises(S.SkillsError, match="different skill names"):
         layer.change(lambda doc: doc.__setitem__("off", ["a", "a"]), "user", "x")
-    with pytest.raises(S.SkillsError, match="at most 32"):
-        layer.change(lambda doc: doc["skills"].update({f"s{i}": own() for i in range(33)}), "user", "x")
+    with pytest.raises(S.SkillsError, match=f"at most {S.MAX_SKILLS}"):
+        layer.change(lambda doc: doc["skills"].update({f"s{i}": own() for i in range(S.MAX_SKILLS + 1)}), "user", "x")
 
 
 # ---- the match --------------------------------------------------------------------------------------------------------------------

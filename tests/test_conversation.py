@@ -337,13 +337,13 @@ def test_compaction_keeps_the_last_talk_in_a_recap_drops_the_process_and_the_nex
 
 def test_a_recap_is_clipped_and_never_over_its_size_and_keeps_the_newest(server):
     c = talk(OpenAIBrain("local", server.url, "m"))
-    server.reply = (200, {"choices": [{"message": {"content": "a" * 900}}]})
+    server.reply = (200, {"choices": [{"message": {"content": "a" * (CV.ANSWER_CHARS * 2)}}]})
     for round_ in range(3):
         for i in range(12):
-            ask(c, f"{REQUEST}{round_}-{i} " + "q" * 900)
+            ask(c, f"{REQUEST}{round_}-{i} " + "q" * (CV.REQUEST_CHARS * 2))
         c.compact(SYSTEM)
     rows = [json.loads(line) for line in c.recap.splitlines()]
-    assert len(c.recap) <= CV.RECAP_CHARS and all(len(r["user"]) < 400 and len(r["assistant"]) < 500 for r in rows)
+    assert len(c.recap) <= CV.RECAP_CHARS and all(len(r["user"]) < CV.REQUEST_CHARS + 100 and len(r["assistant"]) < CV.ANSWER_CHARS + 100 for r in rows)
     assert 3 < len(rows) < 12 and rows[-1]["user"].startswith("2-11 ") and all(r["user"].startswith("2-") for r in rows)
     ask(c, "next")
     first = server.seen[-1]["body"]["messages"][1]["content"]

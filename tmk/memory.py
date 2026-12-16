@@ -38,8 +38,8 @@ from .layers import LayerError, LayerType
 from .manifest import Capability
 
 NAME = "memory.tmk"
-CAPACITY = 512
-MAX_TEXT = 400
+CAPACITY = 2048      # slots; a layer saved with fewer grows to this when it loads (assoc.LayerFile.load)
+MAX_TEXT = 2000
 SUMMARY = "The short facts you told the assistant (your editor, your shell ...), kept on this machine for later turns. Private: never exported."
 # The ways to use the layer, as the manifest says them. The `:` examples are lines of the cockpit's _META and "what is my ..." is read by
 # dialect.memory_subject; tests/test_memory.py checks each one against that code, so the text cannot drift from it.
