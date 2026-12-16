@@ -230,6 +230,26 @@ def test_after_web_text_the_same_request_asks_once_and_approve_lowers_it(world):
     assert w.ck.levels.level == "open"
 
 
+def test_a_brain_that_lowers_and_then_raises_in_one_line_does_not_loosen_the_gate_that_line(world):
+    """`[security open, security low]` at moderate: the second is a raise of the stored level, but the gate in force is still moderate, so it stays there until the next line."""
+    first = json.dumps({"actions": [{"kind": "security", "level": "open"}, {"kind": "security", "level": "low"}], "more": True})
+    w = world(TC.FakeBrain("b", [first, TC.reply(TC.run("echo done"))]), level="moderate")
+    w.ck.submit("set security to open then low")
+    assert w.ck.gate.lv.name == "moderate" and w.ck.levels.level == "low"
+    assert [t for t in out(w.ck) if "open -> low" in t and "from the next line" in t]
+    w.ck.submit(":security")
+    assert w.ck.gate.lv.name == "low"
+
+
+def test_two_writes_to_the_level_file_in_one_line_do_not_loosen_the_gate_that_line(world):
+    w = world(level="moderate")
+    ck = w.ck
+    ck._hand, ck._turn_thread = True, __import__("threading").get_ident()
+    ck._level_file({"level": "open"}, "user", False)
+    ck._level_file({"level": "low"}, "user", False)
+    assert ck.levels.level == "low" and ck.gate.lv.name == "moderate"
+
+
 def test_raising_never_asks_even_after_web_text(world):
     w = world(TC.FakeBrain("b", [TC.reply({"kind": "security", "level": "tight"})]), level="low")
     web_page(w)

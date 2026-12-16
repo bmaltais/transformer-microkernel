@@ -3500,15 +3500,16 @@ class Cockpit:
             raise _Fail(f"security: {verdict}")
 
     def _set_level(self, word, by):
-        """Write the level and tell it: a raise reaches the gate at once, a lowering from the next line (`_refresh_level`). ValueError when it cannot be kept. Returns the sentence said."""
+        """Write the level and tell it: a level above the one in force reaches the gate at once, a lowering from the next line (`_refresh_level`). ValueError when it cannot be kept. Returns the sentence said."""
         if self.levels is None:
             raise ValueError("this session has no state folder to keep a security level in")
         now = self._level_word()
         self.levels.set(word, by)
-        if ORDER.index(word) > ORDER.index(now):
+        later = ORDER.index(word) < ORDER.index(self.gate.lv.name)      # against the level in force, not the stored one: `[security open, security low]` must not loosen the gate inside the line
+        if not later:
             self._use_level(word)
         self._level_touched = True
-        said = f"security: {now} -> {word} (by {by})" + ("; it takes effect from the next line" if ORDER.index(word) < ORDER.index(now) else "")
+        said = f"security: {now} -> {word} (by {by})" + ("; it takes effect from the next line" if later else "")
         self._emit("level", level=word)
         self._status(said)
         return said
