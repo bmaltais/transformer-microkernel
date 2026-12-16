@@ -54,6 +54,7 @@ import functools
 import json
 import os
 import re
+import struct
 import threading
 import time
 from collections import OrderedDict, deque
@@ -80,7 +81,14 @@ from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_re
 from .apps import PRIVATE_FACTS
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brainlog import REQUEST, shown
-from .brains import MODEL_FILE, TRANSPORT, BrainError, classify_task, use_model_file
+from .brains import (
+    MODEL_FILE,
+    TRANSPORT,
+    BrainError,
+    attachment,
+    classify_task,
+    use_model_file,
+)
 from .brainservice import BrainService, Read
 from .conversation import UNFINISHED, Conversation
 from .gate import Gate, defang, full_events
@@ -161,7 +169,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # turn is a turn with fields of its own, so a field that a turn assigns and is not here would leak between the two. `tests/test_cockpit_beside.py` fails when
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
-                "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
+                "_res", "_said_q", "_see", "_again", "_shots", "_shot_n", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
                 "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth", "_via")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
 _APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps", **{f"/sys/{n}.json": what for n, what in PRIVATE_FACTS.items()}}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
@@ -398,6 +406,8 @@ class Cockpit:
         self._qseq = self._qid = 0             # the question that waits for the user now (held actions or a host), as the `ask` events number it; 0 = none
         self._qlines = ()                      # the lines its answers send: the only ones its window may send
         self._atts = ()                        # the attachments of this turn's line (a paste or an attachment frees only the hosts the user's text names)
+        self._shots = []                       # the pictures of the desktop that a `use` made this round (`{shot}`): they go with the next question, as a pasted picture does
+        self._shot_n = 0                       # how many this turn has made (`desktop.SHOTS` at most)
         self._unfree = {}                      # host -> why `_free_hosts` did not allow it to the end of this turn (what the brain is told)
         self._answering = None                 # (the question, the word) this turn answers
         self._acted = False                    # an action of this turn was tried that was not a pure read (set before it runs: a line that failed may have half run)
@@ -901,7 +911,7 @@ class Cockpit:
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._typed, self._had, self._atts, self._own, self._unfree, self._brain = None, frozenset(self.runtime.tools()), (), own, {}, None      # (`_brain`: set when a brain is asked, so a line typed after its turn is the person's, not "brain:last")
             self._exit = 0
-            self._see, self._again = False, False
+            self._see, self._again, self._shots, self._shot_n = False, False, [], 0
             self._trust, self._ran_low, self._turn_low, self._causes, self._acted = trust, Trust.KEYBOARD, Trust.KEYBOARD, [], False
             self._beside, self._via = aside, via
             if aside:      # a turn of its own beside the one that waits: nothing of that one is dropped, answered or corrected
@@ -1842,6 +1852,7 @@ class Cockpit:
         answer" there, added to the failure of the brains before it (a compile error is not lost because a later
         brain merely could not answer); the detail is for the user and the scorecard."""
         t0, first, raw, shown, self._brain = time.monotonic(), "", None, "", brain.name
+        self._shots = []      # (what another brain's use made is not shown to this one)
         binary = tuple(a for a in atts if not _is_text(a))
         repairs = rounds = step = 0
         n0, reply, drawing, closing = len(ran), None, False, False      # drawing: this round is asked only because an app was drawn wrong; closing: the last call of a turn that is out of rounds
@@ -1863,7 +1874,8 @@ class Cockpit:
             if talk is not None:
                 talk.follow = follow
             refused = False
-            system, files, cancel, turn = self._system(), () if follow else binary, self._cancel, self._turn      # all read before the turn waits: a line beside changes the fields
+            system, files, cancel, turn = self._system(), (() if follow else binary) + tuple(self._shots), self._cancel, self._turn      # all read before the turn waits: a line beside changes the fields
+            self._shots = []      # (a conversation keeps the pictures it was sent)
             try:
                 with self._waiting():
                     ans = self.gate.ask(brain, system, prompt, parse_reply, files, cancel, conversation=talk, turn=turn)
@@ -2680,13 +2692,20 @@ class Cockpit:
             raise _Fail(f"use: 'do' is a line or a list of 1 to {USE_LINES} lines, each of at most {USE_CHARS} characters: `input` or `input | expected`")
         try:
             with self._desk().using(name, self._cur, self._pause) as win:
+                win.eyes, win.room = any(b.name == self._brain and b.vision for b in self.router.brains), appspec.SHOTS - self._shot_n      # `{shot}` only for a brain that can look at images, and no more than a turn may have
                 before = win.screen().split("\n")
                 right, of, wrong = appspec.play_lines(win, do, win.wait)
                 now = [x for x in win.screen().split("\n") if x not in before]
         except ValueError as e:
             raise _Fail(f"use: {e}") from None
         named, free = list(dict.fromkeys(appspec.did(win.named))), not of
-        parts = [*[f"{right} of {of} as expected"] * bool(of), *wrong, *[f"now: {' / '.join(now)[:400] or 'nothing changed'}"] * free,
+        self._shot_n += len(win.pictures)
+        for png, low, what in win.pictures:      # the way a pasted picture goes: an Attachment of the next question, and what is in it lowers the turn like the text of the window
+            self._shots.append(attachment(f"shot-{re.sub('[^A-Za-z0-9]+', '-', what)}.png", png))
+            self._read_window(low, name)
+            self._again = True
+        sees = [f"a picture of {what} ({struct.unpack('>II', png[16:24])[0]}x{struct.unpack('>II', png[16:24])[1]} px) goes with the next question" for png, _, what in win.pictures]
+        parts = [*[f"{right} of {of} as expected"] * bool(of), *wrong, *sees, *[f"now: {' / '.join(now)[:400] or 'nothing changed'}"] * free,
                  *[f"would: {', '.join(named)}"] * bool(named), *[f"waited {appspec.WAIT_MAX} s at most"] * win.cut]
         if wrong or free or named:      # the answer quotes the window
             self._read_window(win.trust, name)
@@ -2789,11 +2808,22 @@ class Cockpit:
             return Trust.KEYBOARD, ""
         if parts[:3] == ["sys", "ui", uifiles.DESKTOP]:
             return self._desk_trust()
+        if parts[:3] == ["sys", "ui", uifiles.SHOT]:      # the newest picture of the desktop has the trust of what was in it
+            return self._picture_trust("")
         names = frozenset(parts[2:3]) if parts[:2] == ["sys", "ui"] and len(parts) > 2 else self._seeing()
         shown = min(((t, n) for n in names & self._seeing() if (t := self.desktop.seen(n)[2]) is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
+        if len(parts) == 4 and parts[3] == uifiles.SHOT:      # a picture of the window may hold more than the window's text now does
+            shown = min(shown, self._picture_trust(parts[2]))
+        elif len(parts) < 4:      # a read of a folder that holds pictures (`cp -r /sys/ui`): each may hold a window that has since closed
+            shown = min([shown, *(self._picture_trust(n) for n in self.desktop.pictures() if len(parts) < 3 or parts[2] == n)])
         if len(parts) < 4 or parts[3] == "definition":      # the definition of an app that web text shaped is web text, whether its window is open or not: where this line can see /sys/ui (else a `/` read is no web read)
             shown = min([shown, *((Trust.WEB, n) for n, e in self.desktop.ui.apps().items() if e.web and n in self._seeing(True) and (len(parts) < 3 or parts[2] == n))])
         return min(shown, self._desk_trust()) if len(parts) < 3 or parts[:2] != ["sys", "ui"] else shown      # (a listing, or a read of everything, may read the desktop file too)
+
+    def _picture_trust(self, name):
+        """(the trust of the newest picture of the window `name` ('' the desktop), its name): none lowers when there is none."""
+        got = self.desktop.picture(name)
+        return (got[1], name) if got else (Trust.KEYBOARD, "")
 
     def _do_remove_app(self, name):
         return self._ui_change(f"app {name} removed", lambda: self._desk().remove_app(name, self._by()), "remove_app")
@@ -3814,7 +3844,7 @@ def open_cockpit(opts):
         where = f"/sys/{name}.json"
         runtime.mount(where, lambda vfs, name=name, where=where: uifiles.fact(vfs, ck.facts, name, lambda low: ck._window_note(low, where), (lambda: ck._reading(where)) if name in PRIVATE_FACTS else None))
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)
-    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition, ck._desk_file, ck._outbox, live))      # what a brain reads of every open window on the user's own act (`cat /sys/ui/NAME/layout`)
+    runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition, ck._desk_file, ck._outbox, live, ck.desktop.picture))      # what a brain reads of every open window on the user's own act (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust
     if getattr(opts, "sleep", 0):
         ck.start_sleep(opts.sleep)

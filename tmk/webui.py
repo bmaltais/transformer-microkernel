@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import functools
 import hashlib
 import hmac
@@ -40,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import bar, composer, face, uifiles
+from . import bar, composer, face, shot, uifiles
 from . import style as styles
 from .apps import SIZE_MAX
 from .cockpit import Busy, Cockpit
@@ -62,6 +63,7 @@ _MIME = re.compile(r"^[A-Za-z0-9][\w.+-]*/[\w.+-]+$")
 _WIN = re.compile(r"w\d{1,9}")
 _APP = re.compile(rf"{APP_NAME.pattern}|pin:{PIN_NAME.pattern}|ui:u\d{{1,9}}")      # what a window is opened by: an app, a pin, a drawn UI
 _KEYNAME = re.compile(r"[!-~]{1,16}")
+VIEWER_POSTS = ("/api/desk_face",)      # what a viewer (tmk/shot.py) may post: the request for the document of a face, which draws it and changes nothing of the desktop
 _FRAME_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 
 PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; "
@@ -177,7 +179,7 @@ class _Client:
     """One SSE connection: a bounded queue the turn thread can fill without ever blocking."""
 
     def __init__(self):
-        self.q, self.dropped = queue.Queue(CLIENT_QUEUE), False
+        self.q, self.dropped, self.viewer = queue.Queue(CLIENT_QUEUE), False, False
 
     def push(self, item):
         if self.dropped:
@@ -248,6 +250,7 @@ class WebUI:
     def __init__(self, cockpit, port=8765):
         self.cockpit, self.token = cockpit, secrets.token_urlsafe(24)
         self._want_port, self._server, self._thread, self._unsub, self._desk_unsub = port, None, None, None, None
+        self._viewers = set()      # the tokens of the viewers there are now (`viewing`)
         self._clients, self._lock, self._stopped = [], threading.Lock(), threading.Event()
         self._frames = OrderedDict()
         self._tui_frames = OrderedDict()
@@ -274,6 +277,7 @@ class WebUI:
         self._unsub = self.cockpit.subscribe(self._fan_out)
         if self.desk is not None:
             self._desk_unsub = self.desk.subscribe(self._desk_out)
+            self.desk.shooter = self._shoot
         self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True, name="webui")
         self._thread.start()
         return self
@@ -296,7 +300,8 @@ class WebUI:
     def _fan_out(self, event):
         with self._lock:
             for c in self._clients:
-                c.push(event)
+                if not c.viewer:      # (a viewer reads the desk only: the Terminal of its copy would draw the log, which the trust of the picture does not count)
+                    c.push(event)
 
     def _desk_out(self, msg):
         """A message of the desktop to every page, as one named event (serialized once). Never blocks: a client's queue is bounded."""
@@ -307,18 +312,37 @@ class WebUI:
             for c in self._clients:
                 c.push(_Named("desk", data))
 
-    def _add_client(self):
+    def _add_client(self, viewer=False):
         c = _Client()
+        c.viewer = viewer
         with self._lock:
             self._clients.append(c)
-            self.desk and self.desk.drawers(1)      # a page that is open can draw: a brain's change of an app waits for its report
+            self.desk and not viewer and self.desk.drawers(1)      # a page that is open can draw: a brain's change of an app waits for its report (a viewer's reports are refused)
         return c
 
     def _drop_client(self, c):
         with self._lock:
             if c in self._clients:
                 self._clients.remove(c)
-                self.desk and self.desk.drawers(-1)
+                self.desk and not c.viewer and self.desk.drawers(-1)
+
+    def _shoot(self, want, scene, stop):
+        """A picture of this desktop for a brain (`Desktop.shoot`): tmk/shot.py takes it in a copy of /desk/ that holds a viewer's token for as long as it runs (and ends when `stop` is set)."""
+        with self.viewing() as viewer:
+            return shot.take(self.url, viewer, want, scene, stop)
+
+    @contextlib.contextmanager
+    def viewing(self):
+        """The token of a viewer for as long as the block lasts: a page that tmk opens itself to photograph the desktop (tmk/shot.py) sends it as `X-TMK-Viewer` with every request, and
+        the server lets that page read and ask for a face's document, and carries out no other post (`_Handler._viewer`): it can neither say how the desktop looks nor change a window."""
+        token = secrets.token_urlsafe(18)
+        with self._lock:
+            self._viewers.add(token)
+        try:
+            yield token
+        finally:
+            with self._lock:
+                self._viewers.discard(token)
 
     # ---- the look ------------------------------------------------------------------------------------------------------------------
     def theme(self, force=False):
@@ -534,6 +558,18 @@ class _Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(got.encode(), self.ui.token.encode()):
             raise HTTPError(401, "The token is missing or wrong. Open the URL printed at start.")
 
+    def _viewer(self, method, path):
+        """Whether the request is a viewer's (tmk/shot.py) post that is not for it: its token must be one that is open, it may read and ask for a face (`VIEWER_POSTS`), and any other post
+        is not carried out (the caller answers it as done)."""
+        got = self.headers.get("X-TMK-Viewer")
+        if got is None:
+            return False
+        with self.ui._lock:
+            known = any(hmac.compare_digest(got.encode(), t.encode()) for t in self.ui._viewers)
+        if not known:
+            raise HTTPError(403, "That viewer is not open.")
+        return method == "POST" and path not in VIEWER_POSTS
+
     def _body(self):
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
             raise HTTPError(415, "Send application/json.")
@@ -591,6 +627,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._check_origin()
             if path != "/api/bootstrap":
                 self._check_token()
+            if self._viewer(method, path):
+                return self._json({"ok": True, "viewer": "only reads"})      # (said as done, so the copy's page shows no error in the picture; nothing was done)
             route = getattr(self, "api_" + path[5:], None) if re.fullmatch(r"[a-z_]+", path[5:]) else None
             if route is None:
                 raise HTTPError(404, "Not found.")
@@ -634,7 +672,7 @@ class _Handler(BaseHTTPRequestHandler):
             since = max(int(q.get("since", ["0"])[0] or 0), int(self.headers.get("Last-Event-ID") or 0))
         except ValueError:
             raise HTTPError(400, "since must be a number.") from None
-        client = ui._add_client()      # live events queue up from now on; the replay below fills the gap
+        client = ui._add_client(self.headers.get("X-TMK-Viewer") is not None)      # live events queue up from now on; the replay below fills the gap
         try:
             self.send_response(200)
             for k, v in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
@@ -642,7 +680,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
             self.end_headers()
             last = since
-            for ev in cockpit.events(since):
+            for ev in () if client.viewer else cockpit.events(since):      # (a viewer's page has no transcript to draw)
                 if ev["id"] > last:
                     self._sse(ev)
                     last = ev["id"]

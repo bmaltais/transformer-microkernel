@@ -4,10 +4,8 @@ World, ticked by hand). The glue of the page (desktop/overlay/bridge.ts): what a
 the Terminal's log. Skipped without chromium or a build."""
 import base64
 import os
-import shutil
 import struct
 import sys
-import tempfile
 import time
 import types
 import zlib
@@ -40,12 +38,9 @@ def site(tmp_path):
     (tmp_path / "brains.toml").write_text("")      # no brain at all: a stray line must never reach the real `claude` of this machine
     ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=str(tmp_path / "brains.toml"), net=False, net_allow=[]))
     ui = webui.WebUI(ck, port=0).start()
-    cache = Path.home() / ".cache"
-    root = Path(tempfile.mkdtemp(prefix="tmk-chromium-", dir=cache if cache.is_dir() else Path.home()))
-    browser = Browser(root / "profile")
+    browser = Browser(tmp_path / "chromium" / "profile")
     yield ck, ui, browser
     browser.close()
-    shutil.rmtree(root, ignore_errors=True)
     ui.stop()
     ck.close()
 
@@ -414,17 +409,14 @@ TALLY = {"title": "Tally", "state": {"n": 0, "note": ""}, "on": {"inc": {"do": [
 
 
 @pytest.fixture
-def face_page():
+def face_page(tmp_path):
     """A page of a browser that keeps a sandboxed frame in the page's process: the debugger can then run a script in a face."""
-    cache = Path.home() / ".cache"
-    root = Path(tempfile.mkdtemp(prefix="tmk-chromium-", dir=cache if cache.is_dir() else Path.home()))
-    browser = Browser(root / "profile", IN_PROCESS)
+    browser = Browser(tmp_path / "chromium" / "profile", IN_PROCESS)
     p = browser.page(1100, 700)
     yield p
     p.pump()
     errors = [e for e in p.errors if e and "focus-without-user-activation" not in e]      # (what Chromium logs for a face's script that moves the focus with nobody pressing in it)
     browser.close()
-    shutil.rmtree(root, ignore_errors=True)
     assert errors == [], errors
 
 
