@@ -445,13 +445,23 @@ function markLevel(level: unknown) {
 	levelMark.hidden = !word;
 }
 const working = h("div", { class: "tmk-working", role: "status", hidden: true }, h("span", { class: "tmk-working-text" }), h("span", { class: "tmk-working-time" }));
-let ready = false;      // the replay of what was said is over: before it a line does not scroll the log, after it one does when the reader is at the end
+let ready = false;      // the replay of what was said is over: before it a line does not scroll the log (nor lay it out), after it the log follows while the reader is at the end
+// Following the end is the reader's choice, not a measurement at the time of a line: `pinned` is true until they scroll up, and true again when they come back to the end. A row that grows after it was appended (a status
+// row changed in place, long output wrapping, a row laid out later) moves the end away with no scroll, so while pinned the log is put back at the end whenever a row, or the log, changes size.
+let pinned = true, lastTop = 0;
+const toEnd = () => { if (ready && pinned) log.scrollTop = log.scrollHeight; };
+const grown = new ResizeObserver(toEnd);
+grown.observe(log);
+new MutationObserver((ms) => ms.forEach((m) => { m.addedNodes.forEach((n) => grown.observe(n as Element)); m.removedNodes.forEach((n) => grown.unobserve(n as Element)); })).observe(log, { childList: true });
+log.addEventListener("scroll", () => {      // (the page's own move to the end lands within 40 px of it, and a hidden log has no scroll to say anything of)
+	if (!log.clientHeight) return;
+	if (log.scrollTop + log.clientHeight >= log.scrollHeight - 40) pinned = true; else if (log.scrollTop < lastTop) pinned = false;
+	lastTop = log.scrollTop;
+});
 export const say = (cls: string, text: string, ...more: (string | Node)[]) => {
-	const stick = ready && log.scrollTop + log.clientHeight >= log.scrollHeight - 40;      // (reading the size makes the page lay out: not while the replay comes)
 	const row = h("div", { class: `tmk-l ${cls}` }, text, ...more);
 	log.append(row);
 	while (log.childElementCount > LOG_MAX) log.firstElementChild!.remove();
-	if (stick) log.scrollTop = log.scrollHeight;
 	return row;
 };
 let busy = false, asking: any = null, held: any = null;
@@ -623,7 +633,7 @@ async function streamLoop() {
 						if (!ready) {      // the replay of a first connect is over: a question that is still open is shown, and the reader is at the end (a reconnect leaves them where they are)
 							ready = true;
 							if (held) { ask(held); held = null; }
-							log.scrollTop = log.scrollHeight;
+							pinned = true; toEnd();
 						}
 						void sync();
 						tellScene(true);      // (a server that comes again has none of what this page said)
