@@ -259,3 +259,43 @@ def test_a_dock_edit_that_cannot_be_drawn_closes_it_and_its_undo_brings_the_ship
         assert dock.inst.state["tiles"] == [TERM, "tmk-calc"] and json.loads(ck.runtime.run("cat /apps/dock/state/tiles")["text"]) == [TERM, "tmk-calc"]
     finally:
         ck.close()
+
+
+def test_a_dock_that_web_text_shaped_is_closed_and_opened_again_as_a_window_and_its_undo_sorts_it_back(ck):
+    """A window keeps its id when its edit turns it into a plain window (or back): the page must be told to sort it anew, or it keeps what it drew as the other (the Dock's powers on a web page's window)."""
+    dock = dock_open(ck)
+    got = []
+    ck.desktop.subscribe(got.append)
+    dock.sent = None
+    ck.desktop._draw(dock)
+    assert [m["panel"] for m in got if m["type"] == "frame" and m["win"] == dock.id] == ["dock"]      # (a frame says what the window is: the page takes it as the Dock's only then)
+    got.clear()
+    ck.desktop.ui.put_app("dock", {**A.bundled()["dock"]}, "brain:x", web=True)
+    ck.desktop.sync()
+    sorted_ = [m for m in got if m["type"] in ("close", "open")]
+    assert [m["type"] for m in sorted_] == ["close", "open"] and sorted_[1]["win"]["win"] == dock.id and "panel" not in sorted_[1]["win"]
+    assert not any("panel" in m for m in got if m["type"] == "frame")
+    got.clear()
+    ck.desktop.undo("user")
+    sorted_ = [m for m in got if m["type"] in ("close", "open")]
+    assert [m["type"] for m in sorted_] == ["close", "open"] and sorted_[1]["win"]["panel"] == "dock"
+
+
+def test_a_good_write_of_the_dock_opens_it_again_after_a_bad_edit_closed_it(tmp_path):
+    """The `:undo` of a bad edit is not the only way back: the next edit that can be drawn opens the Dock too (a sync that sees its definition change)."""
+    ck = session(tmp_path)
+    try:
+        bad = {"title": "Dock", "panel": "dock", "state": {"tiles": ["tmk-x"]}, "data": {"apps": "tmk.apps"}, "view": [{"type": "text", "text": '=1 / sum(col(apps, "installed"))'}]}
+        ck.desktop.ui.put_app("dock", bad, "user")
+        ck.desktop.sync()
+        assert ck.desktop._named("dock") is None
+        ck.desktop.sync()      # (a sync that sees nothing new leaves it closed: the bad entry stands)
+        assert ck.desktop._named("dock") is None
+        ck.desktop.ui.put_app("dock", {**bad, "state": {"tiles": ["tmk-y"]}}, "user")      # (a second edit that cannot be drawn: it stays closed too)
+        ck.desktop.sync()
+        assert ck.desktop._named("dock") is None
+        ck.desktop.ui.put_app("dock", {**A.bundled()["dock"]}, "user")
+        ck.desktop.sync()
+        assert (dock := ck.desktop._named("dock")) is not None and dock.panel == "dock"
+    finally:
+        ck.close()

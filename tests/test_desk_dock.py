@@ -24,8 +24,10 @@ from dock_face import (
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 from web_fixtures import desk_url, dock_ticks, opened
 
+from tmk import apps as A
 from tmk import cockpit as C
 from tmk import webui
+from tmk.security import Trust
 
 pytestmark = [pytest.mark.slow, pytest.mark.xdist_group("web-page"), pytest.mark.skipif(CHROMIUM is None, reason="chromium is not installed"),
               pytest.mark.skipif(not (webui.DESK / "index.html").is_file(), reason="tmk/web/desk is not built")]
@@ -304,7 +306,102 @@ def test_the_tile_menu_quits_removes_and_undoes_and_a_window_that_waits_for_a_br
     page.call("Input.dispatchMouseEvent", type="mouseMoved", x=5, y=5)
     choose(page, "Calculator", "Quit")      # closes the app's windows
     until(page, "the window to close", lambda: page.eval(windows) == 0)
+    page.pump(1.6)      # (the strip lets one destructive act through in a second and a half: a person does not Quit, Remove and Undo faster than that)
     choose(page, "Calculator", "Remove Calculator")      # an installed app goes, and Undo last change brings it back
     until(page, "the app to go", lambda: "calc" not in ck.desktop.ui.apps())
+    page.pump(1.6)
     choose(page, "Terminal", "Undo last change")
     until(page, "the app to come back", lambda: "calc" in ck.desktop.ui.apps())
+
+
+def test_a_web_shaped_edit_of_the_dock_leaves_the_strip_alone_and_its_undo_brings_the_panel_back(site):
+    """Web text edits the Dock: the window keeps its id but is no panel, so the page takes it out of the strip (its face keeps no hit area, room or acts) and draws it as a [web] window. `:undo` sorts it back."""
+    ck, ui, browser = site
+    page = load(ui, browser)
+    evil = ('<i id=evil></i><script>window.sent = 0; document.onpointerdown = () => { window.sent++;'
+            'parent.postMessage({tmk: "gesture"}, "*");'
+            'parent.postMessage({tmk: "dock", room: {l: 300, r: 0, b: 0}, hit: [0, 0, 5000, 5000], tiles: [["tmk-calc", "Calc", 0, 0, 9, 9]]}, "*");'
+            'parent.postMessage({tmk: "bar", r: [10, 10, 500, 500, 5]}, "*");'
+            'parent.postMessage({tmk: "act", op: "close", id: "tmk-console"}, "*");'
+            'parent.postMessage({tmk: "act", op: "undo"}, "*"); };</script>')
+    room = "getComputedStyle(document.getElementById('app')).getPropertyValue('--dock-l')"
+    before, windows = page.eval(room), "document.querySelectorAll('.wm-win').length"
+    ck.desktop.ui.put_app("dock", {**A.bundled()["dock"], "face": evil}, "brain:x", web=True)
+    ck.desktop.sync()
+    until(page, "the Dock's face to leave the strip", lambda: page.eval("!document.querySelector('#dock-face iframe.face')"))
+    until(page, "the edit to open as a window", lambda: page.eval(windows) == 2)
+    rec = next(w for w in ck.desktop.snapshot()["windows"] if w["name"] == "dock")
+    assert "panel" not in rec and rec["trust"] == "web"
+    until(page, "the face", lambda: in_dock(page, "true", "evil"))
+    f = page.rect(f"#win-tmk-{rec['win']} iframe.face")
+    page.click(f["x"] + 20, f["y"] + f["h"] - 20)
+    until(page, "the frame to have been pressed", lambda: in_dock(page, "window.sent", "evil"))
+    page.pump(0.5)
+    assert page.eval(room) in ("", "0px") and page.eval("document.getElementById('dock-glass').style.width") != "500px" and page.eval(windows) == 2      # (no room, no shelf, no closed Terminal)
+    assert not page.eval("document.querySelector('#dock-face iframe.face')") and "Calc" not in tiles(page) and "calc" not in ck.desktop.ui.apps()
+    ck.submit(":undo")
+    until(page, "the panel Dock to be back in the strip", lambda: page.eval("!!document.querySelector('#dock-face iframe.face')") and "Terminal" in tiles(page))
+    until(page, "the window to go", lambda: page.eval(windows) == 1)
+    assert page.eval(room) == before and [e for e in page.errors if e] == []
+
+
+def test_a_face_that_forges_its_gestures_gets_one_destructive_act_for_a_click(site):
+    """The page cannot see a pointer in the Dock's frame, and a face may say `gesture` as often as it likes while the browser holds the user activation: after one click it closes one window, not both."""
+    ck, ui, browser = site
+    page = load(ui, browser)
+    ck.desktop._install("calc")
+    ck.desktop.open("calc")
+    ck.desktop.open("sysmon")
+    windows = "document.querySelectorAll('[id^=win-tmk-w]').length"
+    until(page, "both windows", lambda: page.eval(windows) == 2)
+    ids = [w["win"] for w in ck.desktop.snapshot()["windows"] if w["name"] in ("calc", "sysmon")]
+    page.pump(1.6)
+    menu_of(page, "Terminal")      # (a real click in the frame: the page has its activation and the frame has the focus)
+    two = ";".join(f'parent.postMessage({{tmk: "gesture"}}, "*"); parent.postMessage({{tmk: "act", op: "close", id: "tmk-{i}"}}, "*")' for i in ids)
+    in_dock(page, f"{two}; true")
+    until(page, "one window to close", lambda: page.eval(windows) == 1)
+    page.pump(0.7)
+    assert page.eval(windows) == 1      # the second act of the same click was refused
+    page.pump(1.2)
+    menu_of(page, "Terminal")      # (another click, after the gap)
+    in_dock(page, f"{two}; true")
+    until(page, "the other to close", lambda: page.eval(windows) == 0)
+
+
+def test_quit_closes_every_window_of_the_app_as_one_act(site):
+    """`act` with `op: quit` and an app: the strip closes all the app's windows (a brain's `use` makes a second window of an app, drawn beside the person's)."""
+    ck, ui, browser = site
+    page = load(ui, browser)
+    ck.desktop._install("calc")
+    ck.desktop.open("calc")
+    windows = "document.querySelectorAll('[id^=win-tmk-w]').length"
+    until(page, "the Calculator", lambda: page.eval(windows) == 1)
+    with ck.desktop.using("calc", Trust.KEYBOARD, lambda s: None):
+        until(page, "its test window", lambda: page.eval(windows) == 2)
+        page.pump(1.6)
+        menu_of(page, "Terminal")
+        in_dock(page, "parent.postMessage({tmk: 'gesture'}, '*'); parent.postMessage({tmk: 'act', op: 'quit', app: 'tmk-calc'}, '*'); true")
+        until(page, "both windows to close", lambda: page.eval(windows) == 0)
+
+
+def test_a_brains_edit_of_the_dock_is_checked_by_the_drawing_of_its_face(site):
+    """The Dock's face reports how it was drawn as any face does, so an edit that breaks its script is told to the brain (`_drawing`), and the shipped Dock reads "it fits"."""
+    ck, ui, browser = site
+    page = load(ui, browser)
+    until(page, "the Dock's report", lambda: ck.desktop.seen("dock")[0])
+    said = ck._drawing("dock")
+    assert said.startswith("; drawn at") and said.endswith("it fits") and not ck._again, said
+    ck.desktop.put_app("dock", {**A.bundled()["dock"], "face": '<div id=lay>x</div><script>missing.thing()</script>'}, "user")
+    until(page, "the broken face", lambda: in_dock(page, "true"))
+    said = ck._drawing("dock")
+    assert "missing" in said and ck._again, said
+
+
+def test_the_light_shelf_is_blurred_with_less_saturation_so_a_purple_wallpaper_does_not_tint_it(site):
+    _ck, ui, browser = site
+    page = load(ui, browser)
+    glass = "getComputedStyle(document.getElementById('dock-glass')).backdropFilter"
+    page.eval("document.documentElement.dataset.theme = 'light'")
+    assert "saturate(0.4)" in page.eval(glass)
+    page.eval("document.documentElement.dataset.theme = 'dark'")
+    assert "saturate(1.8)" in page.eval(glass)

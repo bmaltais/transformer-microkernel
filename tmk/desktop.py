@@ -700,14 +700,14 @@ class Desktop:
 
     def _app(self, name, install):
         entries = self.ui.apps()
-        if name not in entries and name not in self._shipped_panels():
+        if self.entry(name, entries) is None:
             if install and name in A.bundled():
                 self._install(name)
                 entries = self.ui.apps()
             if name not in entries:
                 raise ValueError(f"there is no app called {name} (cat /sys/apps.json lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
         self._track(entries)      # a new entry has no state: what a removed app of its name left is erased, queued before the window reads its files
-        entry = entries.get(name) or self._shipped_panels()[name]
+        entry = self.entry(name, entries)
         inst = A.Instance(name, entry.definition, self._clock, checked=True, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
         saved = self._saved(name)
@@ -756,6 +756,14 @@ class Desktop:
         """The `every` triggers of the window's definition, the first of each one interval from now."""
         now = self._mono()
         w.timers = [[n, seconds, now + seconds] for n, seconds in w.inst.timers()]
+
+    def entries(self, held=None):
+        """name -> Entry of every app the desktop runs: ui.tmk's (`held`: the list a caller read already) and, for a panel app with no entry of its own, the one as it ships."""
+        return {**self._shipped_panels(), **(self.ui.apps() if held is None else held)}
+
+    def entry(self, name, held=None):
+        """The Entry of the app `name` (an own entry first, else a panel app as it ships), or None."""
+        return self.entries(held).get(name)
 
     @staticmethod
     def _shipped_panels():
@@ -1132,7 +1140,7 @@ class Desktop:
             r = w.using.hit if w.using is not None and w.using.asked else w.report
             return r if r and r["rev"] >= max(w.inst.since, rev) else None
         with self._drawn:
-            self._drawn.wait_for(lambda: (w := win()) is None or w.panel or drawn(w), wait * bool(self._draws))      # (a panel's face is drawn by the page's strip, which reports no rev: nothing to wait for)
+            self._drawn.wait_for(lambda: (w := win()) is None or drawn(w), wait * bool(self._draws))
             w = win()
             report = w and drawn(w)
             shown = w and w.inst.shown()      # (with the report, at once: a trust lowered since cannot go with a report that was made before it)
@@ -1701,7 +1709,7 @@ class Desktop:
                 if (sent, mark) == (w.sent, w.mark) or w.id not in self._wins:
                     return
                 w.sent, w.mark = sent, mark
-            self._send({"type": "frame", "win": w.id, "frame": frame, "title": frame["title"], "trust": mark})
+            self._send({"type": "frame", "win": w.id, "frame": frame, "title": frame["title"], "trust": mark, **({"panel": w.panel} if w.panel else {})})      # (the page takes a frame as the Dock's only while the server says the window is the panel)
 
     # ---- the clock ---------------------------------------------------------------------------------------------------------------
     def _readings(self, inst):
@@ -1807,14 +1815,14 @@ class Desktop:
                     if w.kind == "app" and "face" in w.defn:
                         self._draw(w)
             if gen[0] != before[0]:
-                entries = self.ui.apps()
+                entries, was, closed = self.ui.apps(), self._known, set(self._unopened_panels())      # (`closed`: the panel apps with no window before this sync: one that this sync closes is not opened again by it)
                 self._track(entries)
                 for w in self._windows():
                     if w.kind == "app":
-                        self._reload(w, entries.get(w.name) or self._shipped_panels().get(w.name), todo)
+                        self._reload(w, self.entry(w.name, entries), todo)
                 self._cards()
                 self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows())})
-                self._reopen = self._reopen or (self._panelled and not self._closed and any(n not in entries for n in self._unopened_panels()))      # (a panel app that a bad edit closed comes back when the edit is gone, `:undo`: `_finish`; while the person's own entry stands it stays closed)
+                self._reopen = self._reopen or (self._panelled and not self._closed and any(n not in entries or n in closed and not same_json(was.get(n), entries[n].definition) for n in self._unopened_panels()))      # (a panel app that a bad edit closed comes back when the edit is gone, `:undo`, or another is written: `_finish`; while the person's own entry stands unchanged it stays closed)
             if gen == (self.ui.generation, self.style.generation, self.components.generation):
                 break
         return todo
@@ -1839,10 +1847,10 @@ class Desktop:
             self._close(w)
             self._note(f"{w.name} was removed, so its window closed")
             return
-        inst, trust = w.inst, Trust.WEB if entry.web else Trust.LOCAL
+        inst, trust, panel = w.inst, Trust.WEB if entry.web else Trust.LOCAL, w.panel
         if same_json(entry.definition, w.defn):
             inst.retrust(trust)
-            return self._draw(w)      # the trust alone may have changed: the window's mark with it
+            return self._draw(w) if w.panel == panel else self._resort(w)      # the trust alone may have changed: the window's mark with it (and a web-shaped Dock is no panel)
         gone, w.gone = w.gone + self._drop_requests(w) + self._drop_lines(w), []      # the replace below grows the epoch: nothing asked of the old definition is wanted
         files = inst.keep()[0]      # (what the window holds, as its files: a definition that cannot be drawn must not take it)
         try:
@@ -1870,9 +1878,18 @@ class Desktop:
                     todo.append((w, self._ended(w, gone, "ended: the app was changed")))
                 else:
                     todo.append((w, []))      # (the variables the new definition started anew are saved when the sync lock is let go: `_finish`)
-                self._draw(w)
+                self._draw(w) if w.panel == panel else self._resort(w)
                 if told:
                     todo.append((w, told))
+
+    def _resort(self, w):
+        """A window that was a panel and is a plain window now (a web-shaped edit of the Dock), or the reverse (its `:undo`): closed and opened again by name, so the page sorts it
+        anew and a window never keeps what it drew as the other (the Dock's powers, or a window's)."""
+        with self._sync_lock:
+            frame, trust, _ = self._view(w)
+            w.sent, w.mark = (frame["rev"], frame.get("face", {}).get("stamp", "")), self._marked(trust)
+            self._send({"type": "close", "win": w.id})
+            self._announce(w)
 
     def _fit(self, w, defn, trust, keep):
         """The window's instance takes `defn` (True when its state started anew) and the latest readings of what it binds, which are handed back too:
@@ -1960,6 +1977,9 @@ class Desktop:
         for name in self._unopened_panels():
             try:
                 self.open(name, install=False)
+                if (w := self._named(name)) is not None and (bad := w.inst.undrawable()):      # (an edit of it that cannot be drawn: closed again, as `_reload` does)
+                    self._close(w)
+                    self._note(f"{name}: its definition could not be drawn ({bad}), so its window closed")
             except Exception as e:   # noqa: BLE001 - an app that cannot start must not stop the cockpit from starting
                 self._note(f"panel {name}: {type(e).__name__}: {e}")
 

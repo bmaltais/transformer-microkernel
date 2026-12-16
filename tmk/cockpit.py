@@ -2246,7 +2246,7 @@ class Cockpit:
 
     def _definition(self, name):
         """(the text of `/sys/ui/NAME/definition`; its trust: WEB when web text made the app)."""
-        e = self.desktop.ui.apps().get(name) or self.desktop._shipped_panels()[name]      # (the Dock runs from its shipped definition until the person writes one of their own)
+        e = self.desktop.entry(name)      # (the Dock runs from its shipped definition until the person writes one of their own)
         return json.dumps(e.definition, separators=(",", ":")), Trust.WEB if e.web else None
 
     def _notes(self, query=""):
@@ -2727,7 +2727,7 @@ class Cockpit:
     def _do_app(self, name, **a):
         web, defn = self._cur < Trust.MODEL, a.get("def")      # text from the web shaped it: the app keeps that tag until one that was not replaces it
         if defn is None:      # a change of a part: the same checks and trial as a whole definition (`_install_app`)
-            if (entry := self._desk().ui.apps().get(name) or self._desk()._shipped_panels().get(name)) is None:      # (the Dock has no entry until its first edit: `_definition` shows it the same way)
+            if (entry := self._desk().entry(name)) is None:      # (the Dock has no entry until its first edit: `_definition` shows it the same way)
                 raise _Fail(f"app: there is no app {name} to change; make it with a whole def")
             try:
                 defn, web = uifiles.patched(entry.definition, a["set"]), web or entry.web
@@ -2796,7 +2796,7 @@ class Cockpit:
         of a turn, or in an app's own read of an app that is the user's (`_app_read`); a callback, sleep and `:evolve` see none."""
         if not self._reading() or self.desktop is None:
             return frozenset()
-        return frozenset(self.desktop.ui.apps()) | frozenset(self.desktop._shipped_panels()) if installed else self.desktop.names()      # (a panel app that ships is there to read and edit, installed or not)
+        return frozenset(self.desktop.entries()) if installed else self.desktop.names()      # (a panel app that ships is there to read and edit, installed or not)
 
     def _reading(self, root="/sys/ui"):
         """A kernel line on this thread may read what a brain may see (windows under /sys/ui, sources under /sys/cmd: `root`): a turn of the user's own act (a typed line, a click in a window of tmk), or an

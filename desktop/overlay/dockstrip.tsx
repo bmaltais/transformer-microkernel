@@ -1,7 +1,7 @@
 // Replaces src/components/Dock.tsx. The Dock is the face of the shipped dock app (packs/apps/src/dock: its CSS and script draw the shelf, the tiles, the magnification, the bounce and the menus),
 // so this is only the strip that holds it: a frame over the whole page that takes the pointer where the face says (`hit`, a clip-path), the room the workspace leaves for it (`room`, margins of #desktop),
 // the blur under its shelf (`bar`: a backdrop filter cannot see through a frame, so the page draws it), what the face cannot read itself (the windows and the apps' pictures: `desk`),
-// and the few things a click asks of the windows (`act`: open, show, hide, close, undo, remove, the launcher). The face's messages are checked here: numbers are clamped and ids must be a window's or an app's of the page.
+// and the few things a click asks of the windows (`act`: open, show, hide, close, quit, undo, remove, the launcher). The face's messages are checked here: numbers are clamped and ids must be a window's or an app's of the page.
 import { useEffect, useRef } from "react";
 import { toggleLauncher } from "@unk/launcher.ts";
 import { desktop, dockHides, wm, wm$ } from "@unk/wm.ts";
@@ -27,6 +27,12 @@ function desk() {
 	});
 	return { apps, wins, max: dockHides(s), compact: !!s.compact, launcher: false };
 }
+/** At most one destructive act (close, quit, undo, remove) in KILL_GAP ms. The page cannot see a pointer in the face's frame, and a face can say `gesture` as often as it likes while the browser holds the
+ * page's user activation (blocks.js `spend`), so a face written by a brain could close, undo or remove many things after one click. A press or a key that the page sees itself starts the count anew. */
+const KILL_GAP = 1500;
+let killed = -KILL_GAP;
+for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, () => { killed = -KILL_GAP; }, true);
+const kill = () => { const now = performance.now(); if (now - killed < KILL_GAP) return false; killed = now; return true; };
 let said = "";
 function tell() {
 	const d = desk(), key = JSON.stringify(d);
@@ -72,9 +78,13 @@ setHost({
 		else if (d.op === "open") desktop.apps.get(id)?.open?.();      // (an app of the page's own list: the Terminal or one of tmk's)
 		else if (d.op === "show" && wm.get(id)) { wm.focus(id); used(id); }
 		else if (d.op === "min" && wm.get(id)) { wm.minimize(id); used(id); }
-		else if (d.op === "close" && wm.get(id)) wm.close(id);      // (Quit: the face says it once for each window of the app)
-		else if (d.op === "undo") dockUndo();
-		else if (d.op === "remove") dockRemove(id);      // (an app's tile id: only an installed app goes)
+		else if (d.op === "close" && wm.get(id)) { if (kill()) wm.close(id); }
+		else if (d.op === "quit" && typeof d.app === "string") {      // (every window of the app, as one act)
+			const ids = wm$.get().windows.filter((x) => (x.appId ?? x.id) === d.app).map((x) => x.id);
+			if (ids.length && kill()) ids.forEach((x) => wm.close(x));
+		}
+		else if (d.op === "undo") { if (kill()) dockUndo(); }
+		else if (d.op === "remove") { if (kill()) dockRemove(id); }      // (an app's tile id: only an installed app goes)
 	},
 });
 
