@@ -128,8 +128,7 @@ def test_a_line_typed_in_the_bar_is_in_the_terminals_up_arrow_and_the_other_way_
     page.type("ls\n")
     until(page, "the line to run", lambda: "ran ls" in out_of(w, wid))
     page.eval("document.querySelector('.tmk-console .tmk-line').focus()")
-    page.key("ArrowUp")
-    assert page.eval("document.querySelector('.tmk-console .tmk-line').value") == "ls"      # the Terminal's own Up gives the bar's line, with no reload
+    until(page, "the Terminal's Up to give the bar's line", lambda: (page.key("ArrowUp"), page.eval("document.querySelector('.tmk-console .tmk-line').value"))[1] == "ls")      # the Terminal's own Up gives the bar's line, with no reload (the window's output comes as it runs, so the page may hear the line just after it)
     page.key("ArrowDown")      # back to the empty draft
     page.type("pwd\n")
     until(page, "the Terminal's line to run", lambda: w.ck.history == ["ls", "pwd"])
