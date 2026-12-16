@@ -1248,17 +1248,52 @@ static int ap_clock(int tv, int f) {                         /* time tv (seconds
     }
     return ap_str(o, n);
 }
-/* the digits of x with exactly dg fraction digits (rounded half up), into o: its length */
-static int ap_fixed(int x, int dg, char *o) {
-    int n, i, neg = AP_N(x);
-    if (dg < 9 && !(AP_ISC(x) && !AP_L(x)[2])) x = ap_rnd(x, AP_IP - 1 + dg);      /* (a compact number with no fraction needs no rounding) */
-    n = ap_dstr(x, o);
-    if (neg && o[0] != '-') { for (i = n; i > 0; i--) o[i] = o[i - 1]; o[0] = '-'; n++; }          /* a negative that rounds to zero keeps its sign, as python's format does ("-0", "-0.00") */
-    for (i = 0; i < n && o[i] != '.'; i++) ;
-    if (dg == 0) return i;
-    if (i == n) { o[n] = '.'; n++; }
-    while (n - i - 1 < dg) { o[n] = '0'; n++; }
+/* ---- compact numbers shown and rounded on their limbs (fmt, pct, round, bytes): no 27 digit form is made */
+static int ap_cp(int v) { return AP_ISC(v) ? v : ap_pack(AP_N(v), AP_DG(v)); }      /* a number as a compact one */
+static int ap_rl9(char *d, int dg, int *h, int *l) {      /* the nine fraction digits d (as text) rounded half up at dg < 9 places and cleared past them; the carry goes into the whole part l, h. 0 (and ap_bad) when it does not fit */
+    int i, k = d[dg] >= '5';
+    for (i = dg; i < 9; i++) d[i] = '0';
+    for (i = dg - 1; k && i >= 0; i--) { if (d[i] == '9') d[i] = '0'; else { d[i]++; k = 0; } }
+    if (k) { *l = *l + 1; if (*l == 1000000000) { *l = 0; *h = *h + 1; if (*h == 1000000000) return ap_big(); } }
+    return 1;
+}
+/* the limbs h, l, f of a magnitude (neg: a minus before it) with exactly dg fraction digits (rounded half up), into o: its length. A negative that rounds to zero keeps its sign, as python's format does ("-0", "-0.00") */
+static int ap_flimbs(int neg, int h, int l, int f, int dg, char *o) {
+    char d[9];
+    int n = 0, i;
+    ap_l9(d, f);
+    if (dg < 9 && !ap_rl9(d, dg, &h, &l)) return 0;
+    if (neg) { o[0] = '-'; n = 1; }
+    if (h) { n = n + fmt_int(o + n, h); n = n + ap_l9(o + n, l); } else n = n + fmt_int(o + n, l);
+    if (dg) { o[n] = '.'; n++; for (i = 0; i < dg; i++) { o[n] = i < 9 ? d[i] : '0'; n++; } }
     return n;
+}
+/* the digits of x with exactly dg fraction digits (rounded half up), into o: its length */
+static int ap_fixed(int x, int dg, char *o) { x = ap_cp(x); return ap_flimbs(AP_N(x), AP_L(x)[0], AP_L(x)[1], AP_L(x)[2], dg, o); }
+static int ap_cround(int x, int dg) {                 /* x rounded half up (away from zero) at dg < 9 fraction digits: a compact number */
+    char d[9];
+    int h, l, f, i;
+    x = ap_cp(x);
+    h = AP_L(x)[0]; l = AP_L(x)[1]; f = AP_L(x)[2];
+    if (!f) return x;
+    ap_l9(d, f);
+    if (!ap_rl9(d, dg, &h, &l)) return 0;
+    for (f = 0, i = 0; i < 9; i++) f = (f << 3) + (f << 1) + d[i] - '0';
+    return ap_cnew(AP_N(x), h, l, f);
+}
+/* floor(X / 1024) for X = p[0] 10^18 + p[1] 10^9 + p[2] (limbs below 10^9), in place: the rest of a limb goes into the next, rem 10^9 + v = 1024 (976562 rem) + (v + 512 rem) */
+#define AP_D1(S, K) if (w >= (S)) { w = w - (S); q = q + (K); __asm__ volatile("" : "+r"(w), "+r"(q)); }
+static void ap_d1024(int *p) {
+    int rem = 0, k, q, w;
+    for (k = 0; k < 3; k++) {
+        w = p[k]; q = 0;
+        if (rem) { w = w + (rem << 9); q = rem * 976562; }
+        AP_D1(536870912, 524288) AP_D1(268435456, 262144) AP_D1(134217728, 131072) AP_D1(67108864, 65536) AP_D1(33554432, 32768)
+        AP_D1(16777216, 16384) AP_D1(8388608, 8192) AP_D1(4194304, 4096) AP_D1(2097152, 2048) AP_D1(1048576, 1024)
+        AP_D1(524288, 512) AP_D1(262144, 256) AP_D1(131072, 128) AP_D1(65536, 64) AP_D1(32768, 32)
+        AP_D1(16384, 16) AP_D1(8192, 8) AP_D1(4096, 4) AP_D1(2048, 2) AP_D1(1024, 1)
+        p[k] = q; rem = w;
+    }
 }
 static int ap_ws_byte(int c) { if (c == ' ') return 1; AP_B(c); return c >= 9 && c <= 13; }      /* (apart: the pair is a bit test, a shift by the byte) */
 static int ap_to_num(int x) {                                /* a text that holds a number is that number, any other text is None */
@@ -1320,12 +1355,12 @@ __attribute__((noinline)) static int ap_fcall(int id, int na, int *a) {
         if (!x) return 0;
         n = na > 1 ? ap_int(y, "round's digits") : 0;
         if (n < 0 || n > 15) { ap_fail("round keeps 0 to 15 digits"); return 0; }
-        x = ap_num(x, "round");
-        return n >= 9 ? x : ap_rnd(x, AP_IP - 1 + n);
+        x = ap_numc(x, "round");
+        return n >= 9 ? x : ap_cround(x, n);
     }
     FN(4) {
         if (!x) return 0;
-        x = ap_num(x, "clamp"); y = ap_num(y, "clamp"); z = ap_num(z, "clamp");
+        x = ap_numc(x, "clamp"); y = ap_numc(y, "clamp"); z = ap_numc(z, "clamp");
         if (ap_cmpn(z, x) < 0) x = z;
         return ap_cmpn(y, x) > 0 ? y : x;
     }
@@ -1353,19 +1388,17 @@ __attribute__((noinline)) static int ap_fcall(int id, int na, int *a) {
     }
     FN(13) {
         static const char un[] = "B KBMBGBTB";
+        int l3[3];
         if (!x) return ap_cstr("-");
-        x = ap_num(x, "bytes"); c = AP_N(x) ? '-' : 0; r = ap_cpy(x); AP_N(r) = 0;
-        for (i = 0; ; i++) {
-            if (i == 4 || ap_cmpn(r, ap_nint(1024)) < 0) {
-                n = 0;
-                if (c) { b[n] = '-'; n++; }
-                n = n + ap_fixed(r, i && ap_cmpn(r, ap_nint(10)) < 0 ? 1 : 0, b + n);
-                b[n] = ' '; b[n + 1] = un[i << 1]; n = n + 2;
-                if (i) { b[n] = un[(i << 1) + 1]; n++; }
-                return ap_str(b, n);
-            }
-            r = ap_arith('/', r, ap_nint(1024));
-        }
+        x = ap_cp(ap_numc(x, "bytes"));
+        for (i = 0; i < 3; i++) l3[i] = AP_L(x)[i];
+        for (i = 0; i < 4 && (l3[0] || l3[1] >= 1024); i++) ap_d1024(l3);
+        n = 0;
+        if (AP_N(x)) { b[0] = '-'; n = 1; }
+        n = n + ap_flimbs(0, l3[0], l3[1], l3[2], i && !l3[0] && l3[1] < 10 ? 1 : 0, b + n);
+        b[n] = ' '; b[n + 1] = un[i << 1]; n = n + 2;
+        if (i) { b[n] = un[(i << 1) + 1]; n++; }
+        return ap_str(b, n);
     }
     FN(14) {
         if (!x) return ap_cstr("-");
