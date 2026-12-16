@@ -673,7 +673,7 @@ class Desktop:
                 self._install(name)
                 entries = self.ui.apps()
             if name not in entries:
-                raise ValueError(f"there is no app called {name} (:apps lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
+                raise ValueError(f"there is no app called {name} (cat /sys/apps.json lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
         entry = entries[name]
         inst = A.make_instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
@@ -1626,7 +1626,7 @@ class Desktop:
                 self._save(w)
 
     def _erase(self, name):
-        """`:rm-app`: the files of the removed app's state go, so an app that comes later with its name does not inherit them."""
+        """`rm -r /sys/ui/NAME`: the files of the removed app's state go, so an app that comes later with its name does not inherit them."""
         where = f"/apps/{name}/state"
         try:
             gone = [e["name"] for e in self.runtime.details(where)]

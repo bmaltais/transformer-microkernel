@@ -509,55 +509,49 @@ def test_only_the_turns_attempt_passes_a_conversation_to_the_gate():
     assert [n for n, _ in found] == ["cockpit.py"] and "conversation=talk" in found[0][1]
 
 
-# ---- :brains -------------------------------------------------------------------------------------------------------------------------------------
+# ---- the fact scores (the app `brains`) ---------------------------------------------------------------------------------------------------------
 class NoScores(FakeRouter):
     def scores(self):
         return []
 
 
-def test_brains_lists_each_conversation_also_before_any_score(make, fake):
+def scores(ck):
+    """What /sys/scores.json holds, and the app `brains` draws."""
+    ck.facts.forget()
+    return ck.facts.read("scores", False)[0]
+
+
+def test_scores_lists_each_conversation_also_before_any_score(make, fake):
     brain = fake.brain(context=2000)
     ck, _ = make(router=NoScores([brain]))
-    assert ck.submit(":brains")["ok"] and texts(ck)[-1].split("\n\n")[0] == "no scores yet: ask a brain something first"
+    assert scores(ck)["scores"] == [] and scores(ck)["talks"] == []
     ck.submit("hello")
-    ck.submit(":brains")
-    out = texts(ck)[-1]
-    head, row = out.split("\n\n")[2].splitlines()
-    assert head.split() == ["brain", "questions", "tokens", "(about)", "limit", "web", "text", "from", "a", "summary"]
-    assert row.split()[:2] == ["claude", "1"] and row.split()[3] == "2000" and "web" not in row
-    ui = [e for e in ck.events() if e["type"] == "ui"][-1]
-    assert ui["payload"]["blocks"][-1]["rows"][0][:2] == ["claude", 1]
+    (talk_row,) = scores(ck)["talks"]
+    assert talk_row == {"brain": "claude", "questions": 1, "tokens": talk_row["tokens"], "limit": 2000, "web": False, "summary": False}
     ck.close()
 
 
-def test_brains_shows_configured_effort(make, fake):
+def test_scores_shows_configured_effort(make, fake):
     brain = fake.brain(effort="high")
     ck, _ = make(router=NoScores([brain]))
-    ck.submit(":brains")
-    assert "effort" in texts(ck)[-1] and "claude  sonnet (/etc/model)  high" in texts(ck)[-1]
-    ui = [e for e in ck.events() if e["type"] == "ui"][-1]
-    assert any(block["columns"] == ["brain", "model", "effort"] and block["rows"] == [["claude", "sonnet (/etc/model)", "high"]]
-               for block in ui["payload"]["blocks"])
+    assert scores(ck)["settings"] == [{"brain": "claude", "model": "sonnet (/etc/model)", "effort": "high"}]
     ck.close()
 
 
-def test_brains_says_when_a_conversation_has_read_web_text_and_when_it_goes_on_from_a_summary(make, fake):
+def test_scores_says_when_a_conversation_has_read_web_text_and_when_it_goes_on_from_a_summary(make, fake):
     fake.script(more(fetch()), say("read it"))
     ck, _ = make(fake.brain(), net=web())
     ck.submit("summarise http://example.com/p")
-    ck.submit(":brains")
-    convs = texts(ck)[-1].split("\n\n")[-1]
-    assert "web" in convs.splitlines()[1] and "yes" not in convs.splitlines()[1]
+    assert scores(ck)["talks"][0]["web"] and not scores(ck)["talks"][0]["summary"]
     talk(ck).compact(ck._system())
-    ck.submit(":brains")
-    assert texts(ck)[-1].split("\n\n")[-1].splitlines()[1].split()[-1] == "yes"
+    assert scores(ck)["talks"][0]["summary"]
     ck.close()
 
 
-def test_brains_without_a_conversation_is_as_before(make, fake):
+def test_scores_without_a_conversation_has_no_talks(make, fake):
     ck, _ = make(FakeBrain("b", []))
-    ck.submit(":brains")
-    assert texts(ck)[-1].startswith("task") and "\n\n" not in texts(ck)[-1]
+    assert scores(ck)["talks"] == []
+
 
 
 def test_the_meta_list_and_the_help_know_clear(make):
@@ -783,18 +777,13 @@ def test_a_line_that_is_not_a_model_name_never_reaches_the_command_and_is_noted_
     ck.close()
 
 
-def test_brains_shows_the_model_each_brain_uses(make, fake):
+def test_scores_shows_the_model_each_brain_uses(make, fake):
     ck, rt = make(fake.brain(), fake.brain("pinned", model="haiku"))
     ck.submit("one")
-    ck.submit(":brains")
-    out = texts(ck)[-1]
-    assert "claude  sonnet (/etc/model)" in out and "pinned  haiku" in out
+    assert scores(ck)["settings"] == [{"brain": "claude", "model": "sonnet (/etc/model)", "effort": "default"}, {"brain": "pinned", "model": "haiku", "effort": "default"}]
     rt.data["/etc/model"] = b"opus"
     ck.submit("two")
-    ck.submit(":brains")
-    assert "claude  opus (/etc/model)" in texts(ck)[-1] and "pinned  haiku" in texts(ck)[-1]
-    assert any(b["columns"] == ["brain", "model", "effort"] and ["claude", "opus (/etc/model)", "default"] in b["rows"]
-               for b in [e for e in ck.events() if e["type"] == "ui"][-1]["payload"]["blocks"])
+    assert scores(ck)["settings"][0] == {"brain": "claude", "model": "opus (/etc/model)", "effort": "default"}
     ck.close()
 
 

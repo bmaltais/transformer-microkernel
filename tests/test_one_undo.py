@@ -109,7 +109,7 @@ def test_the_cockpit_undo_and_history_cover_the_layers(world, tmp_path):
     ck = C.Cockpit(rt, FakeRouter([FakeBrain("a", [])]), DirStore(tmp_path / "docs"), None)
     try:
         ui.put_app("a1", APP, "brain:claude")
-        assert ck.submit(":history")["ok"] and "ui.tmk" in json.dumps(ck.events())
+        assert ck.submit("cat /sys/changes.json")["ok"] and "ui.tmk" in json.dumps(ck.events())
         assert ck.submit(":undo")["ok"] and "a1" not in ui.apps()
         said = [e["text"] for e in ck.events() if e["type"] == "output"][-1]
         assert said.startswith("took back change 1:") and "(ui.tmk)" in said

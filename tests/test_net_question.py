@@ -453,8 +453,8 @@ def test_the_layer_list_and_explain_show_net_with_constant_text(world):
     w = world(FakeBrain("b", []))
     w.ck.runtime.state = w.state
     w.ck.submit(":net-allow secret-host.invalid --save")
-    w.ck.submit(":layers")
-    assert "net " in "\n".join(texts(w.ck)) and "secret-host" not in texts(w.ck)[-1]
+    w.ck.submit("cat /sys/layers.json")
+    assert '"name": "net"' in "\n".join(texts(w.ck)) and "secret-host" not in texts(w.ck)[-1]
     w.ck.submit("explain net")
     assert "secret-host" not in texts(w.ck)[-1] and "allowed a host" in texts(w.ck)[-1]
     assert [e for e in w.ck.events() if e.get("cmd") == "explain"][-1]["low"] >= int(Trust.LOCAL)

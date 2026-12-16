@@ -205,11 +205,11 @@ def test_a_file_maps_a_key_rm_restores_the_default_and_ls_lists_them_all(ck):
     assert keys.keys()["f6"] == "app:sysmon"
     ck.submit("rm /etc/keys/f6")
     assert keys.keys()["f6"] == "apps"
-    ck.submit("echo trace > /etc/keys/f6; echo pin:notes > /etc/keys/ctrl+k")      # a key is any name of letters, digits, + and -: the page honours what the config names
-    assert keys.keys()["f6"] == "trace" and keys.keys()["ctrl+k"] == "pin:notes" and "ctrl+k" in say(ck, "ls /etc/keys").split()
+    ck.submit("echo app:calls > /etc/keys/f6; echo pin:notes > /etc/keys/ctrl+k")      # a key is any name of letters, digits, + and -: the page honours what the config names
+    assert keys.keys()["f6"] == "app:calls" and keys.keys()["ctrl+k"] == "pin:notes" and "ctrl+k" in say(ck, "ls /etc/keys").split()
     ck.submit("rm /etc/keys/ctrl+k")
     now = keys.keys()
-    assert "ctrl+k" not in now and now["f6"] == "trace"
+    assert "ctrl+k" not in now and now["f6"] == "app:calls"
     assert say(ck, ":undo").startswith("took back")      # a change of the keys is an undo row like any other
     now = keys.keys()
     assert "ctrl+k" in now
@@ -369,6 +369,22 @@ def test_an_app_definition_is_written_to_its_file_and_a_new_name_makes_the_app_a
     assert ck.desktop.ui.apps()["tally"].definition == defn and texts(ck, "error")
 
 
+def test_rm_r_of_an_app_removes_it_with_its_keys_and_state_and_undo_brings_it_back(ck):
+    """9c: `:rm-app` and the brain's `remove_app` are `rm -r /sys/ui/NAME`, through the same seam as every other write of the OS."""
+    defn = {"title": "Tally", "state": {"n": 0}, "view": [{"type": "text", "text": "=n"}]}
+    ck.desktop.ui.put_app("tally", defn, "user")
+    ck.desktop.ui.configure({"keys": {"f7": "app:tally"}, "autostart": ["tally"]}, "user")
+    ck.desktop.sync()
+    assert say(ck, "rm -r /sys/ui/tally") == ""
+    assert "tally" not in ck.desktop.ui.apps() and ck.desktop.ui.keys()["f7"] == "none" and ck.desktop.ui.config.get("autostart", []) == []
+    ck.submit(":undo")
+    assert ck.desktop.ui.apps()["tally"].definition == defn and ck.desktop.ui.keys()["f7"] == "app:tally"
+    line(ck, "rm -r /sys/ui/nosuch")
+    assert "no such file" in texts(ck)[-1]
+    ck.submit("rm /sys/ui/tally/definition")      # the file is the app
+    assert "tally" not in ck.desktop.ui.apps()
+
+
 def test_a_rm_that_a_restart_replays_writes_nothing(ck):
     ck.submit("echo app:sysmon > /etc/keys/f7")
     ck.runtime.replaying = True
@@ -405,6 +421,18 @@ def test_a_definition_that_a_line_which_read_web_text_writes_keeps_the_web_tag_a
     ck.submit("cat /notes/page.txt; cat /notes/face.json > /sys/ui/calc/definition")      # a face is code: not from web text, approved or not
     ck.submit(":approve")
     assert "face" not in ck.desktop.ui.apps()["calc"].definition and "cannot have a face" in "\n".join(texts(ck, "error"))
+
+
+def test_rm_r_of_an_app_after_web_text_is_held_until_approved_and_a_brain_has_no_remove_app_action(ck):
+    web_page(ck)
+    ck.desktop.ui.put_app("calc", WEBDEF, "user")
+    ck.submit("cat /notes/page.txt; rm -r /sys/ui/calc")
+    assert len(ck._held) == 1 and "calc" in ck.desktop.ui.apps()
+    assert ck.submit(":approve")["ok"] and "calc" not in ck.desktop.ui.apps()
+    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "remove_app", "name": "calc"}), reply(say="sorry")])])
+    ck.desktop.ui.put_app("calc", WEBDEF, "user")
+    ck.submit("remove calc")
+    assert "calc" in ck.desktop.ui.apps() and "kind must be one of" in ck.router.brains[0].calls[1][1]      # the action is gone: the reply is refused and the brain is told why
 
 
 def test_a_definition_that_web_text_shaped_may_not_carry_a_credential(ck):

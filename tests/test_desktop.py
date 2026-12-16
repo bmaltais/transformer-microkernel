@@ -564,7 +564,7 @@ def test_b8_a_sync_that_read_an_older_version_cannot_put_it_over_a_newer_one(wor
     assert not a.is_alive() and not b.is_alive()
     assert w.win(wid)["title"] == "v3" and w.ui.apps()["c"].definition["title"] == "v3"
     cfgs = [m for m in w.got if m["type"] == "config"]
-    assert [m["gen"] for m in cfgs] == sorted({m["gen"] for m in cfgs}) and cfgs[-1]["apps"][0]["title"] == "v3"      # the last config message is the newest
+    assert [m["gen"] for m in cfgs] == sorted({m["gen"] for m in cfgs}) and next(a for a in cfgs[-1]["apps"] if a["name"] == "c")["title"] == "v3"      # the last config message is the newest
 
 
 def test_b8_messages_that_carry_a_gen_arrive_in_the_order_of_their_gens_under_threads(world):

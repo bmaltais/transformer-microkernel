@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import functools
 import os
-import pathlib
 import sys
 
 import pytest
@@ -144,7 +143,7 @@ def test_leaving_while_the_bar_or_a_panel_is_rebuilt_is_not_an_error(world, chan
             async with app.run_test(size=(120, 35)) as pilot:         # its end raises what the app ended with
                 await app.show_panel("help")
                 await pilot.pause(0)
-                app.run_worker(app.rebuild_bar if change == "bar" else functools.partial(app.show_panel, "stats"))
+                app.run_worker(app.rebuild_bar if change == "bar" else functools.partial(app.show_panel, "apps"))
                 for _ in range(steps):
                     await asyncio.sleep(0)
                 app.exit()
@@ -164,9 +163,25 @@ def test_a_cockpit_without_a_desktop_keeps_todays_screen():
         app = tui.Tui(FakeCockpit())
         async with app.run_test(size=(100, 30)) as pilot:
             await settle(pilot, 0.1)
-            assert app.desk is None and not app.query("#dock") and [k.key for k in app.query(tui.Key)] == ["f1", "f2", "f3", "f4", "f5", "f10"]
+            assert app.desk is None and not app.query("#dock") and [k.key for k in app.query(tui.Key)] == ["f1", "f3", "f10"]
             await pilot.press("f6", "f7")
             assert app.panel is None
+    run(go())
+
+
+def test_f2_f4_and_f5_open_the_telemetry_brains_and_layers_apps_and_the_key_bar_names_them(world):
+    w = world()
+
+    async def go():
+        async with desktop(w) as (app, pilot):
+            labels = {k.key: k.label for k in app.query(tui.Key)}
+            assert "Telemetry" in labels["f2"] and "Brains" in labels["f4"] and "Layers" in labels["f5"]
+            for key, name in (("f2", "telemetry"), ("f4", "brains"), ("f5", "layers")):
+                await pilot.press(key)
+                await until(pilot, lambda name=name: any(p.wname == name for p in app.desk.panes.values()), f"the {name} window")
+                assert app.panel is None
+            assert w.ck.submit(":app calls")["ok"]
+            await until(pilot, lambda: any(p.wname == "calls" for p in app.desk.panes.values()), "the calls window")
     run(go())
 
 
@@ -179,9 +194,9 @@ def test_the_apps_panel_lists_apps_with_their_key_and_enter_opens_one(world):
             await until(pilot, lambda: app.query(panels.AppsPanel) and "System monitor" in str(app.query_one(panels.AppsPanel).content), "the list")
             text = str(app.query_one(panels.AppsPanel).content)
             assert "Calculator" in text and "F7" in text and "not installed" in text and "CPU, memory" in text
-            await pilot.press("down", "up", "enter")                  # the first one (calc), installed by the chrome
+            await pilot.press("down", "up", "enter")                  # the first one, installed by the chrome
             await until(pilot, lambda: app.desk.panes, "the window")
-            assert pane(app, "calc") and app.panel is None
+            assert pane(app, "brains") and app.panel is None
     run(go())
 
 
@@ -578,9 +593,9 @@ def test_going_narrow_or_opening_a_panel_and_back_leaves_every_window_where_it_w
             await pilot.resize_terminal(160, 45)
             await until(pilot, lambda: not app.screen.has_class("-compact") and calc.region.width < 100, "the wide screen")
             await until(pilot, lambda: boxes() == before, "the windows where they were")
-            await pilot.press("f2")                                   # a panel takes the side column's room, and gives it back
-            await until(pilot, lambda: app.panel == "stats" and app.desk.area()[0] < 160, "the panel")
-            await pilot.press("f2")
+            await pilot.press("f1")                                   # a panel takes the side column's room, and gives it back
+            await until(pilot, lambda: app.panel == "help" and app.desk.area()[0] < 160, "the panel")
+            await pilot.press("f1")
             await until(pilot, lambda: app.panel is None, "the panel closed")
             await until(pilot, lambda: boxes() == before, "the windows where they were, again")
     run(go())
@@ -637,7 +652,32 @@ def test_a_config_look_or_open_older_than_one_already_applied_is_ignored(world):
     run(go())
 
 
-# ---- no layers: the screen is main's, but for what was meant to change (review f17) ------------------------------------------------------------
+# ---- the charts card --------------------------------------------------------------------------------------------------------------------------
+def test_a_card_of_charts_fills_its_room_with_a_scale_a_legend_and_bars_to_the_room_there_is():
+    from tui_screens import CHARTS, settle, text_of
+
+    async def go():
+        app = tui.Tui(FakeCockpit())
+        async with app.run_test(size=(100, 50)) as pilot:
+            await settle(pilot, app)
+            app.cockpit.emit("ui", ui="u2", pinned=None, payload={"title": "Charts", "blocks": CHARTS})
+            await settle(pilot, app, 1)
+            return text_of(app)
+    rows = asyncio.run(asyncio.wait_for(go(), 60)).splitlines()
+    top = next(i for i, r in enumerate(rows) if "Charts" in r)
+    edge = rows[top].index("╮")
+    card = [r for r in rows[top + 1:] if r.count("│") == 2][:16]
+    assert card and all(r.index("│", 3) == edge for r in card), "a row of the card is wider than the card"
+    inner = [r.split("│")[1] for r in card]
+    plot = [r for r in inner if "⣀" in r or "⣿" in r]
+    assert len(plot) == 3 and plot[0].strip().startswith("3 ") and plot[-1].strip().startswith("0 ")      # a plot with its scale
+    assert any("■ cpu 2" in r and r.rstrip().endswith("mon .. wed") for r in inner)                         # the legend, the labels to the right
+    bars = [r for r in inner if r.startswith(("   a ", "   bb "))]
+    assert len(bars) == 2 and bars[1].rstrip().endswith(" 10") and bars[1].count("█") > bars[0].count("█") > 0       # in the room there is
+    assert len(bars[1].rstrip()) == max(len(r.rstrip()) for r in plot)                                                                # and the longest fills the row, not one cell more
+
+
+# ---- the help ---------------------------------------------------------------------------------------------------------------------------------
 MAIN_HELP_ROWS = (   # tmk/panels.py HELP_ROWS on origin/main
     ("Function keys", (("F1", "this help"), ("F2", "live stats: tokens, speed, brains, latency, memory"),
                        ("F3", "canvas: the UIs drawn this session, and the pinned ones"), ("F4", "the scorecard of the brains"),
@@ -655,59 +695,13 @@ MAIN_HELP_ROWS = (   # tmk/panels.py HELP_ROWS on origin/main
 )
 
 
-def intended(name: str, text: str, desktop: bool) -> str:
-    """What main showed, with the changes a screen with no layers is meant to show: F6 to F9 are keys (they open nothing but F6 with a desktop),
-    with a desktop the key bar has the F6 Apps entry, and the prompt's hint names Shift+Enter."""
-    text = text.replace("Enter sends, Tab completes, Ctrl+R searches history, Ctrl+C cancels, F1 help",      # the composer's hint (tmk/tui.py HELP)
-                        "Enter sends, Shift+Enter newline, Tab completes, Ctrl+R searches, Ctrl+C cancels, F1 help"
-                        ).replace("Enter sends, Tab completes, F1 help", "Enter sends, Shift+Enter newline, F1 help")
-    old, new = "[html mini-app] open it with --ui", "[html mini-app]  Open"
-    text = text.replace(old, new + " " * (len(old) - len(new)))
-    if name == "bindings":
-        return text + " f6 f7 f8 f9"
-    if desktop:
-        return text.replace("F5  Layers/Tools    F10  Quit", "F5  Layers/Tools    F6  Apps    F10  Quit").replace("F5 Layers F10 Quit", "F5 Layers F6 Apps F10 Quit")
-    return text
-
-
-@pytest.mark.parametrize("with_desktop", [True, False], ids=["a desktop with no layers", "a cockpit without a desktop"])
-def test_with_no_layers_the_screen_is_the_one_on_main_but_for_the_apps_entry_and_the_charts(world, with_desktop):
-    from tui_screens import load, screens
-    main = load((pathlib.Path(__file__).parent / "fixtures" / "tui_main_screens.txt").read_text())
-
-    def make():
-        fc = FakeCockpit()
-        if with_desktop:
-            fc.desktop = world().desk
-        return tui.Tui(fc)
-    now = asyncio.run(asyncio.wait_for(screens(make), 60))
-    charts = "a card of charts 100x50"
-    assert now.keys() == main.keys()
-    for name in main:
-        if name != charts:
-            assert now[name] == intended(name, main[name], with_desktop), f"{name}:\n{now[name]}"
-    # the charts are meant to differ. Main drew a sparkline of one line ("min 1 max 3 mon .. wed") and bars 24 cells wide whatever the room
-    assert "▁█▅  min 1 max 3" in main[charts]
-    rows = now[charts].splitlines()
-    top = next(i for i, r in enumerate(rows) if "Charts" in r)
-    edge = rows[top].index("╮")
-    card = [r for r in rows[top + 1:] if r.count("│") == 2][:16]
-    assert card and all(r.index("│", 3) == edge for r in card), "a row of the card is wider than the card"
-    inner = [r.split("│")[1] for r in card]
-    plot = [r for r in inner if "⣀" in r or "⣿" in r]
-    assert len(plot) == 3 and plot[0].strip().startswith("3 ") and plot[-1].strip().startswith("0 ")      # a plot with its scale
-    assert any("■ cpu 2" in r and r.rstrip().endswith("mon .. wed") for r in inner)                         # the legend, the labels to the right
-    bars = [r for r in inner if r.startswith(("   a ", "   bb "))]
-    assert len(bars) == 2 and bars[1].rstrip().endswith(" 10") and bars[1].count("█") > bars[0].count("█") > 0       # in the room there is
-    assert len(bars[1].rstrip()) == max(len(r.rstrip()) for r in plot)                                                                # and the longest fills the row, not one cell more
-
-
-def test_the_help_of_main_is_kept_with_the_f6_row_and_the_window_keys_added():
+def test_the_help_keeps_main_s_groups_but_for_the_function_keys_the_composer_and_the_windows():
     now = dict(panels.HELP_ROWS)
     assert [t for t, _ in panels.HELP_ROWS if t not in dict(MAIN_HELP_ROWS)] == ["Windows"]
-    assert [t for t, r in MAIN_HELP_ROWS if now[t] != r] == ["Function keys", "Editing", "History", "Attachments"]      # the groups that changed: F6, and the composer (#41) ...
-    keys = now["Function keys"]
-    assert [r for r in keys if r[0] not in ("F6", ":trace")] == list(MAIN_HELP_ROWS[0][1]) and keys[5][0] == "F6"      # ... by one row, after F5 (and the :trace row of #33)
+    assert [t for t, r in MAIN_HELP_ROWS if now[t] != r] == ["Function keys", "Editing", "History", "Attachments"]      # the groups that changed: F2 to F6, and the composer (#41) ...
+    keys = dict(now["Function keys"])
+    assert [r[0] for r in now["Function keys"]][:6] == ["F1", "F2", "F3", "F4", "F5", "F6"] and "telemetry app" in keys["F2"] and "brains app" in keys["F4"] and "layers app" in keys["F5"]      # ... by one row, after F5; F2, F4 and F5 open apps (9c)
+    assert [r for r in now["Function keys"] if r[0] in ("F1", "F3", "F10", "Esc", "PgUp PgDn")] == [r for r in MAIN_HELP_ROWS[0][1] if r[0] in ("F1", "F3", "F10", "Esc", "PgUp PgDn")]
 
 
 # ---- a form after it is sent ------------------------------------------------------------------------------------------------------------------
@@ -810,8 +804,8 @@ def test_layout_side_changed_while_a_panel_is_open_keeps_the_windows_off_the_pan
 
     async def go():
         async with desktop(w) as (app, pilot):
-            await pilot.press("f2")
-            await until(pilot, lambda: app.panel == "stats", "the panel")
+            await pilot.press("f1")
+            await until(pilot, lambda: app.panel == "help", "the panel")
             calc = pane(app, "calc")
             app.desk.act(calc, "max")
             w.desk.ui.configure({"layout": {"side": 55}}, "user"); w.desk.sync()

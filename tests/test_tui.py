@@ -34,8 +34,7 @@ class FakeCockpit:
         self.cancelled, self.release = threading.Event(), threading.Event()
         self.words = ["cat", "ls", "/home/", "/hub", "/home/a", "/home/b"]
         self.n = 1                                       # events() holds id 1
-        self.router = types.SimpleNamespace(scores=self.scores)
-        self.read_in = set()                             # the threads that read layers, pins and scores
+        self.read_in = set()                             # the threads that read the pins
         self.stall, self.in_submit = None, threading.Event()
         self.why, self.beside, self.refuse = "a turn is running", False, None   # what `beside_problem` says; the events of a line beside carry `beside`; Busy raised by `submit`
 
@@ -108,19 +107,9 @@ class FakeCockpit:
                 "brain": "claude", "post": "ok a1b2", "net": False, "engine_mb": 212.4, "refreshes": 0, "dma_reads": 41,
                 "dma_read_bytes": 180234, "dma_writes": 9, "dma_write_bytes": 40211}
 
-    def scores(self):
-        self.read_in.add(threading.get_ident())
-        return [{"task": "command", "brain": "claude", "tries": 12, "passes": 11, "seconds": 60.2, "avg_seconds": 5.017, "why": ""},
-                {"task": "build", "brain": "gemma", "tries": 4, "passes": 2, "seconds": 80.0, "avg_seconds": 20.0, "why": "tc: bad type"}]
-
     def pins(self):
         self.read_in.add(threading.get_ident())
         return ["dice", "files"]
-
-    def layers(self):
-        self.read_in.add(threading.get_ident())
-        return {"layers": [{"name": "base", "type": "BASE", "bytes": 179863987}, {"name": "user-fs.tmk", "type": "USER_FS", "bytes": 2310}],
-                "tools": ["dice", "roll"]}
 
 
 @contextlib.asynccontextmanager
@@ -588,14 +577,14 @@ def unthemed(home):
 
 
 @pytest.mark.parametrize("width", [60, 120])
-def test_the_key_bar_lists_all_six_keys_and_fits(width):
+def test_the_key_bar_of_a_cockpit_with_no_desktop_lists_its_three_keys_and_fits(width):
     async def go():
         async with session(FakeCockpit(), size=(width, 20)) as (app, pilot):
             await pilot.pause(0.1)                                   # the breakpoint classes come with the first resize
             keys = list(app.query(tui.Key))
             labels = [words(k) for k in keys]
-            assert [k.key for k in keys] == ["f1", "f2", "f3", "f4", "f5", "f10"]
-            assert labels == ["F1Help", "F2Stats", "F3Canvas", "F4Brains", "F5Layers/Tools" if width >= tui.WIDE else "F5Layers", "F10Quit"]
+            assert [k.key for k in keys] == ["f1", "f3", "f10"]
+            assert labels == ["F1Help", "F3Canvas", "F10Quit"]
             assert max(k.region.right for k in keys) <= width and all(k.region.height == 1 for k in keys)
     run(go())
 
@@ -605,10 +594,10 @@ def test_nothing_leaves_the_screen_and_the_prompt_and_key_bar_stay_visible(size)
     async def go():
         async with session(FakeCockpit(), size=size) as (app, pilot):
             w, h = size
-            for key in (None, "f1", "f2"):
+            for key in (None, "f1", "f3"):
                 if key:
                     await pilot.press(key)
-                    await until(pilot, lambda: app.query("#panel > .body"), "the panel")
+                    await until(pilot, lambda: app.panel and app.query("#panel > *"), "the panel")
                 await pilot.pause(0.05)
                 for sel in ("#main", "#transcript", "#side", "#promptrow", "#status", "#keys", "#panel", "#prompt"):
                     wd = app.query_one(sel)
@@ -625,7 +614,7 @@ def test_nothing_leaves_the_screen_and_the_prompt_and_key_bar_stay_visible(size)
 def test_f_keys_toggle_switch_and_esc_closes_with_the_focus_back_on_the_prompt():
     async def go():
         async with session(FakeCockpit()) as (app, pilot):
-            for key, name in (("f1", "help"), ("f2", "stats"), ("f3", "canvas"), ("f4", "brains"), ("f5", "layers")):
+            for key, name in (("f1", "help"), ("f3", "canvas")):
                 await pilot.press(key)
                 assert app.panel == name and app.screen.has_class("-open") and app.query_one("#panel").display
                 assert app.focused is prompt(app)
@@ -633,8 +622,8 @@ def test_f_keys_toggle_switch_and_esc_closes_with_the_focus_back_on_the_prompt()
                 await pilot.press(key)
                 assert app.panel is None and not app.query_one("#panel").display and not app.query(".key.-on")
                 assert app.focused is prompt(app)
-            await pilot.press("f1", "f2")
-            assert app.panel == "stats"
+            await pilot.press("f1", "f3")
+            assert app.panel == "canvas"
             await pilot.press("escape")
             assert app.panel is None and app.focused is prompt(app)
             await pilot.press("f1", "ctrl+r")                  # Esc ends the search first, and only then closes the panel
@@ -652,16 +641,16 @@ def test_f_keys_work_while_a_turn_runs_and_with_the_focus_in_a_form():
             table_ui(fc)
             await until(pilot, lambda: app.query(DataTable), "the table")
             app.query_one(DataTable).focus()
-            await pilot.press("f4")
-            assert app.panel == "brains" and isinstance(app.focused, DataTable)
-            await pilot.press("f4")
+            await pilot.press("f3")
+            assert app.panel == "canvas" and isinstance(app.focused, DataTable)
+            await pilot.press("f3")
             await typed(pilot, "slow")
             await pilot.press("enter")
             await until(pilot, lambda: app.turn is not None, "the turn")
-            await pilot.press("f2")
-            assert app.panel == "stats"
-            await pilot.press("f5")
-            assert app.panel == "layers"
+            await pilot.press("f1")
+            assert app.panel == "help"
+            await pilot.press("f3")
+            assert app.panel == "canvas"
             fc.cancelled.set()
             await until(pilot, lambda: app.turn is None, "the end")
     run(go())
@@ -678,9 +667,9 @@ def test_f_keys_work_in_a_form_field():
             for w in (app.query(Input).last(), app.query(Select).first()):
                 w.focus()
                 await pilot.pause()
-                await pilot.press("f2")
-                assert app.panel == "stats"
-                await pilot.press("f2")
+                await pilot.press("f1")
+                assert app.panel == "help"
+                await pilot.press("f1")
                 assert app.panel is None
     run(go())
 
@@ -688,13 +677,13 @@ def test_f_keys_work_in_a_form_field():
 def test_clicking_a_key_does_what_the_key_does():
     async def go():
         async with session(FakeCockpit()) as (app, pilot):
-            r = app.query(tui.Key)[3].region
+            r = app.query(tui.Key)[1].region
             await pilot.click(offset=(r.x + 1, r.y))
-            assert app.panel == "brains" and app.focused is prompt(app)
+            assert app.panel == "canvas" and app.focused is prompt(app)
             await pilot.click(offset=(r.x + 1, r.y))
             assert app.panel is None
             app.exit = lambda *a, **k: left.append(1)
-            r = app.query(tui.Key)[5].region
+            r = app.query(tui.Key)[2].region
             await pilot.click(offset=(r.x + 1, r.y))
             await until(pilot, lambda: left, "the exit")
     left = []
@@ -716,14 +705,14 @@ def test_a_compact_screen_gives_an_open_panel_the_whole_area_and_the_prompt_keep
     async def go():
         fc = FakeCockpit()
         async with session(fc, size=(70, 20)) as (app, pilot):
-            await pilot.press("f2")
+            await pilot.press("f1")
             assert not app.query_one("#transcript").display and app.query_one("#side").region.width == 70 and app.focused is prompt(app)
             await typed(pilot, "ls")
             await pilot.press("enter")
             await until(pilot, lambda: fc.sent and app.turn is None and app.panel is None, "the turn")
             assert app.query_one("#transcript").display and "ran ls" in shown(app)       # the answer shows: the panel made room
-            await pilot.press("f2")
-            await until(pilot, lambda: "local 100%" in panel_text(app), "the stats")
+            await pilot.press("f1")
+            await until(pilot, lambda: "Typed commands" in panel_text(app), "the help")
             await pilot.press("escape")
             assert app.query_one("#transcript").display
     run(go())
@@ -734,11 +723,11 @@ def test_a_line_typed_over_a_compact_panel_closes_it_so_the_answer_shows_but_a_w
         for size, stays in (((80, 24), False), ((120, 36), True)):
             async with session(FakeCockpit(), size=size) as (app, pilot):
                 await pilot.pause(0.1)
-                await pilot.press("f2")
+                await pilot.press("f1")
                 await typed(pilot, "ls")
                 await pilot.press("enter")
                 await until(pilot, lambda: "ran ls" in shown(app) and app.turn is None, "the output")
-                await until(pilot, lambda stays=stays: (app.panel == "stats") is stays, "the panel")
+                await until(pilot, lambda stays=stays: (app.panel == "help") is stays, "the panel")
                 assert app.query_one("#transcript").display and app.focused is prompt(app)
     run(go())
 
@@ -752,27 +741,6 @@ def test_page_keys_scroll_the_open_panel_else_the_transcript():
             await until(pilot, lambda: app.query_one("#panel").scroll_y > 0, "the scroll")
             await pilot.press("pagedown", "pageup", "pageup", "pageup")
             assert app.query_one("#panel").scroll_y == 0
-    run(go())
-
-
-def test_stats_show_the_turns_of_the_session_including_a_brain_turn():
-    async def go():
-        fc = FakeCockpit()
-        async with session(fc) as (app, pilot):
-            await pilot.press("f2")
-            await until(pilot, lambda: "no turns yet" in panel_text(app), "the empty state")
-            await typed(pilot, "ls")
-            await pilot.press("enter")
-            await until(pilot, lambda: app.turn is None and fc.sent, "the local turn")
-            fc.emit("input", text="?what")
-            fc.emit("status", text="claude is working", working=True, brain="claude")
-            fc.emit("output", text="x", cmd="cat f", tokens=4000, seconds=0.2)
-            fc.emit("done", ok=True, cancelled=False, seconds=5.0)
-            await until(pilot, lambda: "brain 50%  (1)" in panel_text(app), "the brain turn")
-            text = panel_text(app)
-            for part in ("Tokens per turn", "local 50%  (1)", "5.00 s on average", "Latency per command", "cat",
-                         "engine RSS", "212 MB", "41 (180 KB)", "9 (40.2 KB)", "context tokens  1,234", "dice, roll", "tok/s"):
-                assert part in text, part
     run(go())
 
 
@@ -813,39 +781,17 @@ def test_the_canvas_keeps_eight_cards_newest_first_updates_while_open_and_fires_
     run(go())
 
 
-def test_brains_and_layers_panels_read_on_the_poller_thread():
-    async def go():
-        fc = FakeCockpit()
-        async with session(fc) as (app, pilot):
-            await pilot.press("f4")
-            await until(pilot, lambda: "92%" in panel_text(app), "the scorecard")
-            text = panel_text(app)
-            assert "active brain" in text and "command / claude" in text and "50%" in text and "last failure: tc: bad type" in text
-            await pilot.press("f5")
-            await until(pilot, lambda: "user-fs.tmk" in panel_text(app), "the layers")
-            text = panel_text(app)
-            assert "USER_FS" in text and "2.3 KB" in text and "180 MB" in text and "dice, roll" in text
-            assert fc.read_in and threading.get_ident() not in fc.read_in
-    run(go())
-
-
 class Bare(FakeCockpit):
-    """A cockpit that lacks a method (router, layers), or whose method fails."""
-    layers = None
-
-    def __init__(self):
-        super().__init__()
-        self.router = None
+    """A cockpit whose pins fail."""
 
     def pins(self):
         raise RuntimeError("boom")
 
 
-def test_a_cockpit_without_layers_router_or_pins_shows_one_dim_line_and_no_exception():
+def test_a_cockpit_whose_pins_fail_shows_one_dim_line_and_no_exception():
     async def go():
         async with session(Bare()) as (app, pilot):
-            for key, part in (("f4", "scorecard: not available"), ("f5", "layers: unavailable"), ("f3", "pinned UIs: unavailable"),
-                              ("f2", "tools")):
+            for key, part in (("f3", "pinned UIs: unavailable"),):
                 await pilot.press(key)
                 await until(pilot, lambda part=part: part in panel_text(app), part)
                 await pilot.press(key)
@@ -919,13 +865,13 @@ def test_off_omarchy_the_terminal_owns_the_palette_and_on_omarchy_the_theme_does
             await app.poll_theme()
             await pilot.pause(0.1)
             assert app.screen.styles.background.hex == theme.load().ink["bg"].upper() != th.ink["bg"].upper()
-            await pilot.press("f2")
+            await pilot.press("f1")
             await app.poll_theme()
             unthemed(home)
             await app.poll_theme()
             await pilot.pause(0.1)
             assert app.ansi_color is True and app.theme == "textual-dark" and app.screen.styles.background.ansi == -1
-            assert app.panel == "stats" and "Tokens per turn" in panel_text(app)
+            assert app.panel == "help" and "Function keys" in panel_text(app)
     run(go())
 
 
@@ -942,200 +888,6 @@ def test_a_themed_start_uses_the_theme_from_the_first_frame(home):
             assert app.ansi_color is False and app.screen.styles.background.hex == ink["bg"].upper()
             assert app.query(".me").first().styles.color.hex == ink["accent"].upper()
             assert app.query(".err").first().styles.color.hex == ink["err"].upper()
-    run(go())
-
-
-# ---- the brain trace panel (#33) ---------------------------------------------------------------------------------------------------------------
-def traced(fc=None, **kw):
-    """A FakeCockpit that keeps a brain trace, as the real one does."""
-    from tmk.brainlog import BrainLog
-    fc = fc or FakeCockpit(**kw)
-    fc.brainlog = BrainLog()
-    return fc
-
-
-def a_call(fc, n=1, text="an answer", **kw):
-    cid = fc.brainlog.open("claude", "turn", n, f"Request: question {n}")
-    fc.brainlog.event(cid, "text", text)
-    return cid
-
-
-def test_trace_typed_opens_and_closes_the_panel_with_no_transcript_row_no_history_and_no_brain():
-    async def go():
-        fc = traced()
-        async with session(fc) as (app, pilot):
-            before = shown(app)
-            for want in ("trace", None, "trace"):
-                await typed(pilot, ":trace")
-                await pilot.press("enter")
-                await until(pilot, lambda want=want: app.panel == want, f"panel {want}")
-                assert prompt(app).value == "" and app.focused is prompt(app) and app.turn is None
-            assert fc.sent == [] and fc.history == [] and shown(app) == before
-            assert "Brain trace" in panel_text(app)
-    run(go())
-
-
-def test_trace_opens_while_a_turn_runs_and_other_lines_are_still_refused():
-    async def go():
-        fc = traced(block=True)
-        async with session(fc) as (app, pilot):
-            await typed(pilot, "slow")
-            await pilot.press("enter")
-            await until(pilot, lambda: app.turn is not None, "the turn")
-            a_call(fc, text="an answer ")      # (a running call's last unfinished word is not shown yet: it may be the start of a key)
-            await typed(pilot, "another line")
-            await pilot.press("enter")
-            assert "busy: a turn is running" in shown(app) and prompt(app).value == "another line"       # refused, kept
-            prompt(app).set("")
-            await typed(pilot, ":trace")
-            await pilot.press("enter")
-            await until(pilot, lambda: app.panel == "trace", "the panel while the turn runs")
-            await until(pilot, lambda: "question 1" in panel_text(app) and "an answer" in panel_text(app), "the call")
-            assert app.turn is not None and [line for line, _ in fc.sent] == ["slow"]
-            fc.cancelled.set()
-            await until(pilot, lambda: app.turn is None, "the end")
-    run(go())
-
-
-def test_trace_with_an_argument_goes_the_normal_way_to_the_cockpit():
-    async def go():
-        fc = traced()
-        async with session(fc) as (app, pilot):
-            await typed(pilot, ":trace now")
-            await pilot.press("enter")
-            await until(pilot, lambda: fc.sent, "the line")
-            assert fc.sent[0][0] == ":trace now" and app.panel is None
-    run(go())
-
-
-def test_a_key_mapped_to_trace_opens_it_and_the_bar_names_it():
-    async def go():
-        fc = traced()
-        async with session(fc) as (app, pilot):
-            app.keymap = {**app.keymap, "f7": "trace"}
-            await app.rebuild_bar()
-            assert ("F7", "Trace") in [(k.key.upper(), k.label) for k in app.query(tui.Key)]
-            await pilot.press("f7")
-            assert app.panel == "trace" and [k.name for k in app.query(".key.-on")] == ["trace"]
-            await pilot.press("f7")
-            assert app.panel is None
-    run(go())
-
-
-def test_the_panel_follows_a_call_as_it_streams_and_draws_on_the_tick_not_on_each_piece(monkeypatch):
-    async def go():
-        fc = traced()
-        async with session(fc) as (app, pilot):
-            draws = []
-            real = tui.panels.trace_text
-            monkeypatch.setattr(tui.panels, "trace_text", lambda *a, **k: draws.append(1) or real(*a, **k))
-            await pilot.press("f2")                         # the stats are drawn meanwhile: not counted
-            app.keymap = {**app.keymap, "f7": "trace"}
-            await pilot.press("f7")
-            await until(pilot, lambda: draws, "the first draw")
-            await pilot.pause(0.6)
-            idle = len(draws)
-            await pilot.pause(0.8)
-            assert len(draws) == idle                       # nothing changed and nothing runs: no draw
-            cid = fc.brainlog.open("claude", "turn", 1, "Request: stream me")
-            for n in range(2000):                           # a fast stream: far more pieces than ticks
-                fc.brainlog.event(cid, "text", f"piece {n} ")
-            await until(pilot, lambda: "1999" in panel_text(app), "the stream")
-            assert len(draws) - idle < 10                   # 2000 pieces, a few ticks
-            await pilot.pause(0.8)
-            assert len(draws) - idle < 20                   # a running call redraws for its clock, about 4 times a second
-            fc.brainlog.finish(cid, "ok", "")
-            await pilot.pause(0.5)
-            settled = len(draws)
-            await pilot.pause(0.8)
-            assert len(draws) == settled
-    run(go())
-
-
-def test_the_panel_stays_at_the_end_while_the_user_does_not_scroll_and_lets_go_when_they_scroll_up():
-    async def go():
-        fc = traced()
-        async with session(fc, size=(100, 20)) as (app, pilot):
-            for n in range(1, 8):
-                a_call(fc, n, text="line\n" * 6)
-            app.keymap = {**app.keymap, "f7": "trace"}
-            await pilot.press("f7")
-            box = app.query_one("#panel")
-            await until(pilot, lambda: box.max_scroll_y > 5 and box.scroll_y == box.max_scroll_y, "a long panel at its end")
-            for n in range(8, 12):
-                a_call(fc, n, text="more\n" * 6)
-            await until(pilot, lambda: "question 11" in panel_text(app), "new calls")
-            await until(pilot, lambda: box.scroll_y == box.max_scroll_y, "still at the end")       # pinned
-            await pilot.press("pageup", "pageup")
-            held = box.scroll_y
-            assert held < box.max_scroll_y
-            for n in range(12, 16):
-                a_call(fc, n, text="again\n" * 6)
-            await until(pilot, lambda: "question 15" in panel_text(app), "later calls")
-            await pilot.pause(0.5)
-            assert box.scroll_y == held                      # released: the view did not move
-            await pilot.press("pagedown", "pagedown", "pagedown", "pagedown", "pagedown", "pagedown", "pagedown", "pagedown")
-            a_call(fc, 16)
-            await until(pilot, lambda: "question 16" in panel_text(app), "the call after")
-            await until(pilot, lambda: box.scroll_y == box.max_scroll_y, "pinned again at the bottom")
-    run(go())
-
-
-def test_the_trace_panel_is_read_only_nothing_in_it_takes_focus_or_input():
-    async def go():
-        fc = traced()
-        async with session(fc) as (app, pilot):
-            fc.brainlog.finish(a_call(fc), "ok", "")      # a call that is done: nothing moves on the screen
-            app.keymap = {**app.keymap, "f7": "trace"}
-            await pilot.press("f7")
-            await until(pilot, lambda: "question 1" in panel_text(app), "the call")
-            assert not [w for w in app.query("#panel *") if w.can_focus] and not app.query("#panel Input, #panel TextArea, #panel Button")
-            assert app.focused is prompt(app)
-            before = panel_text(app)
-            await pilot.press("a", "b", "up", "down")
-            await pilot.pause(0.5)
-            assert panel_text(app) == before and app.focused is prompt(app) and prompt(app).value == "ab" and fc.sent == []      # typing goes to the prompt
-    run(go())
-
-
-def test_on_a_narrow_screen_a_submitted_line_leaves_the_trace_open_where_other_panels_close():
-    async def go():
-        for name, stays in (("trace", True), ("stats", False)):
-            fc = traced()
-            async with session(fc, size=(70, 20)) as (app, pilot):
-                app.keymap = {**app.keymap, "f7": "trace"}
-                await pilot.press("f7" if name == "trace" else "f2")
-                assert app.panel == name and not app.query_one("#transcript").display
-                await typed(pilot, "ls")
-                await pilot.press("enter")
-                await until(pilot, lambda fc=fc: fc.sent and app.turn is None, "the turn")
-                await pilot.pause(0.2)
-                assert (app.panel == "trace") is stays
-    run(go())
-
-
-@pytest.mark.parametrize("width", [40, 80, 160])
-@pytest.mark.parametrize("themed", [False, True])
-def test_the_panel_lines_fit_the_screen_in_both_themes(home, width, themed):
-    if themed:
-        write_theme(home)
-
-    async def go():
-        fc = traced()
-        async with session(fc, size=(width, 30)) as (app, pilot):
-            assert (app.ansi_color is False) is themed
-            cid = a_call(fc, 1, text="word " * 400)
-            fc.brainlog.event(cid, "thinking", "thought " * 100)
-            fc.brainlog.step(1, "ok", "run something long " * 10, "0.4 s")
-            app.keymap = {**app.keymap, "f7": "trace"}
-            await pilot.press("f7")
-            await until(pilot, lambda: "question 1" in panel_text(app), "the call")
-            body = app.query_one("#panel > .body")
-            room = body.content_size.width
-            assert room > 0 and all(cell_len(ln) <= room for w in app.query("#panel Static") for ln in str(w.content).split("\n"))
-            r = app.query_one("#panel").region
-            assert r.right <= width and r.bottom <= 30
-    from rich.cells import cell_len
     run(go())
 
 

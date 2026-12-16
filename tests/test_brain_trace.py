@@ -11,7 +11,6 @@ import pytest
 from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, reply, run
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import prompt_text as PT
 
 from tmk import cockpit as C
 from tmk import memory as M
@@ -209,7 +208,7 @@ def test_trace_text_reaches_no_prompt_no_event_no_history_no_layer_file(tmp_path
     ck.submit("tell me a story")
     ck.submit("and another")
     ck.submit("and a third")
-    assert THINK in dump(ck.brainlog.snapshot()) and TEXT in dump(ck.brainlog.snapshot())       # it is there ...
+    assert THINK in dump(ck.gate.brainlog.snapshot()) and TEXT in dump(ck.gate.brainlog.snapshot())       # it is there ...
     assert THINK not in json.dumps(ck.events()) and TEXT not in json.dumps(ck.events())         # ... and in none of these:
     assert all(THINK not in p and TEXT not in p for _, p, _ in brain.calls)                     # the next prompts quote events and recent turns
     assert THINK not in "\n".join(ck.history) and TEXT not in "\n".join(ck.history)
@@ -227,7 +226,7 @@ def test_the_trace_shows_no_secret_of_the_answer_not_in_a_step_either(tmp_path):
     rt.cmds.add("echo")
     assert ck.submit(f"show my token {SECRET}")["ok"]
     assert any(SECRET in (e.get("text") or "") for e in ck.events() if e["type"] == "output")      # the user sees it ...
-    (call,) = ck.brainlog.snapshot()
+    (call,) = ck.gate.brainlog.snapshot()
     assert SECRET not in dump([call]) and call.steps and holder in dump([call])                   # ... the trace does not
     assert call.steps[0][0] == "ok" and call.steps[0][1].startswith("echo")
 
@@ -237,13 +236,13 @@ def test_the_steps_of_a_turn_come_from_its_own_events_and_the_call_carries_its_t
     ck, rt = make(tmp_path, brain)
     rt.cmds.add("echo")
     ck.submit("do it")
-    call, repair = ck.brainlog.snapshot()
+    call, repair = ck.gate.brainlog.snapshot()
     assert repair.turn == 1 and repair.say == "gave up"                       # the repair is the same turn's next call
     assert call.turn == ck._turn == 1 and call.label == "turn" and call.say == "did it" and call.actions == (("run", "echo one"), ("run", "nosuchcmd"))
     kinds = [(k, label) for k, label, _ in call.steps]
     assert ("ok", "echo one") in kinds and any(k == "note" and "unknown command" in label for k, label in kinds)
     ck.submit("echo outside any brain call")
-    assert len(ck.brainlog.snapshot()[0].steps) == len(call.steps)           # a turn with no brain call adds to nobody's steps
+    assert len(ck.gate.brainlog.snapshot()[0].steps) == len(call.steps)           # a turn with no brain call adds to nobody's steps
 
 
 def test_forget_and_clear_empty_the_trace(tmp_path):
@@ -251,30 +250,30 @@ def test_forget_and_clear_empty_the_trace(tmp_path):
     ck, _ = make(tmp_path, brain)
     ck.submit("remember my editor is vim")
     ck.submit("tell me something")
-    assert ck.brainlog.snapshot()
+    assert ck.gate.brainlog.snapshot()
     ck.submit(":remember my cat is called Felix")
-    ck.brainlog.open("claude", "turn", 9, "Request: the cat is called Felix")        # a prompt that quotes it
-    assert ck.submit(":forget my cat is called Felix")["ok"] and ck.brainlog.snapshot() == []
-    ck.brainlog.open("claude", "turn", 9, "Request: more")
-    assert ck.submit(":clear")["ok"] and ck.brainlog.snapshot() == []
+    ck.gate.brainlog.open("claude", "turn", 9, "Request: the cat is called Felix")        # a prompt that quotes it
+    assert ck.submit(":forget my cat is called Felix")["ok"] and ck.gate.brainlog.snapshot() == []
+    ck.gate.brainlog.open("claude", "turn", 9, "Request: more")
+    assert ck.submit(":clear")["ok"] and ck.gate.brainlog.snapshot() == []
     ck.close()
 
 
 def test_a_nothing_to_forget_line_leaves_the_trace_alone(tmp_path):
     ck, _ = make(tmp_path, FakeBrain("claude", []))
-    ck.brainlog.open("claude", "turn", 1, "Request: x")
+    ck.gate.brainlog.open("claude", "turn", 1, "Request: x")
     ck.submit(":forget nothing like this")
-    assert len(ck.brainlog.snapshot()) == 1
+    assert len(ck.gate.brainlog.snapshot()) == 1
     ck.close()
 
 
-def test_the_trace_command_of_a_frontend_without_the_panel_says_where_it_is_and_a_key_may_be_mapped_to_it(tmp_path):
+def test_the_trace_is_the_calls_fact_the_app_calls_draws_and_no_typed_line_or_key_name_is_left(tmp_path):
     ck, _ = make(tmp_path)
-    assert ck.submit(":trace")["ok"]
-    assert "terminal cockpit" in [e["text"] for e in ck.events() if e["type"] == "output"][-1] and ":trace" in PT.help_text()
+    ck.gate.brainlog.open("claude", "turn", 1, "Request: x")
+    assert [c["brain"] for c in ck.facts.read("calls", False)[0]] == ["claude"]
+    assert not ck.submit(":trace")["ok"]
     from tmk import uilayer
-    assert "trace" in uilayer.BUILTINS and uilayer._target("trace") == "trace"
-    assert "trace" in ck._meta and any(m.startswith(":trace") for m in C._META)
+    assert "trace" not in uilayer.BUILTINS and uilayer.DEFAULT_KEYS["f4"] == "app:brains" and not any(m.startswith(":trace") for m in C._META)
     ck.close()
 
 
@@ -289,10 +288,10 @@ def test_a_running_call_is_live_and_a_cancel_ends_it_as_cancelled(tmp_path):
     t = threading.Thread(target=lambda: ck.submit("wait for it"))
     t.start()
     assert brain.asked.wait(5)
-    assert ck.brainlog.live and ck.brainlog.snapshot()[0].status == "running"
+    assert ck.gate.brainlog.live and ck.gate.brainlog.snapshot()[0].status == "running"
     ck.cancel()
     t.join(10)
-    assert not t.is_alive() and not ck.brainlog.live and ck.brainlog.snapshot()[0].status == CANCELLED
+    assert not t.is_alive() and not ck.gate.brainlog.live and ck.gate.brainlog.snapshot()[0].status == CANCELLED
     ck.close()
 
 
@@ -300,7 +299,7 @@ def test_the_prompt_of_a_trace_is_the_hidden_request_with_the_size_of_the_prompt
     brain = FakeBrain("claude", [reply(say="ok")])
     ck, _ = make(tmp_path, brain)
     ck.submit(f"my password is {SECRET}")
-    (call,) = ck.brainlog.snapshot()
+    (call,) = ck.gate.brainlog.snapshot()
     sent = brain.calls[0][1]
     assert call.sent == len(sent) and SECRET in sent and re.fullmatch(r"my password is \[secret-[^\]]+\]", call.asked)
 
@@ -320,7 +319,7 @@ def test_a_secret_that_the_cut_to_a_line_would_split_is_hidden(tmp_path):
         ck._emit("output", record=False, text="x" * 190 + SECRET + "\n", cmd="")
     ck = hooked(tmp_path, talk)
     assert ck.submit("go")["ok"]
-    (call,) = ck.brainlog.snapshot()
+    (call,) = ck.gate.brainlog.snapshot()
     (label, _detail) = ((l, d) for _, l, d in call.steps).__next__()
     assert SECRET not in label and "[secret-" in label                                 # the key sat across the cut at 200 characters
     ck.close()
@@ -347,7 +346,7 @@ def test_a_full_vault_shows_the_withheld_marker_in_the_trace(tmp_path):
         ck.gate.vault.scrub = real
     ck = hooked(tmp_path, talk)
     assert ck.submit("go")["ok"]
-    assert ck.brainlog.snapshot()[0].steps[0][:2] == ("ok", WITHHELD)
+    assert ck.gate.brainlog.snapshot()[0].steps[0][:2] == ("ok", WITHHELD)
     assert not [e for e in ck.events() if "vault is full" in (e.get("text") or "")]
     ck.close()
 
@@ -377,7 +376,7 @@ def test_an_event_from_another_thread_is_no_step_of_the_turn(tmp_path):
     ck._emit("error", text="said from another thread")                    # the idle loop, a window: not the turn's own
     ck.cancel()
     t.join(10)
-    assert not t.is_alive() and not [s for s in ck.brainlog.snapshot()[0].steps if "another thread" in s[1]]
+    assert not t.is_alive() and not [s for s in ck.gate.brainlog.snapshot()[0].steps if "another thread" in s[1]]
     ck.close()
 
 

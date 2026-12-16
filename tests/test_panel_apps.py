@@ -2,6 +2,7 @@
 the very same file of packs/apps. They are block apps: no fetch and no json(), so both engines run them (tests/test_app_parity.py walks every bundled app)."""
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -69,7 +70,7 @@ def test_the_layers_app_shows_the_text_of_the_chosen_row_only():
 def test_the_brains_app_draws_the_scorecard_with_rates():
     inst = A.Instance("brains", A.bundled()["brains"])
     inst.start({"sc": A.sample("tmk.scores")})
-    rows = [b for b in frame(inst)["blocks"] if b["type"] == "table"][0]["rows"]
+    rows = next(b for b in frame(inst)["blocks"] if b["type"] == "table")["rows"]
     assert rows[0][:5] == ["build / sample", 4, 3, "75%", "2s"] and rows[1][3] == "0%" and rows[1][5] == "timed out"
     empty = A.Instance("brains", A.bundled()["brains"])
     empty.start({"sc": {"scores": [], "settings": [], "talks": []}})
@@ -78,3 +79,14 @@ def test_the_brains_app_draws_the_scorecard_with_rates():
 
 def test_calls_is_a_private_fact_and_the_other_two_are_not():
     assert "calls" in A.PRIVATE_FACTS and not {"scores", "layers"} & set(A.PRIVATE_FACTS)
+
+
+GONE = re.compile(r"(?<![\w\"'/.\])]):(layers|explain|brains|stats|trace|notes|history|evolution|apps|rm-app)\b")
+
+
+def test_no_typed_verb_that_a_panel_app_or_a_file_replaced_is_left_in_the_code_or_the_skills():
+    """9c done-when 4: `:layers :explain :brains :stats :trace :notes :history :evolution :apps :rm-app` are gone (a fact is read with `cat /sys/NAME.json`, an app is `:app NAME`)."""
+    root = Path(__file__).resolve().parent.parent
+    found = [f"{f.relative_to(root)}:{n}: {line.strip()[:100]}" for f in [*(root / "tmk").glob("*.py"), *(root / "packs" / "skills").rglob("*.md")]
+             for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1) if GONE.search(line)]
+    assert not found, "\n".join(found)

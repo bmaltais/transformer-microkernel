@@ -87,7 +87,7 @@ def test_an_app_survives_a_restart_in_a_private_pack_layer_that_describes_itself
     ui.configure({"keys": {"f7": "app:hi", "f8": "none"}, "layout": {"web": "desktop", "panes": ["hi"]}, "autostart": ["hi", "pin:todo"]}, "user")
     again = make_ui(st)
     assert again.apps()["hi"] == U.Entry(APP, "user", False) and again.apps()["two"].by == "brain:claude" and again.apps()["two"].web
-    assert again.keys()["f7"] == "app:hi" and again.keys()["f8"] == "none" and again.keys()["f2"] == "stats"
+    assert again.keys()["f7"] == "app:hi" and again.keys()["f8"] == "none" and again.keys()["f2"] == "app:telemetry"
     assert again.config["layout"] == {"web": "desktop", "side": None, "panes": ["hi"]} and again.config["autostart"] == ["hi", "pin:todo"]
     p = path_of(st, "ui")
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
@@ -108,7 +108,7 @@ def test_capabilities_are_exactly_what_is_present_and_follow_every_change(st):
         return sorted((c.kind, c.name) for c in M.Manifest.decode(L.read_layer(path_of(st, "ui")).manifest).capabilities)
     ui.put_app("a", APP, "user")
     assert caps() == [("panel", "a")]
-    ui.configure({"keys": {"f9": "stats"}}, "user")
+    ui.configure({"keys": {"f9": "canvas"}}, "user")
     assert caps() == [("hotkey", "F9"), ("panel", "a")]
     ui.configure({"keys": {"f9": None}}, "user")
     ui.remove_app("a", "user")
@@ -470,7 +470,7 @@ def test_a_config_that_is_not_strict_is_refused_and_nothing_is_written(st, patch
 def test_a_key_is_any_name_of_letters_digits_plus_and_minus_but_the_four_the_desk_keeps(st):
     ui = make_ui(st)
     ui.configure({"keys": {"f11": "help", "ctrl+k": "app:calc", "a-b": "none"}}, "user")
-    assert ui.keys()["f11"] == "help" and ui.keys()["ctrl+k"] == "app:calc" and ui.keys()["f2"] == "stats"
+    assert ui.keys()["f11"] == "help" and ui.keys()["ctrl+k"] == "app:calc" and ui.keys()["f2"] == "app:telemetry"
     ui.configure({"keys": {"ctrl+k": None}}, "user")
     now = ui.keys()
     assert "ctrl+k" not in now
@@ -561,11 +561,11 @@ def test_m9_a_config_value_of_a_newer_build_is_kept_and_not_used_and_takes_no_ap
     ui = make_ui(st)
     ui.put_app("a", APP, "user")
     doc = ui.doc
-    doc["config"] = {"keys": {"f2": "stats", "f3": "newthing"}, "layout": {"side": 99, "web": "desktop"}, "wallpaper": "dots", "autostart": ["a"]}
+    doc["config"] = {"keys": {"f2": "apps", "f3": "newthing"}, "layout": {"side": 99, "web": "desktop"}, "wallpaper": "dots", "autostart": ["a"]}
     ui._file.save(doc, "user", "a newer build wrote this")
     again = make_ui(st)
     assert set(again.apps()) == {"a"} and not [f for f in os.listdir(st.path) if ".corrupt-" in f]        # nothing was set aside
-    assert again.config["keys"]["f2"] == "stats" and again.config["keys"]["f3"] == "canvas" and again.config["layout"] == {"web": "desktop", "side": None, "panes": []}
+    assert again.config["keys"]["f2"] == "apps" and again.config["keys"]["f3"] == "canvas" and again.config["layout"] == {"web": "desktop", "side": None, "panes": []}
     assert again.config["autostart"] == ["a"] and all(x in again.note for x in ("keys.f3", "layout.side", "wallpaper"))
     again.configure({"keys": {"f4": "none"}}, "user")                                                  # the layer can still be changed ...
     assert again.doc["config"]["keys"]["f3"] == "newthing" and again.doc["config"]["wallpaper"] == "dots"      # ... and keeps what it cannot use
@@ -590,11 +590,11 @@ def test_r5_a_definition_taken_back_from_a_rollback_slot_is_checked_but_not_trie
 
 def test_a_key_is_mapped_with_the_app_in_one_change_only_when_nobody_said_anything_of_it(st):
     ui = make_ui(st)
-    ui.configure({"keys": {"f8": "stats"}}, "user")
+    ui.configure({"keys": {"f8": "apps"}}, "user")
     ui.put_app("a", APP, "host", key="f9")
     ui.put_app("b", APP, "host", key="f8")           # the user mapped it: not taken
     ui.put_app("c", APP, "host", key="f3")           # it has a default: not taken
-    assert ui.keys()["f9"] == "app:a" and ui.keys()["f8"] == "stats" and ui.keys()["f3"] == "canvas"
+    assert ui.keys()["f9"] == "app:a" and ui.keys()["f8"] == "apps" and ui.keys()["f3"] == "canvas"
     ui.undo("user")
     ui.undo("user")
     assert "a" in ui.apps() and ui.keys()["f9"] == "app:a"

@@ -73,7 +73,7 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
     page.wait("document.querySelector('.tmk-app .dv').textContent === '12'", what="7+5 to show 12")
     assert "Calculator" in dock(page)
     page.eval("document.querySelector('.tmk-line').focus()")
-    page.type(":rm-app calc\n")
+    page.type("rm -r /sys/ui/calc\n")
     page.wait("!document.querySelector('.tmk-app')", what="the calculator window to close")
     page.wait("!document.querySelector('#dock [aria-label=Calculator]')", what="the dock to lose it")
     page.type(":undo-ui\n")
@@ -1130,7 +1130,7 @@ def test_a_function_key_that_ui_maps_to_an_app_opens_it_and_one_that_maps_to_a_p
     w, ui = live
     w.ui.put_app("keys", KEYS, "user")
     desk_page(page, ui)
-    w.desk.ui.configure({"keys": {"f7": "app:keys", "f2": "stats"}}, "user"); w.desk.sync()
+    w.desk.ui.configure({"keys": {"f7": "app:keys", "f2": "canvas"}}, "user"); w.desk.sync()
     page.pump(0.5)
     page.key("F2")
     page.pump(0.3)

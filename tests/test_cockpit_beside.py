@@ -214,7 +214,7 @@ def outcome(ck, rt, brain, done, mine=("ls", "cat page", "cat a.txt")):
 
 def test_a_waiting_turn_ends_as_it_would_have_without_the_lines_beside_it(mk):
     def lines(ck, rt):
-        assert ck.submit("ls")["ok"] and ck.submit(":stats")["ok"] and ck.submit("echo hi")["ok"] and ck.submit("cd /")["ok"] is not None
+        assert ck.submit("ls")["ok"] and ck.submit(":pins")["ok"] and ck.submit("echo hi")["ok"] and ck.submit("cd /")["ok"] is not None
         ck.gate.labels.mark("/page", Trust.WEB)
         assert ck.submit("cat page")["ok"]
     with_lines = outcome(*scenario_answer(mk, lines), mine=("ls", "cat page", "echo hi", "cd /"))
@@ -273,7 +273,7 @@ def test_a_second_line_beside_while_one_runs_waits_and_so_does_every_line_while_
     brain.go.set()
     assert rt.inside.wait(LIMIT)               # the answer's action `echo one` runs now, with the lock held: nothing runs beside it
     third, third_box = waits(ck, "ls")
-    assert ck.beside_problem(":stats") == "" and not third_box
+    assert ck.beside_problem(":pins") == "" and not third_box
     rt.leave.set()
     assert turn.end()["ok"] and rt.most == 1
     third.join(LIMIT)
@@ -286,7 +286,7 @@ REFUSED = [
     ("tas f", "splice"), ("echo x | tas", "splice"), ("persist /memory/n hi", "splice"), ("tc f", "compiles"), ("post 1", "compiles"), ("!frobnicate now", "grow code"),
     ("ls\nls", "several lines"), (":clear", ":clear"), (":forget x", ":forget"), (":approve", ":approve"), (":net on", ":net"), (":net-allow example.com", ":net-allow"),
     (":remember a thing", ":remember"), (":sleep", ":sleep"), (":evolve x", ":evolve"), (":rm-cmd x", ":rm-cmd"), (":app x", ":app"), (":open x", ":open"),
-    (":stats now", ":stats"), (":requests start", ":requests"), (":trace", ":trace"), ("remember that my editor is vim", "remembered"), ("forget my editor", "remembered"),
+    (":pins now", ":pins"), (":requests start", ":requests"), (":requests", ":requests"), ("remember that my editor is vim", "remembered"), ("forget my editor", "remembered"),
     ("rm /sub; cd /sub", "folder"), ("ls; cd /sub", "folder"),
     ('echo "@open calc" > /sys/req', "request lines"), ('echo "@run cd /x" >> /sys/req', "request lines"), ("cat notes.txt > /sys/req", "request lines"),      # (they hold, open and run after the line: not beside a turn)
 ]
@@ -464,21 +464,21 @@ def test_attachments_are_refused_beside_and_the_looks_and_the_commands_that_need
     ck.cancel()
     thread.join(LIMIT)
     assert box["done"] is None
-    for line in ("ls", "ls -l", "pwd", "cat a.txt", "echo hi > f", "rm f", "!ls", "cd .", ":stats", ":brains", ":help", ":layers", ":explain base", ":memory", ":reflexes", ":recall x", ":recall",
-                 ":pins", ":notes", ":apps", ":requests", ":requests stop", ":requests stop app", "help"):
+    for line in ("ls", "ls -l", "pwd", "cat a.txt", "echo hi > f", "rm f", "!ls", "cd .", ":help", ":memory", ":reflexes", ":recall x", ":recall",
+                 ":pins", "explain base", ":requests stop", ":requests stop app", "help"):
         assert ck.beside_problem(line) == "", line
     brain.go.set()
     turn.end()
 
 
 def test_a_look_changes_nothing_a_turn_keeps(mk):
-    """`:stats :brains :requests :layers :memory :reflexes :recall :pins :notes :apps :explain :help` leave the layers, the facts, the reflexes, the held list, the trace and the
+    """`:requests stop :memory :reflexes :recall :pins :help` leave the layers, the facts, the reflexes, the held list, the trace and the
     conversations as they were."""
     brain = ChatBrain("c", [reply(say="ok")])
     ck, _rt = mk(brain)
     ck.memory.tell("my editor is vim")
     turn = parked(ck, brain)
-    looks = (":stats", ":brains", ":layers", ":help", ":memory", ":reflexes", ":recall editor", ":pins", ":notes", ":apps", ":requests", ":explain base")
+    looks = (":help", ":memory", ":reflexes", ":recall editor", ":pins", ":requests stop")
     before = (ck.memory.all(), ck.reflexes.list(), ck.trace.records(), list(ck._held), ck._net_q, dict(ck._talks), ck.gate.brainlog.snapshot())
     for look in looks:
         assert ck.submit(look)["beside"]
@@ -835,7 +835,7 @@ def test_a_line_beside_a_waiting_turn_leaves_the_hosts_of_that_turn_in_place(mk,
         time.sleep(0.01)
     assert len(brain.prompts) == 2
     assert access.names() == ("wttr.in",) and web.allow == ("wttr.in",)
-    for line in ("ls", ":stats", "echo hi"):
+    for line in ("ls", ":pins", "echo hi"):
         assert ck.submit(line)["ok"] and access.names() == ("wttr.in",) and web.allow == ("wttr.in",), line      # a line beside is not the turn: it changes nothing of it
     brain.go.set()
     assert turn.end()["ok"] and access.names() == () and web.allow == ()
@@ -880,7 +880,7 @@ def test_a_line_beside_changes_no_field_the_list_misses_and_every_field_comes_ba
     plain = dict(vars(ck))
     with ck._waiting():
         assert not ck._turn_lock.locked()
-        for line in ("ls", ":stats", "echo hi"):
+        for line in ("ls", ":pins", "echo hi"):
             ck.submit(line)
         changed = {k for k, v in vars(ck).items() if k in plain and v is not plain[k]}
         seen.update(changed)
@@ -983,7 +983,7 @@ def test_a_line_that_waited_for_a_quiet_read_and_finds_a_turn_waiting_for_a_brai
 def test_the_end_of_a_turn_is_told_before_its_lock_goes_so_a_newer_turn_never_has_its_start_undone(mk):
     ck, _rt = mk()
     proxy = ck._turn_lock = LockProxy(ck)
-    assert ck.submit("ls")["ok"] and ck.submit(":stats")["ok"]
+    assert ck.submit("ls")["ok"] and ck.submit(":pins")["ok"]
     assert proxy.seen == [(True, False)] * 2                 # at each release: `_turn_over` set and `_running` false already
     brain = Waiting("b", [reply(say="ok")])
     ck, _rt = mk(brain)

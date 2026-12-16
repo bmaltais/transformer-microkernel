@@ -28,7 +28,7 @@ import time
 import types
 from dataclasses import replace
 
-from . import dma, grown, introspect, userfs
+from . import dma, grown, userfs
 from . import layers as L
 from . import policy as P
 from .console import instruction_count
@@ -383,7 +383,7 @@ class Runtime:
                 self._kill_partial()
                 continue
             self._note(f"the newest tools did not start ({type(first).__name__}: {str(first)[:200]}); started with {what} instead. "
-                       ":history lists the changes, :undo brings the newer tools back")
+                       ":undo brings the newer tools back")
             return f"the newest tools did not start: went back to {what}", newest
         self._reset_tools(newest)
         raise first
@@ -1246,19 +1246,6 @@ class Runtime:
                 return next(round(int(line.split()[1]) / 1024, 1) for line in f if line.startswith("VmRSS:"))
         except (AttributeError, OSError, StopIteration, ValueError, IndexError):
             return None
-
-    def layers(self):
-        """The Base ROM and every layer file of the state dir, as the panels show them: name, type, bytes, and the manifest's summary and
-        generation when the layer has one. The listing itself is tmk/introspect.py's (headers and manifests only, no body is read)."""
-        out = []
-        for info in introspect.layers(self.state):
-            try:
-                size = os.path.getsize(self.live.path("bin") if info.name == "base" else info.file)
-            except (AttributeError, OSError):
-                size = 0   # no live kernel yet, or the file went away meanwhile
-            out.append({"name": info.name, "type": info.type.name, "bytes": size,
-                        **({"summary": info.manifest.summary, "generation": info.manifest.generation} if info.manifest else {})})
-        return out
 
     # ------------------------------------------------------------------ cancel / close
     def cancel(self):
