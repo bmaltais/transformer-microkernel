@@ -1,6 +1,6 @@
 """A stand-in for the `grok` and `copilot` CLIs (tests/test_agent_cli.py): a script that prints the shapes the probe recorded (workbench: agent-cli-probe.md) and logs how it was run.
 FAKE_FLAVOR is grok or copilot; FAKE_TOOLS says what its tool lock does: none (the lock holds), list (it names tools when asked), event_q or event_ls (a tool event on the
-question or on the `ls` request), event_call (on every ordinary call), and FAKE_ATTACH (strict or loose) makes it attach an @file of the prompt, FAKE_FAIL makes it exit 1 with an error line, FAKE_OUTPUT a bad output (empty, text, odd: an event type nobody knows, error: an is_error result, noresult). FAKE_LOG is a JSON-lines file of every run."""
+question or on the `ls` request), event_call (on every ordinary call), and FAKE_ATTACH (strict or loose) makes it attach an @file of the prompt, FAKE_FAIL makes it exit 1 with an error line (tool: after a tool event; hang: a tool event, then no more output), FAKE_OUTPUT a bad output (empty, text, odd: an event type nobody knows, error: an is_error result, noresult). FAKE_LOG is a JSON-lines file of every run."""
 import json
 import stat
 import sys
@@ -22,6 +22,9 @@ else:
 with open(log, "a") as f:
     f.write(json.dumps({{"argv": argv, "files": sorted(os.path.join(d, n)[2:] for d, _, ns in os.walk(".") for n in ns), "prompt": prompt, "system": system,
                          "env": {{k: v for k, v in os.environ.items() if k.startswith(("GROK_", "COPILOT_"))}}, "environ": sorted(os.environ), "cwd": os.getcwd()}}) + "\n")
+if os.environ.get("FAKE_FAIL") == "hang":      # it ran a tool, then said nothing more for good
+    print(json.dumps({{"type": "tool_call", "name": "bash"}}), flush=True)
+    __import__("time").sleep(60)
 if os.environ.get("FAKE_FAIL"):
     if os.environ["FAKE_FAIL"] == "tool":      # it ran a tool, then died
         print(json.dumps({{"type": "tool_call", "name": "bash"}}))
