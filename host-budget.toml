@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 41204
+lines = 41495
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -125,6 +125,7 @@ why = "the panel key: an OS app that is the Dock (9d). Its tiles are the state o
 "tmk/netaccess.py" = "net"
 "tmk/offload.py" = "net"
 "tmk/osfiles.py" = "files"
+"tmk/omarchy.py" = "files"      # the read-only folder /host/omarchy and the brains found in it (P4)
 "tmk/outcomes.py" = "brain"      # the outcome log of the brain calls (P6): the host alone sees what a call cost
 "tmk/packs.py" = "files"      # pack files: hostile input, read and written here
 "tmk/panels.py" = "draw"
@@ -482,3 +483,10 @@ pr = 216
 by = 42
 service = "gate"
 why = "a word goes on across quotes in the kernel, so the gate's readers (kernel.segment_spans, policy._parse, dialect._word) and ui_schema's slot placement read it so too (a glued slot is quoted, an empty one is `\"\"` where it would move a redirect's file); head and tail take -NUM, which the gate reads as the kernel does (policy._OPS, dialect._fits); the kernel refuses a quote that never closes, as sh does, and the gate (policy._parse, kernel.unclosed_quote) and ui_schema's templates say so too"
+
+[[raise]]
+date = "2026-12-16"
+pr = 218
+by = 291
+service = "files"
+why = "brains PR 6, P4 and P7: the OS cannot read outside its state, so the host shows a read-only allowlist of Omarchy's files (omarchy.py: it drops e-mail, organisation and home from the account list, and never shows a key file or the folder of the keys), makes the brains found in them (an endpoint must come from a file the host read, so the OS cannot invent where prompts go), and runs the refresh hook apart, read-only (Cockpit._refresh_found, _quiet_tool shared with pick) whose output is /var/brains/found; OS route considered: the scan itself is built inside (brains-scan), but reading outside the state, cleaning personal data and choosing an endpoint are the host's; the design estimated +80, the stat of the sources, the account cleaning and the hook's rerun rules made it about 290"

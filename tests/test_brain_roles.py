@@ -57,7 +57,7 @@ def log(ck):
 
 # ---- the file -------------------------------------------------------------------------------------------------------------------
 def test_a_typed_line_writes_the_roles_and_cat_shows_them_and_undo_takes_them_back(ck):
-    assert say(ck, "ls /etc/brains") == "off\nroles"
+    assert say(ck, "ls /etc/brains") == "off\nrefresh\nroles"
     write(ck, "# mine\nreview b opus high\nchat a\n\n")
     assert roles(ck) == {"review": ("b", "opus", "high"), "chat": ("a", None, None)}
     shown = say(ck, "cat /etc/brains/roles")

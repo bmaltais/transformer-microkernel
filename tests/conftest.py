@@ -158,6 +158,12 @@ def no_shipped_packs(request, monkeypatch):
         monkeypatch.setenv("TMK_SHIP_PACKS", "0")
 
 
+@pytest.fixture(autouse=True)
+def no_omarchy(monkeypatch):
+    """A cockpit shows and reads Omarchy's files (tmk/omarchy.py) from the real home: a test never does (it builds an `Omarchy` of a scratch home, or none)."""
+    monkeypatch.setenv("TMK_OMARCHY", "0")
+
+
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     """A fake `claude` that serves several lines per process (tests/fake_claude.py)."""

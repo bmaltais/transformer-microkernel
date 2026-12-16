@@ -106,9 +106,9 @@ def test_files_replace_show_their_source_and_rm_removes_the_persons_entry_only(t
     say(ck, "rm /etc/brains/old")
     assert "# brains.toml" in say(ck, "cat /etc/brains/old") and ck.pool.brains[0].cost == 2
     ck.submit("rm /etc/brains/old")
-    assert "no brain of your own called old" in texts(ck, "error")[-1] and "brains.toml is hidden by putting its name in /etc/brains/off" in texts(ck, "error")[-1]
+    assert "no brain of your own called old" in texts(ck, "error")[-1] and "is hidden by putting its name in /etc/brains/off" in texts(ck, "error")[-1]
     say(ck, "echo old > /etc/brains/off")
-    assert names(ck) == set() and ck.pool.brains == [] and say(ck, "ls /etc/brains") == "off\nroles"
+    assert names(ck) == set() and ck.pool.brains == [] and say(ck, "ls /etc/brains") == "off\nrefresh\nroles"
     say(ck, "rm /etc/brains/off")
     assert names(ck) == {"old"}
 

@@ -125,24 +125,29 @@ def _security(read, write) -> Folder:
 
 def _brains(reg, may, secret, say) -> Folder:
     """/etc/brains/NAME: a brain, the `key = value` lines of a [[brain]] table of brains.toml (`cat` shows the entry in use and where it comes from; `rm` removes your own entry, the one of brains.toml comes back);
-    /etc/brains/off: the names of the brains it hides; /etc/brains/roles: the roles (`brainlayer.parse_roles`). `may(tier, by)` is the cockpit's rule (tier "endpoint", "on", "roles", "off" or ""; why not, or ""), `secret(text)` the vault's, `say(text)` the status line. Free: this folder is its own writer."""
+    /etc/brains/off: the names of the brains it hides; /etc/brains/roles: the roles (`brainlayer.parse_roles`); /etc/brains/refresh: the line of the refresh hook (`brainlayer.parse_refresh`: a write runs it again).
+    A brain the host found (tmk/omarchy.py) is listed and shown as the others, `found, ...` for its source; a file of your own with its name replaces it. `may(tier, by)` is the cockpit's rule (tier "endpoint", "on", "roles", "off" or ""; why not, or ""), `secret(text)` the vault's, `say(text)` the status line. Free: this folder is its own writer."""
     def text(name):
         if name == "off":
             return "".join(f"{n}\n" for n in reg.layer.doc["off"]), None
         if name == "roles":
             return bl.show_roles(reg.roles()), None
+        if name == "refresh":
+            return bl.show_refresh(reg.layer.doc), None
         return bl.show(*reg.tables()[name]), None
 
     def apply(writes, by, dry, web):
-        now, own, new, off, roles = reg.tables(), reg.layer.doc["brains"], {}, None, None
+        now, own, new, off, roles, refresh = reg.tables(), reg.layer.doc["brains"], {}, None, None, ...      # (refresh: ... is untouched, None is the default, "" is none)
         for name, t in writes.items():
             if name == "off":
                 off = [] if t is None else t.split()
             elif name == "roles":
                 roles = {} if t is None else bl.parse_roles(t)
+            elif name == "refresh":
+                refresh = None if t is None else bl.parse_refresh(t)
             elif t is None:
                 if name not in own:
-                    raise ValueError(f"there is no brain of your own called {name}" + (": one of brains.toml is hidden by putting its name in /etc/brains/off" if name in now else ""))
+                    raise ValueError(f"there is no brain of your own called {name}" + (": one that is not your own (brains.toml's or a found one) is hidden by putting its name in /etc/brains/off" if name in now else ""))
                 new[name] = None
             else:
                 new[name] = bl.parse(name, t)
@@ -170,10 +175,16 @@ def _brains(reg, may, secret, say) -> Folder:
                 doc["off"] = off
             if roles is not None:
                 doc["roles"] = roles
+            if refresh is None:
+                doc.pop("refresh", None)
+            elif refresh is not ...:
+                doc["refresh"] = refresh
         reg.layer.change(edit, by, f"brains: {', '.join(sorted(writes))}", dry=dry)
+        if refresh is not ... and not dry:
+            reg.forced += 1      # (a write of the file runs the hook again, whatever it says)
         for name in () if dry else added:
             say(bl.said({"name": name, **new[name]}))
-    return Folder(lambda: ["off", "roles", *reg.tables()], text, apply, free=True)
+    return Folder(lambda: ["off", "roles", "refresh", *reg.tables()], text, apply, free=True)
 
 
 def folders(desk, skills, level=None, brains=None) -> dict[str, Folder]:
