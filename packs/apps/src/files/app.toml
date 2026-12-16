@@ -12,4 +12,4 @@ ask = false
 # A file manager reads and changes any file the person points it at, so it asks for the whole disk (the gate judges every line it runs all the same).
 read = [ "/" ]
 write = [ "/" ]
-tools = [ "cp", "mdsend", "mv" ]
+tools = [ "cp", "mv" ]

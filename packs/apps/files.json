@@ -411,10 +411,10 @@
     ],
     "do": [
      {
-      "run": "mdsend {path}"
-     },
-     {
-      "open": "mdview"
+      "open": "mdview",
+      "with": {
+       "want": "=path"
+      }
      }
     ]
    },

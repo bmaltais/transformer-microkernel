@@ -9,5 +9,5 @@ title = "Viewer"
 [permissions]
 host = false
 ask = false
-# It shows any file the person opens (the path is a state variable), and polls the hand-over file of mdsend.
+# It shows any file the person opens: Files opens it with the path in its `want` state (open-with), or the person types one.
 read = [ "/" ]
