@@ -358,7 +358,7 @@ why = "a brain that answers the person's own line may write a skill, never after
 
 [[raise]]
 date = "2026-12-16"
-pr = 196
+pr = 193
 by = 22
 service = "files"
 why = "a folder a line makes in a folder of the OS (mkdir /skills/x) is kept for the next line until a file lands in it (Cockpit._made), and a write into a folder that was never made says so instead of the kernel's bare cannot write (Cockpit._folder_hint); OS route considered: a folder is no layer entry and the kernel cannot know the layers' names"
