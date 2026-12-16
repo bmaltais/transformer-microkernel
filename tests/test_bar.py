@@ -20,7 +20,7 @@ from tmk import cockpit as C
 
 KNOWN = frozenset({"ls", "cat", "rm", "echo", "tas", "persist", "write", "grep", "mkdir", "touch", "wipe_it", "mytool"})
 META = frozenset(m.split()[0][1:] for m in C._META) | {"evolve", "compile", "pack"}      # every `:` command
-HIST = ["ls /home", "cat /home/a", ":stats", ":approve", "rm /x", "echo hi > /f", "show me the weather", "show me the weather", "remember that I like tea",
+HIST = ["ls /home", "cat /home/a", ":pins", ":approve", "rm /x", "echo hi > /f", "show me the weather", "show me the weather", "remember that I like tea",
         "ls /x; rm -rf /notes", "!rm /y", "tas /tmp/t.s", "persist /f", ":forget tea", "my password is hunter2", "ls /\u202etxt", "ls  /home", "a\nb", "ls /last"]
 
 
@@ -32,8 +32,8 @@ def view(history=HIST, cands=(), usage="", tools=("mytool",)):
 # ---- what a line may be -------------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("line,want,new", [
-    ("ls /home", "command", "command"), ("echo hi", "command", "command"), ("show me the weather", "english", "english"), (":stats", "meta", "meta"), (": help", "meta", "meta"),
-    (":recall tea", "meta", "meta"), ("?remember nothing", None, None), ("!ls /home", "command", "command"), (":history", "meta", "meta"), (":app clock", "meta", "meta"),
+    ("ls /home", "command", "command"), ("echo hi", "command", "command"), ("show me the weather", "english", "english"), (":pins", "meta", "meta"), (": help", "meta", "meta"),
+    (":recall tea", "meta", "meta"), ("?remember nothing", None, None), ("!ls /home", "command", "command"), (":memory", "meta", "meta"), (":app clock", "meta", "meta"),
     # each of these is a rule: drop the rule and the line comes through. A line the user sent comes back unless it deletes (`rm`, `>`), changes the OS (`tas`, `persist`),
     # decides something (a `:` line that is not a look, remember, forget) or holds a secret
     (":approve", None, None), (":trust /x", None, None), (":forget tea", None, None), (":remember x", None, None), (":budget 5", None, None), (":net-allow x.org", None, None),
@@ -78,7 +78,7 @@ def test_facts_hold_only_what_may_be_said_and_what_matters_first():
     assert f[:3] == ["typed ls /", "prev ls /last", "usage ls /home: lists a folder"] and f[3:5] == ["cand /home/", "cand /hub/"]
     past = [x for x in f if x.startswith("past ")]
     assert past[0] == "past command 1 0 0 ls /last" and "past english 2 11 0 show me the weather" in past   # newest first; a line sent twice counts 2
-    assert [x.split(" ", 5)[5] for x in past] == ["ls /last", "show me the weather", ":stats", "cat /home/a", "ls /home"]
+    assert [x.split(" ", 5)[5] for x in past] == ["ls /last", "show me the weather", ":pins", "cat /home/a", "ls /home"]
     for never in ("rm", "tas", "persist", "hunter2", "approve", "forget", "remember", "\u202e", "[Pasted", "a\nb", ">"):
         assert never not in "\n".join(f)
 

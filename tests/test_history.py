@@ -347,14 +347,20 @@ def said(ck, kind="output"):
     return [e["text"] for e in ck.events() if e["type"] == kind]
 
 
+def changes(ck):
+    """The fact /sys/changes.json (what `:history` listed), oldest first."""
+    ck.facts.forget()      # (a reading is kept for a moment)
+    return json.loads(ck.facts.text("changes")[0])
+
+
 def test_undo_takes_back_the_newest_change_whoever_made_it_and_history_lists_them(cockpit):
     ck, rt = cockpit("htop", "keep")
     assert ck.submit(":rm-cmd htop")["ok"] and ck.submit(":mv-cmd keep stay")["ok"]
-    assert ck.submit(":history")["ok"] and [ln.split()[0] for ln in said(ck)[-1].splitlines()] == ["change", "2", "1"]
+    assert [c["n"] for c in changes(ck)] == [1, 2]
     assert ck.submit(":undo")["ok"] and said(ck)[-1].splitlines()[0] == "took back change 2: renamed the tool keep to stay" and [e["name"] for e in rt.entries] == ["keep"]
     assert ck.submit(":undo")["ok"] and said(ck)[-1] == "took back change 1: removed the tool htop" and [e["name"] for e in rt.entries] == ["htop", "keep"]
     assert ck.submit(":undo")["ok"] and said(ck)[-1] == "no change to take back"
-    assert ck.submit(":history")["ok"] and said(ck)[-1].count("taken back") == 2
+    assert [bool(c["undone"]) for c in changes(ck)] == [True, True], changes(ck)
 
 
 def test_undo_n_takes_back_change_n_and_every_one_after_it_in_one_swap(cockpit):
@@ -386,7 +392,7 @@ def test_a_change_a_brain_made_on_a_line_that_named_nothing_is_said_and_each_kin
 
 def test_no_change_yet_is_said_in_plain_words(cockpit):
     ck, _ = cockpit()
-    assert ck.submit(":history")["ok"] and said(ck)[-1] == "no change yet"
+    assert changes(ck) == []
     assert ck.submit(":undo")["ok"] and said(ck)[-1] == "no change to take back"
 
 

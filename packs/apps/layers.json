@@ -1,0 +1,78 @@
+{
+ "name": "layers",
+ "def": {
+  "title": "Layers",
+  "about": "The layers: what each is, and a click on a row shows what it offers and what changed.",
+  "state": {
+   "sel": ""
+  },
+  "tick": 5000,
+  "data": {
+   "ls": "tmk.layers"
+  },
+  "on": {
+   "pick": {
+    "args": [
+     "id"
+    ],
+    "do": [
+     {
+      "set": {
+       "sel": "=\"\" if sel == id else id"
+      }
+     }
+    ]
+   }
+  },
+  "view": [
+   {
+    "type": "text",
+    "text": "=\"no layers found\" if len(if_none(ls, [])) == 0 else \"Click a layer for what it offers and what changed\"",
+    "tone": "dim"
+   },
+   {
+    "type": "table",
+    "columns": [
+     "name",
+     "type",
+     "what it is"
+    ],
+    "rows": {
+     "each": "=if_none(ls, [])",
+     "item": {
+      "id": "=it.name",
+      "cells": [
+       "=it.name",
+       "=it.type",
+       "=it.summary"
+      ]
+     }
+    },
+    "selected": "=sel",
+    "on_select": {
+     "on": "pick",
+     "with": [
+      "=id"
+     ]
+    },
+    "on_open": {
+     "on": "pick",
+     "with": [
+      "=id"
+     ]
+    },
+    "height": "fill"
+   },
+   {
+    "type": "text",
+    "text": "=find(ls, \"name\", sel).explain",
+    "show": "=find(ls, \"name\", sel) != None"
+   }
+  ],
+  "icon": "layers",
+  "window": {
+   "w": 560,
+   "h": 520
+  }
+ }
+}

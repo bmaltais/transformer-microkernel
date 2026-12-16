@@ -1,0 +1,5 @@
+# A click on a row shows its text, a second click on the same row hides it.
+
+[on.pick]
+args = ["id"]
+do = [ { set = { sel = '="" if sel == id else id' } } ]

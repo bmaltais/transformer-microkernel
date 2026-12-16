@@ -371,7 +371,7 @@ def test_a_card_with_an_image_uploads_draws_scrolls_and_is_deleted_on_removal(mo
     run(go())
 
 
-@pytest.mark.parametrize("key", ["f3", "f2", None])
+@pytest.mark.parametrize("key", ["f3", "f1", None])
 def test_a_picture_on_the_screen_is_not_taken_for_the_canvas_panel(monkeypatch, key):
     """Textual finds widgets by the name of their class: the picture's once was the panel's (Canvas), and any message after a picture crashed the screen."""
     use(monkeypatch, "kitty")

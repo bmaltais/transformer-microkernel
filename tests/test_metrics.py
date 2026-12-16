@@ -57,7 +57,7 @@ def test_turn_kinds_counts_and_the_share_of_local_turns():
     ck = Fake()
     m = Metrics(ck, clock=lambda: 100.0)
     ck.turn_of("ls", out("ls", 10, 0.2), ctx=10, tok_s=50)
-    ck.turn_of(":stats", out(":stats"))                                    # meta line
+    ck.turn_of(":pins", out(":pins"))                                    # meta line
     ck.turn_of("curl x", out("curl https://x"))
     ck.turn_of("boot", out("startup"))
     ck.turn_of("bad line")                                                 # refused before any output

@@ -141,7 +141,7 @@ def test_help_and_completion_know_the_new_lines(mk):
     assert ":rm-cmd NAME" in texts(ck)[-1] and ":mv-cmd OLD NEW" in texts(ck)[-1]
     typed = panels.help_text(100, None, PT.help_text()).plain
     assert ":rm-cmd NAME" in typed and ":mv-cmd OLD NEW" in typed
-    assert ck.complete(":rm") == [":rm-app", ":rm-cmd"] and ck.complete(":mv") == [":mv-cmd"]
+    assert ck.complete(":rm") == [":rm-cmd"] and ck.complete(":mv") == [":mv-cmd"]
     assert ck.complete(":rm-cmd h") == ["htop", "htop2"] and ck.complete(":mv-cmd k") == ["keep"] and ck.complete(":rm-cmd ") == ["htop", "htop2", "keep"]
     assert ck.complete(":mv-cmd htop ") == [] and ck.complete(":mv-cmd htop ne") == []        # the new name is free text, not a path
 

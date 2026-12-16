@@ -373,7 +373,7 @@ class Brain:
         return f"{type(self).__name__}({self.name!r})"
 
     def model_shown(self) -> str:
-        """The model this brain uses, for `:brains`; "" when it has none to name."""
+        """The model this brain uses, for the fact /sys/scores.json; "" when it has none to name."""
         return getattr(self, "model", None) or ""
 
     def ask(self, system, prompt, attachments=(), cancel=None, on_event=None) -> str:

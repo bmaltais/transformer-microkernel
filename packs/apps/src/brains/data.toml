@@ -1,0 +1,4 @@
+tick = 2000
+
+[data]
+sc = "tmk.scores"

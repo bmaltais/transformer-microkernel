@@ -174,7 +174,7 @@ def test_a_meta_line_does_not_answer_the_brains_question(mk):
     teach(ck)
     ck.router.brains[0].replies += [reply(say="Shall I build it?"), reply(say="Built.")]
     ck.submit("think about a dice tool")
-    ck.submit(":stats")
+    ck.submit(":pins")
     assert ck.submit(LINE)["ok"] and ck.telemetry()["reflex_hits"] == 0 and texts(ck, "say")[-1] == "Built."
 
 

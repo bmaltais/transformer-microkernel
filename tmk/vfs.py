@@ -287,7 +287,7 @@ class VFS:
         self.fault = None                 # the last exception `call` did not expect (a bug, never a bad request)
         self.rejected: list[str] = []     # entries of root_fs that could not be mounted
         self._mounts = []                 # the paths grafted by `mount`
-        self._next, self._next_at, self._unscoped = 0, 0, 0
+        self._next, self._next_at, self._unscoped, self.removing = 0, 0, 0, False
         self._undo, self._logged, self._held, self._noted, self._gone, self._pipes = [], set(), [], set(), [], []
         self._cache = (None, b"")
         self.root = MemDir(self)
@@ -694,8 +694,12 @@ class VFS:
             self._guard(p, True)
         for _, p in tree:
             self._note(p, removal=True)
-        for n, _ in tree:
-            self._unlink(n.parent, n)
+        self.removing = rec      # (a folder that keeps its files, like /sys/ui/NAME, gives them up only to the removal of the whole folder)
+        try:
+            for n, _ in tree:
+                self._unlink(n.parent, n)
+        finally:
+            self.removing = False
         return 0
 
     @staticmethod

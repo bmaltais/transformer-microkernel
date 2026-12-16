@@ -1,0 +1,18 @@
+[[view]]
+type = "text"
+text = '="no layers found" if len(if_none(ls, [])) == 0 else "Click a layer for what it offers and what changed"'
+tone = "dim"
+
+[[view]]
+type = "table"
+columns = [ "name", "type", "what it is" ]
+rows = { each = "=if_none(ls, [])", item = { id = "=it.name", cells = [ "=it.name", "=it.type", "=it.summary" ] } }
+selected = "=sel"
+on_select = { on = "pick", with = [ "=id" ] }
+on_open = { on = "pick", with = [ "=id" ] }
+height = "fill"
+
+[[view]]
+type = "text"
+text = '=find(ls, "name", sel).explain'
+show = '=find(ls, "name", sel) != None'

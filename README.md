@@ -154,7 +154,7 @@ pseudocode, with no brain at all.
 
 ### The layers
 
-The base is at the bottom. Everything above it is yours, lives in the state directory, and can be shown with `:layers` and `explain NAME`.
+The base is at the bottom. Everything above it is yours, lives in the state directory, and can be shown with `cat /sys/layers.json` (the `layers` app, F5) and `explain NAME`.
 
 ```mermaid
 flowchart BT
@@ -177,8 +177,8 @@ flowchart BT
 | `reflex` | Lines it answers by itself since a brain gave the same answer three times | `:reflexes` |
 | `memory` | Facts you told it | `:remember` `:recall` `:memory` `:forget` |
 | `trace` | The lines you typed lately and what they ran: what `:sleep` learns from | `:sleep` |
-| `evo` | Which better versions of a command were tried, and which won | `:evolve` `:evolution` `:devolve` |
-| `history` | Every change made to a command you grew, an app, a key, the layout, the look, an element or a skill: who made it, what and why | `:undo` `:history` |
+| `evo` | Which better versions of a command were tried, and which won | `:evolve` `cat /sys/evolution.json` `:devolve` |
+| `history` | Every change made to a command you grew, an app, a key, the layout, the look, an element or a skill: who made it, what and why | `:undo` `cat /sys/changes.json` |
 | `ui`, `style` | Apps, function keys, layout, theme | `:app` `:undo-ui`; the files `/etc/keys/KEY`, `/etc/style/KEY` and `/etc/desk/{layout,autostart}` |
 | `packs` | Tools from others, as source you can read | `:pack` |
 
@@ -227,7 +227,7 @@ flowchart LR
 - **`:evolve NAME`** lets brains compete to make a command cheaper. No brain is the judge: each version has to print exactly what the old one prints.
   `:devolve` puts the old one back, as a change of its own that `:undo` takes back. It only touches what `:evolve` installed, never another change by a brain.
 - **`:undo`** takes back the last change, whoever made it and whatever it changed: a command (a brain's edit, `:evolve`, `:compile`, a typed `tas`, `:rm-cmd`, `:mv-cmd`
-  or a new command), an app, a key, the layout, the look, an element or a skill. `:undo 4` takes back change 4 and every change after it, in one command. `:history` lists the changes with who made them and why. A file you saved with `persist` stays.
+  or a new command), an app, a key, the layout, the look, an element or a skill. `:undo 4` takes back change 4 and every change after it, in one command. `cat /sys/changes.json` lists the changes with who made them and why. A file you saved with `persist` stays.
 - **`:budget N`** is how many calls a day the system may make by itself to a brain outside this machine. It is 0 until you set it.
 
 ### What holds it together
@@ -385,14 +385,14 @@ built dice (dice)
 
 - **Brains:** with no setup it uses the `claude` CLI if you have it. To add a local server (llama-server, ollama, vLLM) or Gemini,
   write `brains.toml` in the state directory; the top of [`tmk/brains.py`](tmk/brains.py) has an example. With several, the
-  router learns from a scorecard (`:brains`) which one to ask for which kind of task.
+  router learns from a scorecard (the `brains` app, F4, or `cat /sys/scores.json`) which one to ask for which kind of task.
   A `claude` brain with no `model` in its entry (and the one you get with no file at all) runs **sonnet**. To change that, write the model in the OS file `/etc/model`
   (one line: `sonnet`, `opus`, `haiku` or a full model id), for example `echo opus > /etc/model`, or ask a brain to; a missing or empty file is sonnet, and a line that is not a
   model name is ignored with a note. It takes effect at your next question, also in a conversation that is open (the old `claude` process ends and the record is sent again).
-  A `model = "..."` in `brains.toml` wins over the file for that brain. `:brains` shows the model each brain uses.
-  Claude and OpenAI entries can set `effort = "low"`, `"medium"` or `"high"`; `:brains` shows configured effort. Claude needs a CLI that supports
+  A `model = "..."` in `brains.toml` wins over the file for that brain. The `brains` app shows the model each brain uses.
+  Claude and OpenAI entries can set `effort = "low"`, `"medium"` or `"high"`; The `brains` app shows configured effort. Claude needs a CLI that supports
   `--effort`, while OpenAI-compatible servers that reject `reasoning_effort` are retried without it and noted once; `command` brains put flags in `command`.
-  Each brain keeps one conversation until you type `:clear` (in memory only; `:brains` shows its size; `--one-shot` asks a fresh brain per question instead).
+  Each brain keeps one conversation until you type `:clear` (in memory only; the `brains` app shows its size; `--one-shot` asks a fresh brain per question instead).
   Web text read in an earlier turn does not stop a request you type: when the answer would wait only because of it and nothing but reads was done so far, that text and those conversations are dropped and the same line is asked again.
 - **Writing more than one line** (both frontends): Enter sends, Shift+Enter, Alt+Enter or Ctrl+J starts a new line, and the prompt grows with the
   text, then scrolls. (A terminal without the kitty keyboard protocol cannot tell Shift+Enter or Alt+Enter from Enter: use Ctrl+J there.) A paste keeps every line and never sends by
@@ -428,7 +428,7 @@ built dice (dice)
 - **Evolution:** `:evolve NAME` asks every brain for a cheaper version of a tool you grew; `:evolve NAME TASK -- COMMAND => OUTPUT -- COMMAND => OUTPUT` asks for a
   new one (two examples with different outputs at least: a brain sees the first, never the others). A tool is made cheaper only when what
   it prints on your commands and files has at least two different texts, so a program that prints one constant cannot win. Each answer is built and run in a throwaway copy of your state on your own commands (or your examples), and only a proven,
-  cheaper winner is installed. `:evolution` lists the rounds and `:devolve [NAME]` puts the old tool back, and leaves the changes made since; repeat it to go back one more version. No brain judges anything.
+  cheaper winner is installed. `cat /sys/evolution.json` lists the rounds and `:devolve [NAME]` puts the old tool back, and leaves the changes made since; repeat it to go back one more version. No brain judges anything.
 - **Pseudocode:** `:compile NAME FILE` turns indentation-based pseudocode in a kernel file into a tool, with no brain: the compiler is itself a
   tool built from `packs/pseudo/pseudo.c` the first time.
 - **Packs:** share tools as one file. `python -m tmk.packs export packs/textkit textkit.tmk` makes one (it refuses to pack a secret);
@@ -443,22 +443,22 @@ built dice (dice)
   (Right or End takes it, Ctrl+Right one word; Enter never sends it), a one-line hint in the status row, and the order of Tab's options. It only chooses, and the host checks every
   offer: it offers a line you typed before (a plain English one after one send, from 4 characters), or a name of a command or file that tmk knows (a plain one) when the line it makes only reads. A line you typed comes back unless it deletes or overwrites (`rm`, `>`), changes the OS (`tas`, `persist`), decides something (`remember`, `forget`, a `:` command that changes something) or holds a secret. While a question waits for your word it offers nothing. With the bar off, late or broken the prompt is as it was.
   `:bar off` and `:bar on` keep your choice. What you type stays in the bar's own engine's memory; no file of it is written.
-- **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 stats, F3 canvas (the UIs drawn so far and your pins),
-  F4 brains, F5 layers and tools, F10 quit. The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
-  below that it takes its place. The browser desktop has no panels (a window of an app, or `:stats` typed in the Terminal, does the job).
+- **Function keys** (`--tui`, listed in the bottom bar, also clickable): F1 help, F2 the telemetry app, F3 canvas (the UIs drawn so far and your pins),
+  F4 the brains app, F5 the layers app, F10 quit (F2, F4 and F5 are keys of `/etc/keys`, like any other, and open a window). The same key or Esc closes a panel. From 100 columns a panel opens beside the transcript,
+  below that it takes its place. The browser desktop has no panels (a window of an app does the job).
 - **HTML mini-apps** (`--tui`): press **Open** on a mini-app block to show it in a sandboxed browser frame; its callbacks return to the same cockpit.
   The temporary mini-app server stops when the TUI exits, and a headless terminal explains when no window can be opened.
-- **Brain trace** (`--tui`): type `:trace` to watch a brain work, also while it is working: the request it got (secrets behind placeholders), its thinking, the answer as it streams, then its
+- **Brain trace** (the `calls` app, `:app calls`): watch a brain work, also while it is working: the request it got (secrets behind placeholders), its thinking, the answer as it streams, then its
   say and actions, and the builds and checks of the turn. It shows the last 20 brain calls (a turn, a mini-app's question, `:sleep`, `:evolve`), read-only, in memory only
-  (`:forget` and `:clear` empty it). It has no key until you give it one: `echo trace > /etc/keys/f7`. The browser and the console only say where it is.
-- **Stats** are live: tokens per turn, tok/s, the share of turns the local weights did without a brain, latency per command, memory and
+  (`:forget` and `:clear` empty it). It has no key until you give it one: `echo app:calls > /etc/keys/f7`.
+- **Stats** are live (the `telemetry` app, F2): tokens per turn, tok/s, the share of turns the local weights did without a brain, latency per command, memory and
   direct memory access, active layers and tools.
 - **Omarchy:** on an [Omarchy](https://omarchy.org) desktop both frontends take the colours of the active theme and follow `omarchy theme set`
   while they run. `--ui` also takes the monospace font and the size from your terminal's config. Elsewhere they keep their own look.
 - `!text` forces the kernel, `?text` forces a brain, `:help` lists the rest.
 - **State** (files, folder, grown commands, pins, notes, history) lives in `~/.local/share/tmk-os/default`, the same `--state-dir` as
   `--interactive`. One cockpit at a time.
-- **What is in here?** `:layers` lists the layers of your state with one line each; `explain memory` (or any layer) says what it offers, how to
+- **What is in here?** The `layers` app (F5) lists the layers of your state with one line each, and a click shows what one is; `explain memory` (or any layer) says what it offers, how to
   use it and what changed last. No brain is asked. From the command line: `run.py --layers`, `run.py --explain memory`.
 - **Secrets stay out of files.** A brain you configured sees what you type or attach as it is, as Claude Code does. Keys, passwords, card numbers, e-mail addresses and the like are
   replaced by a placeholder in the brain trace and in what an app reads (`tmk.stats`), and a line that holds one is not recorded in the trace and reflex files; a pack export refuses it. It is a filter, not a guarantee.
@@ -495,7 +495,7 @@ view, a little state and what each click or key does. Three ship with tmk-os and
 (`calc`), a system monitor (`sysmon`: CPU, memory, disk, network, GPU and processes) and `telemetry` (tokens, speed, brain calls). With no
 `ui.tmk` yet, the cockpit looks as it always did, plus one way in: F6 in the terminal, the launcher in the browser.
 
-- **Open and close:** `:apps` lists them, `:app calc` opens one, `:close calc` (or `:close all`) closes. F6 opens the Apps list in the terminal
+- **Open and close:** F6 (or the launcher) lists them, `:app calc` opens one, `:close calc` (or `:close all`) closes. F6 opens the Apps list in the terminal
   (Enter opens). In the browser the launcher tile of the dock opens the launcher: type to search, Enter opens,
   Esc closes. An app is removed from its window's menu (its Undo takes the last change back); the look is the files of `/etc/style`.
 - **Function keys:** a file for each key, in `/etc/keys` (`ls /etc/keys` lists them, `cat /etc/keys/f7` says what F7 does, `rm /etc/keys/f7` puts the default back). `echo app:sysmon > /etc/keys/f7` makes F7 open that app, focus it when it is open and close it when it has the focus. F2 to F9 can be
@@ -523,11 +523,11 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   A window keeps the size you gave it when the page goes narrow and wide again.
 - **Ask a brain:** `make me an app called disk that shows how full / is, with a refresh button` is a typed request like any other. A brain may
   make, replace or remove an app, open one, change the keys, the layout and the look, and click, type and test in an open window of an app (`use`; it opens a closed one), only on a line you typed (never from a button or an app),
-  and what it wants to change shows first when web text shaped it (`:approve`). `:rm-app NAME` removes one with its keys.
+  and what it wants to change shows first when web text shaped it (`:approve`). `rm -r /sys/ui/NAME` removes one with its keys (its saved state stays: `:undo` brings the app back whole, and a new app of that name starts empty).
 - **Write one yourself:** an app can be a folder of small commented files that stays its source: `:app examples/apps/counter` checks it, runs its tests and
   installs it, and after an edit the same line updates the open window. Its `tests.spec` clicks buttons, sends forms and clicks, opens and toggles table rows and tree items by their hidden ids. The guide is [examples/apps](examples/apps/README.md).
 - **Apps and the brain:** the brain is a service apps are clients of. An app may ask it from any handler, when it opens and on a timer, and many requests run at once beside what you
-  type (`examples/apps/weather` updates itself every 15 minutes). A window with requests out is marked in its title bar. `:requests` lists them (the last 50, with the app, who asked, the
+  type (`examples/apps/weather` updates itself every 15 minutes). A window with requests out is marked in its title bar. `cat /sys/requests.json` lists them (the last 50, with the app, who asked, the
   brain, the hosts fetched and how it ended) and `:requests stop [APP]` takes them back; the app is told. An app that asks by itself has an hour's budget of 30 requests (120 for all apps).
 - **Restyle:** the look is a file for each setting in `/etc/style` (`ls /etc/style` lists them, `cat /etc/style/theme` shows one). `echo nord > /etc/style/theme`, `echo roomy > /etc/style/density`, `echo 4 > /etc/style/radius`,
   `echo 0.9 > /etc/style/opacity` and so on; `rm` of a file, or `default` in it, takes the setting out again, and `/etc/style/accent` is the hue (0 to 360) of every app face. A wrong value fails the line and changes nothing. `:undo` takes the change back. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme
@@ -536,10 +536,10 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   `ui.tmk`; not set, the page is half and half) is the share of the canvas column, and the apps listed in `layout.panes` sit in that column above
   the cards instead of floating over the page. In the desktop layout neither applies: every window floats. `/etc/desk/autostart` names the apps that open at start (`echo "clock pin:notes" > /etc/desk/autostart`; `rm` for none).
 - **Undo:** `:undo` takes back the last change, of these or of a command; `:undo-ui` takes back the last change of the apps, the keys, the layout or the look,
-  as far back as `:history` goes (200 changes).
+  as far back as `/sys/changes.json` goes (200 changes).
 - **Kept in** `ui.tmk` (apps, keys, layout, apps that open at start) and `style.tmk` (the look) in the state directory, mode 0600, each change recorded in `history.tmk`,
   so a file that breaks is put aside and the last good one comes back. Edit one by hand and the open windows follow within a second.
-  `:layers` lists both; `explain ui` and `explain style` say what each offers and what changed last. Window positions are not kept in them: the browser
+  The `layers` app lists both; `explain ui` and `explain style` say what each offers and what changed last. Window positions are not kept in them: the browser
   keeps them for the tab, the terminal until it ends.
 - **Data:** an app may show what this machine reads (`host.*`: CPU, memory, disk, network, processes, GPU) and tmk's own figures. Those readings are in no
   prompt of their own accord, so an app that shows them cannot ask a brain or run a command you can see. A brain sees them only when it reads that window (process names
@@ -666,7 +666,7 @@ tmk/ssh_server.py        SSH console bridge (asyncssh)
 tmk/cockpit.py           The cockpit core behind --tui (tmk/tui.py) and --ui (tmk/webui.py, tmk/web/); see docs/ARCHITECTURE.md
 tmk/metrics.py, theme.py Figures of the terminal's stats panel; colours and font of an Omarchy desktop
 tmk/security.py, policy.py, gate.py   Secrets, trust and the profiles that limit a brain
-tmk/manifest.py, introspect.py       What each layer says about itself; :layers and explain
+tmk/manifest.py, introspect.py       What each layer says about itself; /sys/layers.json and explain
 tmk/packs.py             Export, import, list and remove packs (python -m tmk.packs)
 tmk/uiexpr.py, apps.py   The expression language and the app definitions: apps are data, never code (M6)
 tmk/appspec.py           An app written as a folder of commented spec files, compiled into that definition (python -m tmk.appspec)

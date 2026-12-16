@@ -160,7 +160,7 @@ class Gate:
         self.self_spend = self_spend        # tmk.policy.Spend of the calls nobody typed (`ask(own=True)`); None counts nothing, and no remote brain is called by itself
         self.net_allow = tuple(net_allow)
         self.windows = None      # the cockpit's `path -> (lowest trust of the windows a read of it shows, the name of that window)`
-        self.brainlog = BrainLog(self.scrub)  # what the last calls were asked and answered, for `:trace` (tmk/brainlog.py): memory only, scrubbed
+        self.brainlog = BrainLog(self.scrub)  # what the last calls were asked and answered, for /sys/calls.json (tmk/brainlog.py): memory only, scrubbed
         self.tokens = TokenUse()    # the figures of the calls (tmk/tokenuse.py): the data of the app source `tmk.brains`
 
     @classmethod
@@ -569,8 +569,8 @@ class Gate:
         if action.kind == "app":
             return (f"make or replace the app {_show(a['name'])}, whole definition:\n{_show(json.dumps(a['def'], indent=1, ensure_ascii=False), _TEXT)}" if "def" in a else
                     f"change the app {_show(a['name'])}, paths and their new values:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}")
-        if action.kind in ("remove_app", "open_app"):
-            return f"{action.kind.replace('_app', '')} the app {_show(a['name'])}"
+        if action.kind == "open_app":
+            return f"open the app {_show(a['name'])}"
         if action.kind == "use":
             do = a["do"]      # (any JSON value: `Cockpit._do_use` refuses a bad one when it runs)
             return f"click, type and resize in the window of the app {_show(a['name'])}:\n{_show(chr(10).join(do) if isinstance(do, list) and all(isinstance(x, str) for x in do) else json.dumps(do), _TEXT)}"

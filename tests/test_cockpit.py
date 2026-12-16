@@ -206,12 +206,6 @@ def texts(ck, type_="output"):
     return [e["text"] for e in ck.events() if e["type"] == type_]
 
 
-def test_layers_pairs_the_runtime_layers_with_the_sorted_tools(make):
-    ck, rt = make()
-    rt.grown = {"b", "a"}
-    assert ck.layers() == {"layers": [{"name": "base", "type": "BASE", "bytes": 1}], "tools": ["a", "b"]}
-
-
 def test_native_command_goes_to_the_kernel_without_a_brain(make):
     brain = FakeBrain("b", [])
     ck, rt = make(brain)
@@ -658,7 +652,6 @@ def test_meta_lines(make):
     assert [e for e in ck.events() if e["type"] == "ui"][-1]["pinned"] == "dice"
     assert ck.submit(":unpin dice")["ok"] and ck.pins() == []
     assert not ck.submit(":open")["ok"] and not ck.submit(":nope")["ok"] and not ck.submit(":unpin")["ok"]
-    assert ck.submit(":brains")["ok"] and "brain" in texts(ck)[-1] and ck.submit(":stats")["ok"] and "tok_s: 1.0" in texts(ck)[-1]
 
 
 def test_retry_and_correction_call_correct_last_once(make):
@@ -692,7 +685,6 @@ def test_saved_notes_reach_the_next_prompt_and_the_user(make):
     ck, _ = make(b)
     assert ck.submit("remember that the cat is called Miso")["ok"] and ck.submit("what is the name of my pet")["ok"]
     assert "Miso" not in b.calls[0][1].split("Request:")[0] and "/memory/cat.txt: the cat is called Miso" in b.calls[1][1]
-    assert ck.submit(":notes")["ok"] and "called Miso" in texts(ck)[-1]
 
 
 def test_a_missing_folder_is_a_plain_error(make):

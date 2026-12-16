@@ -38,7 +38,7 @@ MAX_CHANGES, MAX_ENTRY_BYTES = 200, 3 << 20    # changes kept; bytes of kept tex
 SUMMARY = ("The changes made to your grown tools and to your apps, looks, elements and skills, with who made each one and why, and what puts each back. "
            "A tool's source may hold a value you typed. Private: never exported.")
 CAPABILITIES = (Capability("command", "undo", ":undo", "takes back the last change, to a tool or a layer"),
-                Capability("command", "history", ":history", "lists the changes made to the tools and the layers"))
+                Capability("store", "changes", "cat /sys/changes.json", "lists the changes made to the tools and the layers"))
 _TYPES = {"n": int, "time": int, "who": str, "why": str, "web": bool, "undone": bool, "tools": list, "renamed": list, "before": list, "layer": str}
 BUSY = "another change is under way"
 

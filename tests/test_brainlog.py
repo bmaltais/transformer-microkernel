@@ -1,4 +1,4 @@
-"""tmk/brainlog.py: the ring of the last brain calls behind `:trace`. No cockpit, no brain: bounds, copies, threads."""
+"""tmk/brainlog.py: the ring of the last brain calls behind the calls app (/sys/calls.json). No cockpit, no brain: bounds, copies, threads."""
 import os
 import sys
 import threading

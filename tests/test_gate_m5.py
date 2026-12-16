@@ -29,7 +29,7 @@ from test_m5_cockpit import Evolution as FakeEvolution
 from tmk import cockpit as C
 from tmk import evo as E
 from tmk import history as HI
-from tmk import introspect, panels
+from tmk import introspect
 from tmk import layers as L
 from tmk import manifest as MF
 from tmk import memory as M
@@ -362,7 +362,7 @@ def test_6_evolve_says_web_when_a_brain_failed_with_a_message_and_evolution_and_
     assert ck.submit(":evolve dice")["ok"] and trusts(ck)[-1] == Trust.WEB
     evo.result = E.Result(True, [{"brain": "x", "verdict": "won", "why": "", "tokens": 5, "seconds": 0, "digest": "ab"}], "ok", "dice is installed")
     assert ck.submit(":evolve dice")["ok"] and trusts(ck)[-1] == Trust.LOCAL
-    assert ck.submit(":evolution")["ok"] and ck.submit(":devolve dice")["ok"] and trusts(ck)[-2:] == [Trust.LOCAL, Trust.LOCAL]
+    assert ck.submit(":devolve dice")["ok"] and trusts(ck)[-1] == Trust.LOCAL
 
 
 def test_6_compile_says_what_the_file_said_with_the_trust_of_the_file(mk):
@@ -436,7 +436,7 @@ def test_4_evo_says_what_it_offers_and_holds_no_text_a_user_typed(ar):  # noqa: 
     ar.run("lines", EvoBrain("a", fenced(src("3 lines\n", 400))))
     path = os.path.join(ar.state.path, E.NAME)
     man = MF.describe(L.read_head(path))
-    assert [(c.name, c.example) for c in man.capabilities] == [("evolution", ":evolution"), ("devolve", ":devolve NAME")] and man.summary == E.SUMMARY
+    assert [(c.name, c.example) for c in man.capabilities] == [("evolution", "cat /sys/evolution.json"), ("devolve", ":devolve NAME")] and man.summary == E.SUMMARY
     assert b"zebra" not in L.read_head(path).manifest and b"tally" not in L.read_head(path).manifest
     assert "is back as it was" in ar.ev.devolve("lines")
     assert MF.describe(L.read_head(path)).capabilities == man.capabilities
@@ -492,7 +492,7 @@ def test_5_the_put_back_after_a_failed_live_check_is_the_hosts(ar):  # noqa: F81
 
 
 # ---- 8. the new layers describe themselves where the user looks ----------------------------------------------------------------------------
-def test_8_trace_and_evo_come_in_stack_order_with_what_they_offer_in_explain_and_in_the_layers_panel(ar):  # noqa: F811
+def test_8_trace_and_evo_come_in_stack_order_with_what_they_offer_in_explain_and_in_the_layers_fact(ar):  # noqa: F811
     ar.trace.add("tally the lines", "/home", ["lines /home/a"], "claude", True, T.KEYBOARD)
     ar.trace.save()
     ar.run("lines", EvoBrain("a", fenced(GOOD)))
@@ -504,11 +504,8 @@ def test_8_trace_and_evo_come_in_stack_order_with_what_they_offer_in_explain_and
     assert "trace layer, private" in said and "command" in said and ":sleep" in said and "tally the lines" not in said
     said = introspect.explain(infos, "evo.tmk")
     assert "evo layer, private" in said and ":devolve NAME" in said
-    table = introspect.table(infos)
-    assert next(ln for ln in table.splitlines() if ln.startswith("trace")).split()[1:3] == ["trace", "(private)"]
-    rows = [{"name": i.name, "type": i.type.name, "bytes": 1, "summary": i.manifest.summary, "generation": i.manifest.generation} for i in infos if i.manifest]
-    text = panels.layers_text(("ok", {"layers": rows, "tools": ["lines"]}), 100, None).plain
-    assert text.index("trace") < text.index("evo") and T.SUMMARY[:40] in text and "lines" in text
+    rows = [{"name": i.name, "summary": i.manifest.summary} for i in infos if i.manifest]      # (what the app `layers` draws from /sys/layers.json)
+    assert [r["name"] for r in rows].index("trace") < [r["name"] for r in rows].index("evo") and any(T.SUMMARY[:40] in r["summary"] for r in rows)
 
 
 # ---- round three (F4) -----------------------------------------------------------------------------------------------------------------------

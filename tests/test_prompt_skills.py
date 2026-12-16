@@ -166,8 +166,8 @@ def test_a_reflex_that_writes_a_skill_is_not_the_persons_own_write(ck):
         assert ck.submit("turn my help off")["ok"]
     assert ck.submit("rm /skills/help/off")["ok"] and ck.skills.doc["off"] == []
     assert ck.submit("turn my help off")["ok"] and ck.skills.doc["off"] == ["help"]      # a reflex replay: no brain is asked
-    ck.submit(":history")
-    assert texts(ck)[-1].splitlines()[1].split()[3:5] == ["brain:reflex", "skill"], texts(ck)[-1]
+    last = ck.facts.read("changes", False)[0][-1]      # /sys/changes.json
+    assert last["who"] == "brain:reflex" and last["why"].startswith("skill"), last
 
 
 def test_a_line_a_person_types_after_a_brain_answered_is_theirs_not_that_brains(ck):

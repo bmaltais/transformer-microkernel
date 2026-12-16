@@ -1,0 +1,8 @@
+# The layers panel (it was F5, `:layers` and `:explain`) as an app: every layer of this tmk, and the long text of the one you click.
+# It draws /sys/layers.json; `cat` shows the same data.
+
+[app]
+name = "layers"
+version = "1.0.0"
+summary = "The layers: what each is, and a click on a row shows what it offers and what changed."
+title = "Layers"

@@ -300,7 +300,7 @@ def _text(value):
 
 
 def capabilities(policy: Policy) -> tuple[Capability, ...]:
-    """One `limit` per field, the example is the value: `:layers` shows the profile with no engine and no brain."""
+    """One `limit` per field, the example is the value: `explain policy` shows the profile with no engine and no brain."""
     about = {**_ABOUT, **{k: a for k, a in _ABOUT_QUOTA.items() if getattr(policy, k) is not None and (k != "self_calls" or policy.self_calls)}}   # a limit that is not set (no self calls: 0) adds no row
     shown = {k: "the hosts of --net-allow" if k == "hosts" and policy.net == "allowlist" and policy.hosts is None else _text(getattr(policy, k))
              for k in about}

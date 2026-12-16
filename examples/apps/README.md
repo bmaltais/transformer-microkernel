@@ -277,7 +277,7 @@ no `open`, no `close`.
   nothing of the request is shown in the transcript, remembered or learned from.
 - **Secrets are placeholders.** What looks like a secret or is personal (a key, an e-mail address, a phone or card number) goes to the brain as a placeholder and comes back as one, such as `[secret-1a2b:1:email]`: an app is never given the text itself.
 - **Trust.** The answer has at most the trust of the brain, and the web's after a fetch: the window is marked `web` and what it does next waits for `:approve`, as for any text from the web.
-- **Seeing and stopping.** A window with requests out has a small mark in its title bar. `:requests` lists the last 50 (app, who asked, brain, hosts fetched, how it ended) and `:requests stop [APP]` takes back what is out: the app gets the failure "stopped by the user".
+- **Seeing and stopping.** A window with requests out has a small mark in its title bar. `cat /sys/requests.json` lists the last 50 (app, who asked, brain, hosts fetched, how it ended) and `:requests stop [APP]` takes back what is out: the app gets the failure "stopped by the user".
   Closing the window ends its requests without telling it. Replacing its definition (when the state stays) and `:forget` (when the text was not in the app) tell the app that they ended, with the sentence "ended: the app was changed"
   or "ended by :forget": its `failed` handler gets it, or the window shows it. An app whose state started anew hears nothing: its open triggers run.
 - **In `tests.spec`.** Opening runs the open triggers, `every` makes the timers due, `<text>` answers the last request, `fail` makes it fail, `! ask TEXT` says what was asked. [`weather/tests.spec`](weather/tests.spec) tests an answer in the wrong form, a failure and a second city.
@@ -294,7 +294,7 @@ no `open`, no `close`.
   ```
 
   then `:app ~/tmk-apps/laps`. Any earlier version installs again this way, however long ago it was.
-- **Remove it:** `:rm-app laps` (and `:undo-ui` if you did not mean it: the app comes back, its saved state does not). The folder stays.
+- **Remove it:** `rm -r /sys/ui/laps` (and `:undo-ui` if you did not mean it: the app comes back with its saved state; a different app that later takes the name starts empty). The folder stays.
 
 ## Tables
 
