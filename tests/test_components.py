@@ -1,7 +1,6 @@
 """components.tmk (tmk/components.py): the layer, the elements that ship, the checks, the files of /components (the writes are in tests/test_os_files.py), the skill's list.
 A scratch state dir per test; the faces in a browser are in tests/test_desk_page.py."""
 
-import json
 import os
 import pathlib
 import sys
@@ -225,8 +224,7 @@ def prompt(w, line):
 def test_components_are_a_layer_like_the_others_and_explain_names_the_file_that_undoes_an_off(world):
     w = world(reply(say="ok"))
     switch(w.components, "chip", False)
-    w.ck.submit("cat /sys/layers.json")
-    assert "components" in [row["name"] for row in json.loads(texts(w.ck)[-1])]
+    assert "components" in [row["name"] for row in w.ck.facts.read("layers", False)[0]]      # /sys/layers.json
     w.ck.submit("explain components")
     assert "element chip off" in texts(w.ck)[-1] and "rm /components/chip/off" in texts(w.ck)[-1]
     layers = prompt(w, "what is the weather").split("\n\n")[0]

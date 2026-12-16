@@ -397,7 +397,7 @@ def test_tab_in_the_terminal_completes_and_the_focus_stays_in_the_prompt(live, p
     page.eval("document.querySelector('.tmk-line').focus()")
     page.type(":a")
     page.key("Tab")
-    page.wait("document.querySelector('.tmk-hints').textContent.includes(':apps')", what="the candidates in the hint row")      # several: they are listed, what they share is filled in
+    page.wait("document.querySelector('.tmk-hints').textContent.includes(':approve')", what="the candidates in the hint row")      # several: they are listed, what they share is filled in
     assert page.eval(PROMPT).startswith(":app") and page.eval(IN_PROMPT)
     page.pump(0.3)
     assert page.eval(IN_PROMPT)      # (the browser would have moved it to the next control)

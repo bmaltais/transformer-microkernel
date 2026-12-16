@@ -1,6 +1,5 @@
 """The brain's prompt is text the person can read and edit (9a): the system prompt is the skill `core`, filled, and two sentences of the gate that stay in the host;
 the language, the apps and the UI are skills a request carries when its words match. A real cockpit on a scratch state and a scripted brain."""
-import json
 import os
 import sys
 
@@ -167,8 +166,7 @@ def test_a_reflex_that_writes_a_skill_is_not_the_persons_own_write(ck):
         assert ck.submit("turn my help off")["ok"]
     assert ck.submit("rm /skills/help/off")["ok"] and ck.skills.doc["off"] == []
     assert ck.submit("turn my help off")["ok"] and ck.skills.doc["off"] == ["help"]      # a reflex replay: no brain is asked
-    ck.submit("cat /sys/changes.json")
-    last = json.loads(texts(ck)[-1])[-1]
+    last = ck.facts.read("changes", False)[0][-1]      # /sys/changes.json
     assert last["who"] == "brain:reflex" and last["why"].startswith("skill"), last
 
 

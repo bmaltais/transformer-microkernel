@@ -383,14 +383,14 @@ class _Dir(Node):
 
 
 class _Folder(_Dir):
-    """A folder of /sys/ui that `rm -r` can take away: `drop(name)` is told of each entry that goes (it may refuse with OSError), and a rollback puts the node back."""
+    """A folder of /sys/ui that `rm -r` can take away: `drop(name, whole)` is told of each entry that goes, `whole` when the removal is of the folder with all it holds (it may refuse with OSError), and a rollback puts the node back."""
 
     def __init__(self, vfs, names, make, drop):
         super().__init__(vfs, names, make)
         self.drop = drop
 
     def remove(self, name):
-        self.drop(name)
+        self.drop(name, self.vfs.removing)
         return self.kids.pop(name, None)
 
     def create(self, name, kind, node=None):
@@ -424,7 +424,7 @@ def mount(vfs, see, source, note, known, definition, desk, box, live, shots=lamb
 
         base = ["layout", "screen", "definition"]
         return _Folder(vfs, lambda: [*base, *(f"screen.{i}" for i in block_ids(name)), *[SHOT] * (shots(name) is not None)] if name in see() else base if name in known() else [], kid,
-                       lambda file: place.put(f"{name}/definition", None) if file == "definition" else None)      # (`rm -r` of the app: its definition goes, the window's files with it)
+                       lambda file, whole: place.put(f"{name}/definition", None) if file == "definition" else None if whole else refuse("read-only"))      # (`rm -r` of the app: its definition goes, the window's files with it)
 
     def desktop_file():
         who = [""]
@@ -445,11 +445,14 @@ def mount(vfs, see, source, note, known, definition, desk, box, live, shots=lamb
         there = desk and desk() is not None
         return sorted((see() | known()) - {DESKTOP, SHOT} | ({DESKTOP} if there else set()) | ({SHOT} if there and shots("") is not None else set()))
 
-    def drop(name):
+    def refuse(why):
+        raise OSError(why)
+
+    def drop(name, whole):
         if name == DESKTOP:
-            raise OSError("the desktop is the page's")
+            refuse("the desktop is the page's")
         if name == SHOT:
-            raise OSError("a picture of the desktop is the page's")
+            refuse("a picture of the desktop is the page's")
 
     return _Folder(vfs, top, lambda name: desktop_file() if name == DESKTOP else desk_shot() if name == SHOT else app(name), drop)
 

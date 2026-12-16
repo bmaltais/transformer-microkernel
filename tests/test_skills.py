@@ -243,8 +243,7 @@ def test_the_trust_of_a_skill_is_its_makers_and_a_users_skill_is_not_web_text(wo
 def test_skills_are_a_layer_like_the_others_and_explain_names_the_file_that_undoes_an_off(world):
     w = world(reply(say="ok"))
     switch(w.skills, "gui-app", False)
-    w.ck.submit("cat /sys/layers.json")
-    assert "skills" in [row["name"] for row in json.loads(texts(w.ck)[-1])]
+    assert "skills" in [row["name"] for row in w.ck.facts.read("layers", False)[0]]      # /sys/layers.json
     w.ck.submit("explain skills")
     assert "skill gui-app off" in texts(w.ck)[-1] and "rm /skills/gui-app/off" in texts(w.ck)[-1]
     layers = prompt_of(w, "what is the weather").split("\n\n")[0]

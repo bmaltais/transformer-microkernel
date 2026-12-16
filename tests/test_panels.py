@@ -35,7 +35,7 @@ def test_numbers_are_human_readable_and_odd_values_are_a_dash():
 
 def test_text_from_outside_is_cleaned_in_the_help():
     bad = "x\x1b[31mred\x1b[0m\x00y"
-    text = panels.help_text(80, None, f":pins   {bad}\n{bad}").plain
+    text = panels.help_text(80, None, f"prose {bad}\n{bad}").plain
     assert "\x1b" not in text and "\x00" not in text and "xredy" in text
 
 
