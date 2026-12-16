@@ -2,3 +2,6 @@ tick = 2000
 
 [data]
 sc = "tmk.scores"
+mf = "/etc/model"
+off = "/etc/brains/off"
+use = "tmk.brains"

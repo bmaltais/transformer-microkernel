@@ -269,7 +269,7 @@ def test_a_replaced_shipped_tool_goes_to_its_pack_file_and_a_tool_no_pack_has_on
     assert code == 0 and (repo[1] / "packs/devkit/mine.c").read_text().startswith("int mine") and 'name = "mine"' in pack and 'source = "mine.c"' in pack
     assert 'path = "README.md"' in pack and pack.index('name = "mine"') < pack.index("[[file]]")      # the new row is before the files, and the pack still loads
     tomllib_pack = __import__("tomllib").loads(pack)
-    assert [t["name"] for t in tomllib_pack["tool"]] == ["peek", "mine"]
+    assert [t["name"] for t in tomllib_pack["tool"]] == ["peek", "brainset", "mine"]
 
 
 def test_a_changed_tool_builds_with_tc_in_the_real_kernel(world, repo, capsys):
