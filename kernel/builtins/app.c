@@ -20,6 +20,7 @@
 #define AP_B(c) __asm__("" : "+r"(c))        /* between tests of one byte: clang turns a chain of them into a br_table, which the lowering lacks */
 #define AP_W(v, k) (((int *)(ap_ar + (v)))[k])
 #define AP_DG(v) (ap_ar + (v) + 12)
+#define AP_ISC(v) ((v) > 2 && AP_W(v, 2) == 1)    /* a number (never another value) held compact: three limbs of nine digits */
 #define AP_ND 27
 #define AP_IP 18                          /* the digits before the point */
 #define AP_TXT 8192
@@ -130,22 +131,58 @@ static void ap_usub(char *r, const char *a, const char *b, int n) {    /* r = a 
     for (i = n - 1; i >= 0; i--) { s = a[i] - b[i] - c; c = 0; if (s < 0) { s = s + 10; c = 1; } r[i] = s; }
 }
 static int ap_bnum(int v) { return v == 1 || v == 2 || ap_ty(v) == AP_NUM; }
+/* A number read from JSON, written in an expression, or made by ap_nint is compact: `ap_new(AP_NUM, sign, 12)` with w2 = 1 and three limbs of nine digits, `hi`, `lo` (the 18 integer digits) and `fr`
+ * (the nine fraction digits), the range of the 27 digits. Compare, truth, `ap_int`, `ap_dstr` and a fixed text that needs no rounding read the limbs; every other reader of the digits takes `ap_tonum(x)`, which
+ * gives the 27 digit form (the form of the results of arithmetic; w2 = 0). The sign of a zero is never set. */
+static int ap_cnew(int neg, int h, int l, int f) {
+    int v = ap_new(AP_NUM, neg && (h | l | f), 12);
+    AP_W(v, 2) = 1;
+    AP_L(v)[0] = h; AP_L(v)[1] = l; AP_L(v)[2] = f;
+    return v;
+}
+static int ap_pack(int neg, const char *d) {                          /* the 27 digits d as a compact number */
+    int h = 0, l = 0, f = 0, i;
+    for (i = 0; i < 9; i++) { h = (h << 3) + (h << 1) + d[i]; l = (l << 3) + (l << 1) + d[i + 9]; f = (f << 3) + (f << 1) + d[i + 18]; }
+    return ap_cnew(neg, h, l, f);
+}
 static int ap_tonum(int v) {
-    int r;
-    if (v > 2) return v;
+    int r, k, n, i;
+    char b[12], *d;
+    if (v > 2 && !AP_ISC(v)) return v;
     r = ap_nnew(0);
     if (v == 2) ap_ar[r + 12 + AP_IP - 1] = 1;
+    if (v < 3) return r;
+    AP_N(r) = AP_N(v);
+    d = ap_ar + r + 12;
+    for (k = 0; k < 3; k++) {
+        n = fmt_int(b, AP_L(v)[k]);
+        for (i = 0; i < n; i++) d[9 - n + i] = b[i] - '0';
+        d = d + 9;
+    }
     return r;
 }
 static int ap_nneg(int v) { return ap_nzero(AP_DG(v), AP_ND) ? 0 : AP_N(v); }
+static int ap_ccmp(int x, int y) {          /* two compact numbers: -1, 0, 1 */
+    int *a = AP_L(x), *b = AP_L(y), c = 0;
+    if (AP_N(x) != AP_N(y)) return AP_N(x) ? -1 : 1;
+    if (a[0] != b[0]) c = a[0] > b[0] ? 1 : -1;
+    else if (a[1] != b[1]) c = a[1] > b[1] ? 1 : -1;
+    else if (a[2] != b[2]) c = a[2] > b[2] ? 1 : -1;
+    return AP_N(x) ? -c : c;
+}
 static int ap_cmpn(int x, int y) {          /* -1, 0, 1 */
-    int xn = ap_nneg(x), yn = ap_nneg(y), c;
+    int xn, yn, c;
+    if (AP_ISC(x) && AP_ISC(y)) return ap_ccmp(x, y);
+    x = ap_tonum(x); y = ap_tonum(y);
+    xn = ap_nneg(x); yn = ap_nneg(y);
     if (xn != yn) return xn ? -1 : 1;
     c = ap_ucmp(AP_DG(x), AP_DG(y), AP_ND);
     return xn ? -c : c;
 }
 static int ap_addsub(int x, int y, int sub) {
-    int xn = AP_N(x), yn = AP_N(y), r = ap_nnew(0);
+    int xn, yn, r;
+    x = ap_tonum(x); y = ap_tonum(y);
+    xn = AP_N(x); yn = AP_N(y); r = ap_nnew(0);
     if (sub) yn = !yn;
     if (xn == yn) { if (ap_uadd(AP_DG(r), AP_DG(x), AP_DG(y), AP_ND)) return ap_big(); AP_N(r) = xn; }
     else if (ap_ucmp(AP_DG(x), AP_DG(y), AP_ND) >= 0) { ap_usub(AP_DG(r), AP_DG(x), AP_DG(y), AP_ND); AP_N(r) = xn; }
@@ -153,16 +190,19 @@ static int ap_addsub(int x, int y, int sub) {
     AP_N(r) = ap_nneg(r);
     return r;
 }
-static int ap_neg(int x) { int r = ap_nnew(0), i; for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_ar[x + 12 + i]; AP_N(r) = AP_N(x) ? 0 : 1; AP_N(r) = ap_nneg(r); return r; }
+static int ap_neg(int x) { int r, i; x = ap_tonum(x); r = ap_nnew(0); for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_ar[x + 12 + i]; AP_N(r) = AP_N(x) ? 0 : 1; AP_N(r) = ap_nneg(r); return r; }
 static char ap_acc[56];
-static int ap_incf(int r) {                          /* one more in the last fraction place of the magnitude r; 0 (and ap_bad) when it does not fit */
+static int ap_incp(char *d) {                        /* one more in the last fraction place of the 27 digits d; 0 (and ap_bad) when it does not fit */
     int i, k;
-    for (i = AP_ND - 1; i >= 0; i--) { k = ap_ar[r + 12 + i] + 1; ap_ar[r + 12 + i] = k >= 10 ? 0 : k; if (k < 10) return 1; }
+    for (i = AP_ND - 1; i >= 0; i--) { k = d[i] + 1; d[i] = k >= 10 ? 0 : k; if (k < 10) return 1; }
     return ap_big();
 }
+static int ap_incf(int r) { return ap_incp(AP_DG(r)); }
 static int ap_mul(int x, int y) {
     int i, j, t, k, r;
-    const char *a = AP_DG(x), *b = AP_DG(y);
+    const char *a, *b;
+    x = ap_tonum(x); y = ap_tonum(y);
+    a = AP_DG(x); b = AP_DG(y);
     for (i = 0; i < 54; i++) ap_acc[i] = 0;
     for (j = AP_ND - 1; j >= 0; j--)
         for (t = b[j]; t > 0; t--) {            /* acc += x, ten to the power of its place */
@@ -179,8 +219,10 @@ static int ap_mul(int x, int y) {
 /* the digits of floor(|x| / |y|) and the rest, by long division: mode 0 divides x with nine zeros after it (a / b), 1 and 2 divide as they are ( // and %) */
 static char ap_q[40], ap_rm[32], ap_bb[32];
 static int ap_divnum(int x, int y, int mode) {
-    int i, k, n = mode ? AP_ND : AP_ND + 9, r, c, neg = AP_N(x) != AP_N(y), up;
-    const char *a = AP_DG(x);
+    int i, k, n = mode ? AP_ND : AP_ND + 9, r, c, neg, up;
+    const char *a;
+    x = ap_tonum(x); y = ap_tonum(y);
+    neg = AP_N(x) != AP_N(y); a = AP_DG(x);
     ap_bb[0] = 0;
     for (i = 0; i < AP_ND; i++) { ap_bb[i + 1] = ap_ar[y + 12 + i]; ap_rm[i] = 0; }
     ap_rm[AP_ND] = 0;
@@ -229,7 +271,8 @@ static int ap_divnum(int x, int y, int mode) {
 }
 /* a copy of the magnitude of x with the digits after index `last` rounded half up and cleared; neg kept */
 static int ap_rnd(int x, int last) {
-    int r = ap_nnew(AP_N(x)), i, k;
+    int r, i, k;
+    x = ap_tonum(x); r = ap_nnew(AP_N(x));
     for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_ar[x + 12 + i];
     if (last < AP_ND - 1) {
         i = ap_ar[r + 12 + last + 1] >= 5;
@@ -242,8 +285,22 @@ static int ap_rnd(int x, int last) {
 }
 static int ap_lead(int x) { int i; for (i = 0; i < AP_ND - 1; i++) if (ap_ar[x + 12 + i]) break; return i; }
 /* the digits as text into o: sign, whole part (at least one digit), then the fraction without its trailing zeros; returns the length */
+static int ap_l9(char *o, int q) {                     /* q as exactly nine digits: 9 */
+    char b[12];
+    int k = fmt_int(b, q), i;
+    for (i = 0; i < 9 - k; i++) o[i] = '0';
+    for (i = 0; i < k; i++) o[9 - k + i] = b[i];
+    return 9;
+}
 static int ap_dstr(int x, char *o) {
     int n = 0, i, e = AP_ND;
+    if (AP_ISC(x)) {
+        int *l = AP_L(x);
+        if (AP_N(x)) { o[0] = '-'; n = 1; }
+        if (l[0]) { n = n + fmt_int(o + n, l[0]); n = n + ap_l9(o + n, l[1]); } else n = n + fmt_int(o + n, l[1]);
+        if (l[2]) { o[n] = '.'; n++; ap_l9(o + n, l[2]); n = n + 9; while (o[n - 1] == '0') n--; }
+        return n;
+    }
     if (ap_nneg(x)) { o[n] = '-'; n++; }
     i = ap_lead(x);
     if (i >= AP_IP) { o[n] = '0'; n++; i = AP_IP; }
@@ -255,9 +312,9 @@ static int ap_dstr(int x, char *o) {
 /* the number in text at p (n bytes): [sign] digits [. digits] [e [sign] digits] and nothing else. 0 when it is not one. A number past the 18 integer digits is 0 (null) too, except
  * a literal written in an expression (`lit`): that saturates to the largest magnitude (sign kept), so a guard such as `abs(x) > 1e99` compares as python's does for every number the
  * kernel can hold, while a number read from a page, a state file or `num()` is never silently changed into another; arithmetic that overflows still fails */
-static int ap_pnum(const char *p, int n, int lit) {
-    char t[72];
-    int i = 0, neg = 0, c, nt = 0, pt = 0, fr = 0, ex = 0, es = 0, ed = 0, w, r, any = 0, up = 0, sat = 0;
+static int ap_pnumx(const char *p, int n, int lit) {
+    char t[72], dg[AP_ND];
+    int i = 0, neg = 0, c, nt = 0, pt = 0, fr = 0, ex = 0, es = 0, ed = 0, w, any = 0, up = 0, sat = 0;
     if (i < n && (p[i] == '-' || p[i] == '+')) { neg = p[i] == '-'; i++; }
     for (; i < n; i++) {
         c = byte_at(p + i);
@@ -277,19 +334,41 @@ static int ap_pnum(const char *p, int n, int lit) {
         pt = es ? pt - ex : pt + ex;
     }
     if (i != n) return 0;
-    r = ap_nnew(neg);
+    for (i = 0; i < AP_ND; i++) dg[i] = 0;
     for (i = 0; i < nt; i++) {
         w = pt - 1 - i;                                 /* the weight of the digit, a power of ten */
         if (w < -10) break;
         if (w == -10) up = t[i] >= 5;                   /* more than nine fraction digits: rounded half up (python writes 0.30000000000000004, open-meteo 0.0209808349609375) */
         else if (w > AP_IP - 1) { if (t[i]) sat = 1; }
-        else ap_ar[r + 12 + AP_IP - 1 - w] = t[i];
+        else dg[AP_IP - 1 - w] = t[i];
     }
     if (sat && !lit) return 0;
-    if (sat) { for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = 9; up = 0; }
-    if (up && !ap_incf(r)) return 0;
-    AP_N(r) = ap_nneg(r);
-    return r;
+    if (sat) { for (i = 0; i < AP_ND; i++) dg[i] = 9; up = 0; }
+    if (up && !ap_incp(dg)) return 0;
+    return ap_pack(neg, dg);
+}
+/* the common case, [sign] digits [. digits] with at most 18 whole digits, read straight into the three limbs; anything else (an exponent, a long whole part) is ap_pnumx's */
+static int ap_pnum(const char *p, int n, int lit) {
+    int i = 0, st, s, fs, c, neg = 0, nf = 0, k, h = 0, l = 0, f = 0, d;
+    if (n > 0 && (p[0] == '-' || p[0] == '+')) { neg = p[0] == '-'; i = 1; }
+    st = i;
+    while (i < n && (c = byte_at(p + i)) >= '0' && c <= '9') i++;
+    s = i;
+    if (i < n && byte_at(p + i) == '.') { i++; fs = i; while (i < n && (c = byte_at(p + i)) >= '0' && c <= '9') i++; nf = i - fs; }
+    else fs = i;
+    if (s == st && !nf) return 0;
+    if (i != n) { c = byte_at(p + i); AP_B(c); return c == 'e' || c == 'E' ? ap_pnumx(p, n, lit) : 0; }
+    while (st < s && byte_at(p + st) == '0') st++;
+    if (s - st > AP_IP) return ap_pnumx(p, n, lit);
+    k = s - st > 9 ? s - st - 9 : 0;
+    for (; k > 0; k--) { h = (h << 3) + (h << 1) + byte_at(p + st) - '0'; st++; }
+    for (; st < s; st++) l = (l << 3) + (l << 1) + byte_at(p + st) - '0';
+    for (k = 0; k < 9; k++) { d = k < nf ? byte_at(p + fs + k) - '0' : 0; f = (f << 3) + (f << 1) + d; }
+    if (nf > 9 && byte_at(p + fs + 9) >= '5') {                  /* more than nine fraction digits: rounded half up (python writes 0.30000000000000004, open-meteo 0.0209808349609375) */
+        f++;
+        if (f == 1000000000) { f = 0; l++; if (l == 1000000000) { l = 0; h++; if (h == 1000000000) { ap_big(); return 0; } } }
+    }
+    return ap_cnew(neg, h, l, f);
 }
 
 /* ---- JSON into values (the text was checked by js_check; ap_jp steps over what it reads) */
@@ -435,6 +514,8 @@ static int ap_txt(int v, const char *what) {
     if (v == 1 || v == 2) return v == 2 ? ap_cstr("true") : ap_cstr("false");
     if (ap_ty(v) == AP_STR) return v;
     if (ap_ty(v) == AP_NUM) {
+        if (AP_ISC(v) && !AP_L(v)[0] && !AP_L(v)[2]) return ap_str(b, ap_dstr(v, b));      /* (a whole number of nine digits at most: nothing to round) */
+        v = ap_tonum(v);
         x = ap_lead(v) + 14;
         n = ap_dstr(ap_rnd(v, x), b);
         return ap_str(b, n);
@@ -448,7 +529,7 @@ static int ap_same(int a, int b) {
     int ta = ap_ty(a), tb = ap_ty(b), i, n;
     if (a == b) return 1;
     if (ap_strict && ta != tb) return 0;
-    if (ap_bnum(a) && ap_bnum(b)) return ap_cmpn(ap_tonum(a), ap_tonum(b)) == 0;
+    if (ap_bnum(a) && ap_bnum(b)) return ap_cmpn(a, b) == 0;
     if (ta != tb || ta == 0) return 0;
     if (ta == AP_STR) return AP_N(a) == AP_N(b) && seq(AP_S(a), AP_S(b));
     n = AP_N(a);
@@ -465,7 +546,7 @@ static int ap_truth(int v) {
     int t = ap_ty(v);
     if (t == 0) return 0;
     if (t == AP_BOOL) return v == 2;
-    if (t == AP_NUM) return !ap_nzero(AP_DG(v), AP_ND);
+    if (t == AP_NUM) return AP_ISC(v) ? (AP_L(v)[0] | AP_L(v)[1] | AP_L(v)[2]) != 0 : !ap_nzero(AP_DG(v), AP_ND);
     if (t == AP_STR) return AP_N(v) > 0;
     return AP_N(v) > 0;
 }
@@ -486,17 +567,22 @@ static int ap_member(int o, const char *k, int n) {
 static int ap_int(int v, const char *what) {      /* a whole number, as an int clamped to a billion */
     int i, r = 0;
     if (!ap_bnum(v)) { ap_mb(what); ap_ms(" needs a number, not "); ap_ms(ap_kind(v)); return ap_failm(); }
+    if (AP_ISC(v)) {
+        if (AP_L(v)[2]) { ap_mb(what); ap_ms(" needs a whole number"); return ap_failm(); }
+        r = AP_L(v)[0] ? 999999999 : AP_L(v)[1];
+        return AP_N(v) ? -r : r;
+    }
     v = ap_tonum(v);
     if (!ap_nzero(AP_DG(v) + AP_IP, 9)) { ap_mb(what); ap_ms(" needs a whole number"); return ap_failm(); }
     if (!ap_nzero(AP_DG(v), 9)) r = 999999999;
     else for (i = 9; i < AP_IP; i++) r = (r << 3) + (r << 1) + ap_ar[v + 12 + i];
     return AP_N(v) ? -r : r;
 }
-static int ap_nint(int n) {                       /* the number of a small whole int (the digits are fmt_int's, which the engine tests) */
-    char b[12];
-    int r = ap_nnew(n < 0), i, k = fmt_int(b, n), s = n < 0;
-    for (i = s; i < k; i++) ap_ar[r + 12 + AP_IP - k + i] = b[i] - '0';
-    return r;
+static int ap_nint(int n) {                       /* the number of a small whole int */
+    unsigned a = dm_abs(n);                       /* (not `if (n < 0) n = -n`: that lowers through a shift by a variable, which the vendor lowering gets wrong) */
+    int h = 0;
+    while (a >= 1000000000u) { a = a - 1000000000u; h++; }
+    return ap_cnew(n < 0, h, a, 0);
 }
 
 /* ---- the names of an event: now, the values of the handler, then the data and the state of the window (files read when first named) */
@@ -855,7 +941,7 @@ static int ap_sum(void) {
 }
 static int ap_lt(int a, int b) {                   /* a < b on two numbers or two texts: -1, 0, 1 */
     int ta = ap_ty(a), tb = ap_ty(b), i;
-    if (ap_bnum(a) && ap_bnum(b)) return ap_cmpn(ap_tonum(a), ap_tonum(b));
+    if (ap_bnum(a) && ap_bnum(b)) return ap_cmpn(a, b);
     if (ta == AP_STR && tb == AP_STR) {
         for (i = 0; ; i++) { int x = byte_at(AP_S(a) + i), y = byte_at(AP_S(b) + i); if (x != y) return x < y ? -1 : 1; if (!x) return 0; }
     }
@@ -1001,14 +1087,16 @@ static int ap_fn(const char *name) {
 }
 static int ap_need(const char *fn, const char *what, int v) { ap_mb(fn); ap_ms(" needs "); ap_ms(what); ap_ms(", not "); ap_ms(ap_kind(v)); return ap_failm(); }
 static int ap_num(int v, const char *what) { if (ap_bnum(v)) return ap_tonum(v); ap_need(what, "a number", v); return ap_nnew(0); }
-static int ap_cpy(int x) { int r = ap_nnew(AP_N(x)), i; for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_ar[x + 12 + i]; return r; }
+static int ap_numc(int v, const char *what) { return v > 2 && ap_ty(v) == AP_NUM ? v : ap_num(v, what); }      /* (a number as it is held, compact or not) */
+static int ap_cpy(int x) { int r, i; x = ap_tonum(x); r = ap_nnew(AP_N(x)); for (i = 0; i < AP_ND; i++) ap_ar[r + 12 + i] = ap_ar[x + 12 + i]; return r; }
 static int ap_inc(int r) {                                   /* one more in the units place of the magnitude */
     int i, k;
     for (i = AP_IP - 1; i >= 0; i--) { k = ap_ar[r + 12 + i] + 1; ap_ar[r + 12 + i] = k >= 10 ? 0 : k; if (k < 10) return r; }
     return ap_big();
 }
 static int ap_trunc(int x, int up) {                         /* the whole part; up: one further from zero when something was cut (floor of a negative, ceil of a positive) */
-    int r = ap_cpy(x), i, cut = !ap_nzero(AP_DG(x) + AP_IP, 9);
+    int r, i, cut;
+    x = ap_tonum(x); r = ap_cpy(x); cut = !ap_nzero(AP_DG(x) + AP_IP, 9);
     for (i = AP_IP; i < AP_ND; i++) ap_ar[r + 12 + i] = 0;
     if (cut && up) ap_inc(r);
     AP_N(r) = ap_nneg(r);
@@ -1044,7 +1132,7 @@ static int ap_sm, ap_sc, ap_sd;
 static int ap_kc(int x, int y) {                              /* the order of two sort keys: numbers first, then texts (anything else is the empty text) */
     int nx = ap_bnum(x), ny = ap_bnum(y), i, a, b;
     if (nx != ny) return nx ? -1 : 1;
-    if (nx) return ap_cmpn(ap_tonum(x), ap_tonum(y));
+    if (nx) return ap_cmpn(x, y);
     for (i = 0; ; i++) {
         a = ap_ty(x) == AP_STR ? byte_at(AP_S(x) + i) : 0; b = ap_ty(y) == AP_STR ? byte_at(AP_S(y) + i) : 0;
         if (a != b) return a < b ? -1 : 1;
@@ -1123,7 +1211,7 @@ static int ap_clock(int tv, int f) {                         /* time tv (seconds
 /* the digits of x with exactly dg fraction digits (rounded half up), into o: its length */
 static int ap_fixed(int x, int dg, char *o) {
     int n, i, neg = AP_N(x);
-    if (dg < 9) x = ap_rnd(x, AP_IP - 1 + dg);
+    if (dg < 9 && !(AP_ISC(x) && !AP_L(x)[2])) x = ap_rnd(x, AP_IP - 1 + dg);      /* (a compact number with no fraction needs no rounding) */
     n = ap_dstr(x, o);
     if (neg && o[0] != '-') { for (i = n; i > 0; i--) o[i] = o[i - 1]; o[0] = '-'; n++; }          /* a negative that rounds to zero keeps its sign, as python's format does ("-0", "-0.00") */
     for (i = 0; i < n && o[i] != '.'; i++) ;
@@ -1220,7 +1308,7 @@ __attribute__((noinline)) static int ap_fcall(int id, int na, int *a) {
     FN(12) {
         if (!x) return ap_cstr("-");
         if (ap_ty(x) == AP_STR) return x;
-        x = ap_num(x, "fmt");
+        x = ap_numc(x, "fmt");
         return ap_str(b, ap_fixed(x, na > 1 ? ap_digits(y, "fmt digits") : 0, b));
     }
     FN(13) {
@@ -1241,7 +1329,7 @@ __attribute__((noinline)) static int ap_fcall(int id, int na, int *a) {
     }
     FN(14) {
         if (!x) return ap_cstr("-");
-        x = ap_num(x, "pct");
+        x = ap_numc(x, "pct");
         n = ap_fixed(x, na > 1 ? ap_digits(y, "pct digits") : 0, b);
         b[n] = '%';
         return ap_str(b, n + 1);
