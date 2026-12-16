@@ -25,7 +25,7 @@ from .runner import ENGINE, RS
 # The setting of the claude brains (tmk/brains.py): an OS file the person sees in `ls /etc` and changes with `echo`. Here, not in brains.py, because the
 # engine makes the boot file and must not import the brains (they pull in numpy, which an engine-only check such as scripts/portable_check.py does not have).
 DEFAULT_MODEL = "sonnet"            # what a claude brain with no `model` of its own runs, when /etc/model says nothing usable
-MODEL_FILE = "/etc/model"           # one line with the model name; the person, a brain or an app changes it like any file
+MODEL_FILE = "/etc/model"           # one line: the model name, then an optional effort word; the person, a brain or an app changes it like any file
 
 DESYNCED = "the engine was interrupted in the middle of a line: close it and start a new one"
 NAK = "\x15"  # kernel prefix of a "command not found" error (structured detection)

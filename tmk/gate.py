@@ -226,14 +226,14 @@ class Gate:
         if self.spend is not None:
             self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
 
-    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, conversation=None, label="turn", turn=0, own=False) -> Answer:
+    def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, conversation=None, label="turn", turn=0, own=False, model=None, effort=None) -> Answer:
         """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
         first (P.Denied when it allows no remote brain), the day's calls (P.Denied past a cap; a call that fails still counts), then the brain: the
         prompt, the attachments and `system` go as they are, and the answer is used as written. `conversation`: the brain's Conversation
         (tmk/conversation.py), which asks it in its own way; the policy and the count are the same. `own`: nobody typed this call (the idle pass of
         sleep): it is also counted against `Policy.self_calls` (`charge_own`). `label` and `turn` say who asks, for the trace (`brainlog`): the prompt,
         what the brain streams and its answer go there with their secrets behind placeholders. A brain that streams (`streams`) gets a sink; one that
-        does not still shows."""
+        does not still shows. `model` and `effort`: this call's own (the scale of tmk/brains.py), handed to the brain as given; it checks them."""
         log, who = self.brainlog, getattr(brain, "name", "?")
         try:
             if why := self.brain_problem(brain):
@@ -251,6 +251,7 @@ class Gate:
             else:
                 log.event(call, kind, piece)
         sink = {"on_event": watch} if getattr(target, "streams", False) else {}
+        sink |= {k: v for k, v in (("model", model), ("effort", effort)) if v}      # (only what was chosen: a brain written without them keeps its signature)
         try:
             try:
                 raw = target.ask(system, str(prompt), attachments, cancel=cancel, **sink)

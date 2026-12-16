@@ -545,3 +545,17 @@ def test_a_typed_line_that_holds_the_word_request_is_not_cut_in_the_recap():
     assert request_of(f"Recent turns:\nuser: x\n\n{REQUEST}{typed}") == typed
     assert request_of(f"{REQUEST}{typed}") == typed
     assert request_of("a prompt that is not the cockpit's") == "a prompt that is not the cockpit's"
+
+
+def test_a_call_that_chooses_another_model_or_effort_ends_the_kept_process_and_the_same_choice_keeps_it(fake):
+    c = talk(fake.brain())
+    ask(c, "one", model="opus", effort="high")
+    ask(c, "two", model="opus", effort="high")
+    assert len(fake.starts()) == 1
+    ask(c, "three", model="opus", effort="max")
+    ask(c, "four", model="haiku", effort="max")
+    ask(c, "five")                                  # no choice: the brain's own model, and no effort flag
+    starts = [(e["argv"][e["argv"].index("--model") + 1], e["argv"][e["argv"].index("--effort") + 1] if "--effort" in e["argv"] else "") for e in fake.starts()]
+    assert starts == [("opus", "high"), ("opus", "max"), ("haiku", "max"), ("sonnet", "")]
+    assert "one" in fake.lines()[-1]["text"] and "four" in fake.lines()[-1]["text"]      # each new process starts from the record
+    c.close()

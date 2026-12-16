@@ -89,6 +89,34 @@ def test_claude_effort_is_passed_to_the_cli(fake_claude, effort):
     assert argv[argv.index("--effort") + 1] == effort
 
 
+@pytest.mark.parametrize(("word", "sent"), [("none", "low"), ("minimal", "low"), ("low", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "xhigh"), ("max", "max")])
+def test_claude_rounds_an_effort_word_it_lacks_up_to_the_lowest_it_has(fake_claude, word, sent):
+    base, log = fake_claude
+    for brain, kw in ((ClaudeBrain("a", exe=base.exe, effort=word), {}), (ClaudeBrain("b", exe=base.exe), {"effort": word})):      # the entry's word and a call's
+        brain.ask("SYS", "hello", **kw)
+        argv = json.loads(log.read_text())["argv"]
+        assert argv[argv.index("--effort") + 1] == sent
+
+
+def test_a_call_chooses_its_model_and_effort_over_the_entry_for_that_call_only(fake_claude):
+    base, log = fake_claude       # model = "haiku"
+    brain = ClaudeBrain("c", model="haiku", exe=base.exe, effort="low", timeout=20)
+    brain.ask("S", "q", model="opus", effort="max")
+    argv = json.loads(log.read_text())["argv"]
+    assert (argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]) == ("opus", "max")
+    brain.ask("S", "q")
+    argv = json.loads(log.read_text())["argv"]
+    assert (argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]) == ("haiku", "low")
+
+
+@pytest.mark.parametrize(("model", "effort"), [("--dangerously-skip-permissions", None), ("a b", None), (None, "extreme"), (None, "--x"), (None, "HIGH")])
+def test_a_call_that_names_no_model_or_no_effort_of_the_scale_is_refused_before_anything_runs(fake_claude, model, effort):
+    base, log = fake_claude
+    with pytest.raises(BrainError, match="model name|effort must be"):
+        base.ask("S", "q", model=model, effort=effort)
+    assert not log.exists()
+
+
 def test_claude_reports_an_unsupported_effort_flag(tmp_path):
     exe = tmp_path / "old-claude"
     exe.write_text("#!/bin/sh\nprintf '%s\\n' \"unknown option '--effort'\" >&2\nexit 2\n")
@@ -177,6 +205,19 @@ def test_openai_request_shape(server, monkeypatch):
 def test_openai_effort_is_sent_as_reasoning_effort(server, effort):
     OpenAIBrain("g", server.url, "m", effort=effort).ask("s", "hello")
     assert server.seen[0]["body"]["reasoning_effort"] == effort
+
+
+def test_an_openai_call_chooses_its_model_and_effort_and_a_rejected_effort_is_still_dropped(server, capsys):
+    brain = OpenAIBrain("g", server.url, "m", effort="low")
+    brain.ask("s", "hello", model="m2", effort="xhigh")
+    brain.ask("s", "again")
+    assert (server.seen[0]["body"]["model"], server.seen[0]["body"]["reasoning_effort"]) == ("m2", "xhigh")
+    assert (server.seen[1]["body"]["model"], server.seen[1]["body"]["reasoning_effort"]) == ("m", "low")
+    server.reply = lambda body: ((400, {"error": {"message": "Unknown parameter: reasoning_effort"}})
+                                 if "reasoning_effort" in body else (200, {"choices": [{"message": {"content": "pong"}}]}))
+    assert OpenAIBrain("h", server.url, "m").ask("s", "x", effort="none") == "pong"      # no entry effort: the call's word alone is retried without
+    assert "reasoning_effort" in server.seen[2]["body"] and "reasoning_effort" not in server.seen[3]["body"]
+    assert capsys.readouterr().err.count("server rejected reasoning_effort") == 1
 
 
 def test_openai_retries_once_without_rejected_effort(server, capsys):
@@ -281,7 +322,7 @@ def test_docstring_example_loads(tmp_path):
     ('[[brain]]\nname="a"\nkind="claude"\ncost="cheap"', r"brain 'a': cost must be a number"),
     ('[[brain]]\nname="a"\nkind="claude"\ntimeout=0', r"brain 'a': timeout must be a number"),
     ('[[brain]]\nname="a"\nkind="claude"\nvision="yes"', r"brain 'a': vision must be true or false"),
-    ('[[brain]]\nname="a"\nkind="claude"\neffort="extreme"', r"brain 'a': effort must be one of low, medium, high"),
+    ('[[brain]]\nname="a"\nkind="claude"\neffort="extreme"', r"brain 'a': effort must be one of none, minimal, low, medium, high, xhigh, max"),
     ('[[brain]]\nname="a"\nkind="command"\ncommand="x"\neffort="low"', r"brain 'a': effort is not a key of a command brain"),
     ('[[brain]]\nname="a"\nkind="openai"\nurl="ftp://x"\nmodel="m"', r"brain 'a': url is not usable"),
     ('[[brain]]\nname="a"\nkind="claude"\n[[brain]]\nname="a"\nkind="claude"', r"brain 'a': name is used twice"),
@@ -613,20 +654,47 @@ def test_etc_model_sets_the_default_of_the_claude_brains_and_never_the_one_of_an
 
 @pytest.mark.parametrize("raw", [b"opus\n", b"  opus  \nmore lines\n", b"claude-opus-4-1-20250805", b"sonnet[1m]", b"my.model_2-x"])
 def test_model_from_takes_the_first_line_when_it_is_a_model_name(raw):
-    model, note = brains.model_from(raw)
-    assert note == "" and model == raw.decode().strip().splitlines()[0].strip()
-    assert brains.model_from(raw.decode()) == (model, "")      # text as well as bytes
+    model, effort, note = brains.model_from(raw)
+    assert note == "" and effort == "" and model == raw.decode().strip().splitlines()[0].strip()
+    assert brains.model_from(raw.decode()) == (model, "", "")      # text as well as bytes
 
 
 @pytest.mark.parametrize("raw", [None, b"", b"\n", b"  \n", ""])
 def test_model_from_an_empty_or_missing_file_is_sonnet_without_a_note(raw):
-    assert brains.model_from(raw) == ("sonnet", "")
+    assert brains.model_from(raw) == ("sonnet", "", "")
 
 
-@pytest.mark.parametrize("raw", [b"--model", b"-x", b"--foo=bar", b"a b", b"a;b", b"$(id)", b"../x", b"a" * 65, b"\xff\xfe", b"\n--foo\n"])
+@pytest.mark.parametrize("raw", [b"--model", b"-x", b"--foo=bar", b"a;b", b"$(id)", b"../x", b"a" * 65, b"\xff\xfe", b"\n--foo\n", b"-x high"])
 def test_model_from_a_line_that_could_be_a_flag_or_is_no_name_is_sonnet_with_a_note(raw):
-    model, note = brains.model_from(raw)
-    assert model == "sonnet" and "not a model name" in note and "/etc/model" in note and "--" not in note
+    model, effort, note = brains.model_from(raw)
+    assert (model, effort) == ("sonnet", "") and "model name" in note and "/etc/model" in note and "--" not in note
+
+
+@pytest.mark.parametrize("word", brains._EFFORTS)
+def test_model_from_a_second_word_on_the_scale_is_the_effort(word):
+    assert brains.model_from(f"opus {word}\n") == ("opus", word, "")
+    assert brains.model_from(f"  opus   {word}  \nmore\n") == ("opus", word, "")
+
+
+@pytest.mark.parametrize("raw", [b"opus extreme", b"opus --foo", b"opus HIGH", b"opus high more", b"o p"])
+def test_model_from_a_bad_effort_word_keeps_the_model_and_gives_a_note_without_the_line(raw):
+    model, effort, note = brains.model_from(raw)
+    assert model == raw.split()[0].decode() and effort == "" and "effort" in note and "/etc/model" in note and "--" not in note and "extreme" not in note
+
+
+def test_etc_model_sets_the_default_effort_and_an_entry_effort_wins(fake_claude):
+    b, log = fake_claude       # (model = "haiku")
+    plain, own = ClaudeBrain("plain", exe=b.exe, timeout=20), ClaudeBrain("own", exe=b.exe, timeout=20, effort="low")
+    assert brains.use_model_file([plain, own, b], b"opus high\n") == ""
+    assert (plain.using, b.using, own.using) == ("opus", "haiku", "opus") and plain.effort_shown() == "high (/etc/model)" and own.effort_shown() == "low"
+    for brain, effort in ((plain, "high"), (b, "high"), (own, "low")):      # a model of the entry does not stop the file's effort, and the entry's effort wins
+        brain.ask("S", "q")
+        argv = json.loads(log.read_text())["argv"]
+        assert argv[argv.index("--effort") + 1] == effort
+    assert brains.use_model_file([plain], b"opus\n") == "" and plain.effort_shown() == "default"      # "opus" alone: the CLI's own effort
+    plain.ask("S", "q")
+    assert "--effort" not in json.loads(log.read_text())["argv"]
+    assert "effort" in brains.use_model_file([plain], b"opus extreme\n") and plain._effort() == ""      # a bad word: a note, the default effort
 
 
 def test_a_brains_file_claude_entry_without_a_model_follows_etc_model_and_one_with_a_model_does_not(tmp_path):
@@ -643,3 +711,41 @@ def test_with_no_brains_file_the_claude_brain_runs_sonnet(monkeypatch):
     [claude] = load_brains()
     assert claude.model is None and claude.using == "sonnet"
     assert claude._argv("S")[claude._argv("S").index("--model") + 1] == "sonnet"
+
+
+# ---- the command brain's holes ------------------------------------------------------------------------------------------------------------------
+def test_a_command_brain_fills_its_model_and_effort_holes_as_single_argv_words(tmp_path):
+    exe = tmp_path / "echo-args"
+    exe.write_text("#!/bin/sh\nprintf '%s|' \"$@\"\n")
+    exe.chmod(0o755)
+    brain = CommandBrain("c", f"{exe} -m {{model}} -e {{effort}} --keep {{model}}x", timeout=5)
+    assert brain.ask("s", "q", model="my.model", effort="high") == "-m|my.model|-e|high|--keep|{model}x|"      # a hole is a whole word, nothing more
+    assert CommandBrain("c", f"{exe} plain", timeout=5).ask("s", "q", model="m", effort="low") == "plain|"       # no hole: nothing is added
+    with pytest.raises(BrainError, match=r"\{effort\} and this call chose none"):
+        brain.ask("s", "q", model="m")
+    with pytest.raises(BrainError, match="model name"):
+        brain.ask("s", "q", model="a b", effort="low")
+
+
+# ---- the gate hands a call's model and effort to each kind --------------------------------------------------------------------------------------
+def test_gate_ask_hands_the_model_and_effort_of_a_call_to_the_brain_and_only_when_it_chose_them(fake_claude, server, tmp_path):
+    from tmk import policy as P
+    from tmk.actions import parse_reply
+    from tmk.gate import Gate
+
+    gate = Gate.for_store(DirStore(tmp_path / "docs"), P.DEV, (), env={})
+    base, log = fake_claude
+    gate.ask(ClaudeBrain("c", exe=base.exe, timeout=20), "S", "q", lambda raw: raw, model="opus", effort="none")
+    argv = json.loads(log.read_text())["argv"]
+    assert (argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]) == ("opus", "low")
+    gate.ask(OpenAIBrain("g", server.url, "m"), "S", "q", lambda raw: raw, model="m2", effort="minimal")
+    assert (server.seen[0]["body"]["model"], server.seen[0]["body"]["reasoning_effort"]) == ("m2", "minimal")
+
+    class Old:      # a brain written before the choice: it is never given the keywords
+        name, cost, streams = "old", 0.0, False
+
+        def ask(self, system, prompt, attachments=(), cancel=None):
+            return json.dumps({"say": "ok", "actions": []})
+    assert gate.ask(Old(), "S", "q", parse_reply).value.say == "ok"
+    with pytest.raises(BrainError, match="effort must be"):
+        gate.ask(ClaudeBrain("c", exe=base.exe, timeout=20), "S", "q", lambda raw: raw, effort="extreme")

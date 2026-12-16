@@ -24,7 +24,7 @@ from collections import deque
 from dataclasses import dataclass
 
 from .brainlog import request_of
-from .brains import TRANSPORT, BrainError, Cancelled, sink_args
+from .brains import TRANSPORT, BrainError, Cancelled, _over, sink_args
 from .gate import clip
 from .security import Trust
 
@@ -80,15 +80,16 @@ class Conversation:
         """The brain tells a sink what it does as it goes (Brain.streams): `ask` passes one on to it."""
         return getattr(self.brain, "streams", False)
 
-    def ask(self, system, prompt, attachments=(), cancel=None, on_event=None) -> str:
+    def ask(self, system, prompt, attachments=(), cancel=None, on_event=None, model=None, effort=None) -> str:
         """Brain.ask's shape, so the gate calls it as it calls a brain. The exchange is recorded only after the brain answered."""
         if self._closed:
             raise Cancelled(f"{self.brain.name}: cancelled")
+        over = _over(model, effort)
         images, text = self.brain.prepare(prompt, attachments)
         told = "" if self.follow else self.unfinished
         note = told + self._note(system)
         try:
-            answer = self.brain.chat(self, self.system, note + text, images, cancel or threading.Event(), *sink_args(on_event))
+            answer = self.brain.chat(self, self.system, note + text, images, cancel or threading.Event(), *sink_args(on_event), **over)
         except BrainError as e:
             if not (isinstance(e, Cancelled) or str(e).startswith(TRANSPORT)):
                 self.failures += 1

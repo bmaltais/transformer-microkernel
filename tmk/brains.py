@@ -16,7 +16,7 @@ Registry (TOML, one [[brain]] table per brain; unknown keys are an error). cost 
     name = "claude"
     kind = "claude"
     model = "sonnet"                           # optional (without it: the line in /etc/model, sonnet when there is none); vision = true by default
-    effort = "high"                            # optional: low, medium or high
+    effort = "high"                            # optional: none, minimal, low, medium, high, xhigh or max
     cost = 1.0
     [[brain]]                                  # llama-server on the 3090 or the GX10
     name = "local"
@@ -47,13 +47,16 @@ starts it again from a summary. The default is 32000 for the others; for claude 
 Every brain also takes `timeout` (seconds, default 120): how long it may stay silent, with no output, stream event or streamed HTTP data, before the call
 is cut. Each sign of life starts it again, so a long answer that keeps coming is not cut. One answer may take MAX_ANSWER (20 minutes) in all, or its
 `timeout` when that is more. The error says which limit ran out.
-A claude brain with no `model` (and the one made when there is no file) takes the model from the OS file `/etc/model`: one line, `sonnet`, `opus`,
-`haiku` or a full model id. Change it with `echo opus > /etc/model` (a brain or an app can too); a missing or empty file means sonnet, and a line that is not a
-model name is ignored with one note (never a flag of the CLI). The cockpit reads it at the start of each question to a brain, so a change takes effect at
-the next one, also in a conversation whose process was started with the old model (it is ended and the record is sent again). A `model` in the entry wins.
-Claude and OpenAI brains may also set `effort = "low" | "medium" | "high"`. Claude passes it as `--effort` and reports a clear error if the CLI
-does not support that flag. OpenAI sends `reasoning_effort`; if a server rejects that parameter, it retries without it, prints one note, and omits it
-for later requests. A `command` brain does not use this setting; put any needed flags in `command`.
+A claude brain with no `model` or no `effort` (and the one made when there is no file) takes them from the OS file `/etc/model`: one line, the model
+(`sonnet`, `opus`, `haiku` or a full model id) and, after a space, an optional effort: `echo opus high > /etc/model` (a brain or an app can write it too). A missing
+or empty file means sonnet and the CLI's own effort; a line that does not start with a model name, or an effort that is not on the scale, is ignored with one note
+(never a flag of the CLI). The cockpit reads it at the start of each question to a brain, so a change takes effect at the next one, also in a conversation whose
+process was started with the old model or effort (it is ended and the record is sent again). A `model` or `effort` in the entry wins.
+The effort scale is one: none, minimal, low, medium, high, xhigh, max. Claude and OpenAI brains may set `effort` in the entry. Claude passes it as `--effort`
+(low .. max; none and minimal become low) and reports a clear error if the CLI does not support that flag. OpenAI sends `reasoning_effort`; if a server rejects
+that parameter, it retries without it, prints one note, and omits it for later requests. A call may also choose its own model and effort (`Gate.ask(...,
+model=, effort=)`), which win over the entry: claude gets `--model` and `--effort`, openai the `model` and `reasoning_effort` of the body, and a `command`
+brain fills the words `{model}` and `{effort}` of its `command` (each one argv word; a call that chose none for a hole is an error). The host maps the words and does not read them.
 """
 
 from __future__ import annotations
@@ -106,28 +109,47 @@ _POLL = 0.05                        # how often a running call looks at `cancel`
 MAX_ANSWER = 20 * 60.0              # seconds: the most one answer may take however much it keeps sending (a brain's `timeout` above it wins)
 WINDOW_SHARE, WINDOW_CAP = 0.5, 300_000      # a claude brain with no `context` keeps a conversation to this part of its model's window, at most this many tokens (ClaudeBrain._learn)
 MIN_CONTEXT = 8000                  # tokens: the least a `context` key may say (the system text alone is about 3700, a recap up to 2000)
-_EFFORTS = ("low", "medium", "high")
+_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")      # the one scale; each kind maps a word to what its transport takes
+_CLAUDE_EFFORTS = _EFFORTS[2:]      # the words `claude --effort` takes (CLI 2.1.345: low, medium, high, xhigh, max)
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-\[\]]{0,63}")      # starts with a letter or digit, so a line can never pass as a flag of the CLI
 
 
-def model_from(raw) -> tuple[str, str]:
-    """(the model, a note) of the bytes (or text) of /etc/model: its first line; DEFAULT_MODEL, with no note, when it is empty or missing (None), and
-    with a note when the line is not a model name (the note never quotes it)."""
+def model_from(raw) -> tuple[str, str, str]:
+    """(the model, the effort or "", a note) of the bytes (or text) of /etc/model: its first line, `MODEL` or `MODEL EFFORT` (`opus high`); DEFAULT_MODEL
+    and no effort, with no note, when it is empty or missing (None). A line that is not a model name gives DEFAULT_MODEL and a note; an effort that is
+    not on the scale (or a third word) gives the model and a note, and no effort. A note never quotes the line."""
     line = (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw or "").strip().partition("\n")[0].strip()
-    if not line:
-        return DEFAULT_MODEL, ""
-    if _MODEL_NAME.fullmatch(line):
-        return line, ""
-    return DEFAULT_MODEL, f"{MODEL_FILE}: the first line is not a model name (letters, digits, . _ - [ ], up to 64); using {DEFAULT_MODEL}"
+    words = line.split()
+    if not words:
+        return DEFAULT_MODEL, "", ""
+    if not _MODEL_NAME.fullmatch(words[0]):
+        return DEFAULT_MODEL, "", f"{MODEL_FILE}: the first line does not start with a model name (letters, digits, . _ - [ ], up to 64); using {DEFAULT_MODEL}"
+    if len(words) == 1:
+        return words[0], "", ""
+    if len(words) == 2 and words[1] in _EFFORTS:
+        return words[0], words[1], ""
+    return words[0], "", f"{MODEL_FILE}: after the model comes one effort word ({', '.join(_EFFORTS)}); using the default effort"
 
 
 def use_model_file(brains, raw) -> str:
-    """Every claude brain without a `model` of its own takes the model of `raw`, the bytes of /etc/model (None: no such file). The note of `model_from`."""
-    model, note = model_from(raw)
+    """Every claude brain takes the model and the effort of `raw`, the bytes of /etc/model (None: no such file), where its entry has no `model` or `effort`
+    of its own. The note of `model_from`."""
+    model, effort, note = model_from(raw)
     for b in brains:
         if isinstance(b, ClaudeBrain):
-            b.default = model
+            b.default, b.default_effort = model, effort or None
     return note
+
+
+def _over(model=None, effort=None) -> dict:
+    """The model and the effort one call asks for, as the keywords of `_call` and `chat`: only what was given, and checked (BrainError): the host maps
+    the word into the call and does not read it, so a model must be a name that cannot pass as a flag, and an effort a word of the scale."""
+    over = {k: v for k, v in (("model", model), ("effort", effort)) if v}
+    if "model" in over and not (isinstance(model, str) and _MODEL_NAME.fullmatch(model)):
+        raise BrainError("model is not a model name (letters, digits, . _ - [ ], up to 64)")
+    if "effort" in over and effort not in _EFFORTS:
+        raise BrainError(f"effort must be one of {', '.join(_EFFORTS)}")
+    return over
 
 
 class BrainError(RuntimeError):
@@ -377,18 +399,23 @@ class Brain:
         """The model this brain uses, for the fact /sys/scores.json; "" when it has none to name."""
         return getattr(self, "model", None) or ""
 
-    def ask(self, system, prompt, attachments=(), cancel=None, on_event=None) -> str:
+    def effort_shown(self) -> str:
+        return getattr(self, "effort", None) or "default"
+
+    def ask(self, system, prompt, attachments=(), cancel=None, on_event=None, model=None, effort=None) -> str:
+        """`model` and `effort` (the scale: `_EFFORTS`) are for this call alone; a brain maps them as its transport takes them."""
+        over = _over(model, effort)
         images, prompt = self.prepare(prompt, attachments)
-        return self._call(system, prompt, images, cancel or threading.Event(), *sink_args(on_event))
+        return self._call(system, prompt, images, cancel or threading.Event(), *sink_args(on_event), **over)
 
     def prepare(self, prompt, attachments):
         """(images, the prompt with the text files appended); BrainError for what this brain cannot take."""
         return _prepare(self, prompt, attachments)
 
-    def chat(self, conversation, system, prompt, images, cancel, on_event=None) -> str:
-        """One question of a conversation. The default sends the record with the prompt, as one call: a brain that keeps something
+    def chat(self, conversation, system, prompt, images, cancel, on_event=None, **over) -> str:
+        """One question of a conversation (`over`: this call's `model` and `effort`, from `_over`). The default sends the record with the prompt, as one call: a brain that keeps something
         open for the conversation (ClaudeBrain) or has its own message list (OpenAIBrain) overrides it."""
-        return self._call(system, conversation.opening(prompt), [*conversation.images(), *images], cancel, *sink_args(on_event))
+        return self._call(system, conversation.opening(prompt), [*conversation.images(), *images], cancel, *sink_args(on_event), **over)
 
     def _call(self, system, prompt, images, cancel):
         raise NotImplementedError
@@ -468,8 +495,8 @@ class _Live:
     cwd) that lives as long as it does. stdout is read and stdin written by threads, so a cancel or a timeout is seen whatever the pipes are
     doing (a big picture does not fit a pipe); stderr goes to a file, where it cannot fill anything. The process group is killed on close()."""
 
-    def __init__(self, cmd, who, model=""):
-        self.who, self.model, self.closed, self._lock = who, model, False, threading.Lock()      # `model`: the one `cmd` asked for
+    def __init__(self, cmd, who, model="", effort=""):
+        self.who, self.model, self.effort, self.closed, self._lock = who, model, effort, False, threading.Lock()      # `model`, `effort`: the ones `cmd` asked for
         self.spent = 0.0        # `total_cost_usd` after the last call: the sum since the process started
         self.dir, self.err = tempfile.mkdtemp(prefix="tmk-brain-"), tempfile.TemporaryFile()   # noqa: SIM115 - closed by close()
         try:
@@ -586,11 +613,11 @@ class ClaudeBrain(Brain):
 
     def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False, context=None, effort=None):
         if effort is not None and effort not in _EFFORTS:
-            raise ValueError("effort must be low, medium or high")
+            raise ValueError(f"effort must be one of {', '.join(_EFFORTS)}")
         super().__init__(name, vision, cost, timeout, local, context or 100_000)
         self.auto_context = context is None      # no `context` in the entry: the CLI says how big the model's window is, and `_learn` sizes the conversation to it
         self.model, self.exe, self.effort = model, exe, effort
-        self.default = DEFAULT_MODEL    # what /etc/model says (`use_model_file`); the entry's own `model` wins
+        self.default, self.default_effort = DEFAULT_MODEL, None    # what /etc/model says (`use_model_file`); the entry's own `model` and `effort` win
 
     @property
     def using(self) -> str:
@@ -599,28 +626,39 @@ class ClaudeBrain(Brain):
     def model_shown(self) -> str:
         return self.model or f"{self.default} ({MODEL_FILE})"
 
-    def _argv(self, system, model=None):
+    def effort_shown(self) -> str:
+        return self.effort or (f"{self.default_effort} ({MODEL_FILE})" if self.default_effort else "default")
+
+    def _effort(self, effort=None) -> str:
+        """The `--effort` word of a call: its own, else the entry's, else /etc/model's, rounded up to a word the CLI takes (none and minimal are low; above
+        the highest is the highest); "" when nothing chose one."""
+        word = effort or self.effort or self.default_effort
+        if not word:
+            return ""
+        return next((w for w in _CLAUDE_EFFORTS if _EFFORTS.index(w) >= _EFFORTS.index(word)), _CLAUDE_EFFORTS[-1])
+
+    def _argv(self, system, model=None, effort=None):
         """The command of every call, one-shot or conversation: the isolation is here once."""
         cmd = [self.exe, "-p", "--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
                "--setting-sources", "", "--system-prompt", system,
                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         cmd += ["--model", model or self.using]
-        if self.effort:
-            cmd += ["--effort", self.effort]
+        if word := self._effort(effort):
+            cmd += ["--effort", word]
         return cmd
 
     def _cli_error(self, error):
         text = str(error)
-        if self.effort and "--effort" in text and re.search(r"\b(unknown|unrecognized|unsupported|unexpected|invalid)\b", text, re.IGNORECASE):
+        if "--effort" in text and re.search(r"\b(unknown|unrecognized|unsupported|unexpected|invalid)\b", text, re.IGNORECASE):
             return BrainError(f"{self.name}: this Claude CLI does not support --effort; update the CLI or remove effort from this brain's configuration")
         return error
 
-    def _call(self, system, prompt, images, cancel, on_event=None):
+    def _call(self, system, prompt, images, cancel, on_event=None, model=None, effort=None):
         line = _line_of(prompt, images)
         watch = _line_pieces(_Stream(on_event).line) if on_event is not None else None
         with tempfile.TemporaryDirectory(prefix="tmk-brain-") as empty:
             try:
-                out = _run(self._argv(system), line.encode(), cancel, self.timeout, self.name, cwd=empty, on_chunk=watch)
+                out = _run(self._argv(system, model, effort), line.encode(), cancel, self.timeout, self.name, cwd=empty, on_chunk=watch)
             except BrainError as e:
                 raise self._cli_error(e) from None
         result = None
@@ -650,15 +688,15 @@ class ClaudeBrain(Brain):
             raise BrainError(f"{self.name}: claude failed: {str(result.get('result') or result.get('subtype'))[:200]}")
         return result["result"]
 
-    def chat(self, conversation, system, prompt, images, cancel, on_event=None):
+    def chat(self, conversation, system, prompt, images, cancel, on_event=None, model=None, effort=None):
         """The conversation's own process takes the prompt. A process that is gone, or out of step (a result or the end of its output waits unasked), is replaced; one that fails, is cancelled or runs out of
         time is killed: tmk's record is the truth, and a new process starts from it (conversation.opening) with the pictures of the record."""
-        live, model = conversation.process, self.using
-        if live is not None and not (live.alive() and live.in_step() and live.model == model):      # a changed model ends the process: it was started with the old one
+        live, model, word = conversation.process, model or self.using, self._effort(effort)
+        if live is not None and not (live.alive() and live.in_step() and (live.model, live.effort) == (model, word)):      # a changed model or effort ends the process: it was started with the old ones
             conversation.drop()
             live = None
         if live is None:
-            live = conversation.keep(_Live(self._argv(system, model), self.name, model))
+            live = conversation.keep(_Live(self._argv(system, model, effort), self.name, model, word))
             prompt, images = conversation.opening(prompt), [*conversation.images(), *images]
         try:
             result = live.turn(_line_of(prompt, images), cancel, self.timeout, on_event)
@@ -678,9 +716,14 @@ class CommandBrain(Brain):
         super().__init__(name, False, cost, timeout, local, context)
         self.argv = shlex.split(command)
 
-    def _call(self, system, prompt, images, cancel, on_event=None):
+    def _call(self, system, prompt, images, cancel, on_event=None, model=None, effort=None):
+        """A word of the command that is `{model}` or `{effort}` is the call's choice, as one argv word (never a shell); with none given, that is a BrainError."""
+        holes = {"{model}": model, "{effort}": effort}
+        if unset := [w for w in self.argv if holes.get(w, "") is None]:
+            raise BrainError(f"{self.name}: its command has {unset[0]} and this call chose none")
+        argv = [holes.get(w, w) for w in self.argv]
         watch = _text_pieces(on_event) if on_event is not None else None
-        return _run(self.argv, f"{system}\n\n{prompt}".encode(), cancel, self.timeout, self.name, on_chunk=watch).strip()
+        return _run(argv, f"{system}\n\n{prompt}".encode(), cancel, self.timeout, self.name, on_chunk=watch).strip()
 
 
 STREAM_FACTOR = 64      # the raw bytes of a stream may be this many times MAX_RESPONSE_BYTES (about 280 bytes of events carry a token)
@@ -772,7 +815,7 @@ class OpenAIBrain(Brain):
 
     def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000, effort=None):
         if effort is not None and effort not in _EFFORTS:
-            raise ValueError("effort must be low, medium or high")
+            raise ValueError(f"effort must be one of {', '.join(_EFFORTS)}")
         url = chat_completions_url(check_http_url(url, "url"))
         u = urlsplit(url)
         super().__init__(name, vision, cost, timeout, local or local_brain(url), context)
@@ -781,19 +824,20 @@ class OpenAIBrain(Brain):
         self.sse = True     # False once the server has refused `stream: true`
         self._effort_lock, self._effort_rejected = threading.Lock(), False
 
-    def _call(self, system, prompt, images, cancel, on_event=None):
-        return self._complete([{"role": "system", "content": system}, {"role": "user", "content": _content(prompt, images)}], cancel, on_event)
+    def _call(self, system, prompt, images, cancel, on_event=None, model=None, effort=None):
+        return self._complete([{"role": "system", "content": system}, {"role": "user", "content": _content(prompt, images)}], cancel, on_event, model, effort)
 
-    def chat(self, conversation, system, prompt, images, cancel, on_event=None):
+    def chat(self, conversation, system, prompt, images, cancel, on_event=None, model=None, effort=None):
         """The whole record goes with every question: the recap in front of the first message, then each exchange, then the prompt."""
         lead, messages = conversation.lead(), [{"role": "system", "content": system}]
         for text, pictures, answer in conversation.history():
             messages += [{"role": "user", "content": _content(lead + text, pictures)}, {"role": "assistant", "content": answer}]
             lead = ""
         messages.append({"role": "user", "content": _content(lead + prompt, images)})
-        return self._complete(messages, cancel, on_event)
+        return self._complete(messages, cancel, on_event, model, effort)
 
-    def _complete(self, messages, cancel, on_event=None):
+    def _complete(self, messages, cancel, on_event=None, model=None, effort=None):
+        effort = effort or self.effort
         key = None
         if self.api_key_env:
             key = os.environ.get(self.api_key_env)
@@ -803,10 +847,10 @@ class OpenAIBrain(Brain):
         patience = _Patience(self.timeout)      # one for the request and its retry without `stream`
 
         def post(sse):
-            payload = {"model": self.model, "stream": sse is not None, "messages": messages}
+            payload = {"model": model or self.model, "stream": sse is not None, "messages": messages}
             with self._effort_lock:
-                if self.effort is not None and not self._effort_rejected:
-                    payload["reasoning_effort"] = self.effort
+                if effort is not None and not self._effort_rejected:
+                    payload["reasoning_effort"] = effort
             body = json.dumps(payload).encode()
             headers = {"Content-Type": "application/json", "Accept": "text/event-stream" if sse is not None else "application/json",
                        "User-Agent": "tmk-brain/0.1"}
@@ -815,7 +859,7 @@ class OpenAIBrain(Brain):
             return self._post(body, headers, cancel, patience, sse)
         sse = _SSE(on_event) if on_event is not None and self.sse else None
         status, raw = post(sse)
-        if self.effort is not None and status in (400, 422) and b"reasoning_effort" in raw.lower():
+        if effort is not None and status in (400, 422) and b"reasoning_effort" in raw.lower():
             self._disable_effort()
             status, raw = post(sse)
         if sse is not None and status in NO_STREAM:

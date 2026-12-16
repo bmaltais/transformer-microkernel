@@ -387,10 +387,11 @@ built dice (dice)
   write `brains.toml` in the state directory; the top of [`tmk/brains.py`](tmk/brains.py) has an example. With several, the
   router learns from a scorecard (the `brains` app, F4, or `cat /sys/scores.json`) which one to ask for which kind of task.
   A `claude` brain with no `model` in its entry (and the one you get with no file at all) runs **sonnet**. To change that, write the model in the OS file `/etc/model`
-  (one line: `sonnet`, `opus`, `haiku` or a full model id), for example `echo opus > /etc/model`, or ask a brain to; a missing or empty file is sonnet, and a line that is not a
-  model name is ignored with a note. It takes effect at your next question, also in a conversation that is open (the old `claude` process ends and the record is sent again).
-  A `model = "..."` in `brains.toml` wins over the file for that brain. The `brains` app shows the model each brain uses.
-  Claude and OpenAI entries can set `effort = "low"`, `"medium"` or `"high"`; The `brains` app shows configured effort. Claude needs a CLI that supports
+  (one line: `sonnet`, `opus`, `haiku` or a full model id, and after a space an optional effort: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`), for example
+  `echo opus high > /etc/model`, or ask a brain to; a missing or empty file is sonnet with the CLI's own effort, and a line that is not a model name, or an effort that is not on
+  that scale, is ignored with a note. It takes effect at your next question, also in a conversation that is open (the old `claude` process ends and the record is sent again).
+  A `model = "..."` or `effort = "..."` in `brains.toml` wins over the file for that brain. The `brains` app shows the model and effort each brain uses.
+  Claude and OpenAI entries can set `effort` to a word of that scale (Claude takes `low` to `max`, and `none` and `minimal` become `low`). Claude needs a CLI that supports
   `--effort`, while OpenAI-compatible servers that reject `reasoning_effort` are retried without it and noted once; `command` brains put flags in `command`.
   Each brain keeps one conversation until you type `:clear` (in memory only; the `brains` app shows its size; `--one-shot` asks a fresh brain per question instead).
   Web text read in an earlier turn does not stop a request you type: when the answer would wait only because of it and nothing but reads was done so far, that text and those conversations are dropped and the same line is asked again.
