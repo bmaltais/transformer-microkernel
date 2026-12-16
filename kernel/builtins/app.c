@@ -407,9 +407,25 @@ static int ap_close(int c) { if (c == ']') return 1; AP_B(c); return c == '}'; }
 static int ap_load(int depth) {
     int c, v, base, n, i, isarr, isobj;
     const char *q;
-    ap_jp = js_ws(ap_jp);
+    JS_WS(ap_jp);
     c = byte_at(ap_jp);
     if (c == '"') {
+        q = ap_jp + 1;                                  /* a text with no escape and no control byte is copied as it is (the host writes its files with escapes, so most are) */
+        while (1) {
+            c = byte_at(q);
+            if (c > '\\' && c != 127) { q++; continue; }
+            if (c == '"' || c < ' ' || c == '\\' || c == 127) break;
+            q++;
+        }
+        if (c == '"') {
+            n = q - ap_jp - 1;
+            if (n > 16000) { ap_fail("a text is too long"); return 0; }
+            v = ap_new(AP_STR, n, n + 1);
+            for (i = 0; i < n; i++) ap_ar[v + 12 + i] = byte_at(ap_jp + 1 + i);
+            ap_ar[v + 12 + n] = 0;
+            ap_jp = q + 1;
+            return v;
+        }
         q = js_string(ap_jp, 0, 0);
         n = js_n;
         if (n > 16000) { ap_fail("a text is too long"); return 0; }
@@ -431,14 +447,15 @@ static int ap_load(int depth) {
     if (c == '[') isarr = 1;
     else { AP_B(c); if (c == '{') isobj = 1; }
     if (isarr || isobj) {
+        if (depth >= 64) { ap_fail("a value is nested too deeply"); return 0; }
         base = ap_hp;
         ap_jp++;
         while (1) {
-            ap_jp = js_ws(ap_jp);
+            JS_WS(ap_jp);
             if (ap_close(byte_at(ap_jp))) { ap_jp++; break; }
             if (byte_at(ap_jp) == ',') { ap_jp++; continue; }
             if (ap_hp + 2 > AP_HS || ap_bad) { ap_fail("a value is too big"); return 0; }
-            if (isobj) { ap_hs[ap_hp] = ap_load(depth + 1); ap_hp++; ap_jp = js_ws(ap_jp) + 1; }     /* the key, then the colon */
+            if (isobj) { ap_hs[ap_hp] = ap_load(depth + 1); ap_hp++; JS_WS(ap_jp); ap_jp++; }     /* the key, then the colon */
             ap_hs[ap_hp] = ap_load(depth + 1); ap_hp++;
         }
         n = ap_hp - base;
@@ -454,12 +471,9 @@ static int ap_load(int depth) {
     while (byte_at(ap_jp) > ' ' && byte_at(ap_jp) != ',' && !ap_close(byte_at(ap_jp))) ap_jp++;
     return ap_pnum(q, ap_jp - q, 0);
 }
-/* a JSON text of n bytes at s: checked, then read. ap_bad on bad JSON */
-static int ap_json(const char *s, int n) {
-    int r;
-    js_np = 0;
-    r = js_check(s, n);
-    if (r >= 0) { ap_mb("bad JSON at byte "); { char b[12]; b[fmt_int(b, r)] = 0; ap_ms(b); } return ap_failm(); }
+/* a JSON text of the host's `/app` tree, read as it is: the host wrote it (json.dumps), so it is not checked first (the text of a `json()` is: ap_json_fn). A text that ends early or is not JSON reads as something, or as a failure
+ * (a value too big, nested too deeply), never as a loop. */
+static int ap_json(const char *s) {
     ap_jp = s;
     return ap_load(0);
 }
@@ -656,7 +670,7 @@ static int ap_file(const char *dir, const char *name) {      /* the value in a f
     n = ap_rd(path);
     if (n < 0) return 0;
     ap_found = 1;
-    return ap_json(iobuf, n);
+    return ap_json(iobuf);
 }
 static int ap_okname(const char *s) {
     int i, c;
@@ -2097,7 +2111,7 @@ static int cmd_app(void) {
     if (*l == '[' || (cbk && *l == '{')) {
         e = l;
         while (*e && *e != '\n') e++;
-        { char sv = *e; *(char *)e = 0; ap_args = ap_json(l, e - l); *(char *)e = sv; }      /* (the scan ends at the NUL, not at the length) */
+        { char sv = *e; *(char *)e = 0; ap_args = ap_json(l); *(char *)e = sv; }      /* (the scan ends at the NUL, not at the length) */
         l = e;
     }
     if (*l) l++;
