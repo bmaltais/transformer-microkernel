@@ -336,7 +336,7 @@ why = "an app (Under the hood) must see every engine, not only the cockpit's: ro
 
 [[raise]]
 date = "2026-12-16"
-pr = 191
+pr = 190
 by = 61
 service = "input"
 why = "a tmk with the terminal and the page started two bar engines (a process, 27 MB and a state folder each): one shared Bar per cockpit with a lease for each holder; OS route considered: which engine a screen asks is host plumbing (threads and processes), not something a kernel tool can decide"
