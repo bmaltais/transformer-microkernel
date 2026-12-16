@@ -97,12 +97,12 @@ def test_the_sweep_keeps_a_built_folder_another_checkout_opened_lately_and_a_liv
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([fresh.name, mine.name, live.name])      # a built folder is swept by its age alone, a process folder by its pid alone, the one in use never
 
 
-def test_a_trial_of_a_kernel_app_stops_on_the_wall_clock(monkeypatch):
-    monkeypatch.setattr(A, "TRIAL_WALL", 0.0)
+def test_a_trial_of_a_kernel_app_stops_on_the_engines_token_budget(monkeypatch):
+    monkeypatch.setattr(A, "TRIAL_TOKENS", 0)
     d = {"title": "T", "hosts": ["a.example"], "state": {"p": ""}, "on": {"go": {"do": [{"fetch": "https://a.example/x", "into": "p"}]}},
          "view": [{"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}]}
     assert any("took more than" in p for p in A.trial(d))
-    monkeypatch.setattr(A, "TRIAL_WALL", 5.0)
+    monkeypatch.setattr(A, "TRIAL_TOKENS", 150_000_000)
     assert A.trial(d) == []
 
 

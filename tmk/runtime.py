@@ -548,6 +548,7 @@ class Runtime:
             self._ctx = ctx
         if not r.get("ok"):
             raise RuntimeError(f"could not undo {line!r}: {r.get('error')}")
+        self.peeked = st["generated_tokens"]
         return st["stdout"]
 
     def _budget_cap(self):
@@ -793,8 +794,10 @@ class Runtime:
         with self._op("refresh"):
             self._refresh(extra)
 
+    peeked = 0      # the tokens the last quiet line generated (`run_apart` says them: an app's trial counts its budget in them)
+
     def run_apart(self, line, limit=None, stage="tc"):
-        """The standard output of one kernel line that only reads (a compiler run on a file), as {"ok", "text", "error"}. The turn is
+        """The standard output of one kernel line that only reads (a compiler run on a file), as {"ok", "text", "error", "tokens"}. The turn is
         undone afterwards, like the scans of the completion cache: no scratch file, no pending line, no history, the cwd and the
         files as they were. It may use `limit` tokens (a build step's, BUILD_TURN_TOKENS, by default: the quiet lines of an app on the
         desktop pass their own, much smaller one), and a cancel stops it."""
@@ -810,7 +813,7 @@ class Runtime:
                     text = strip_echo(self._peek(sh, sanitize(line)))
             except Aborted as a:
                 return {"ok": False, "text": "", "error": _abort_text(a.reason, stage, limit)}
-            return {"ok": True, "text": text, "error": ""}
+            return {"ok": True, "text": text, "error": "", "tokens": self.peeked}
 
     def _step_limit(self, sh, cap=None):
         """Arm the watchdog for the next build step: `cap`, or what is left of the session. Returns the limit."""

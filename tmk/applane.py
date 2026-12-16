@@ -42,7 +42,7 @@ class LaneError(Exception):
 @dataclass
 class Out:
     """What one event did, as the builtin prints it (one JSON object whose keys are these): the variables it set (`sets`), the `when` bits after it, the title and the blocks of a frame, the failures of triggers (`soft`), the error that
-    stopped it (`error`, nothing else counts); `reqs` are the request lines it wrote."""
+    stopped it (`error`, nothing else counts); `reqs` are the request lines it wrote; `tokens` what the event cost the engine (not the builtin's: the lane adds it)."""
     sets: dict = field(default_factory=dict)
     when: str | None = None
     title: object = None
@@ -50,6 +50,7 @@ class Out:
     soft: list = field(default_factory=list)
     error: str = ""
     reqs: list = field(default_factory=list)
+    tokens: int = 0
 
 
 def snapshot(name, event, state, data, defn, now, tz, when="") -> dict:
@@ -154,7 +155,9 @@ class Lane:
             if not got["ok"]:
                 job.future.set_exception(LaneError("the app took too long" if "limit" in got["error"] or "token" in got["error"] else got["error"] or "the event did not run"))
                 return
-            job.future.set_result(parse(got["text"], self.box.pop(REQ, b"").decode("utf-8", "replace")))
+            out = parse(got["text"], self.box.pop(REQ, b"").decode("utf-8", "replace"))
+            out.tokens = got.get("tokens", 0)
+            job.future.set_result(out)
         except (ValueError, KeyError, TypeError) as e:      # (an answer of the builtin that is not an event)
             job.future.set_exception(LaneError(f"the app engine answered something that is not an event: {e}"))
         finally:
