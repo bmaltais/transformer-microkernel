@@ -1039,16 +1039,48 @@ def test_the_log_keeps_a_reader_where_they_scrolled_and_is_capped(live, page):
     page.wait(f"{LOG}.includes('line 59 ')", what="the lines")
     log = "document.querySelector('.tmk-log')"
     page.eval(f"{log}.scrollTop = 0")
+    page.pump(0.2)      # (the scroll event that says the reader left the end comes a frame after the scroll)
     out(w, "one more")
     page.wait(f"{LOG}.includes('one more')", what="the line")
     assert page.eval(f"{log}.scrollTop") == 0      # a reader who scrolled up stays
     page.eval(f"{log}.scrollTop = {log}.scrollHeight")
+    page.pump(0.2)
     out(w, "and another")
     page.wait(f"{log}.scrollTop + {log}.clientHeight >= {log}.scrollHeight - 2 && {LOG}.includes('and another')", what="the end of the log")      # one at the end follows
     for i in range(1100):
         out(w, f"cap {i}")
     page.wait(f"{LOG}.includes('cap 1099')", 20, "the lines")
     assert page.eval("document.querySelectorAll('.tmk-l').length") <= 1000
+
+
+def test_the_log_follows_while_the_reader_is_at_the_end_even_when_a_row_grows_later(live, page):
+    w, ui = live
+    desk_page(page, ui)
+    log = "document.querySelector('.tmk-log')"
+    in_view = f"(() => {{ const l = {log}, r = l.lastElementChild.getBoundingClientRect(), b = l.getBoundingClientRect(); return r.bottom <= b.bottom + 1 && r.top >= b.top - 1; }})()"
+    for i in range(60):
+        out(w, f"line {i} " + "x" * 80)
+    page.wait(f"{LOG}.includes('line 59 ')", what="the lines")
+    page.wait(in_view, what="the last row in view")
+    page.eval(f"{log}.children[{log}.children.length - 2].style.minHeight = '900px'")      # a row grows after it was appended (a status row, long output): no scroll comes with it
+    out(w, "after the growth")
+    page.wait(f"{LOG}.includes('after the growth')", what="the line")
+    page.wait(in_view, what="the end of the log after the growth")
+    page.eval(f"{log}.children[{log}.children.length - 2].style.minHeight = '1500px'")      # and it grows again with no line after it
+    page.wait(in_view, what="the end of the log after a growth alone")
+    page.eval(f"{log}.scrollTop = 0")
+    page.wait(f"{log}.scrollTop === 0", what="the reader at the top")
+    page.pump(0.2)      # (the scroll event that unpins them)
+    out(w, "while reading")
+    page.eval(f"{log}.children[{log}.children.length - 2].style.minHeight = '2200px'")
+    page.wait(f"{LOG}.includes('while reading')", what="the line")
+    page.pump(0.3)
+    assert page.eval(f"{log}.scrollTop") == 0      # a reader who scrolled up is left where they are, a growth or a line
+    page.eval(f"{log}.scrollTop = {log}.scrollHeight")
+    page.pump(0.2)
+    out(w, "back at the end")
+    page.wait(f"{LOG}.includes('back at the end')", what="the line")
+    page.wait(in_view, what="the end of the log, followed again")
 
 
 def test_what_is_typed_while_a_line_is_on_its_way_stays_in_the_box(live, page):
