@@ -82,7 +82,7 @@ FRAME_HEAD = ('<!doctype html><meta charset="utf-8"><script>window.tmk={call:fun
 
 
 _DREW = {"id", "x", "y", "w", "h", "out", "cut"}
-_SEEN, _SEEN_CONTROL = {"win", "rev", "page", "after", "cols", "rows", "w", "h", "sw", "sh", "text", "controls", "errors"}, {"k", "l", "x", "y", "w", "h", "p"}
+_SEEN, _SEEN_CONTROL = {"win", "rev", "page", "after", "cols", "rows", "w", "h", "sw", "sh", "text", "controls", "errors", "look"}, {"k", "l", "x", "y", "w", "h", "p"}
 _SEEN_KIND = re.compile(r"button|link|field|select|heading|text|tmk-[a-z0-9-]{1,30}")
 
 
@@ -95,6 +95,33 @@ def _token(v, lo):
     return isinstance(v, str) and lo <= len(v) <= 64 and v.isascii() and all(c.isalnum() or c in "-_" for c in v)
 
 
+_COLOR = re.compile(r"#[0-9a-f]{6}([0-9a-f]{2})?|transparent")      # a colour as the page says it: its sRGB hex (with an alpha when it has one), or nothing
+_FACE_LOOK = {"r", "ctl", "ff", "fs", "ac", "bg", "fg", "gap"}
+_WIN_LOOK = {"r", "tb", "sh", "glass", "ff", "fs", "btn"}
+_DESK_LOOK = {"wall", "accent", "scheme"}
+_SHADOW = re.compile(r"none|small|medium|large|\d{1,3}px")
+
+
+def _text(v, n):
+    return isinstance(v, str) and len(v) <= n
+
+
+def _face_look(v):
+    """Whether `v` is how a face's root looks (`uifiles.layout`): exactly its keys, whole numbers, a font family of at most `uifiles.LOOK_FONT` characters, colours as `_COLOR`. A face says it of itself: data, and no more than this."""
+    return (isinstance(v, dict) and set(v) == _FACE_LOOK and all(_whole(v[k], 0, 10**4) for k in ("r", "fs", "gap")) and (v["ctl"] is None or _whole(v["ctl"], 0, 10**4))
+            and _text(v["ff"], uifiles.LOOK_FONT) and all(isinstance(v[k], str) and _COLOR.fullmatch(v[k]) for k in ("ac", "bg", "fg")))
+
+
+def _win_look(v):
+    """Whether `v` is how the page drew a window's frame (None for a window that is not drawn)."""
+    return v is None or (isinstance(v, dict) and set(v) == _WIN_LOOK and all(_whole(v[k], 0, 10**4) for k in ("r", "tb", "fs")) and _whole(v["glass"], 0, 100)
+                         and isinstance(v["sh"], str) and _SHADOW.fullmatch(v["sh"]) and _text(v["ff"], uifiles.LOOK_FONT) and v["btn"] in ("left", "right"))
+
+
+def _desk_look(v):
+    return isinstance(v, dict) and set(v) == _DESK_LOOK and v["wall"] in ("plain", "gradient", "dots") and v["scheme"] in ("dark", "light") and isinstance(v["accent"], str) and _COLOR.fullmatch(v["accent"]) is not None
+
+
 def _seen(body):
     """Whether `body` is a report of how a page measured a face (`api_desk_seen`) and holds nothing more than it should: the keys exactly, whole numbers and strings within
     limits, at most `uifiles.FACE_CONTROLS` controls, each of exactly its keys, kind and problems (a code of `uifiles.FACE_PROBLEMS` and a short text). What a face says of itself is
@@ -102,7 +129,7 @@ def _seen(body):
     controls, errors = body.get("controls"), body.get("errors")
     return (set(body) == _SEEN and _token(body["page"], 8) and (body["after"] == "" or _token(body["after"], 1)) and isinstance(body["text"], str) and len(body["text"]) <= uifiles.SCREEN_MAX and _whole(body["rev"], 0, 10**9)
             and all(_whole(body[k], 1, SIZE_MAX) for k in ("cols", "rows")) and all(_whole(body[k], 1, 10**5) for k in ("w", "h")) and all(_whole(body[k], 0, 10**6) for k in ("sw", "sh"))
-            and isinstance(errors, list) and len(errors) <= uifiles.FACE_ERRORS and all(isinstance(e, str) and len(e) <= 200 for e in errors)
+            and isinstance(errors, list) and len(errors) <= uifiles.FACE_ERRORS and all(isinstance(e, str) and len(e) <= 200 for e in errors) and _face_look(body["look"])
             and isinstance(controls, list) and len(controls) <= uifiles.FACE_CONTROLS
             and all(isinstance(c, dict) and set(c) == _SEEN_CONTROL and isinstance(c["k"], str) and _SEEN_KIND.fullmatch(c["k"]) and isinstance(c["l"], str) and len(c["l"]) <= uifiles.FACE_LABEL
                     and all(_whole(c[k], -10**6, 10**6) for k in ("x", "y")) and all(_whole(c[k], 0, 10**6) for k in ("w", "h"))
@@ -110,8 +137,8 @@ def _seen(body):
                     and all(isinstance(q, list) and len(q) == 2 and q[0] in uifiles.FACE_PROBLEMS and isinstance(q[1], str) and len(q[1]) <= uifiles.FACE_DETAIL for q in c["p"]) for c in controls))
 
 
-_SCENE = {"page", "area", "compact", "focused", "wins", "dock", "errors"}
-_SCENE_WIN = {"id", "t", "x", "y", "w", "h", "min", "max", "shown"}
+_SCENE = {"page", "area", "compact", "focused", "wins", "dock", "errors", "look"}
+_SCENE_WIN = {"id", "t", "x", "y", "w", "h", "min", "max", "shown", "look"}
 _SCENE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 
 
@@ -122,14 +149,14 @@ def _scene(body):
     area, wins, dock, errors = body.get("area"), body.get("wins"), body.get("dock"), body.get("errors")
 
     def text(v, n=uifiles.DESK_TEXT):
-        return isinstance(v, str) and len(v) <= n
+        return _text(v, n)
     return (set(body) == _SCENE and _token(body["page"], 8) and type(body["compact"]) is bool and isinstance(body["focused"], str) and (body["focused"] == "" or _SCENE_ID.fullmatch(body["focused"]))
             and isinstance(area, dict) and set(area) == {"w", "h"} and all(_whole(area[k], 0, 10**6) for k in area)
             and isinstance(wins, list) and len(wins) <= uifiles.DESK_WINDOWS
             and all(isinstance(w, dict) and set(w) == _SCENE_WIN and isinstance(w["id"], str) and _SCENE_ID.fullmatch(w["id"]) and text(w["t"], uifiles.DESK_TITLE)
-                    and all(_whole(w[k], -10**6, 10**6) for k in ("x", "y")) and all(_whole(w[k], 0, 10**6) for k in ("w", "h")) and all(type(w[k]) is bool for k in ("min", "max", "shown")) for w in wins)
+                    and all(_whole(w[k], -10**6, 10**6) for k in ("x", "y")) and all(_whole(w[k], 0, 10**6) for k in ("w", "h")) and all(type(w[k]) is bool for k in ("min", "max", "shown")) and _win_look(w["look"]) for w in wins)
             and len({w["id"] for w in wins}) == len(wins)      # (each window once)
-            and isinstance(dock, list) and len(dock) <= uifiles.DESK_DOCK and all(text(t, uifiles.DESK_TILE) for t in dock)
+            and _desk_look(body["look"]) and isinstance(dock, list) and len(dock) <= uifiles.DESK_DOCK and all(text(t, uifiles.DESK_TILE) for t in dock)
             and isinstance(errors, list) and len(errors) <= uifiles.DESK_ERRORS and all(text(e) for e in errors))
 
 
@@ -903,10 +930,10 @@ class _Handler(BaseHTTPRequestHandler):
         newest, is of no use and ignored; one that is not as `_seen` says is a 400 for the page to drop (a face cannot reach this route: the page builds the report again from its own fields)."""
         desk, win = self._desk(), self._win(body)
         if not _seen(body):
-            raise HTTPError(400, "A report of a face is win, rev, cols, rows, w, h, sw, sh, text, controls and errors, each within its limits.")
+            raise HTTPError(400, "A report of a face is win, rev, cols, rows, w, h, sw, sh, text, controls, errors and look, each within its limits.")
         frame = desk.frame_of(win)
         if frame is not None and frame.get("face") and frame["rev"] == body["rev"]:
-            face_part = {k: body[k] for k in ("w", "h", "sw", "sh", "text", "controls", "errors")}
+            face_part = {k: body[k] for k in ("w", "h", "sw", "sh", "text", "controls", "errors", "look")}
             desk.drew(win, body["rev"], {"cols": body["cols"], "rows": body["rows"], "page": body["page"], "after": body["after"], "face": face_part})
         self._json({"ok": True})
 
@@ -917,7 +944,7 @@ class _Handler(BaseHTTPRequestHandler):
         changes nothing. It is kept for the page that said it (`Desktop.scene`); a face cannot reach this route, and nothing in it is a line, a call or state."""
         desk = self._desk()
         if not _scene(body):
-            raise HTTPError(400, "A scene is page, area, compact, focused, wins, dock and errors, each within its limits.")
+            raise HTTPError(400, "A scene is page, area, compact, focused, wins, dock, errors and look, each within its limits.")
         desk.scene(body)
         self._json({"ok": True})
 

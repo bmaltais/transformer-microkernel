@@ -551,14 +551,18 @@ const same = (o, keys) => !!o && typeof o === "object" && !Array.isArray(o) && O
 const chars = (x, max) => typeof x === "string" && (x.length <= max || [...x].length <= max);      // (as many characters as the server counts: a code point is one)
 const lines = (l, n, max) => Array.isArray(l) && l.length <= n && l.every((x) => chars(x, max));
 
+const SEEN_COLOR = /^(#[0-9a-f]{6}([0-9a-f]{2})?|transparent)$/;
+const faceLook = (l) => same(l, ["r", "ctl", "ff", "fs", "ac", "bg", "fg", "gap"]) && ["r", "fs", "gap"].every((k) => whole(l[k], 0, 1e4)) && (l.ctl === null || whole(l.ctl, 0, 1e4)) && chars(l.ff, 60)
+  && ["ac", "bg", "fg"].every((k) => typeof l[k] === "string" && SEEN_COLOR.test(l[k]));
+
 function faceReport(d) {
-  const ok = same(d, ["tmk", "doc", "rev", "w", "h", "sw", "sh", "text", "controls", "errors"]) && whole(d.rev, 0, 1e9) && whole(d.w, 1, 1e5) && whole(d.h, 1, 1e5) && whole(d.sw, 0, 1e6) && whole(d.sh, 0, 1e6)
+  const ok = same(d, ["tmk", "doc", "rev", "w", "h", "sw", "sh", "text", "controls", "errors", "look"]) && faceLook(d.look) && whole(d.rev, 0, 1e9) && whole(d.w, 1, 1e5) && whole(d.h, 1, 1e5) && whole(d.sw, 0, 1e6) && whole(d.sh, 0, 1e6)
     && chars(d.text, 6000) && Array.isArray(d.controls) && d.controls.length <= 200 && lines(d.errors, 5, 200)
     && d.controls.every((c) => same(c, ["k", "l", "x", "y", "w", "h", "p"]) && SEEN_KIND.test(c.k) && chars(c.l, 80) && whole(c.x, -1e6, 1e6) && whole(c.y, -1e6, 1e6)
       && whole(c.w, 0, 1e6) && whole(c.h, 0, 1e6) && Array.isArray(c.p) && c.p.length <= 4 && c.p.every((q) => Array.isArray(q) && q.length === 2 && SEEN_CODES.includes(q[0]) && chars(q[1], 60)));
   if (!ok) return null;
-  const { rev, w, h, sw, sh, text, controls, errors } = d;
-  return { rev, w, h, sw, sh, text, errors, controls: controls.map(({ k, l, x, y, w, h, p }) => ({ k, l, x, y, w, h, p: p.map(([a, b]) => [a, b]) })) };
+  const { rev, w, h, sw, sh, text, controls, errors, look } = d, { r, ctl, ff, fs, ac, bg, fg, gap } = look;
+  return { rev, w, h, sw, sh, text, errors, look: { r, ctl, ff, fs, ac, bg, fg, gap }, controls: controls.map(({ k, l, x, y, w, h, p }) => ({ k, l, x, y, w, h, p: p.map(([a, b]) => [a, b]) })) };
 }
 
 /** Tells the server the newest measure of a face, as the window is now: the window is in sight (as `desk_drew` is), the measure is of the frame the page holds and of the size the

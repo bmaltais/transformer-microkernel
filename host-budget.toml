@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39851
+lines = 39890
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -177,3 +177,10 @@ pr = 161
 by = 37
 service = "draw"
 why = "a turn started from an app's bar belongs to that window: the cockpit stamps its events with the app, the terminal's frontends skip its words (Cockpit.in_window and for_terminal, WebUI._sse, TUI show), its running trust (`turn_low`) lowers the window with each piece, and a failed turn is told there and Desktop.line appends each piece to the window as it comes; the drawing rule sits where the terminal is drawn"
+
+[[raise]]
+date = "2026-12-15"
+pr = 162
+by = 39
+service = "draw"
+why = "the look slice: the page's measure of how its windows, the desk and a face look is checked field by field before a brain reads it (webui._win_look, _desk_look, _face_look: the same strict keys as _scene and _seen) and worded in one line each (uifiles._win_look, _face_look)"
