@@ -136,10 +136,15 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { vi
 const want = new Set<string>();      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
 // A panel app (tmk/apps.py `panel`) is no window: the Dock reads the tiles from the frame of the `dock` one (dock.ts), and calls its handlers through the face channel; any other is drawn nowhere.
 let dockWin = "", dockRev = 0;
+/** The Dock's face is drawn like any face (blocks.js `paintFrame`), in a window of no window manager: its frame goes in `dockEl`, which the strip (dockstrip.tsx) places. `page` is what the strip adds to its state. */
+export const dockEl = h("div", { id: "dock-face" });
+export const dockView = { id: "", el: dockEl, body: dockEl, err: h("p", { hidden: true }), grid: h("div"), views: new Map(), sent: null, faulted: -1, rev: -1, title: "Dock", page: {} as Record<string, unknown> } as unknown as View & { page: Record<string, unknown> };
 function takeDock(rec: Rec, frame: Frame) {
 	if (rec.win === dockWin && frame.rev < dockRev) return;      // (an older frame than the one held)
-	dockWin = rec.win; dockRev = frame.rev;
+	dockWin = rec.win; dockRev = frame.rev; dockView.id = rec.win;
 	feedDock(frame, (name, values) => { api("/api/desk_call", { win: rec.win, name, values, epoch: frame.face?.epoch }).catch((e: Error) => { warn(e); revertDock(); }); });
+	paintFrame(dockView, frame, { title: "Dock", byIndex: true, fit: true, rev: () => dockView.rev, fire: () => {} });
+	dockView.rev = frame.rev;
 }
 function openRec(rec: Rec, take = false) {
 	if (rec.panel) { if (rec.panel === "dock") takeDock(rec, rec.frame); return; }

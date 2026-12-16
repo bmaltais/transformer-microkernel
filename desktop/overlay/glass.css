@@ -1,5 +1,4 @@
-/* The look of tmk's desktop: Glassy (the owner's word, 2026-12-14). Only their colours, sizes and surfaces are changed here; what the Dock and the
-   windows do (magnify, dots, menus, hide, fly into a tile) is theirs. A window blurs what is behind it once, and everything in it lays lighter glass on that. */
+/* The look of tmk's desktop: Glassy (the owner's word, 2026-12-14). Only their colours, sizes and surfaces are changed here; the Dock is the dock app's face. A window blurs what is behind it once, and everything in it lays lighter glass on that. */
 :root {
 	/* What /etc/style sets (tmk/style.py desk_props writes them on :root[data-theme], after this file): the value each has here is the look as it ships. */
 	--tmk-radius: 18; --tmk-r: calc(var(--tmk-radius) * 1px); --tmk-shadow: 2; --tmk-opacity: 1; --tmk-buttons: 1; --tmk-wall: 0;      /* (the wallpaper: 0 the picture, 1 plain, 2 dots) */
@@ -57,20 +56,13 @@
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
 	.tmk-console { --card: light-dark(#fff, #2a2b32); }
 }
-/* the Dock: a bar of light glass, each app a full coloured tile with round corners */
-.dock-pill { padding: 8px 9px 2px; border-radius: 24px; gap: 7px; }
-.dock-apps { gap: 7px; }
-.dock-face, .dock-tile:hover .dock-face, .dock-tile[aria-pressed="true"] .dock-face, .dock-tile[aria-expanded="true"] .dock-face {
-	border: 0; border-radius: 14px; background: linear-gradient(#8d93a6, #565b6c); box-shadow: var(--tile-edge); color: #fff; }
-.dock-tile:hover .dock-face { filter: brightness(1.07); }
-.dock-tile[aria-pressed="true"] .dock-face { filter: none; }
-.dock-disc { width: 100%; height: 100%; border-radius: inherit; box-shadow: var(--tile-edge); }
-.dock-face svg { width: 56%; height: 56%; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 35%)); }
-.dock-sep { height: calc(var(--dock-tile) - 16px); margin-top: 8px; box-shadow: none; background: rgb(255 255 255 / 26%); }
-:root[data-theme="light"] .dock-sep { background: rgb(0 0 0 / 16%); }
-:root[data-theme="light"] .dock-disc { color: #fff; }
-#app.compact { --dock-h: 52px; --dock-tile: 38px; }
-#app.compact .dock-face { border-radius: 11px; }
+/* the Dock is the dock app's face (packs/apps/src/dock): a frame over the page that takes the pointer only where the face says (a clip-path, dockstrip.tsx) and leaves the workspace the room it says.
+   Under its shelf the page draws the blur (a backdrop filter does not reach through a frame); the shelf's tint, edge and shadow, the tiles and the menus are the face's. */
+#dock { position: fixed; inset: 0; height: auto; padding: 0; z-index: 20; pointer-events: none; }
+#dock-glass { position: absolute; left: 0; top: 0; pointer-events: none; -webkit-backdrop-filter: blur(26px) saturate(1.8); backdrop-filter: blur(26px) saturate(1.8); }
+#dock-face, #dock-face > iframe.face { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; }
+#dock-face > iframe.face { pointer-events: auto; clip-path: inset(100%); }
+#desktop { margin: 0 var(--dock-r, 0px) var(--dock-b, 0px) var(--dock-l, 0px); }
 /* a person who asks their system for less transparency or more contrast gets solid surfaces */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
 	.wm-win:not([data-frame="none"]) { background: var(--wm-glass); }      /* (the opacity setting is for a person who has not asked for solid) */
