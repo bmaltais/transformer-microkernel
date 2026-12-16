@@ -264,7 +264,7 @@ def test_a_failing_reflex_is_dropped_and_the_brain_gets_the_task_with_what_ran_a
     ck, rt = mk(brain)
     teach(ck, LINE, ["pwd", "ls"])
     orig = rt.run
-    rt.run = lambda cmd, *a, **k: {"text": "", "tokens": 0, "seconds": 0, "missing": [], "aborted": "too long"} if cmd == "ls" else orig(cmd, *a, **k)
+    rt.run = lambda cmd, *a, **k: {"text": "", "tokens": 0, "seconds": 0, "missing": [], "aborted": "too long", "exit": 124} if cmd == "ls" else orig(cmd, *a, **k)
     brain.replies.append(reply(run("echo fixed"), say="did it another way"))
     assert ck.submit(LINE)["ok"]
     assert ck.reflexes.list() == [] and ck.telemetry()["reflex_hits"] == 1

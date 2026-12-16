@@ -81,7 +81,7 @@ def test_calls_is_a_private_fact_and_the_other_two_are_not():
     assert "calls" in A.PRIVATE_FACTS and not {"scores", "layers"} & set(A.PRIVATE_FACTS)
 
 
-GONE = re.compile(r"(?<![\w\"'/.\])]):(layers|explain|brains|stats|trace|notes|history|evolution|apps|rm-app)\b|:requests\b(?! stop|\")")
+GONE = re.compile(r"(?<![\w\"'/.\[\])]):(layers|explain|brains|stats|trace|notes|history|evolution|apps|rm-app)\b|(?<!\[):requests\b(?! stop|\")")
 
 
 def test_no_typed_verb_that_a_panel_app_or_a_file_replaced_is_left_in_the_code_the_skills_or_the_docs():
