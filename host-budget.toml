@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39640
+lines = 39651
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -305,3 +305,10 @@ pr = 180
 by = 49
 service = "engine"
 why = "the shipped packs are built when a world starts, not when a line names one (Cockpit.ship_packs; the lazy hooks of #178 are gone): a tool the brain cannot see is a tool it cannot use. The build is a splice into the world's engine and must stay out of `:undo` (History.forget), a pack the person removed stays removed (packs.offered), and the person's own build replaces a shipped tool (grown.replaceable); OS route considered: a kernel builtin changes every Base ROM, an autostart line would be the person's own change in `:undo`"
+
+[[raise]]
+date = "2026-12-16"
+pr = 183
+by = 11
+service = "engine"
+why = "a shipped tool the repo has changed since a world built it is built again at the start (Cockpit.ship_packs), in the same unrecorded swap, only while it still carries {pack, shipped}: the person's own build, a removed pack and a web tool stay as they are; OS route considered: the build is a splice into the world's engine, which only the host can do, and a layer cannot compare a built source with the repo's"

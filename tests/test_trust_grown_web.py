@@ -172,6 +172,26 @@ def test_a_command_of_the_persons_own_keeps_its_name_and_so_does_their_pack_file
     assert "peek" not in ck.runtime.tools()          # their pack of that name is theirs to :pack add (shown first, web)
 
 
+def test_a_shipped_tool_the_repo_has_changed_is_built_again_at_a_start_and_only_once(ck, monkeypatch):
+    old = PEEK.replace("peek: no such file", "peek: gone")
+    assert ck.runtime.build("peek", old, "peek FILE", by="host", tag={"pack": "devkit", "shipped": True})["ok"]
+    PK.offer(ck.runtime.state.path, ["devkit", "textkit"])
+    before = len(ck.runtime.history.changes())
+    ship(ck, monkeypatch)
+    repo = PK.pack_from_dir(os.path.join(ROOT, "packs", "devkit"), Vault(env={})).tools[0]
+    assert tagged(ck)["source"] == repo.source and tagged(ck)["usage"] == repo.usage and tagged(ck)["shipped"] and said(ck) == ["devkit upgraded: peek"]
+    assert len(ck.runtime.history.changes()) == before        # (`:undo` does not list it)
+    ship(ck, monkeypatch)
+    assert said(ck) == ["devkit upgraded: peek"]        # (the same source: nothing to do)
+
+
+def test_an_upgrade_leaves_the_persons_own_tool_and_a_pack_they_removed(ck, monkeypatch):
+    assert ck.runtime.build("peek", PEEK, "peek FILE TEXT", by="user")["ok"]
+    PK.offer(ck.runtime.state.path, ["devkit", "textkit"])
+    ship(ck, monkeypatch)
+    assert tagged(ck)["source"] == PEEK and not tagged(ck).get("pack") and "nl" not in ck.runtime.tools() and said(ck) == []        # (their own peek; textkit was removed)
+
+
 def test_no_build_is_made_where_the_policy_forbids_building(ck, monkeypatch):
     ck.gate.policy = P.STRICT
     assert not ck.gate.policy.build

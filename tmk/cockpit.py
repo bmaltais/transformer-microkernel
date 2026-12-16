@@ -3752,28 +3752,39 @@ class Cockpit:
             raise _Quoting(str(e), Trust.WEB) from None         # tc quotes the source
 
     def ship_packs(self):
-        """At a start, builds the packs of tmk's own repo that this world never had (`packs.offered`), in one swap by the host that `:undo` does not list: `peek` is in
-        every world. A command or a pack file of the person's of that name wins, a policy that forbids building builds nothing, a failure is one line."""
+        """At a start, builds the packs of tmk's own repo that this world never had (`packs.offered`), and builds again a shipped tool whose source the repo has since changed,
+        in one swap by the host that `:undo` does not list: `peek` is in every world. A tool the person built themselves (no pack tags), a pack they removed, a command or a
+        pack file of theirs of that name stay theirs, a policy that forbids building builds nothing, a failure is one line."""
         state = getattr(self.runtime, "state", None)
         if state is None or os.environ.get("TMK_SHIP_PACKS") == "0" or self.gate.build_problem(":pack add"):       # (TMK_SHIP_PACKS=0: the tests, where a start must not cost two seconds)
             return
         have = packs.offered(state.path) | {p.name for p in packs.installed(state.path)[0]}
-        edits, todo = [], []
-        for name in sorted(set(packs.shipped(REPO).values()) - have):
+        mine = {e["name"]: e for e in self.runtime.tool_entries() if replaceable(e) and e.get("pack")}       # still the repo's own build (a pack tag and `shipped`)
+        edits, todo, upgraded = [], [], {}
+        for name in sorted(set(packs.shipped(REPO).values())):
+            if name in have and not any(e["pack"] == name for e in mine.values()):
+                continue
             try:
                 pack = packs.pack_from_dir(os.path.join(REPO, "packs", name), self.gate.vault)
             except (packs.PackError, OSError) as e:
                 self._say_out(f"{name} ships with tmk but could not be read: {e}", "startup")
                 continue
-            if not any(t.name in self.runtime.commands() or t.name in dialect.HOST_WORDS for t in pack.tools):
-                edits += [("build", t.name, t.source, t.usage, {"pack": name, "shipped": True}) for t in pack.tools]
-                todo.append(name)
-        if edits:
-            r = self.runtime.edit_tools(edits, "host", f"built the shipped pack {', '.join(todo)}", unrecorded=True)
-            if r["ok"]:
-                packs.offer(state.path, todo)
+            if name in have:
+                tools = [t for t in pack.tools if mine.get(t.name, {}).get("pack") == name and mine[t.name].get("source") != t.source]
+                upgraded.update({name: [t.name for t in tools]} if tools else {})
             else:
-                self._say_out(f"{', '.join(todo)} ships with tmk but could not be built: {r['error']}", "startup")
+                tools = [] if any(t.name in self.runtime.commands() or t.name in dialect.HOST_WORDS for t in pack.tools) else pack.tools
+                todo += [name] * bool(tools)
+            edits += [("build", t.name, t.source, t.usage, {"pack": name, "shipped": True}) for t in tools]
+        if edits:
+            what = [f"built the shipped pack {', '.join(todo)}"] * bool(todo) + [f"upgraded {n}: {', '.join(t)}" for n, t in upgraded.items()]
+            r = self.runtime.edit_tools(edits, "host", "; ".join(what), unrecorded=True)
+            if not r["ok"]:
+                self._say_out(f"{', '.join(todo + list(upgraded))} ships with tmk but could not be built: {r['error']}", "startup")
+                return
+            packs.offer(state.path, todo)
+            for n, t in upgraded.items():
+                self._say_out(f"{n} upgraded: {', '.join(t)}", "startup")
 
     def _pack_remove(self, state, name):
         self._packs_shown.pop(name, None)
