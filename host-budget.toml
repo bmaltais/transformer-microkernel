@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40243
+lines = 40379
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -376,3 +376,10 @@ pr = 194
 by = 34
 service = "draw"
 why = "a pane that is gone is not refitted (3 lines); a table cell that is longer than its column wraps in the terminal as it does on the page, instead of being cut: Textual's DataTable fits columns itself only to the widest cell, so the widest column is narrowed to the pane here; OS route considered: how a terminal widget lays out its cells is drawing, not something a kernel tool can decide"
+
+[[raise]]
+date = "2026-12-16"
+pr = 195
+by = 136
+service = "files"
+why = "a world follows shipped upgrades of skills, elements and apps: an own entry that is a copy of a shipped version (the digest of each is in state/shipped-seen) stops masking the shipped item at a start; the host decides it because a layer file cannot tell what the repo ships or which versions this world was offered; OS route considered: the layers are the only copy of an entry, and the compare needs the repo's folders"

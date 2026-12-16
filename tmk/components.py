@@ -31,7 +31,16 @@ import re
 from dataclasses import dataclass, replace
 from functools import cache
 
-from .livelayer import BY, LiveError, LiveLayer, front, keys_in, plain, shipped_in
+from .livelayer import (
+    BY,
+    LiveError,
+    LiveLayer,
+    digest,
+    front,
+    keys_in,
+    plain,
+    shipped_in,
+)
 from .manifest import Capability
 from .security import Trust
 
@@ -187,6 +196,7 @@ class ComponentLayer(LiveLayer):
     """The components.tmk of one state dir. `elements()` is what a face may be given (the shipped ones under `shipped_root`, the user's own over them);
     `bundle()` is what goes into a face; the files of the OS change it (`osfiles.py`); the rest is in LiveLayer."""
     Error = ComponentsError
+    _home = "/components"
 
     def __init__(self, state, base_abi, shipped_root=SHIPPED):
         self._root = shipped_root
@@ -219,6 +229,15 @@ class ComponentLayer(LiveLayer):
 
     def _reindex(self):
         self._all = self._effective(self._doc)
+
+    def _forms(self):
+        with self._lock:
+            doc = self._doc
+        return ({n: digest([e.use, e.css, e.js, e.example]) for n, e in shipped(self._root).items()},
+                {n: digest([e["use"], e["css"], e.get("js"), e.get("example")]) for n, e in doc["elements"].items()})
+
+    def _follow(self, doc, names):
+        return [n for n in names if doc["elements"].pop(n, None) is not None]
 
     def elements(self, only_on=True):
         """{name: Element} in the order of a face; only those that are on, unless `only_on` is false."""

@@ -25,7 +25,16 @@ import re
 from dataclasses import dataclass
 from functools import cache
 
-from .livelayer import BY, LiveError, LiveLayer, front, keys_in, plain, shipped_in
+from .livelayer import (
+    BY,
+    LiveError,
+    LiveLayer,
+    digest,
+    front,
+    keys_in,
+    plain,
+    shipped_in,
+)
 from .manifest import Capability
 from .security import Trust
 
@@ -161,10 +170,19 @@ class SkillLayer(LiveLayer):
     """The skills.tmk of one state dir. `skills()` is what a brain may be given (the shipped ones under `shipped_root`, the user's own over them); the files of the OS
     change it (`osfiles.py`); the rest is in LiveLayer."""
     Error = SkillsError
+    _home = "/skills"
 
     def __init__(self, state, base_abi, shipped_root=SHIPPED):
         self._root = shipped_root
         super().__init__(state, base_abi, NAME, "skills", {"skills": {}, "off": []}, _check, SUMMARY, _capabilities)
+
+    def _forms(self):
+        with self._lock:
+            doc = self._doc
+        return ({n: digest([s.when, s.text, s.ref]) for n, s in shipped(self._root).items()}, {n: digest([e["when"], e["text"], e.get("ref", {})]) for n, e in doc["skills"].items()})
+
+    def _follow(self, doc, names):
+        return [n for n in names if doc["skills"].pop(n, None) is not None]
 
     def skills(self, only_on=True):
         """{name: Skill}, by name: the shipped ones, each replaced by the user's own of the same name; only those that are on, unless `only_on` is false."""

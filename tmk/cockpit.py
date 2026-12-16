@@ -3869,6 +3869,12 @@ class Cockpit:
             for n, t in upgraded.items():
                 self._say_out(f"{n} upgraded: {', '.join(t)}", "startup")
 
+    def follow_shipped(self):
+        """At a start, the skills, elements and apps that the person's own copies of a shipped one no longer mask (`LiveLayer.follow_shipped`)."""
+        for layer in (self.skills, self.desktop.components, self.desktop.ui):
+            for note in layer.follow_shipped():
+                self._say_out(note, "startup")
+
     def _pack_remove(self, state, name):
         self._packs_shown.pop(name, None)
         tools = self._pack_tools().get(name, {})       # the tools first: if the file stays, the same line can be typed again
@@ -4114,5 +4120,6 @@ def open_cockpit(opts):
         if note:
             ck._say_out(note, "startup")
     ck.ship_packs()
+    ck.follow_shipped()
     ck.desktop.autostart_soon()      # the cockpit is ready: what ui.tmk says opens at start, on a thread of its own (first reads may take a while)
     return ck

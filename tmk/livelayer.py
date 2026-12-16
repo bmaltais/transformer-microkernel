@@ -14,7 +14,9 @@ state dir can be copied to another path."""
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import hashlib
 import json
 import math
 import os
@@ -23,10 +25,11 @@ import threading
 
 from . import history as H
 from .jsonlayer import MAX_DEPTH, JsonLayer, _depth, _dump, same_json
-from .layers import LayerError, LayerType
+from .layers import LayerError, LayerType, atomic_write
 from .manifest import TEXT_MAX
 
 VERSION = 1
+SEEN, SEEN_KEEP = "shipped-seen", 8      # in the state dir: {layer: {name: [digest, ...]}}, the shipped versions this world was offered (at most SEEN_KEEP each), so a copy of one is known for a copy
 BY = re.compile(r"user|host|brain:[A-Za-z0-9_.-]{1,40}")
 
 
@@ -38,6 +41,11 @@ def one_line(text, limit=TEXT_MAX):
     """Printable text on one line of at most `limit` characters (what a changelog or a capability may hold)."""
     out = "".join(c if c.isprintable() else " " for c in " ".join(str(text).split()))
     return out[:limit].rstrip()
+
+
+def digest(value):
+    """A short digest of the content of a shipped item or of the person's copy of it."""
+    return hashlib.sha256(_dump(value)).hexdigest()[:16]
 
 
 def merge(base, patch):
@@ -236,10 +244,11 @@ class LiveLayer:
             return not same_json(self._doc, before) or self.note != note
 
     # ---- changing --------------------------------------------------------------------------------------------------------------
-    def change(self, edit, by, reason, proven=False, dry=False):
+    def change(self, edit, by, reason, proven=False, dry=False, unrecorded=False):
         """edit(doc) changes a copy of the document. True when something changed. Error (and nothing written) when the result is not valid,
         its trial fails or the file cannot be written. `proven`: what the edit puts in was kept by this layer before (a rollback slot), so it is
-        validated again but not tried again. `dry`: only the checks, nothing is written (a line that changes several layers checks them all first)."""
+        validated again but not tried again. `dry`: only the checks, nothing is written (a line that changes several layers checks them all first). `unrecorded`: the change is not
+        in the list that `:undo` goes back through (the host's own housekeeping at a start: `follow_shipped`)."""
         self._by(by)
         reason = one_line(reason) or "changed"
         with self._lock:
@@ -255,11 +264,11 @@ class LiveLayer:
                 raise self.Error(str(e) if isinstance(e, ValueError) else f"the change is not valid ({type(e).__name__})") from None
             if dry or same_json(new, old):
                 return False
-            self._write(new, by, reason)
+            self._write(new, by, reason, unrecorded)
             self._after(new)
             return True
 
-    def _write(self, doc, by, reason):
+    def _write(self, doc, by, reason, unrecorded=False):
         """Record the change ahead in the history, write the file, settle the record. Error and nothing changed when one of them cannot be written."""
         before, after = self._payload(), _dump(doc)
         if H.layer_digest(before) == H.layer_digest(after) or before is None and same_json(doc, self._empty()):
@@ -269,6 +278,8 @@ class LiveLayer:
         if n is None:
             raise self.Error(f"{self.name} was not changed: the record of the change could not be written to {H.NAME} ({why})")
         self._commit(h, doc, by, reason)
+        if unrecorded:
+            h.forget(n)
 
     def _commit(self, h, doc, by, reason):
         try:
@@ -280,6 +291,53 @@ class LiveLayer:
             h.finish(False)
             raise
         h.finish(True)      # (an error writing it: the next load of the history settles the change against the file)
+
+    # ---- following what ships ----------------------------------------------------------------------------------------------------
+    def _forms(self):
+        """(the digest of each shipped item by name, the digest of each of the person's own entries by name; web text's are left out: they are not copies). A layer with shipped items overrides it."""
+        return {}, {}
+
+    def _follow(self, doc, names):
+        """Edit `doc` so that the own entries `names` (copies of a shipped version) no longer mask the shipped item; the names that changed."""
+        return []
+
+    def _book(self):
+        """(the file of the shipped versions this world was offered, as a dict, and this layer's part of it: {name: [digest, ...]}); a file that is not that is as none."""
+        try:
+            with open(os.path.join(self._file.state.path, SEEN), encoding="utf-8") as f:
+                book = json.load(f)
+        except (OSError, ValueError):
+            book = {}
+        book = book if isinstance(book, dict) else {}
+        mine = book.get(self._subtype)
+        mine = book[self._subtype] = {n: v for n, v in mine.items() if isinstance(v, list)} if isinstance(mine, dict) else {}
+        return book, mine
+
+    def _drop_copies(self, shipped, own, mine):
+        """(the own entries that are copies of a shipped version, those of them that changed). Error when the change is refused. Nothing is said or recorded."""
+        copies = sorted(n for n, d in own.items() if n in shipped and (d == shipped[n] or d in mine.get(n, ())))
+        done = []
+        if copies:
+            self.change(lambda doc: done.extend(self._follow(doc, copies)), "host", f"follows the shipped {', '.join(copies)}", proven=True, unrecorded=True)
+        return copies, done
+
+    def follow_shipped(self):
+        """At a start: an own entry that is a copy of the shipped item, of the version now or of one this world was offered (`SEEN`), carries no one's intent, so it stops masking the
+        shipped item and the world follows its upgrades (by host, not in `:undo`'s list; an undo that brings a copy back drops it again). An own entry that differs from every such version
+        is the person's: it stays, and one line says the shipped one differs (it may be newer), once for each shipped version. The sentences to say."""
+        book, mine = self._book()
+        shipped, own = self._forms()
+        try:
+            copies, done = self._drop_copies(shipped, own, mine)
+        except self.Error as e:
+            return [f"{self._subtype}: could not follow the shipped version: {e}"]
+        notes = [f"{self._subtype}: {', '.join(done)} was a copy of a shipped one and follows the shipped version now"] * bool(done)
+        if differ := sorted(n for n in own if n in shipped and n not in copies and shipped[n] not in mine.get(n, ())):
+            notes.append(f"{self._subtype}: {', '.join(differ)} of your own differs from the shipped one, which may be newer; yours stays (rm -r {self._home}/NAME takes the shipped one)")
+        mine.update({n: [*(x for x in mine.get(n, ()) if x != d), d][-SEEN_KEEP:] for n, d in shipped.items()})
+        with contextlib.suppress(OSError):      # (the next start tries again)
+            atomic_write(os.path.join(self._file.state.path, SEEN), json.dumps(book, sort_keys=True).encode(), 0o600)
+        return notes
 
     def _by(self, by):
         if not isinstance(by, str) or not BY.fullmatch(by):
@@ -324,4 +382,6 @@ class LiveLayer:
                 raise self.Error(f"{self.name} was not changed: the record of the undo could not be written to {H.NAME} ({err})")
             self._commit(h, doc, by, said)
             self._after(doc)
+            with contextlib.suppress(self.Error):      # a copy of a shipped item that the undo brought back is dropped again
+                self._drop_copies(*self._forms(), self._book()[1])
             return said

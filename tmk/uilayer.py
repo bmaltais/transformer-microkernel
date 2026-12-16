@@ -24,7 +24,16 @@ import re
 from dataclasses import dataclass
 
 from .jsonlayer import same_json
-from .livelayer import LiveError, LiveLayer, keys_in, merge, one_line, whole, word
+from .livelayer import (
+    LiveError,
+    LiveLayer,
+    digest,
+    keys_in,
+    merge,
+    one_line,
+    whole,
+    word,
+)
 from .manifest import Capability
 from .security import Trust
 from .uifiles import DESKTOP
@@ -162,9 +171,10 @@ class UILayer(LiveLayer):
     """The ui.tmk of one state dir. `validate(defn)` raises ValueError for a definition that is not an app, `trial(defn)` lists what goes
     wrong when it runs; both default to tmk.apps."""
     Error = UILayerError
+    _home = "/sys/ui"
 
-    def __init__(self, state, base_abi, validate=None, trial=None):
-        self._validate, self._trial, self._offered, self._verdicts = validate, trial, {}, {}
+    def __init__(self, state, base_abi, validate=None, trial=None, shipped=None):
+        self._validate, self._trial, self._offered, self._verdicts, self._shipped = validate, trial, {}, {}, shipped
         self.web_faces = False      # may an app that web text shaped have a face? Not in a bare layer; the cockpit sets it from the security level (`set_web_faces`)
         super().__init__(state, base_abi, NAME, "ui", {"apps": {}, "config": {}}, _check, SUMMARY, _capabilities)
 
@@ -206,6 +216,28 @@ class UILayer(LiveLayer):
         self._verdicts, self._offered = verdicts, offered
         unused = [f"{path}: {why}" for path, _, why in _usable(self._doc["config"])[1]]
         self._problems = "; ".join(filter(None, ["not offered: " + "; ".join(bad) if bad else "", "not used from config: " + "; ".join(unused) if unused else ""]))
+
+    def _bundled(self):
+        """{name: definition} of the apps that ship (`shipped` when it was handed in, else packs/apps)."""
+        from . import apps
+        return (self._shipped or apps.bundled)()
+
+    def _forms(self):
+        with self._lock:
+            mine = {n: e["def"] for n, e in self._doc["apps"].items() if not e["web"]}      # (an app web text shaped is no one's copy)
+        return {n: digest(d) for n, d in self._bundled().items()}, {n: digest(d) for n, d in mine.items()}
+
+    def _follow(self, doc, names):
+        """A panel app (the Dock, the hood) runs from its shipped definition with no entry, so a copy is dropped; any other installed app keeps its entry (its place, its key, its state) and takes the shipped definition."""
+        from . import apps
+        shipped, done = self._bundled(), []
+        for n in names:
+            if n in apps.PANELS and shipped[n].get("panel"):
+                done += [n] * (doc["apps"].pop(n, None) is not None)
+            elif not same_json(doc["apps"][n]["def"], shipped[n]):
+                doc["apps"][n]["def"] = copy.deepcopy(shipped[n])
+                done.append(n)
+        return done
 
     def set_web_faces(self, on):
         """Let an app that web text shaped have a face (`on`), or not (the security level says: tight refuses). An entry already in the document is offered or not as the new rule says."""
