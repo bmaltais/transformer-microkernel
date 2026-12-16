@@ -44,7 +44,7 @@ const done = evs.find(e => e.type == "done") || {};
 const drawn = typeof born == "number" && born >= sentAt ? Math.round(born - sentAt) : null;      // the face was redrawn this long after the line was sent (null: not redrawn)
 const tail = drawn == null ? null : doneAt - Math.round(born);      // and the turn went on this long after the face was drawn (tmk's check of the draw, the brain's last words)
 const brainS = evs.filter(e => e.seconds).reduce((a, e) => a + e.seconds * 1000, 0) | 0;
-const rec = { text: raw ? undefined : text.slice(0, +(process.env.MAX || 3000)), calls, brain: done.brain, held, timedOut, ms: { total, turn: wall, driver, brain: brainS, drawn, tail } };
+const rec = { text: raw ? undefined : text.slice(0, +(process.env.MAX || 1000000)), calls, brain: done.brain, held, timedOut, ms: { total, turn: wall, driver, brain: brainS, drawn, tail } };
 if (raw) rec.events = evs;
 console.log(JSON.stringify(rec));
 const b = done.brain || {};
