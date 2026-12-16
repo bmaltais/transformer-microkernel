@@ -277,6 +277,14 @@ class _Hold(Exception):
         self.action, self.trust, self.why = action, trust, why
 
 
+_MODEL_RULE = "chooses what a brain is paid for: only your own act changes it, never a line or an app that web text shaped, at any security level"
+
+
+def _is_model(path):
+    """`path` is /etc/model, or a folder above it (`cp -r x /etc`)."""
+    return path == MODEL_FILE or MODEL_FILE.startswith(path.rstrip("/") + "/")
+
+
 class _Stale(Exception):
     """The answer would wait for :approve only because of web text of earlier turns: that text goes and the same line is asked again (`_ask`)."""
 
@@ -400,6 +408,7 @@ class Cockpit:
         self.runtime, self.router, self.store, self.net = runtime, router, store, net
         self.gate = gate or Gate.for_store(store)
         self.gate.web_tools = self._web_tools
+        self.gate.deny = self._model_denied
         self._packs_shown = {}                 # pack name -> digest of what was shown whole: :pack add NAME builds only that
         self._held = []                        # (action, trust, brain name) waiting for :approve
         self._held_talk = None                 # the conversation to tell how that went
@@ -422,6 +431,7 @@ class Cockpit:
         self._fx, self._ui_trust, self._ui_own = None, {}, set()      # the drawn UIs' trust, and which of them a turn of the user's own act drew (`_emit_ui`: a click on one is an own act)
         self.desktop = None                    # the live windows (tmk/desktop.py): made by open_cockpit, None in a bare cockpit
         self.skills = None                     # skills.tmk (tmk/skills.py): made by open_cockpit, None in a bare cockpit
+        self.brain_registry = None             # the brains in use (tmk/brainlayer.py: brains.toml and brains.tmk): made by open_cockpit, None in a bare cockpit
         self.wants = NA.Wants()                # the hosts that requests of apps wait for the user to allow (`_need_host`)
         self.brain_service = BrainService(self.gate, self._brains, self._system, lambda: (self.net, self.access), self._read_attached, ask_host=self._need_host, own_host=self._own_host)     # what apps ask the brain through
         self.reflexes, self.memory, self.trace, self.evolution = reflexes, memory, trace, evolution
@@ -1865,8 +1875,8 @@ class Cockpit:
     def _no_brain(self, task, vision):
         if vision and self.router.rank(task):
             return "unsupported: images need a vision-capable brain; none is configured (mark one with vision = true in brains.toml)"
-        return ("no brain is configured: install the claude CLI, or write a brains file (--brains FILE, or "
-                "~/.local/state/tmk-os/brains.toml) with at least one [[brain]] entry; commands the kernel knows still work")
+        return ("no brain is configured: install the claude CLI, write a brains file (--brains FILE, or "
+                "~/.local/state/tmk-os/brains.toml) with at least one [[brain]] entry, or type a brain into /etc/brains/NAME; commands the kernel knows still work")
 
     def _attempt(self, brain, task, text, atts, ran, fail):
         """One brain's go at the turn: its answer, up to REPAIRS repairs in a row, and up to ROUNDS more rounds it asked for to act on
@@ -2163,7 +2173,7 @@ class Cockpit:
         [] when this runtime has no state dir."""
         try:
             infos = [i for i in introspect.layers(self.runtime.state)
-                     if not (i.private or i.name.startswith(introspect.PACKS + "/") or i.name in ("ui", "style", "net", "skills", "components"))]      # ui, style, net, skills and components exist only once used
+                     if not (i.private or i.name.startswith(introspect.PACKS + "/") or i.name in ("ui", "style", "net", "skills", "components", "brains"))]      # ui, style, net, skills, components and brains exist only once used
         except Exception:   # noqa: BLE001 - a prompt without the layer list beats no prompt
             return []
         return ["Layers of this system, bottom to top:\n" + "\n".join(f"{i.name}: {i.manifest.summary if i.manifest else i.note}" for i in infos)]
@@ -2285,11 +2295,14 @@ class Cockpit:
         v = self._judge([action], trust, approved)[0]
         if action.kind in ("run", "persist"):      # the files of the OS (osfiles.py) change the layers: the user's own act, or what they approve, and no web text (a line, or the turn)
             fx = v.fx if action.kind == "run" else None
-            web = self.gate.lift(min(trust, self.gate.read_trust(fx) if fx else trust)) < Trust.MODEL
+            low = min(trust, self.gate.read_trust(fx) if fx else trust)
+            web = self.gate.lift(low) < Trust.MODEL
             ok, writes = approved or (self._authority() and not web), fx.writes if fx else (P.norm(action.args["path"], self.runtime.cwd()),)
             self._write_gate = ok, self._by() if explicit and self._brain else "user", web, approved, bool(fx and fx.writer) or (self._req_depth > 0 and self._write_gate[4])      # (last: a grown tool ran in this line, or in the line whose request this is)
             if any(self._touches(w, code=True) for w in writes) and (web or (self.gate.lv.own_rules and not self._typed)):
                 raise _Denied(_CODE_RULE + ": nothing was changed")
+            if any(map(_is_model, writes)) and (low < Trust.MODEL or self._web_raw() or not self._hand):
+                raise _Denied(f"{MODEL_FILE} {_MODEL_RULE}: nothing was changed")
             if not ok and any(map(self._touches, writes)):
                 raise _Hold(action, trust, "it would change the look, the keys, an element, a skill or an app, which only your own typed line or click does (or what you approve)")
         if action.kind == "security":
@@ -2977,6 +2990,8 @@ class Cockpit:
 
     def _fetch(self, url, outfile, allowlist_only=False):
         access = self.access
+        if outfile and P.norm(outfile, self.runtime.cwd()) == MODEL_FILE:      # a page is web text, and /etc/model is changed only by the person's own act (a folder above it is no file to save to)
+            raise _Fail(f"cannot save {outfile}: {MODEL_FILE} {_MODEL_RULE}")
         if outfile and self._root_of(P.norm(outfile, self.runtime.cwd())):      # a line writes these, and the cockpit applies the write after it (`_apply_files`): this is no line
             raise _Fail(f"cannot save {outfile}: write it with a line (echo ... > {outfile})")
         if self.net is None:
@@ -3506,6 +3521,33 @@ class Cockpit:
         if not dry and word != self._level_word():
             self._set_level(word, by)
 
+    def _model_denied(self, path, tainted):
+        """The Watch's question (tmk/gate.py), asked before each file a line really changes, a grown tool's too: whether `path` is /etc/model and this line may not write it. `_perform` asks for what
+        the line says it writes; this is the seam that sees what a grown tool writes, which no one can read ahead."""
+        if not _is_model(path) or not (tainted or self._web_raw() or not self._hand):
+            return False
+        self._emit("error", text=f"{MODEL_FILE} {_MODEL_RULE}: nothing was changed")
+        return True
+
+    def _brains_may(self, endpoint, by):
+        """Why a line may not write /etc/brains (osfiles._brains), or "". At every security level, by the raw trust (never `gate.lift`): web text shaped the line, never. A brain that is added,
+        or a key that says where a prompt or a key goes, what runs or what is spent (`brainlayer.ENDPOINT`): only a line the person typed that holds the write itself (no brain's action, grown
+        tool, request line, click, app or reflex). Any other key or file: also a brain's action on the person's own act."""
+        grown = self._write_gate[4]
+        if self._web_raw() or self._res < Trust.MODEL:
+            return "web text shaped this line, and a brain is never added or changed by it, at any security level: type the line yourself"
+        if endpoint and not (by == "user" and self._typed and not grown and not self._persisting and self._req_depth == 0 and self._brain != "reflex"
+                             and self._turn_thread == threading.get_ident()):
+            return "a new brain, or a new place for a prompt, a key, a program or what is spent (kind, url, command, exe, api_key_env, api_key_file, local, cost), is written only by a line you typed that writes it itself (not a brain's answer, a grown tool or an app): type the line yourself"
+        return "" if self._hand or endpoint else "only your own act changes a brain: a typed line, or a click or an answer on one"
+
+    def brain_files(self):
+        """(the registry, may, secret, say) for osfiles.folders: /etc/brains. A new brain is in the router's list at once."""
+        def say(text):
+            self._status(text)
+            self.router.brains      # noqa: B018 - reading it takes the new brain (`Router.brains`)
+        return self.brain_registry, self._brains_may, self.gate.credential, say
+
     def level_files(self):
         """(read, write, own_rules) for osfiles.folders: the folder /etc/security, and whether `core` is the person's alone."""
         return self._level_word, lambda writes, by, dry, _web: self._level_file(writes, by, dry), lambda: self.gate.lv.own_rules
@@ -3973,14 +4015,15 @@ def open_cockpit(opts):
     """The real thing, from run.py's options: state_dir, brains, net, net_allow (and the kernel knobs of --interactive). The policy of the
     state dir limits it (tmk/policy.py); security.tmk is written beside it."""
     from . import security
-    from .brains import Router, load_brains
+    from .brainlayer import BrainLayer, Registry
+    from .brains import Router, load_brains, read_tables
     from .net import Net
     from .runtime import Runtime
     from .userfs import StateDir, default_state_dir
     state = StateDir(opts.state_dir or default_state_dir()).path      # one reading of the folder (~ expanded) for every use of it below
     brains_file = opts.brains or next((p for p in [os.path.join(state, "brains.toml")] if os.path.exists(p)), None)
     policy, policy_note = P.load(state)
-    brains = load_brains(brains_file)     # before the weights boot: a typo in the registry should fail at once
+    load_brains(brains_file)     # before the weights boot: a typo in the registry should fail at once
     caps = [n for n in (getattr(opts, "turn_max_tokens", 0), P.effective(policy).turn_tokens) if n]
     runtime = Runtime(state, threads=getattr(opts, "threads", 1), role="live", **{k: v for k, v in (
         ("turn_max_tokens", min(caps) if caps else 0), ("turn_timeout_ms", getattr(opts, "turn_timeout_ms", 0))) if v})
@@ -3994,11 +4037,12 @@ def open_cockpit(opts):
     net = Net(allow=tuple(opts.net_allow or ()), hosts=gate.net_hosts()) if gate.policy.net != "off" else None      # always there: `:net on`, `:net-allow` and a typed `curl` turn it on
     access = NA.NetAccess.open(runtime.state, abi, gate, net, flag=opts.net_allow or (), on=bool(opts.net))
     reflexes, memory, trace = Reflexes(runtime.state, abi), Memory(runtime.state, abi), Trace(runtime.state, abi)
-    router = Router(brains, store, scrub=gate.scrub)
+    ck_registry = Registry(read_tables(brains_file), BrainLayer(runtime.state, abi))      # (brains.toml was read above: a typo fails at once)
+    router = Router(ck_registry.brains(), store, scrub=gate.scrub, registry=ck_registry)
     ck = Cockpit(runtime, router, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
                  gate=gate, one_shot=getattr(opts, "one_shot", False))
     ck.access, ck.policy_dir = access, (runtime.state, abi)
-    ck.evolution = evolution = Evolution(runtime, brains, router, trace, runtime.state, abi, lambda: ck._system(("tiny-c",)), gate)
+    ck.evolution = evolution = Evolution(runtime, lambda: router.brains, router, trace, runtime.state, abi, lambda: ck._system(("tiny-c",)), gate)
     from .components import ComponentLayer
     from .desktop import Desktop
     from .skills import SkillLayer
@@ -4008,7 +4052,8 @@ def open_cockpit(opts):
     ck.skills = SkillLayer(runtime.state, abi)
     from .seclevel import LevelLayer
     ck.levels = LevelLayer(runtime.state, abi)
-    ck._os_folders = osfiles.folders(ck.desktop, ck.skills, ck.level_files())
+    ck.brain_registry = ck_registry
+    ck._os_folders = osfiles.folders(ck.desktop, ck.skills, ck.level_files(), ck.brain_files())
     ck._refresh_level()
     live = lambda: not runtime.replaying
     for root, folder in ck._os_folders.items():      # the look, the keys, the elements and the skills: files a line writes (`cat /etc/style/theme`, `echo dark > /etc/style/theme`), applied to the layers after it

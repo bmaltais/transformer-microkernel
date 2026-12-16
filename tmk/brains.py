@@ -7,10 +7,13 @@ which the cockpit keeps for each brain until `:clear`: the claude brain keeps on
 or timeout kills it, and the next question starts a new one from tmk's own record), the others are sent the record every time. Kinds: claude (the Claude CLI), openai (any /v1/chat/completions server: llama-server,
 ollama, vLLM, Gemini's OpenAI-compatible endpoint), command (any CLI that reads the prompt on stdin).
 
-API keys are never in the config: `api_key_env` names an environment variable that is read at call time. The key is never
+API keys are never in the config: `api_key_env` names an environment variable, or `api_key_file` a file that holds the key, read at call time. The key is never
 stored on a Brain and never put in an error, a log, a repr or the scorecard.
 
-Registry (TOML, one [[brain]] table per brain; unknown keys are an error). cost is relative, 0 = local and free:
+Registry (TOML, one [[brain]] table per brain; unknown keys are an error). cost is relative, 0 = local and free, a number or a table of models (`cost = {opus = 5.0, sonnet = 1.0}`:
+a call is charged at its model's figure, the dearest when the table lacks it). The person adds brains while tmk runs as files `/etc/brains/NAME` (the lines of one such table, tmk/brainlayer.py:
+brains.tmk): the brains in use are these tables, each replaced by the entry of the same name there, plus the new ones, minus the names in /etc/brains/off. A new brain or an endpoint key
+(`brainlayer.ENDPOINT`) is written only by a line the person typed, at every security level (`Cockpit._brains_may`). Tables, as brains.toml holds them:
 
     [[brain]]                                  # Claude Max plan through the CLI
     name = "claude"
@@ -48,14 +51,14 @@ Every brain also takes `timeout` (seconds, default 120): how long it may stay si
 is cut. Each sign of life starts it again, so a long answer that keeps coming is not cut. One answer may take MAX_ANSWER (20 minutes) in all, or its
 `timeout` when that is more. The error says which limit ran out.
 A claude brain with no `model` or no `effort` (and the one made when there is no file) takes them from the OS file `/etc/model`: one line, the model
-(`sonnet`, `opus`, `haiku` or a full model id) and, after a space, an optional effort: `echo opus high > /etc/model` (a brain or an app can write it too). A missing
+(`sonnet`, `opus`, `haiku` or a full model id) and, after a space, an optional effort: `echo opus high > /etc/model` (the person, or a brain on the person's own act; never after web text: `Cockpit._perform`). A missing
 or empty file means sonnet and the CLI's own effort; a line that does not start with a model name, or an effort that is not on the scale, is ignored with one note
 (never a flag of the CLI). The cockpit reads it at the start of each question to a brain, so a change takes effect at the next one, also in a conversation whose
 process was started with the old model or effort (it is ended and the record is sent again). A `model` or `effort` in the entry wins.
 The effort scale is one: none, minimal, low, medium, high, xhigh, max. Claude and OpenAI brains may set `effort` in the entry. Claude passes it as `--effort`
 (low .. max; none and minimal become low) and reports a clear error if the CLI does not support that flag. OpenAI sends `reasoning_effort`; if a server rejects
-that parameter, it retries without it, prints one note, and omits it for later requests. A call may also choose its own model and effort (`Gate.ask(...,
-model=, effort=)`), which win over the entry: claude gets `--model` and `--effort`, openai the `model` and `reasoning_effort` of the body, and a `command`
+that parameter, it retries without it, prints one note, and omits it for later requests. A call may also choose its own model and effort (the `model` and `effort`
+arguments of `Gate.ask`), which win over the entry: claude gets `--model` and `--effort`, openai the `model` and `reasoning_effort` of the body, and a `command`
 brain fills the words `{model}` and `{effort}` of its `command` (each one argv word; a call that chose none for a hole is an error). The host maps the words and does not read them.
 """
 
@@ -388,12 +391,23 @@ class Brain:
     streams = False         # True: `ask` and `chat` take `on_event(kind, text)` and tell it what the brain does as it goes (kinds: thinking, text, usage)
 
     def __init__(self, name, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000):
-        self.name, self.vision, self.cost, self.timeout = name, vision, float(cost), float(timeout)
+        self.name, self.vision, self.timeout = name, vision, float(timeout)
+        self._cost = {m: float(c) for m, c in cost.items()} if isinstance(cost, dict) else float(cost)      # one number, or a table of the model's cost
         self.remote = not local
         self.context = int(context)     # tokens a conversation with it may reach (tmk's estimate) before it is summarised
 
     def __repr__(self):
         return f"{type(self).__name__}({self.name!r})"
+
+    def cost_of(self, model=None) -> float:
+        """What a call costs (relative, 0 = free): the entry's number, or the table's figure for `model` (the brain's own when none is given; the dearest when the table lacks it)."""
+        if not isinstance(self._cost, dict):
+            return self._cost
+        return self._cost.get(model or getattr(self, "using", None) or getattr(self, "model", None), max(self._cost.values()))
+
+    @property
+    def cost(self) -> float:
+        return self.cost_of()
 
     def model_shown(self) -> str:
         """The model this brain uses, for the fact /sys/scores.json; "" when it has none to name."""
@@ -813,13 +827,13 @@ class OpenAIBrain(Brain):
 
     streams = True
 
-    def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000, effort=None):
+    def __init__(self, name, url, model, api_key_env=None, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000, effort=None, api_key_file=None):
         if effort is not None and effort not in _EFFORTS:
             raise ValueError(f"effort must be one of {', '.join(_EFFORTS)}")
         url = chat_completions_url(check_http_url(url, "url"))
         u = urlsplit(url)
         super().__init__(name, vision, cost, timeout, local or local_brain(url), context)
-        self.url, self.model, self.api_key_env, self.effort = url, model, api_key_env, effort
+        self.url, self.model, self.api_key_env, self.api_key_file, self.effort = url, model, api_key_env, api_key_file, effort
         self.where = f"{u.scheme}://{u.hostname}{f':{u.port}' if u.port else ''}"   # no userinfo, no query: safe to print
         self.sse = True     # False once the server has refused `stream: true`
         self._effort_lock, self._effort_rejected = threading.Lock(), False
@@ -837,12 +851,7 @@ class OpenAIBrain(Brain):
         return self._complete(messages, cancel, on_event, model, effort)
 
     def _complete(self, messages, cancel, on_event=None, model=None, effort=None):
-        effort = effort or self.effort
-        key = None
-        if self.api_key_env:
-            key = os.environ.get(self.api_key_env)
-            if not key:
-                raise BrainError(f"{self.name}: environment variable {self.api_key_env} is not set")
+        effort, key = effort or self.effort, self._key()
 
         patience = _Patience(self.timeout)      # one for the request and its retry without `stream`
 
@@ -883,6 +892,23 @@ class OpenAIBrain(Brain):
         if not isinstance(text, str) or not text.strip():
             raise BrainError(f"{self.name}: empty answer")
         return text
+
+    def _key(self):
+        """The key, read now (the environment variable, or the key file) and never kept: None when the entry names none. The error names the variable or the file, never a key."""
+        if self.api_key_env:
+            if not (key := os.environ.get(self.api_key_env)):
+                raise BrainError(f"{self.name}: environment variable {self.api_key_env} is not set")
+        elif self.api_key_file:
+            try:
+                with open(os.path.expanduser(self.api_key_file), encoding="utf-8") as f:
+                    key = f.read(4097).strip()
+            except (OSError, UnicodeDecodeError):
+                raise BrainError(f"{self.name}: the key file {self.api_key_file} cannot be read") from None
+            if not key or len(key) > 4096 or not key.isprintable():
+                raise BrainError(f"{self.name}: the key file {self.api_key_file} does not hold one key on one line")
+        else:
+            return None
+        return key
 
     def _disable_effort(self):
         with self._effort_lock:
@@ -976,7 +1002,7 @@ class OpenAIBrain(Brain):
 
 
 _COMMON = {"name", "kind", "cost", "timeout", "local", "context"}
-_KEYS = {"claude": _COMMON | {"model", "exe", "vision", "effort"}, "openai": _COMMON | {"url", "model", "api_key_env", "vision", "effort"},
+_KEYS = {"claude": _COMMON | {"model", "exe", "vision", "effort"}, "openai": _COMMON | {"url", "model", "api_key_env", "api_key_file", "vision", "effort"},
          "command": _COMMON | {"command"}}
 _REQUIRED = {"claude": (), "openai": ("url", "model"), "command": ("command",)}
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
@@ -996,18 +1022,19 @@ def _brain_from(table, number, seen):
     if kind not in _KEYS:
         raise bad("kind", f"must be one of {', '.join(_KEYS)}")
     for key in table:
-        if key not in _KEYS[kind]:
-            raise bad(key, f"is not a key of a {kind} brain (allowed: {', '.join(sorted(_KEYS[kind]))})")
+        if key not in _KEYS[kind]:      # (echoed only when it is shaped like a setting: a line pasted with a secret as its name must not come back in an error)
+            raise bad(key if isinstance(key, str) and re.fullmatch(r"[a-z][a-z_]{0,23}", key) else "a key", f"is not a key of a {kind} brain (allowed: {', '.join(sorted(_KEYS[kind]))})")
     for key in _REQUIRED[kind]:
         if key not in table:
             raise bad(key, "is required")
-    for key in ("model", "exe", "url", "command", "api_key_env"):
+    for key in ("model", "exe", "url", "command", "api_key_env", "api_key_file"):
         if key in table and (not isinstance(table[key], str) or not table[key].strip()):
             raise bad(key, "must be a non-empty string")
     for key in ("cost", "timeout"):
         v = table.get(key, 1)
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < (key == "timeout"):
-            raise bad(key, "must be a number" + (" of at least 0" if key == "cost" else " of at least 1 second"))
+        for m, n in (v.items() if key == "cost" and isinstance(v, dict) and 0 < len(v) <= 16 else (("", v),)):      # a cost is a number, or {model = number}
+            if (m and not _MODEL_NAME.fullmatch(m)) or isinstance(n, bool) or not isinstance(n, (int, float)) or n < (key == "timeout"):
+                raise bad(key, "must be a number" + (" of at least 0, or a table of model = number" if key == "cost" else " of at least 1 second"))
     if "context" in table and (isinstance(table["context"], bool) or not isinstance(table["context"], (int, float)) or table["context"] < MIN_CONTEXT):
         raise bad("context", f"must be a number of tokens, at least {MIN_CONTEXT}")
     for key in ("vision", "local"):
@@ -1015,6 +1042,8 @@ def _brain_from(table, number, seen):
             raise bad(key, "must be true or false")
     if "effort" in table and table["effort"] not in _EFFORTS:
         raise bad("effort", f"must be one of {', '.join(_EFFORTS)}")
+    if "api_key_env" in table and "api_key_file" in table:
+        raise bad("api_key_file", "cannot go with api_key_env: name one place for the key")
     if "api_key_env" in table and not _ENV_NAME.match(table["api_key_env"]):   # never echo it: it may be the key itself
         raise bad("api_key_env", "must be the NAME of an environment variable such as GEMINI_API_KEY, not the key itself")
     opts = {k: v for k, v in table.items() if k not in ("name", "kind")}
@@ -1027,9 +1056,17 @@ def _brain_from(table, number, seen):
 
 
 def load_brains(path=None) -> list[Brain]:
-    """The registry. Without a path: the claude CLI when it is on PATH, else no brains."""
+    """The brains of brains.toml (`read_tables`)."""
+    brains = []
+    for n, t in enumerate(read_tables(path), 1):
+        brains.append(_brain_from(t, n, {b.name for b in brains}))
+    return brains
+
+
+def read_tables(path=None) -> list[dict]:
+    """The `[[brain]]` tables of brains.toml. Without a path: the claude CLI when it is on PATH, else none."""
     if path is None:
-        return [ClaudeBrain("claude")] if shutil.which("claude") else []
+        return [{"name": "claude", "kind": "claude"}] if shutil.which("claude") else []
     try:
         with open(path, "rb") as f:
             doc = tomllib.load(f)
@@ -1041,10 +1078,7 @@ def load_brains(path=None) -> list[Brain]:
     stray = [k for k in doc if k != "brain"]
     if stray or not isinstance(tables, list) or not all(isinstance(t, dict) for t in tables):
         raise BrainError(f"brain config {path}: only [[brain]] tables are allowed" + (f" (found {stray[0]!r})" if stray else ""))
-    brains = []
-    for n, t in enumerate(tables, 1):
-        brains.append(_brain_from(t, n, {b.name for b in brains}))
-    return brains
+    return tables
 
 
 _UI = re.compile(r"\b(table|chart|graph|plot|form|dashboard|button|buttons|ui|page|gauge|widget|visuali[sz]e)\b", re.IGNORECASE)
@@ -1082,11 +1116,13 @@ class Router:
     rank() draws one Beta(passes + 1, fails + 1) sample per brain (Thompson sampling) and subtracts a small cost and latency
     penalty. A brain whose last call failed on transport (see BrainError) sits out SIT_OUT seconds unless nothing else is left."""
 
-    def __init__(self, brains, store, rng=None, clock=time.time, scrub=None):
-        """`scrub(text)`: what hides a secret in a text (the gate's); `record` stores nothing else. Without one a gate of the dev profile is used."""
-        self.brains, self.store, self.rng, self.clock = list(brains), store, rng or random.Random(), clock
+    def __init__(self, brains, store, rng=None, clock=time.time, scrub=None, registry=None):
+        """`scrub(text)`: what hides a secret in a text (the gate's); `record` stores nothing else. Without one a gate of the dev profile is used. `registry`
+        (tmk/brainlayer.py): where `brains` come from when the person changes them while it runs (`sync`)."""
+        self._brains, self.store, self.rng, self.clock = list(brains), store, rng or random.Random(), clock
+        self.registry, self._seen = registry, None
         self.scrub = scrub or Gate().scrub
-        self._lock = threading.Lock()
+        self._lock, self._sync = threading.Lock(), threading.Lock()
         self._down = {}     # brain name -> time of its last transport failure; not saved, a restart gives every brain a chance
         try:
             self._doc = _clean(json.loads(store.get(SCORECARD) or b""))
@@ -1099,6 +1135,17 @@ class Router:
         avg = secs / tries if tries else 0.0
         return (self.rng.betavariate(passes + 1, tries - passes + 1) - COST_PENALTY * b.cost
                 - LATENCY_PENALTY * min(avg, LATENCY_CAP) / LATENCY_CAP)
+
+    @property
+    def brains(self) -> list[Brain]:
+        """The brains in use. With a registry (brains.toml and brains.tmk) they are read again when its layer changed: a new list, so a thread that reads the old one keeps a whole list
+        (a holder asks again each time: `Evolution` takes this function)."""
+        if self.registry is not None:
+            with self._sync:      # (the registry keeps what it built: two threads must not read it at once)
+                if (now := self.registry.generation()) != self._seen:
+                    self._seen = now
+                    self._brains = self.registry.brains()
+        return self._brains
 
     def rank(self, task, vision=False) -> list[Brain]:
         """Best first; [] when no brain can take it."""

@@ -92,24 +92,30 @@ class Watch:
     `temp` are the folders `Gate.claim` labelled only for the length of the line (`settle` takes the label off): such a label is never the
     cover of a path the line changes, which is marked itself, or `settle` would leave it with none. On a web line, a path that is new and
     whose last part is not spelled out in `line` is marked in `names` too: a tool chose that name, from what it read. `exists` (the VFS's)
-    tells new from old; without it every path counts as new."""
+    tells new from old; without it every path counts as new. `deny(path, tainted)`: whether a file may not be changed at all by this line (the cockpit's rule of /etc/model, which a grown tool
+    that writes cannot be read ahead for): it is asked before each write, removal and move, as the label is, and a True refuses the change."""
 
-    def __init__(self, labels, tainted, line="", temp=(), names=None):
-        self.labels, self.tainted, self.touched, self.removed = labels, tainted, [], []
+    def __init__(self, labels, tainted, line="", temp=(), names=None, deny=None):
+        self.labels, self.tainted, self.touched, self.removed, self.deny, self.vfs = labels, tainted, [], [], deny, None
         self.temp, self.names, self.literal, self.exists = set(temp), names, _literal(line), None
         self.web_read = ""      # the first path the line really opened that web text wrote (or whose names web text chose): the line is web from then on
 
     @contextmanager
     def hooked(self, vfs):
         """The VFS calls `write`, `move`, `remove` and `read` while the block runs."""
-        vfs.on_write, vfs.on_move, vfs.on_remove, vfs.on_read, self.exists = self.write, self.move, self.remove, self.read, vfs.exists
+        vfs.on_write, vfs.on_move, vfs.on_remove, vfs.on_read, self.exists, self.vfs = self.write, self.move, self.remove, self.read, vfs.exists, vfs
         try:
             yield self
         finally:
-            vfs.on_write = vfs.on_move = vfs.on_remove = vfs.on_read = None
+            vfs.on_write = vfs.on_move = vfs.on_remove = vfs.on_read = self.vfs = None
+
+    def _check(self, *paths):
+        self.labels.check(paths[-1])      # a path that cannot be labelled is not changed: nothing would say where its text came from
+        if self.deny and any(self.deny(p, self.tainted) for p in paths):
+            raise PermissionError(paths[-1])
 
     def write(self, path):
-        self.labels.check(path)      # a path that cannot be labelled is not changed: nothing would say where its text came from
+        self._check(path)
         self.touched.append(path)
         if self.tainted:
             if self.labels.of(path, self.temp) >= Trust.LOCAL:
@@ -119,7 +125,7 @@ class Watch:
                 self.names.mark(path, Trust.WEB)
 
     def remove(self, path):
-        self.labels.check(path)
+        self._check(path)
         self.removed.append(path)
 
     def read(self, path, listing=False):
@@ -134,11 +140,14 @@ class Watch:
     def taint(self):
         """The line read web text after it began (a window turned web): what it wrote already, and will write, is web."""
         self.tainted = True
+        if self.vfs is not None:
+            self.vfs._noted.clear()      # (the VFS tells `write` about a path once a turn: from now on the line is web, so the next change of each path is asked about again, `deny` too)
         for path in self.touched:
             if self.labels.of(path, self.temp) >= Trust.LOCAL:
                 self.labels.mark(path, Trust.WEB)
 
     def move(self, old, new):
+        self._check(old, new)
         self.labels.carry(old, new)
         if self.names is not None:
             self.names.carry(old, new, own=False)      # what is under it keeps its marks; the new name is judged by `write`
@@ -162,6 +171,7 @@ class Gate:
         self.vault, self.labels, self.doc_labels, self.spend, self.names = vault or Vault(), labels, doc_labels, spend, names
         self.self_spend = self_spend        # tmk.policy.Spend of the calls nobody typed (`ask(own=True)`); None counts nothing, and no remote brain is called by itself
         self.net_allow = tuple(net_allow)
+        self.deny = None      # `deny(path, tainted)` of the Watch of each line: set by the cockpit
         self.lv = LEVELS[BARE]      # the security level of the line in flight (the cockpit sets it at the start of each line: a lowering takes effect from the next one)
         self.windows = None      # the cockpit's `path -> (lowest trust of the windows a read of it shows, the name of that window)`
         self.brainlog = BrainLog(self.scrub)  # what the last calls were asked and answered, for /sys/calls.json (tmk/brainlog.py): memory only, scrubbed
@@ -218,13 +228,13 @@ class Gate:
                 raise P.SelfLimit("record", str(e)) from None
             raise P.SelfLimit("over", f"the {limit} calls a day that the OS may make to a remote brain by itself are used up for today (UTC); `:budget N` changes it") from None
 
-    def charge(self, brain, own=False):
+    def charge(self, brain, own=False, model=None):
         """Count one brain call before it is made (a call that fails still counts); P.Denied past a cap. `own`: nobody typed it (charge_own first, so a
-        refusal there counts nothing here)."""
+        refusal there counts nothing here). `model`: the call's own, for a brain whose cost is a table of models."""
         if own:
             self.charge_own(brain)
         if self.spend is not None:
-            self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
+            self.spend.charge(self.policy, brain.cost_of(model) if hasattr(brain, "cost_of") else getattr(brain, "cost", 0.0))
 
     def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, conversation=None, label="turn", turn=0, own=False, model=None, effort=None) -> Answer:
         """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
@@ -238,7 +248,7 @@ class Gate:
         try:
             if why := self.brain_problem(brain):
                 raise P.Denied(why)
-            self.charge(brain, own)
+            self.charge(brain, own, model)
         except P.Denied as e:
             log.refused(who, label, turn, str(e))
             raise
@@ -502,7 +512,7 @@ class Gate:
 
     def watch(self, tainted, line="", temp=()) -> Watch | None:
         """The hooks for the VFS during one line (None when there are no labels): `tainted` when its author or what it reads is below MODEL."""
-        return Watch(self.labels, tainted, line, temp, self.names) if self.labels else None
+        return Watch(self.labels, tainted, line, temp, self.names, self.deny) if self.labels else None
 
     def swept(self, fx, absent, watch=None) -> str | None:
         """After a line: a label goes with the path it was on, in the files' labels and in the names'. `absent(paths)` is the runtime's
