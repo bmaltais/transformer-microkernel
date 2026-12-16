@@ -1610,6 +1610,7 @@ class KernelInstance(Instance):
     `Effect`s are the same, so the Desktop does not know which engine it has (`make_instance`): an event is posted as a snapshot of the state and the definition, and what it
     printed and requested is turned back into the state and the effects here. The frame is rendered in the kernel too (the `frame` event, `_parts`); `_tidy`, `_rows` and `_tree` stay here, as does everything that checks the frame."""
 
+    _ahead = True      # a click's event prints the frame that follows it (a trial turns it off: it looks at one frame in all)
     _pre = None      # (state, data, definition, title, blocks, now): the frame the last click's event printed, good while those three are still the ones it was drawn from
 
     def _opening(self):
@@ -1623,7 +1624,7 @@ class KernelInstance(Instance):
         return self._event(f"fire {index}", "tick", False, fire=True)
 
     def _resume(self, rest):
-        return self._event(f"resume {rest.name} {rest.path} {json.dumps(rest.args)}", "event", rest.attended, frame=True)
+        return self._event(f"resume {rest.name} {rest.path} {json.dumps(rest.args)}", "event", rest.attended, frame=self._ahead)
 
     def _call(self, name, args, origin, until=None, fuel=None):
         return self._run(name, f"call {name} {json.dumps(args)}", origin)
@@ -1635,7 +1636,7 @@ class KernelInstance(Instance):
         if name not in self.defn.get("on", {}) and not self.defn.get("triggers"):
             self._dirty = True
             return []
-        return self._event(event, origin, origin == "event", own=name in self.defn.get("on", {}), frame=origin == "event")
+        return self._event(event, origin, origin == "event", own=name in self.defn.get("on", {}), frame=self._ahead and origin == "event")
 
     def _parts(self, env, fuel):
         """The frame is rendered in the lane (`frame`: the template, the expressions and `each`); what drawing needs of it is done here, as `_render` does for each object: `_tidy`. The frame that the
@@ -1826,7 +1827,7 @@ def _try(defn, data, end, tally, kernel):
         if over():
             raise _TooLong
         inst = make_instance("trial", defn, clock=lambda: _SAMPLE_NOW, checked=True, cap=end)       # the same limit is in every fuel: no step runs on past it
-        inst._tokens = tally
+        inst._tokens, inst._ahead = tally, False
         return inst, inst.start(data) + inst.opened()
 
     def error(inst):
