@@ -71,3 +71,63 @@ def test_a_damaged_file_is_tight_with_a_note_and_stays_tight(tmp_path):
     got = SL.LevelLayer(state, H)
     assert got.level == "tight" and "tight" in got.note
     assert SL.LevelLayer(state, H).level == "tight"      # (it was written: the next start does not read moderate)
+
+
+# ---- the gate reads the level ---------------------------------------------------------------------------------------------------------
+from tmk import policy as P
+from tmk.actions import Action
+from tmk.gate import Gate
+
+RM = Action("run", {"cmd": "rm a.txt"})
+ECHO = Action("run", {"cmd": "echo x > /etc/foo"})
+TAS = Action("run", {"cmd": "tas /x.tas"})
+BUILD = Action("build", {"name": "x", "source": "int x() {}"})
+KEYURL = Action("fetch", {"url": "https://a.example/?k=" + "gh" + "p_" + ("aZ3" * 12)[:36]})
+REMEMBER = Action("remember", {"text": "I like tea"})
+APP = Action("app", {"name": "a", "def": {"title": "A", "view": [{"type": "text", "text": "x"}]}})
+
+
+def gate_at(level, policy=P.DEV):
+    g = Gate(policy)
+    g.lv = S.LEVELS[level]
+    return g
+
+
+def kinds(g, trust, *actions):
+    return [g.judge(a, trust, "/", (), ()).kind for a in actions]
+
+
+def test_a_new_gate_is_moderate_and_a_web_author_is_held_there():
+    g = Gate()
+    assert g.lv is S.LEVELS["moderate"] and kinds(g, Trust.WEB, RM, BUILD, APP) == ["hold"] * 3
+
+
+def test_at_open_nothing_is_held_for_a_web_author_and_a_brain_may_splice_and_remember_and_put_a_key_in_a_url():
+    g = gate_at("open")
+    assert kinds(g, Trust.WEB, RM, ECHO, BUILD, APP, TAS, REMEMBER, KEYURL) == ["ok"] * 7
+
+
+def test_at_low_web_text_may_write_and_build_but_memory_keys_and_the_splice_stay_guarded():
+    g = gate_at("low")
+    assert kinds(g, Trust.WEB, RM, BUILD, APP) == ["ok"] * 3
+    assert kinds(g, Trust.WEB, TAS, REMEMBER, KEYURL) == ["deny"] * 3      # (a brain may not splice; a fact and a key from a web turn are refused)
+    assert kinds(g, Trust.MODEL, TAS) == ["deny"]
+
+
+def test_at_tight_a_brains_writes_builds_and_apps_are_held_and_its_files_stay_in_four_folders():
+    g = gate_at("tight")
+    rm_tmp = Action("run", {"cmd": "rm /tmp/a.txt"})
+    assert kinds(g, Trust.MODEL, rm_tmp, BUILD, APP) == ["hold"] * 3 and kinds(g, Trust.KEYBOARD, rm_tmp, BUILD, APP) == ["ok"] * 3
+    assert kinds(g, Trust.MODEL, RM) == ["deny"]      # (outside the four folders)
+    assert kinds(g, Trust.LOCAL, Action("run", {"cmd": "echo x > /tmp/a"})) == ["ok"] and kinds(g, Trust.LOCAL, ECHO) == ["deny"]
+    assert g.judge(ECHO, Trust.KEYBOARD, "/", (), ()).kind == "ok"      # (a typed line is not bound by scopes)
+
+
+def test_the_policys_build_switch_and_network_stay_at_every_level_and_only_open_lifts_its_file_scopes():
+    for level in S.ORDER:
+        g = gate_at(level, P.STRICT)
+        assert g.judge(BUILD, Trust.KEYBOARD, "/", (), ()).kind in ("ok", "deny")
+        assert g.judge(Action("run", {"cmd": "tas /x.tas"}), Trust.KEYBOARD, "/", (), ()).kind == "deny", level      # (strict: no building at all)
+        assert g.judge(Action("fetch", {"url": "https://a.example/"}), Trust.KEYBOARD, "/", (), ()).kind == "deny", level      # (strict: only --net-allow hosts)
+    echo = Action("run", {"cmd": "echo x > /etc/foo"})
+    assert gate_at("moderate", P.STRICT).judge(echo, Trust.MODEL, "/", (), ()).kind == "deny" and gate_at("open", P.STRICT).judge(echo, Trust.MODEL, "/", (), ()).kind == "ok"

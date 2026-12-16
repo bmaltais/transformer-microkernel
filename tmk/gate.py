@@ -37,6 +37,8 @@ from .actions import UI_KINDS, Reply
 from .brainlog import CANCELLED, FAILED, OK, BrainLog, action_line
 from .net import on_allowlist
 from .security import (
+    DEFAULT,
+    LEVELS,
     NAME_PROVENANCE,
     PERSONAL,
     Labels,
@@ -44,6 +46,7 @@ from .security import (
     Vault,
     VaultFull,
     allowed,
+    lift,
     without_paging,
 )
 from .tokenuse import TokenUse
@@ -159,6 +162,7 @@ class Gate:
         self.vault, self.labels, self.doc_labels, self.spend, self.names = vault or Vault(), labels, doc_labels, spend, names
         self.self_spend = self_spend        # tmk.policy.Spend of the calls nobody typed (`ask(own=True)`); None counts nothing, and no remote brain is called by itself
         self.net_allow = tuple(net_allow)
+        self.lv = LEVELS[DEFAULT]      # the security level of the line in flight (the cockpit sets it at the start of each line: a lowering takes effect from the next one)
         self.windows = None      # the cockpit's `path -> (lowest trust of the windows a read of it shows, the name of that window)`
         self.brainlog = BrainLog(self.scrub)  # what the last calls were asked and answered, for `:trace` (tmk/brainlog.py): memory only, scrubbed
         self.tokens = TokenUse()    # the figures of the calls (tmk/tokenuse.py): the data of the app source `tmk.brains`
@@ -300,8 +304,11 @@ class Gate:
     def judge(self, action, trust, cwd="/", tools=(), writers=()) -> Verdict:
         """May `action`, authored with `trust`, run? Policy first (deny beats hold: nothing to approve), then the trust. `tools` are the grown
         commands, `writers` those of them that may change files: a line that runs one needs what a `>` needs."""
+        web, trust = self.web_limited(trust), self.lift(trust)      # (the security level: what the author is read as, and whether web text still limits what it may put in a URL, a layer or a fact)
         k, a, typed = action.kind, action.args, trust == Trust.KEYBOARD
         pol = replace(self.policy, build=True, **({"read": _ALL, "write": _ALL} if typed else {}))   # a typed line is not bound by the file scopes
+        if self.lv.scope and not typed:      # tight: a brain's files stay in these folders, the policy's too
+            pol = pol.narrow(replace(pol, write=self.lv.scope))
         fx, need = None, []
         try:
             if k == "run":
@@ -323,7 +330,7 @@ class Gate:
                     raise P.Denied(f"{pol.name}: it may not write {a['path']!r}, outside {' '.join(pol.write) or 'every folder'}")
                 need = ["notes"]
             elif k == "fetch":
-                if (why := self.url_problem(a["url"], trust < Trust.MODEL)):
+                if (why := self.url_problem(a["url"], web)):
                     raise P.Denied(why)
                 need = ["fetch"]
                 if a.get("out"):      # the page is written to a file: judged as a `>` is
@@ -333,17 +340,25 @@ class Gate:
             elif k == "ui":
                 need = ["show"]
             elif k in UI_KINDS:
-                if k == "app" and trust < Trust.MODEL and self.vault.hard_leaks(json.dumps(a.get("def", a.get("set")))):     # the user's own turn may keep one (ui.tmk is 0600): a page may not
+                if k == "app" and web and self.vault.hard_leaks(json.dumps(a.get("def", a.get("set")))):     # the user's own turn may keep one (ui.tmk is 0600): a page may not
                     raise P.Denied("web text shaped this turn and it holds a credential (a vendor key, a PEM block, a secret environment value), which it must not copy into a layer; nothing was changed")
                 need = ["show" if k == "open_app" else "ui"]      # (an installed app that opens changes nothing)
-            elif k == "remember" and trust < Trust.MODEL:       # it cannot be held: the quote rule needs the line of this turn
+            elif k == "remember" and web:       # it cannot be held: the quote rule needs the line of this turn
                 raise P.Denied("a fact cannot be remembered by an answer that text from the web shaped: type :remember TEXT yourself")
         except P.Denied as e:
             return Verdict("deny", str(e), fx)
-        short = [e for e in need if not allowed(e, trust)]
+        short = [e for e in need if not allowed(e, trust, self.lv.needs)]
         if short:
             return Verdict("hold", f"it would {' and '.join(_WHAT[e] for e in short)}, and its author has only {_name(trust)} trust", fx)
         return Verdict("ok", "", fx)
+
+    def lift(self, trust) -> Trust:
+        """The trust a gate reads for an author of `trust` at the level of this line (never lower: `security.lift`). Labels are never lifted."""
+        return lift(trust, self.lv)
+
+    def web_limited(self, trust) -> bool:
+        """Does web text (an author below MODEL) still limit this turn at this level: no key in a URL or a layer, no fact remembered?"""
+        return trust < Trust.MODEL and self.lv.web_limits
 
     def _web_tool(self, fx) -> str:
         """The first grown tool of the line that web text shaped, or ''. Its output is the page's whatever file it reads."""
@@ -436,7 +451,9 @@ class Gate:
         label would make everything in it web."""
         if not (self.labels and fx and (fx.writes or fx.opaque) and min(trust, self.read_trust(fx)) < Trust.MODEL):
             return ()
-        if fx.opaque:        # it may write anywhere: nothing can be labelled, so nothing runs
+        if fx.opaque:        # it may write anywhere: nothing can be labelled, so nothing runs (where the level lets web text act, it runs unlabelled)
+            if not self.lv.holds_web:
+                return ()
             raise P.Denied(f"provenance: this line comes from the web and what it writes cannot be known ({fx.opaque}), so it cannot be labelled; nothing ran")
         marked = [p for p in fx.writes if p not in fx.removes]       # a path only an `rm` names gets no content: the watch is told if it goes (`Watch.remove`), and it is no more web for it
         fresh = tuple(p for p in marked if p in folders and self.labels.of(p) >= Trust.LOCAL)
