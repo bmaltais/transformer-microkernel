@@ -142,14 +142,15 @@ def test_a_fresh_world_has_peek_before_any_line_names_it_and_undo_does_not_list_
     assert {"peek", "nl", "rev"} <= set(ck.runtime.tools()) and ck.runtime.history.changes() == []
     peek = tagged(ck)
     assert peek["pack"] == "devkit" and peek["shipped"] and not peek.get("web") and peek["usage"] == "peek FILE TEXT"
+    assert ask(ck)["ok"] and ck.gate.read_trust(runs_peek(ck)) > Trust.WEB and ck._causes == []        # the turn that uses it stays clean (before any text a pack said)
+    dock = ck.desktop.ui.apps()["dock"]
+    assert not dock.web and FACE.replace("margin:0", "margin:0 ") in dock.definition["face"]
     assert ck.submit("cat /sys/cmd/peek")["ok"] and "int peek(" in said(ck)[-1]
     assert "peek" in ck._system().partition("Grown here: ")[2].partition(".")[0]          # (the core prompt tells a brain)
     assert ck.submit(":pack list")["ok"] and "devkit: ships with tmk, built here: peek" in said(ck)[-1]
-    ck.submit(":undo")
-    assert "peek" in ck.runtime.tools() and "no change to take back" in ck.events()[-1].get("text", "")
-    assert ask(ck)["ok"] and ck.gate.read_trust(runs_peek(ck)) > Trust.WEB and ck._causes == []        # the turn that uses it stays clean
-    dock = ck.desktop.ui.apps()["dock"]
-    assert not dock.web and FACE.replace("margin:0", "margin:0 ") in dock.definition["face"]
+    assert [c for c in ck.runtime.history.changes() if not c["layer"]] == []        # (no change of the tools: `:undo` has nothing of the host's to take back)
+    ck.submit(":undo")      # (the Dock edit, the newest change)
+    assert {"peek", "nl", "rev"} <= set(ck.runtime.tools())
 
 
 @pytest.mark.ships
