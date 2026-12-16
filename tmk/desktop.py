@@ -676,8 +676,8 @@ class Desktop:
         and its `when` triggers look. A window that is still loading its saved state takes it after the load (the load would overwrite it). A pin is no app and takes nothing."""
         if w is None or w.kind != "app":
             return
-        if w.loading:
-            w.given = (given, trust)
+        if w.loading:      # (a second one that comes before the load keeps the first's other variables: the newest text of each, at the lowest trust of them)
+            w.given = ({**dict(w.given[0]), **dict(given)}, min(w.given[1], trust)) if w.given else (dict(given), trust)
             return
         effects, skipped = w.inst.given(dict(given), trust)
         if skipped:

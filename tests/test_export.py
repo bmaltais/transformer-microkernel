@@ -307,3 +307,21 @@ def test_every_text_the_writer_makes_reads_back_exactly():
         assert tomllib.loads(T.entry(k, v)) == {k: v}, k
     part = {"s": "x", "view": [{"type": "text", "text": "hi"}, {"type": "text", "text": "yo"}], "state": {"a": 1}, "on": {"go": {"do": [{"run": "ls"}]}}}
     assert tomllib.loads(T.emit_file(part)) == part
+
+
+def test_every_shipped_spec_folder_compiles_to_its_json_and_a_face_goes_whole_into_style_toml(tmp_path):
+    """The spec folder is the source of an app that has one: its compiled definition (the face included, in style.toml) is exactly packs/apps/NAME.json. A new app exports with its face."""
+    for folder in sorted((ROOT / "packs" / "apps" / "src").iterdir()):
+        shipped = json.loads((ROOT / "packs" / "apps" / f"{folder.name}.json").read_text(encoding="utf-8"))["def"]
+        assert same_json(X.compiled(folder).definition, shipped), folder.name
+    for name in ("files", "mdview"):
+        assert "face = " in (ROOT / "packs" / "apps" / "src" / name / "style.toml").read_text(encoding="utf-8")
+    for face in ("<b>one line</b>", "<style>b{color:red}</style>\n<b>two lines, long enough to be a block of the file, more than sixty characters wide</b>\n"):
+        defn = {"title": "F", "about": "a face", "state": {"n": 0}, "face": face}
+        files = X.split_app("faced", defn)
+        assert "face = " in files["style.toml"]
+        folder = tmp_path / str(len(face)) / "faced"
+        folder.mkdir(parents=True)
+        for f, text in files.items():
+            (folder / f).write_text(text, encoding="utf-8")
+        assert X.compiled(folder).definition["face"] == face

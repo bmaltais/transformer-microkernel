@@ -121,10 +121,11 @@ def test_a_window_that_is_loading_takes_it_after_its_saved_state(world):
     win = w.desk._named("viewer")
     win.loading = True      # (as a window that opened while the files were held)
     w.desk._give(win, (("want", "/late"),), Trust.KEYBOARD)
-    assert win.given and w.text(wid) == ""
+    w.desk._give(win, (("seen", "/second"), ("want", "/later")), Trust.WEB)      # a second open-with before the load: the newest text of each variable, nothing lost, the lowest trust
+    assert win.given == ({"want": "/later", "seen": "/second"}, Trust.WEB) and w.text(wid) == ""
     win.loading = False
     w.desk._give(win, *win.given)
-    assert w.text(wid) == "/late"
+    assert w.text(wid) == "/later" and win.inst.state["seen"] == "/second" and win.inst.trust == Trust.WEB
 
 
 @pytest.mark.parametrize("step, why", [

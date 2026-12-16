@@ -379,3 +379,12 @@ def test_every_key_a_kind_takes_today_is_still_accepted():
 def test_a_fetch_out_that_is_no_file_path_is_refused_not_dropped(out):
     with pytest.raises(ActionError, match="fetch: 'out' must be a file path"):
         parse_reply(act({"kind": "fetch", "url": "https://x.org", "out": out}))
+
+
+def test_a_value_over_400_characters_is_refused_in_a_command_never_cut():
+    """A cut `rm {path}` would remove a shorter path that exists, and a cut `cat {path}` open another file."""
+    assert resolve_callback({"run": "rm {p}"}, {"p": "/d/" + "a" * 395}) == ("run", "rm /d/" + "a" * 395)      # 398 characters: whole
+    with pytest.raises(UIError, match="over 400 characters.*nothing was run"):
+        resolve_callback({"run": "rm {p}"}, {"p": "/d/" + "a" * 398})
+    with pytest.raises(UIError, match="over 400"):
+        resolve_callback({"run": 'echo "{p}"'}, {"p": "a b " * 101})

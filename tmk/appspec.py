@@ -222,7 +222,7 @@ def _line_problem(wants, step, tools, writers=(), fills=FILLS) -> str:
     refused = [P.refusal(line) for line in lines]
     if all(refused):      # whatever the app puts in it; `> {path}` is refused for an empty path only, and the shell says so then
         return f"the shell refuses it: sh: {refused[0]}"
-    cwd = ("/",) if "/" in wants.read else ()      # nobody knows where the shell stands when an app runs a line, so a path must be a full one; unless it may read the whole disk (a file manager): then a path that does not start with / is some place inside it, and its writes are still held to `write`
+    cwd = ("/",) if "/" in wants.read and ("/" in wants.write or "into" in step) else ()      # nobody knows where the shell stands when an app runs a line, so a path must be a full one; unless the line is a quiet read of an app that may read the whole disk, or the app may write the whole disk too (a file manager): a path that does not start with / is some place inside it
     for line in lines:
         try:
             fx = P.check_line(wants, line, cwd, tools, writers=writers)
