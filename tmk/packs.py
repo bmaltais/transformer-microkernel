@@ -457,7 +457,11 @@ def shipped(root) -> dict[str, str]:
     """{tool name: pack name} for the packs of tmk's own repo (<root>/packs/NAME/pack.toml), read from the folder: nothing is copied into a world until a line
     needs a tool. Names only; `pack_from_dir` checks the whole pack when it is built. A folder with no readable pack.toml is not a pack."""
     out = {}
-    for name in sorted(os.listdir(os.path.join(root, "packs"))):
+    try:
+        names = sorted(os.listdir(os.path.join(root, "packs")))
+    except OSError:      # (an installed tmk with no packs folder ships no pack)
+        return out
+    for name in names:
         try:
             with open(os.path.join(root, "packs", name, "pack.toml"), "rb") as f:
                 out.update({t["name"]: name for t in tomllib.load(f).get("tool", [])})

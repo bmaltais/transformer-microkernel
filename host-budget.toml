@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39587
+lines = 39591
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -294,7 +294,7 @@ why = "a typed :evolve passes its turn to Gate.ask (Evolution.run), so the brain
 
 [[raise]]
 date = "2026-12-16"
-pr = 0
-by = 36
+pr = 178
+by = 40
 service = "engine"
-why = "the packs of tmk's own repo are in every world: a tool is spliced into the world's engine, so a line that names a tool of packs/NAME builds that pack first (Cockpit._ship, packs.shipped); OS route considered: a kernel builtin changes every Base ROM, a skill cannot build"
+why = "the packs of tmk's own repo are in every world: a tool is spliced into the world's engine, so a line that names a tool of packs/NAME builds that pack first (Cockpit._ship, packs.shipped); OS route considered: a kernel builtin changes every Base ROM, a skill cannot build; an installed tmk with no packs folder ships none"
