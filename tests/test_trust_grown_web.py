@@ -165,7 +165,7 @@ def test_a_command_of_the_persons_own_keeps_its_name_and_so_does_their_pack_file
     assert ck.runtime.build("peek", PEEK, "peek FILE TEXT", by="user")["ok"]
     ship(ck, monkeypatch)
     assert tagged(ck)["source"] == PEEK and not tagged(ck).get("pack") and "nl" in ck.runtime.tools()
-    assert PK.offered(ck.runtime.state.path) == {"textkit"}          # (devkit is offered again at the next start, when the name is free)
+    assert PK.offered(ck.runtime.state.path) == {"filekit", "textkit"}          # (devkit is offered again at the next start, when the name is free)
     assert ck.submit(":rm-cmd peek")["ok"]
     PK.import_pack(pack_file(tmp_path, name="devkit", tools=(("peek", 'int peek() { puts("mine"); return 0; }'),)), ck.runtime.state.path)
     ship(ck, monkeypatch)
@@ -202,7 +202,7 @@ def test_no_build_is_made_where_the_policy_forbids_building(ck, monkeypatch):
 def test_a_failure_is_one_line_and_the_next_start_tries_again(ck, monkeypatch):
     monkeypatch.setattr(ck.runtime, "edit_tools", lambda *a, **k: {"ok": False, "stage": "tc", "error": "it did not compile", "post": None, "aborted": None})
     ship(ck, monkeypatch)
-    assert said(ck)[-1] == "devkit, textkit ships with tmk but could not be built: it did not compile" and PK.offered(ck.runtime.state.path) == set()
+    assert said(ck)[-1] == "devkit, filekit, textkit ships with tmk but could not be built: it did not compile" and PK.offered(ck.runtime.state.path) == set()
 
 
 def test_an_installed_tmk_with_no_packs_folder_ships_none(ck, tmp_path, monkeypatch):

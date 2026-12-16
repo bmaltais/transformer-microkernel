@@ -229,7 +229,7 @@ class Pane(Vertical):
     def show(self, frame: dict):
         """Put a frame in place: widgets of the same block id and type take the new block, others are made, the rest go."""
         self.frame, self.rev = frame, frame.get("rev", 0)
-        if not self.grid.is_mounted:      # a frame that comes before the window is on screen waits: on_mount draws the newest one
+        if not self.grid.is_mounted or self._pruning:      # a frame that comes before the window is on screen waits: on_mount draws the newest one; one that comes as the window is taken off (the app leaves) is dropped, no fault of the frame
             return None
         try:
             self.reconcile(frame["blocks"])

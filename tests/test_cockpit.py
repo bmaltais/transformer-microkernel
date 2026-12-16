@@ -56,10 +56,10 @@ class FakeRuntime:
         self.started.set()
         if self.block:
             self.cancelled.wait(5)
-            return {"text": "", "tokens": 0, "seconds": 0, "missing": [], "aborted": "cancelled"}
+            return {"text": "", "tokens": 0, "seconds": 0, "missing": [], "aborted": "cancelled", "exit": 130}
         word = cmd.split()[0]
         text = self.outputs.get(cmd, f"ran {cmd}\n")
-        return {"text": text, "tokens": 7, "seconds": 0.1, "missing": [] if word in self.cmds else [word], "aborted": self.abort}
+        return {"text": text, "tokens": 7, "seconds": 0.1, "missing": [] if word in self.cmds else [word], "aborted": self.abort, "exit": 124 if self.abort else 0}
 
     def details(self, path="."):
         return [{"name": n, "type": t, "size": s} for n, t, s in self.files]
