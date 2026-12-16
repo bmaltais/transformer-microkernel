@@ -193,3 +193,10 @@ pr = 163
 by = 510
 service = "draw"
 why = "a brain that reads images looks at the desk: a headless chromium copy of /desk/ is the only thing that draws the page (tmk/shot.py, about 130: one at a time, the target window on top; the DevTools client tmk/cdp.py, about 220, moved from tests/ so the tests and the service share it), and the server must make that copy a reader, not a second user (webui.py viewer token, no transcript for it, about 40; desktop.py, cockpit.py and uifiles.py carry the word, the picture, the cap of four a turn and the file shot.png, about 120)"
+
+[[raise]]
+date = "2026-12-15"
+pr = 0   # TODO: the PR number of feat/run-own-tools, once it is opened
+by = 71
+service = "gate"
+why = "a brain installs any .tas file as a command (build {name, from, usage}): the action, its gate judgement and held text, the cockpit's read of the file and its trust (cockpit _tool_group, _tas_text), and Runtime.build_asm sharing build's one install path; no OS route: the check that holds it to a tc tool's rights is the host verifier and the journal entry it reads (tas.typed)"

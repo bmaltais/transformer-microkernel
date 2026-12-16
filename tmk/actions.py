@@ -10,6 +10,8 @@ A key a kind does not take is refused with the key and what to use, never droppe
 Kinds (fields):
   run      cmd                        one tmk-os shell line
   build    name, source, usage?       grow a tool from Tiny C (see tc.c for the subset); the name of a grown tool replaces it
+           name, from, usage?         or install a .tas file (assembly, from any tool or written by hand) as the command: through the same checks (the verifier, a
+                                      dry run, POST), as a tool with no raw stores
   remove_tool  name                   delete a grown command (a typed line of the user that names it only: see Cockpit._tool_group)
   rename_tool  name, to               rename a grown command (same)
   ui       payload                    render an interactive UI (tmk/ui_schema.py)
@@ -47,10 +49,11 @@ _FIELDS = {"run": ("cmd",), "build": ("name", "source"), "ui": ("payload",), "pe
            "remember": ("text",), "remove_tool": ("name",), "rename_tool": ("name", "to"),
            "app": ("name", "def"), "remove_app": ("name",), "open_app": ("name",), "use": ("name",)}
 UI_KINDS = ("app", "remove_app", "open_app", "use")      # the apps, the keys and the look: the effect `ui`, and only on the user's own act (a typed line, or a click in a window of tmk that web text did not make)
+FROM_PATH = re.compile(r"[A-Za-z0-9_./-]{1,200}")      # the file of a `build {from}`: a plain path, so it is one word of the line that judges its read
 _OBJECTS = ("payload", "def", "set")
 _PATH = re.compile(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*")
 _OPTIONAL = {"build": ("usage",), "fetch": ("out",)}
-_ALTERNATES = {"app": ("def", "set")}      # the keys of the other form, named when a key is refused
+_ALTERNATES = {"app": ("def", "set"), "build": ("source", "from")}      # the keys of the other form, named when a key is refused
 _EXTRA = {"use": ("do",)}      # keys a kind takes that `validate` does not store in args by field name (`do` is any JSON value, checked when it runs)
 
 
@@ -93,6 +96,10 @@ def validate(raw) -> Action:
         if "def" in raw:
             raise ActionError("app: give a whole 'def' or a 'set' of paths, not both")
         fields = ("name", "set")
+    if kind == "build" and "from" in raw:      # a .tas file instead of Tiny C
+        if "source" in raw:
+            raise ActionError("build: give 'source' (Tiny C) or 'from' (a .tas file), not both")
+        fields = ("name", "from")
     _refuse_unknown_keys(kind, raw, fields)
     args = {}
     for f in fields:
@@ -113,7 +120,10 @@ def validate(raw) -> Action:
     elif kind == "build":
         if not TOOL_NAME.fullmatch(args["name"]) or args["name"] in RESERVED:
             raise ActionError("build: name must match [a-z][a-z0-9_]{0,11} and not be reserved")
-        if not args["source"].isascii() or len(args["source"]) > MAX_SOURCE:
+        if "from" in args:
+            if not FROM_PATH.fullmatch(args["from"]):
+                raise ActionError("build: 'from' is the path of a .tas file: letters, digits and _ . / - only, at most 200 characters")
+        elif not args["source"].isascii() or len(args["source"]) > MAX_SOURCE:
             raise ActionError(f"build: source must be ASCII and at most {MAX_SOURCE} bytes")
     elif kind in ("remove_tool", "rename_tool"):
         if not TOOL_REF.fullmatch(args["name"]):

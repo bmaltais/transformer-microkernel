@@ -10,6 +10,7 @@ Files: fopen(path, mode) opens for writing (mode 1 empties or creates, 2 appends
 No bit operators or shifts, struct, switch, do, goto, sizeof, casts, floats, printf, malloc, #include or #define.
 Before a tool is accepted it runs once with no arguments and no input, and it must end then: check argc, stop at the end of the input. A wrong store cannot reach the kernel. Source: ASCII, at most 131071 bytes, of which about 24000 to 34000 of code (comments are free).
 A build with the name of a grown command replaces it: do that only when the user asks to change that command, otherwise pick a new name. A command of the kernel itself can never be built again, removed or renamed.
+Any .tas file, from any tool (tc, an optimizer or generator you built, assembly you wrote), installs with {"kind": "build", "name": N, "from": "/b.tas", "usage": U} instead of "source": it is assembled and checked like Tiny C (no raw stores), the name rules and :undo are the same, and `run tas` stays the person's typed line.
 The source of a grown command you must change is in the request when it names it; else read it first, with "more": `cat /sys/cmd/NAME`. Change that one, do not write it from memory.
 Example, build name "lines":
 int lines(int argc, char **argv) {

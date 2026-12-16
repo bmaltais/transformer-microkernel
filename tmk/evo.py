@@ -262,7 +262,7 @@ def _code(answer):
     """The Tiny C in a brain's answer: the source of a build action (the cockpit's own answer format, which the system prompt teaches), its first
     fenced block, else the whole answer when it looks like code, else None."""
     try:
-        built = next((a.args["source"] for a in parse_reply(answer).actions if a.kind == "build"), None)
+        built = next((a.args["source"] for a in parse_reply(answer).actions if a.kind == "build" and "source" in a.args), None)
     except ActionError:
         built = None
     if built:

@@ -299,13 +299,15 @@ class Gate:
                 if fx.splice and not self.policy.build:      # tas and persist, as the kernel and the host read them: a typo or a grown tool is none
                     raise P.Denied(f"{self.policy.name}: this profile may not build code (tas, persist)")
                 if fx.splice and not typed:
-                    raise P.Denied("a line that splices code (tas, persist) is not for a brain: use the build action, which checks the "
-                                   "source and needs a usage")
+                    raise P.Denied("a line that splices code (tas, persist) is only for a person's typed line: to install any .tas file, from any tool, use "
+                                   "the build action {name, from, usage}, which checks it like Tiny C and needs a usage")
                 need = [e for e, on in (("read", fx.reads), ("files", fx.writes or fx.opaque or fx.writer), ("code", fx.code)) if on]
             elif k in ("build", "remove_tool", "rename_tool"):    # a brain that removes or renames a command changes the code as well as one that builds
                 if not self.policy.build:
                     raise P.Denied(f"{pol.name}: this profile may not build code")
                 need = ["code"]
+                if "from" in a:      # the .tas file is read for the build: judged as a `cat` of it (the policy's read scope; its label lowers the build, `Cockpit._tool_group`)
+                    fx = P.check_line(pol, f"cat {a['from']}", cwd)
             elif k == "persist":
                 if not P.in_scope(P.norm(a["path"]), pol.write):
                     raise P.Denied(f"{pol.name}: it may not write {a['path']!r}, outside {' '.join(pol.write) or 'every folder'}")
@@ -541,6 +543,8 @@ class Gate:
             return f"rename the command {_show(a['name'])} to {_show(a['to'])}"
         if action.kind == "build":
             what = "replace the command" if a["name"] in tools else "build"
+            if "from" in a:
+                return f"{what} {_show(a['name'])} ({_show(a.get('usage') or 'no usage')}) from the assembly file {_show(a['from'])} (read it first: cat {_show(a['from'])})"
             return f"{what} {_show(a['name'])} ({_show(a.get('usage') or 'no usage')}):\n{_show(a['source'], _TEXT)}"
         if action.kind == "persist":
             return f"persist {_show(a['path'])}:\n{_show(a['text'], _TEXT)}"
@@ -561,7 +565,8 @@ class Gate:
         """One line of an action for the numbered list: its command or address whole, and only the size of a source or a text."""
         a = action.args
         if action.kind == "build":
-            return f"{'replace the command' if a['name'] in tools else 'build'} {_show(a['name'])} ({clip(_show(a.get('usage') or 'no usage'), 100)}), {len(a['source'])} characters of source"
+            of = f"the assembly file {_show(a['from'])}" if "from" in a else f"{len(a['source'])} characters of source"
+            return f"{'replace the command' if a['name'] in tools else 'build'} {_show(a['name'])} ({clip(_show(a.get('usage') or 'no usage'), 100)}), {of}"
         if action.kind == "persist":
             return f"persist {clip(_show(a['path']), 100)}, {len(a['text'])} characters"
         if action.kind == "app":

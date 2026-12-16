@@ -211,8 +211,9 @@ def verify_body(fr, ksyms, raw_stores=False):
 
 
 def typed(entry) -> bool:
-    """True for a journal entry (or the extra keys of one) of a tool typed in `tas`: the entry of a tool built by tc keeps its Tiny C source."""
-    return "source" not in (entry or {})
+    """True for a journal entry (or the extra keys of one) of a tool typed in `tas`: the entry of a tool built by tc keeps its Tiny C source, and
+    one built from a file (`build {from}`, any .tas, whatever made it) keeps its assembly: neither may store raw, a tc tool cannot either."""
+    return not ({"source", "asm"} & (entry or {}).keys())
 
 
 def frame_program(prog, ksyms, fr, raw_stores=False):
