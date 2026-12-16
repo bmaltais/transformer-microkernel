@@ -1069,7 +1069,8 @@ def test_a_turn_that_asked_a_brain_says_what_it_used_in_its_done_event(make):
     asked = brain.ask
 
     def counted(*a, **k):
-        ck.gate.tokens.add("b", 1200, 80, 0.01)
+        ck.gate.tokens.add("b", 1200, 80, 0.01, turn=ck._turn)
+        ck.gate.tokens.add("b", 5000, 500, 0.5)      # (an app's request of the brain, in the middle of the turn: no turn's)
         return asked(*a, **k)
     brain.ask = counted
     assert ck.submit("first")["brain"] == {"calls": 1, "input": 1200, "output": 80, "cost": 0.01}

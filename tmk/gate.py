@@ -256,7 +256,7 @@ class Gate:
                 raw = target.ask(system, str(prompt), attachments, cancel=cancel, **sink)
             finally:
                 if figures:
-                    self.tokens.add(who, *figures[0])
+                    self.tokens.add(who, *figures[0], turn=turn)
             try:
                 value = parse(raw)
                 reply = isinstance(value, Reply)

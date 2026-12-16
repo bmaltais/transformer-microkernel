@@ -910,7 +910,7 @@ class Cockpit:
             self._rec = None
             self._turn_n += 1
             self._turn = self._turn_n
-            t0, ok, cancelled, spent0 = time.monotonic(), False, False, self.gate.tokens.totals()
+            t0, ok, cancelled, mine = time.monotonic(), False, False, self._turn
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._refresh_level()
             self._hand, self._click, self._level_touched = own, click, False
@@ -957,7 +957,7 @@ class Cockpit:
                     self._emit("error", text=f"{type(e).__name__}: {e}")
             if self._rec is not None and not cancelled:
                 self._record_turn(ok, via)
-            used = [b - a for a, b in zip(spent0, self.gate.tokens.totals())]      # what the brains used on this turn (counted in Gate.ask), when any was asked
+            used = self.gate.tokens.of_turn(mine)      # what the brains used on this turn's own calls (counted in Gate.ask, by turn), when any was asked
             return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3), low=int(min(self._ran_low, self._turn_low)), held=bool(self._held), exit=self._exit,
                               **({"brain": {"calls": used[0], "input": used[1], "output": used[2], "cost": round(used[3], 5)}} if used[0] else {}))
         finally:
