@@ -1,16 +1,24 @@
 int nl(int argc, char **argv) {
-  int c, n = 0, start = 1, fd = -1;
+  int c, n = 0, start = 1, fd = -1, x;
   if (argc > 1) {
     fd = open(argv[1]);
     if (fd < 0) { puts("nl: no such file"); return 1; }
   }
   while (1) {
-    if (argc > 1) c = getc(fd); else c = getchar();
+    if (fd < 0) c = getchar(); else c = getc(fd);
     if (c == -1) break;
-    if (start) { n++; puti(n); putchar(' '); }
-    putchar(c);
+    if (start) {
+      if (c == '\n') print("       ");
+      else {
+        n++;
+        for (x = 100000; x > n; x /= 10) putc(' ');
+        puti(n);
+        putc('\t');
+      }
+    }
+    putc(c);
     start = c == '\n';
   }
-  if (argc > 1) close(fd);
+  if (!start) putc('\n');
   return 0;
 }
