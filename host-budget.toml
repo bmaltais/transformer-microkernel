@@ -225,7 +225,7 @@ why = "step 7b: a window's frame is drawn in the kernel (the `frame` event: the 
 
 [[raise]]
 date = "2026-12-15"
-pr = 0      # TODO: the PR number of feat/security-levels, once it is opened
+pr = 167
 by = 308
 service = "gate"
 why = "security levels (open, low, moderate, tight): one table in security.py read by Gate.judge and the cockpit's own-act and web checks, the layer level.tmk (seclevel.py), the lowering rule (Cockpit._lower_verdict) and the four routes in (a typed :security, /etc/security/level, a brain's security action, an app's ui verb). OS route considered: the table has to sit in the host, because it decides what every other act may do, and a layer that held it could lower itself. Open also shows no trust text (Level.quiet read by the desktop, uifiles and the prompt), web faces and the line and private facts of a web app follow the level"
