@@ -198,8 +198,8 @@ def test_a_line_that_writes_a_meta_line_and_an_unknown_command_all_run_as_a_type
     w, ui, win = desk()
     assert "an app's line only reads" in w.ck.peek("echo hi > out.txt", Trust.LOCAL).problem      # what an app's own quiet read may not do ...
     typed(w, ui, win, "echo hi > out.txt")
-    until(lambda: "$ echo hi > out.txt" in state(w, win)["out"], "the writing line")
-    assert w.rt.calls == ["echo hi > out.txt"]      # ... a person's line may
+    until(lambda: w.rt.calls == ["echo hi > out.txt"], "the writing line ran")      # (the line reaches out before it runs)
+    assert "$ echo hi > out.txt" in state(w, win)["out"]      # ... a person's line may
     typed(w, ui, win, "nosuchcmd")
     until(lambda: "no brain is configured" in state(w, win)["out"], "the unknown command's answer: no brain here")
     typed(w, ui, win, ":stats")
