@@ -9,7 +9,7 @@ holds what it shares with style.tmk: the change, the rollback slot per change, u
 `config` is strict for a change (a new key or value that is not right is refused) and every key is optional; what a file already holds that this build cannot
 use (a key or a value of a newer build) stays in it, is not used, and is said in `note`, as an app that does not validate is; config / keys() / layout fill in the defaults. A key is a name of letters, digits, + and - (f7, ctrl+k, or `meta`: the Windows key let go alone, in the browser page; it opens `apps` unless the file says otherwise; F1 always helps, F10 always
 quits) and goes to help canvas apps quit, `app:NAME`, `pin:NAME` or `none`. An app is checked by tmk.apps.validate_app,
-and a new or changed one by its trial (tmk.apps.trial) before anything is written; both are imported when first needed and can be handed in
+and a new or changed one by its trial (tmk.apps.trial: the app opened and its first frame drawn) before anything is written; both are imported when first needed and can be handed in
 (`validate=`, `trial=`). An entry that fails validation in a document that is otherwise good (an older or newer build wrote it) stays in the
 file and is not offered, with a note: a bad app can never take the others, or the cockpit's UI, with it. `web` says that text from the web
 shaped the app; put_app() without it clears the tag. The manifest offers one panel per app, one hotkey per mapped key and one rule per
@@ -18,6 +18,7 @@ layout / autostart setting that is present, with who changed what and why."""
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import re
 from dataclasses import dataclass
@@ -173,10 +174,17 @@ class UILayer(LiveLayer):
             self._validate, self._trial = self._validate or apps.validate_app, self._trial or apps.trial
         return self._validate, self._trial
 
+    def _reread(self):
+        """What `_reindex` checks each app with: the default validator without the expressions (they were checked at install; the app engine may not be up when the document is read, and a verdict
+        that said so would be kept), a validator that was handed in as it is."""
+        from . import apps
+        validate = self._checkers()[0]
+        return functools.partial(apps.validate_app, expressions=False) if validate is apps.validate_app else validate
+
     def _reindex(self):
         """What is offered, from the document. A definition is checked once: the verdict on one that is the same as at the last reindex is kept (a
         change of one app, or of a key, does not check the other 31 again). The document is never changed in place, so it can be kept as the key."""
-        validate, _ = self._checkers()
+        validate = self._reread()
         offered, bad, verdicts = {}, [], {}
         for n, e in self._doc["apps"].items():
             seen = self._verdicts.get(n)

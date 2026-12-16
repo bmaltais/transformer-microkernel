@@ -231,6 +231,16 @@ def test_the_calculator_opens_installs_by_host_with_its_key_and_computes(world):
     assert w.desk.event(wid, 1, block=0) is None                       # an event for a closed window is ignored
 
 
+def test_opening_an_installed_app_does_not_check_its_expressions_again(world, monkeypatch):
+    w = world()
+    w.desk.close(w.desk.open("calc"))                      # (the install checked them)
+    checks = []
+    real = A.lane_check
+    monkeypatch.setattr(A, "lane_check", lambda exprs: checks.append(len(exprs)) or real(exprs))
+    wid = w.desk.open("calc")
+    assert checks == [] and w.text(wid)
+
+
 def test_a_key_the_user_has_mapped_or_cleared_is_not_taken(world):
     w = world()
     w.ui.configure({"keys": {"f9": "app:other"}}, "user")

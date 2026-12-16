@@ -116,7 +116,7 @@ def test_the_calc_folder_compiles_into_exactly_the_bundled_calculator():
     ("handlers.toml", 's = ["save"]', 's = ["sav"]', "handlers.toml: keys.s"),
     ("view.toml", 'type = "form"', 'type = "froms"', "view.toml: view[2]: type must be one of"),
     ("style.toml", "w = 320", "w = 32", "style.toml: window"),
-    ("view.toml", "text = \"=str(n)\"", 'text = "=1 / n"', "view.toml or handlers.toml: opened and clicked through, the app failed with sample data"),
+    ("view.toml", "text = \"=str(n)\"", 'text = "=1 / n"', "view.toml or handlers.toml: opened, the app failed with sample data"),
 ])
 def test_a_mistake_is_one_sentence_that_names_the_file(counter, file, old, new, says):
     edit(counter, file, old, new)
@@ -323,7 +323,11 @@ def test_the_error_of_a_window_and_the_budget_of_the_tests_fail_a_test(monkeypat
     assert "the window shows the error" in run_tests(back, "g b | 1")[1][0]      # not only the error at the end
     monkeypatch.setattr(appspec, "TESTS_SECONDS", 0.05)
     start = time.thread_time()
-    assert "take more than" in run_tests(back, "b " * 50_000 + "| 1")[1][0] and time.thread_time() - start < 1      # one long line is bounded too
+    assert "take more than 0.05 seconds" in run_tests(back, "b " * 50_000 + "| 1")[1][0] and time.thread_time() - start < 1      # one long line is bounded too
+    monkeypatch.setattr(appspec, "TESTS_SECONDS", 5.0)
+    monkeypatch.setattr(appspec, "TESTS_TOKENS", 1000)      # (the engine's tokens stop it, and the message does not blame the clock)
+    why = run_tests(back, "b | 1")[1][0]
+    assert "engine's budget" in why and "seconds" not in why
 
 
 # ---- the command line ------------------------------------------------------------------------------------------------------------------------

@@ -96,7 +96,7 @@ Not done: files in host folders behind virtual mounts (goal 4's second tier) nee
             \                                            /
              Desktop (tmk/desktop.py)      one per cockpit: the windows, the clock of the apps, the frames both frontends draw
             /        |         \
-   apps.py + uiexpr.py   sources.py        ui.tmk (uilayer.py), style.tmk (style.py)
+   apps.py + applane.py  sources.py        ui.tmk (uilayer.py), style.tmk (style.py)
    (an app: data, a      (host.* and       (what is shown, how it looks; one writer each)
     total language)       tmk.* readings)
              |
@@ -214,7 +214,7 @@ every frame and every size, roomy or not (then it says how it drew: `at_rest`). 
 block that grows to the window's end (`fillLast`) does not grow in a window that has one. `tests/fill_cases.py` is the one set of apps that `tests/test_tui_fill.py` and `tests/test_web_fill.py` draw at three sizes.
 
 **Trees.** A `tree` block is a flat list of items (`id`, `label`, `icon`, `depth`, `expanded`): the app owns what is open and `Instance._tree` leaves out of the frame every item deeper than a shut parent (`expanded` false), up to the next
-item that is not, so a front end never hears of a hidden item and an item's place in the frame is not its place in the app's list (`expanded` null or absent makes a leaf; the app keeps a list of open ids, changed by `toggle(open, id)`, which `tmk/uiexpr.py` has for this, and a row is found by its id with `find(rows, "id", x)`: both walk the list, so both are charged and have a row in `tests/test_apps_bound.py`). An event therefore names an item by its index in the frame it saw (and that frame's `rev`) and what was
+item that is not, so a front end never hears of a hidden item and an item's place in the frame is not its place in the app's list (`expanded` null or absent makes a leaf; the app keeps a list of open ids, changed by `toggle(open, id)`, which the app engine has for this, and a row is found by its id with `find(rows, "id", x)`: both walk the list, so both are charged and have a row in `tests/test_apps_bound.py`). An event therefore names an item by its index in the frame it saw (and that frame's `rev`) and what was
 done (`act`); the server finds the id, the callback and the values of `with` in its own copy of the frame (`Instance._click`): `on_click` for `act` "click", `on_toggle` for "toggle" (a leaf has nothing to toggle, and a toggle sent from an older frame, in which the item was in another state, is ignored), a callback of the
 item sees `id`, `item` and `now` and never an index. `selected` is an id, as for a table, and the frame holds its index. A tree's `each` gives up to 1,000 items (every other list of a block 200) and a number id is a whole number within 2^53 (the page cannot tell larger ones apart). Both front ends carry one tree and one set of keys, those of the WAI-ARIA tree pattern: the terminal's `Tree` is a
 `DataTable` of one column that draws the indent, the arrow, an icon glyph and the label (`tmk/tui_blocks.py`), the page's a `role=tree` list with `aria-level`, `aria-expanded` and `aria-selected`, one tab stop and arrow keys
@@ -224,7 +224,7 @@ and `act`, so a test never sees an index; an id that is not in sight, an act tha
 
 | Module | Holds |
 |---|---|
-| `tmk/uiexpr.py` | the expression language of a definition: a subset of Python expressions parsed with `ast`, walked by our own evaluator (never `eval`), bounded in size, depth and steps, every failure one `ExprError` |
+| `kernel/builtins/app.c` | the expression language, the handlers and the view of an app: the only app engine, run by `tmk/applane.py` on the lane kernel; its token limit bounds every event and frame |
 | `tmk/apps.py` | `validate_app`, `trial` and `Instance` (state, events, frames, the effects it asks the host for: a quiet read, a visible turn, a request, `open`, `close`; the replies and failures of requests; the `at`, `every` and `when` triggers) of an app definition; the bundled apps of `packs/apps/*.json` (`sysmon`, `calc`, `telemetry`) |
 | `tmk/appspec.py` | a spec folder (`examples/apps/*`: commented TOML, permissions, `tests.spec`) compiled into that same definition and checked; `:app DIR` installs it, `python -m tmk.appspec DIR` only checks. The permissions are compared with `policy.check_line` and the profile before the install; a running line is judged by the gate as ever |
 | `tmk/ui_schema.py` | the blocks (`display`, `meters`, `buttons` and `tree` next to the older ones) and the `on` callbacks that only an app frame may carry; `pane`, an app's marker for a column, and `variant`/`align` of `buttons` |
@@ -310,14 +310,7 @@ expression; the server takes the callback from its own copy of the frame (the la
 cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`, from a rollback slot, so without a new trial) once for each change made in
 this session; a revert that cannot be made closes the window.
 
-**What a definition may make the host do is bounded where it is done.** One `Fuel` pays for an event or a frame, whatever evaluates, renders or copies in it: 20,000 units, where a
-step is one and a call that walks a value is charged by what it walks (a compare spends a step for each pair of values, a sort one for each row; a unit is a few microseconds), and a
-value an expression makes holds at most 20,000 values counted as a tree, so sharing parts cannot make a walk that never ends. Besides the units the fuel has a CPU budget
-(`CPU_SECONDS`, 0.25: the thread's own CPU, never the wall clock, looked at every 256 units and after a costly step), which holds whatever a charge missed: no step runs on past it,
-and a frame that runs out says so in its window (a frame that ran out of *time* is never a reason to send an installed app back). The quiet reads of one call share one budget;
-the trial's own limit (2 s) is checked through the same fuel. `tests/test_apps_bound.py` measures every function, operator and block at the size limits, hidden from the trial, and
-holds each event, frame, `open` and `snapshot` under about 0.5 s of CPU and 100 MB. The bundled apps use under a hundredth of the budget. What stays unbounded by the budget: the trial
-holds the layer's lock for up to its 2 s, and `:forget` and `snapshot` hold the sync lock for as long as the windows they walk take to draw.
+**What a definition may make the host do is bounded where it is done.** Every event, frame and `check` of an app runs in the kernel's `app` builtin on the lane (`tmk/applane.py`), and the lane stops one that spends more than `LIMIT` kernel tokens (24 million, about 500 ms): it changes nothing and the window says "the app took too long" (a frame that ran out is never a reason to send an installed app back). A value an expression makes holds at most 20,000 values counted as a tree, so sharing parts cannot make a walk that never ends, and the arena of an event is small and fixed. A caller waits at most `WAIT` (2 s) for its event, so a lock held across one (the desktop's sync lock) is held for that long at most; the first event of a process waits up to `START_WAIT` (60 s) while the engine opens. A definition's `check` is split into events of at most 16 KB and about 9 million tokens (`apps.lane_check`), so one of any size up to 64 KB is checked in pieces; the desktop opens an installed app without checking it again. The bounds are tested in `tests/test_app_builtin.py` (the tokens of each kind of event, the sizes of the values) and, at the host, in `tests/test_apps.py` (a runaway handler, a definition near its size limit). The heaviest bundled app is sysmon: its frame takes about 12 million tokens of the 24 million with sample data. What stays outside it: `:forget` and `snapshot` hold the sync lock for as long as the windows they walk take to draw.
 
 ### The new desktop (`/desk/`, `desktop/`, `tmk/web/desk/`)
 

@@ -1,5 +1,5 @@
-"""The kernel engine of an app (`KernelInstance`, tmk/apps.py; the lane, tmk/applane.py): what the parity test (tests/test_app_parity.py) does not say. A face calls a handler
-a trigger names, on both engines; a trigger's requests are not the user's own; a click is drawn within the felt limit with the engine warm; the lane's engine starts in seconds."""
+"""The app engine (`Instance`, tmk/apps.py; the lane, tmk/applane.py). A face calls a handler
+a trigger names; a trigger's requests are not the user's own; a click is drawn within the felt limit with the engine warm; the lane's engine starts in seconds."""
 import os
 import statistics
 import sys
@@ -20,9 +20,8 @@ FACE = {"title": "T", "face": "<p>x</p>", "state": {"n": 0, "seen": ""},
         "triggers": [{"at": "open", "on": "hit", "with": [1]}]}
 
 
-@pytest.mark.parametrize("engine", [A.Instance, A.KernelInstance])
-def test_a_face_calls_the_handler_of_a_trigger_by_its_name_on_both_engines(engine):
-    inst = engine("t", FACE, clock=lambda: 1_700_000_000.0)
+def test_a_face_calls_the_handler_of_a_trigger_by_its_name():
+    inst = A.Instance("t", FACE, clock=lambda: 1_700_000_000.0)
     inst.start({})
     effects = inst.call("hit", {"k": 5}, inst.epoch)
     assert inst.state["n"] == 5 and [(e.kind, e.text, e.attended) for e in effects] == [("request", "q 5", True)]      # (the face's call is the user's own)
@@ -32,9 +31,8 @@ def test_a_face_calls_the_handler_of_a_trigger_by_its_name_on_both_engines(engin
 def test_a_request_of_a_trigger_inside_a_click_is_not_the_users_own():
     d = {"title": "T", "state": {"n": 0, "a": "", "b": ""}, "on": {"go": {"do": [{"set": {"n": 2}}, {"ask": "mine", "into": "a"}]}, "t": {"do": [{"ask": "theirs", "into": "b"}]}},
          "triggers": [{"when": "=n >= 2", "on": "t"}], "view": [{"type": "text", "text": "x"}]}
-    for engine in (A.Instance, A.KernelInstance):
-        inst = engine("t", d, clock=lambda: 1_700_000_000.0)
-        assert [(e.text, e.attended) for e in inst._call("go", [], "event")] == [("mine", True), ("theirs", False)], engine
+    inst = A.Instance("t", d, clock=lambda: 1_700_000_000.0)
+    assert [(e.text, e.attended) for e in inst._call("go", [], "event")] == [("mine", True), ("theirs", False)]
 
 
 def test_a_click_is_drawn_within_the_felt_limit_with_the_engine_warm_and_the_lane_starts_in_seconds():
@@ -45,7 +43,7 @@ def test_a_click_is_drawn_within_the_felt_limit_with_the_engine_warm_and_the_lan
     start = time.perf_counter() - t0
     assert start < 15, start      # (a copy of a built engine: 2 s on this machine; the first start of all builds it, which takes longer)
     d = {"title": "T", "state": {"n": 0}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}}, "view": [{"type": "display", "text": "=n"}, {"type": "buttons", "items": [{"label": "+", "on_click": {"on": "inc"}}]}]}
-    inst = A.KernelInstance("t", d)
+    inst = A.Instance("t", d)
     inst.start({})
     inst.event(inst.frame()["rev"], block=1, item=0)      # (the first event reads the weights into the caches)
     times = []
@@ -97,32 +95,41 @@ def test_the_sweep_keeps_a_built_folder_another_checkout_opened_lately_and_a_liv
     applane._sweep(tmp_path, mine)
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted([fresh.name, mine.name, live.name])      # a built folder is swept by its age alone, a process folder by its pid alone, the one in use never
 
-
-def test_a_trial_of_a_kernel_app_stops_on_the_engines_token_budget(monkeypatch):
-    monkeypatch.setattr(A, "TRIAL_TOKENS", 0)
-    d = {"title": "T", "hosts": ["a.example"], "state": {"p": ""}, "on": {"go": {"do": [{"fetch": "https://a.example/x", "into": "p"}]}},
-         "view": [{"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}]}
-    assert any("took more than" in p for p in A.trial(d))
-    monkeypatch.setattr(A, "TRIAL_TOKENS", 150_000_000)
-    assert A.trial(d) == []
-
-
-def test_an_event_that_runs_past_the_lanes_limit_costs_the_trial_the_whole_limit(monkeypatch):
+def test_an_event_that_runs_past_the_lanes_limit_costs_the_whole_limit_and_the_last_good_frame_stays(monkeypatch):
     class Over:      # (an event that aborts at the limit or times out, as a handler that runs past 24M tokens does)
         def run(self, *a, **k):
             raise applane.LaneError("the app took too long")
     d = {"title": "T", "state": {"n": 0}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}}, "view": [{"type": "text", "text": "=n"}]}
-    inst = A.KernelInstance("t", d)
+    inst = A.Instance("t", d)
+    good = inst.frame()
+    assert good["blocks"][0]["text"] == "0" and not good["error"]
+    inst._tokens[0] = 0
     monkeypatch.setattr(applane, "lane", lambda: Over())
     inst._event("go", "event", True)
-    with pytest.raises(A.Late):
-        inst._parts({}, None)
-    assert inst._tokens[0] == 2 * applane.LIMIT      # (before: each abort counted 0, so a trial of handlers that all run past the limit had no bound)
+    inst._dirty = True
+    late = inst.frame()      # (the engine's time is no fault of the definition: the last good blocks stay, the error beside them, and the next look draws again)
+    assert late["blocks"] == good["blocks"] and "too long" in late["error"] and inst._dirty
+    assert inst._tokens[0] == 2 * applane.LIMIT      # (each abort counts the whole limit)
 
 
-def test_only_a_fetch_step_or_a_json_call_moves_an_app_to_the_kernel_and_a_text_that_says_so_does_not():
-    base = {"title": "T", "state": {"s": "", "n": 0}, "on": {"go": {"do": [{"set": {"s": "fetch json( here"}}]}}, "view": [{"type": "text", "text": "a \"fetch\" and json( in text"}]}
-    assert not A.needs_kernel(base) and type(A.make_instance("t", base)) is A.Instance
-    fetching = {**base, "on": {"go": {"do": [{"if": "=n", "then": [{"fetch": "https://a.example/x", "into": "s"}]}]}}}
-    assert A.needs_kernel(fetching) and isinstance(A.make_instance("t", fetching), A.KernelInstance)
-    assert A.needs_kernel({**base, "on": {"go": {"do": [{"set": {"s": "=json(s, 'a')"}}]}}}) and A.needs_kernel({**base, "view": [{"type": "text", "text": "=str(json('1'))"}]})
+def test_the_function_names_a_variable_may_not_take_are_the_kernels_table():
+    import re
+    table = re.search(r'ap_ft\[\] = "(.*?)";', (Path(__file__).parent.parent / "kernel" / "builtins" / "app.c").read_text().replace('"\n    "', ""), re.DOTALL)[1]
+    assert A.FUNCTION_NAMES == {re.sub(r"\d+$", "", word) for word in table.split()}
+
+
+def test_every_expression_of_a_definition_is_checked_by_the_lane_and_an_install_needs_it_up(monkeypatch):
+    d = {"title": "T", "state": {"n": 0}, "view": [{"type": "text", "text": "=n + zz"}]}
+    with pytest.raises(A.AppError, match=r"view\[0\].text: unknown name 'zz'"):
+        A.validate_app(d)
+    assert A.validate_app(d, expressions=False) is d      # (the structure only: the layer's re-read of a document that was checked at install)
+    d["view"][0]["text"] = "=n + 1"
+    assert A.validate_app(d) is d
+
+    class Down:
+        def run(self, *a, **k):
+            raise applane.LaneError("the app engine is not running")
+    monkeypatch.setattr(applane, "lane", lambda: Down())
+    with pytest.raises(A.AppError, match="the app engine is not running"):
+        A.validate_app(d)
+    assert A.validate_app({"title": "T", "view": [{"type": "text", "text": "plain"}]})      # (nothing to check: the lane is not asked)

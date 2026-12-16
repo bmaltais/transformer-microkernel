@@ -125,7 +125,7 @@ def test_a_size_with_no_report_in_time_does_not_make_every_later_size_fail(world
 def test_a_report_that_comes_after_one_wait_but_inside_two_still_counts(world):  # noqa: F811
     w = room_world(world, {"delay": 0})
     with w.desk.using("life", Trust.MODEL, w.ck._pause) as win:
-        assert wait_for(lambda: win._inst.size)      # (the test window is drawn and has told its size: only the report of the new size is slow)
+        assert wait_for(lambda: win._inst.size and w.desk.seen(win._w, 0, win.frame()["rev"])[0] and w.screens[0].todo.empty())      # (the test window has told its size and drawn its newest frame: only the report of the new size is slow)
         w.screens[0].delay = 0.45      # (DRAW_WAIT is 0.3 here: after one wait, inside two)
         got = appspec.play_lines(win, ["{size 40x20} | fits"], win.wait)
     assert got == (1, 1, [])

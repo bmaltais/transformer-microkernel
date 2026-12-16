@@ -12,7 +12,7 @@
  * Values: null, bool, number (decimal text: 18 integer and 9 fraction digits, in 27 digit bytes), text (UTF-8), list, object, all in one bump arena (the pipe buffers: a
  * `app` never runs in a pipe) and never freed: an event is short. A value is an offset into the arena; 0 is null, 1 and 2 are false and true. A list or an object keeps
  * how many values it holds counted as a tree (a part used twice counts twice), so no walk of a value is longer than MAX_VALUE.
- * Expressions are read and computed in one pass (uiexpr.py's grammar): where a value is not needed (the branch of an `if` not taken, the rest of `and`, `or` and a
+ * Expressions are read and computed in one pass (the grammar of the apps' expressions): where a value is not needed (the branch of an `if` not taken, the rest of `and`, `or` and a
  * compare that ended) the pass only reads, ap_ev is 0. A failure sets ap_bad once and turns the pass into one that only reads. */
 #define AP_SZ (2 * PIPECAP)
 #define AP_SINK (AP_SZ - 20480)           /* where a value goes when the arena is full (the event fails; its writes need a place) */
@@ -216,9 +216,9 @@ static int ap_mul(int x, int y) {
     return r;
 }
 /* the digits of floor(|x| / |y|) and the rest, by long division: mode 0 divides x with nine zeros after it (a / b), 1 and 2 divide as they are ( // and %) */
-static char ap_q[40], ap_rm[32], ap_bb[32];
+static char ap_q[40], ap_rm[32], ap_bb[32], ap_r2[32];
 static int ap_divnum(int x, int y, int mode) {
-    int i, k, n = mode ? AP_ND : AP_ND + 9, r, c, neg, up;
+    int i, k, n = mode ? AP_ND : AP_ND + 9, r, c, neg, up, rnd = 0;
     const char *a;
     x = ap_tonum(x); y = ap_tonum(y);
     neg = AP_N(x) != AP_N(y); a = AP_DG(x);
@@ -236,6 +236,7 @@ static int ap_divnum(int x, int y, int mode) {
                 for (c = 0; rem >= dv; c++) rem -= dv;
                 ap_q[9 + i] = c;
             }
+            rnd = (rem << 1) >= dv;                                      /* (`/`: the rest is half the divisor or more: the ninth digit goes up) */
             for (i = steps; i < AP_ND; i++) ap_rm[i + 1] = a[i];             /* (// and %: the fraction of x is part of the rest; the rest is the digits of rem, then the fraction) */
             c = fmt_int(b, rem);
             for (i = 0; i < c; i++) ap_rm[steps + 1 - c + i] = b[i] - '0';
@@ -249,7 +250,8 @@ static int ap_divnum(int x, int y, int mode) {
         while (ap_ucmp(ap_rm, ap_bb, AP_ND + 1) >= 0) { ap_usub(ap_rm, ap_rm, ap_bb, AP_ND + 1); c++; }
         ap_q[i] = c;
     }
-    up = mode && neg && !ap_nzero(ap_rm, AP_ND + 1);      /* // and %: the signs differ and something is left, the floor is one below. `/` is cut at the ninth digit, a negative like a positive */
+    if (n && !mode) rnd = ap_uadd(ap_r2, ap_rm, ap_rm, AP_ND + 1) || ap_ucmp(ap_r2, ap_bb, AP_ND + 1) >= 0;      /* (the long division left the rest in ap_rm: twice it against the divisor) */
+    up = mode ? neg && !ap_nzero(ap_rm, AP_ND + 1) : rnd;   /* // and %: the signs differ and something is left, the floor is one below. `/` is rounded half up at the ninth digit, by magnitude: a negative like a positive */
     if (mode == 2) {
         r = ap_nnew(AP_N(y));
         if (up) ap_usub(AP_DG(r), AP_DG(y), ap_rm + 1, AP_ND);
@@ -2315,21 +2317,25 @@ static int ap_cb(const char *path, int env) {           /* a callback of the vie
     ap_hp = base;
     return ap_handler(AP_S(on), v, 0);
 }
-static int ap_checks(void) {                          /* /app/check: [[expression, [names]], ...]: each is only read, nothing is computed. `! N: why` for the first that is not one */
-    int v = ap_file("/app/", "check"), i, x;
-    if (!ap_found || ap_bad || ap_ty(v) != AP_LIST) { ap_mb("a list of [expression, names] is needed"); ap_failm(); return ap_fails(""); }
-    for (i = 0; i < AP_N(v); i++) {
-        x = AP_L(v)[i];
-        if (ap_ty(x) != AP_LIST || AP_N(x) != 2 || ap_ty(AP_L(x)[0]) != AP_STR || ap_ty(AP_L(x)[1]) != AP_LIST) { ap_mb("each is [expression, names]"); ap_failm(); break; }
-        ap_names = AP_L(x)[1];
-        ap_bad = 0; ap_psyn = 0; ap_chk = 1; ap_ev = 0; ap_dp = 0; ap_p = AP_S(AP_L(x)[0]);
-        if (byte_at(ap_p) == '=') ap_p++;                  /* (with the leading = or without) */
-        if (AP_N(AP_L(x)[0]) > 500) ap_pfail("an expression is at most 500 characters");
-        else { ap_sk(); ap_expr(); if (byte_at(ap_p)) ap_syn(); }
-        ap_chk = 0; ap_ev = 1;
-        if (ap_bad) break;
+static int ap_checks(void) {                          /* /app/check: [[[names], [expression, ...]], ...]: each expression is only read, nothing is computed (the names are told once for a run of them). `! N: why` for the first that is not one, N counted from 0 over all the groups */
+    int v = ap_file("/app/", "check"), g, j, x, e, n = 0;
+    if (!ap_found || ap_bad || ap_ty(v) != AP_LIST) { ap_mb("a list of [names, expressions] is needed"); ap_failm(); return ap_fails(""); }
+    for (g = 0; g < AP_N(v) && !ap_bad; g++) {
+        x = AP_L(v)[g];
+        if (ap_ty(x) != AP_LIST || AP_N(x) != 2 || ap_ty(AP_L(x)[0]) != AP_LIST || ap_ty(AP_L(x)[1]) != AP_LIST) { ap_mb("each is [names, expressions]"); ap_failm(); break; }
+        ap_names = AP_L(x)[0];
+        for (j = 0; j < AP_N(AP_L(x)[1]); j++, n++) {
+            e = AP_L(AP_L(x)[1])[j];
+            if (ap_ty(e) != AP_STR) { ap_mb("an expression is text"); ap_failm(); break; }
+            ap_bad = 0; ap_psyn = 0; ap_chk = 1; ap_ev = 0; ap_dp = 0; ap_p = AP_S(e);
+            if (byte_at(ap_p) == '=') ap_p++;                  /* (with the leading = or without) */
+            if (AP_N(e) > 500) ap_pfail("an expression is at most 500 characters");
+            else { ap_sk(); ap_expr(); if (byte_at(ap_p)) ap_syn(); }
+            ap_chk = 0; ap_ev = 1;
+            if (ap_bad) break;
+        }
     }
-    if (ap_bad) { char b[16]; int k = fmt_int(b, i); b[k] = ':'; b[k + 1] = ' '; b[k + 2] = 0; return ap_fails(b); }
+    if (ap_bad) { char b[16]; int k = fmt_int(b, n); b[k] = ':'; b[k + 1] = ' '; b[k + 2] = 0; return ap_fails(b); }
     return 0;
 }
 static int ap_fi[8];

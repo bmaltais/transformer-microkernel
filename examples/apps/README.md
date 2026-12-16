@@ -444,7 +444,7 @@ An app you install is yours and has the trust of your own files. **Read a folder
 - `run` is for commands of the kernel. The cockpit's own lines (`open FILE`, `:open PIN`) are not for an app written as a folder.
   The look is the one exception, since a button of a Settings app needs no brain: a visible `run = "echo dark > /etc/style/theme"` (`auto`, `light`, `dark` or a theme's name; `ls /etc/style` lists the settings) or `run = "echo 150 > /etc/style/accent"` (a hue 0 to 360, or `default`) changes it at once, on the user's own click only. It is held in a window that web text shaped, and a wrong value fails the line, so the `failed` handler of the step hears why.
 - Key names in `[keys]` are lowercase: one printable character, `ctrl+x`, or `enter` `backspace` `delete` `tab` `space` `up` `down` `left` `right` `home` `end` `pageup` `pagedown` (`Enter` or `Return` is refused).
-- The language of the expressions: the top of [`tmk/uiexpr.py`](../../tmk/uiexpr.py). Steps, keys and the limits of an app: the top of [`tmk/apps.py`](../../tmk/apps.py).
+- The language of the expressions: the top of [`kernel/builtins/app.c`](../../kernel/builtins/app.c). Steps, keys and the limits of an app: the top of [`tmk/apps.py`](../../tmk/apps.py).
 
 ## The conway app: install it
 

@@ -1,7 +1,7 @@
 """The `app` builtin (kernel/builtins/app.c): one event of one window of an app, in the kernel. The kernel runs here as the original wasm in wasmtime with a
-TinyHost behind the files (tests/vfs_host.py) serving the `/app` tree, as tests/test_json_builtin.py does. The expression tables are test_uiexpr.py's, run through
-the one door there is: a handler `{"do": [{"set": {"r": EXPR}}]}` and the line `=r JSON` it prints (`! WHY` when the event fails). The Python engine (tmk/uiexpr.py)
-is the reference. Where a float shows in it and a decimal here, the case is in DIFFS with what each gives."""
+TinyHost behind the files (tests/vfs_host.py) serving the `/app` tree, as tests/test_json_builtin.py does. The expression tables run through
+the one door there is: a handler `{"do": [{"set": {"r": EXPR}}]}` and the line `=r JSON` it prints (`! WHY` when the event fails). Numbers are decimal text, not floats (0.1 + 0.2 is 0.3
+and 1.5 * 2 is 3): the cases that show it are in DIFFS and FUNC_DIFFS."""
 import json as pyjson
 import os
 import struct
@@ -154,7 +154,7 @@ def D(x):
     return Decimal(x)
 
 
-# ---- values and operators: test_uiexpr.py's table (the part without functions). A number is a Decimal here; True is the one bool.
+# ---- values and operators (the part without functions). A number is a Decimal here; True is the one bool.
 WHAT = [
     ("=1 + 2 * 3", 7), ("=(1 + 2) * 3", 9), ("=7 // 2", 3), ("=-7 // 2", -4), ("=7 % 4", 3), ("=1 / 4", D("0.25")), ("=-a", -3), ("=+a", 3), ("=not a", False),
     ("=a + b", D("7.5")), ("=s + s", "hihi"), ("=[1, 2] + [3]", [1, 2, 3]), ("=a < b", True), ("=1 < a < 5", True), ("=1 < a < 2", False), ("=a == 3", True),
@@ -188,20 +188,35 @@ def test_what_it_computes(batch):
         assert _same(g, _norm(want)), (src, g, want)
 
 
-# Where the python engine shows a float and the kernel a decimal: (source, python's value, the kernel's)
+# What a decimal gives where a binary float would not: (source, the kernel's value)
 DIFFS = [
-    ("=0.1 + 0.2", 0.30000000000000004, D("0.3")),                  # a binary float; decimals add exactly
-    ("=2 / 3 * 3", 2.0, D("1.999999998")),                          # 9 fraction digits, the floor rule: 0.666666666 * 3
-    ("=1.5 * 2", 3.0, D("3")),                                      # python shows 3.0; a decimal 3 is 3
-    ("=1 / 3 * 3", 1.0, D("0.999999999")),
-    ("=10 / 4", 2.5, D("2.5")),
+    ("=0.1 + 0.2", D("0.3")),                  # a binary float is 0.30000000000000004; decimals add exactly
+    ("=2 / 3 * 3", D("2.000000001")),          # 9 fraction digits, rounded half up: 0.666666667 * 3
+    ("=1.5 * 2", D("3")),                      # not 3.0
+    ("=1 / 3 * 3", D("0.999999999")),
+    ("=10 / 4", D("2.5")),
+]
+
+# `/` rounds half up at the ninth fraction digit, by magnitude (a tie goes away from zero, a negative like a positive); `//` and `%` keep python's floor rule
+DIVISION = [
+    ("=2 / 3", D("0.666666667")), ("=-2 / 3", D("-0.666666667")), ("=5 / 9", D("0.555555556")), ("=-5 / 9", D("-0.555555556")), ("=1 / 8", D("0.125")),
+    ("=1 / 3", D("0.333333333")), ("=-1 / 3", D("-0.333333333")), ("=1999999999 / 2000000000", 1), ("=2.999999999 / 3", 1), ("=-2.999999999 / 3", -1),   # (a rounding that carries into the whole part)
+   
+    ("=1 / 2000000000", D("0.000000001")), ("=1 / 4000000000", 0), ("=3 / 4000000000", D("0.000000001")),        # (a divisor over 10^8 takes the long division)
+    ("=2 / 3000000000", D("0.000000001")), ("=1 / 3000000000", 0), ("=1.5 / 1000000000", D("0.000000002")), ("=-1.5 / 1000000000", D("-0.000000002")),
+    ("=2 / 30000000", D("0.000000067")), ("=999999999999999999 / 1", 999999999999999999), ("=999999999999999999 / 3", D("333333333333333333")),
+    ("=-2 // 3", -1), ("=2 // 3", 0), ("=-2 % 3", 1), ("=-7 // 2", -4), ("=7 % -4", -1),
 ]
 
 
-@pytest.mark.parametrize("src, py, ours", DIFFS)
-def test_where_a_float_and_a_decimal_differ(src, py, ours):
-    from tmk.uiexpr import evaluate
-    assert evaluate(src, N) == py
+def test_division_rounds_half_up_at_the_ninth_fraction_digit():
+    got = values([src for src, _ in DIVISION])
+    for (src, want), g in zip(DIVISION, got, strict=True):
+        assert _same(g, _norm(want)), (src, g, want)
+
+
+@pytest.mark.parametrize("src, ours", DIFFS)
+def test_where_a_float_and_a_decimal_differ(src, ours):
     assert _same(values([src], N)[0], ours)
 
 
@@ -233,7 +248,7 @@ def test_what_it_refuses_says_why_and_the_failure_names_its_place(batch):
         assert g.startswith("handler h") and " step 1 (set 'r')" in g, g
 
 
-# ---- the functions: the same table, the cases of the first python test that name one. `x` marks a case the python engine answers with a float.
+# ---- the functions. `x` marks a case where a float would answer differently.
 FUNCS = [
     ("=str(0.1 + 0.2)", "0.3"), ("=str(3.0)", "3"), ("=str(-0.0)", "0"), ("=str(None)", ""), ("=str(True)", "true"), ("=str(12)", "12"),
     ("=round(2.567, 2)", D("2.57")), ("=round(2.5)", 3), ("=round(-2.5)", -3), ("=round(2.675, 2)", D("2.68")), ("=round(7)", 7), ("=round(z)", None),
@@ -242,7 +257,7 @@ FUNCS = [
     ("=min(3, 1, 2)", 1), ("=max([3, 1, 2])", 3), ("=min(z, 4)", 4), ("=max([])", None), ("=sum(cores)", D("145.5")), ("=sum([])", 0), ("=sum(z)", 0), ("=min(1.5, 1)", 1),
     ("=clamp(1.5, 0, 1)", 1), ("=clamp(-3, 0, 1)", 0), ("=clamp(z, 0, 1)", None), ("=clamp(0.5, 0, 1)", D("0.5")), ("=len(s)", 2), ("=len(cores)", 3), ("=len(z)", 0), ("=len(d)", 2),
     ("=len('héé')", 3),
-    ("=fmt(3.14159, 2)", "3.14"), ("=fmt(z, 2)", "-"), ("=fmt(5)", "5"), ("=fmt(2.5, 3)", "2.500"), ("=fmt('x')", "x"), ("=fmt(-0.126, 2)", "-0.13"), ("=fmt(1234.5, 0)", "1235"), ("=fmt(-1 / 2.000000002, 0)", "-0"), ("=fmt(-0.4, 0)", "-0"), ("=fmt(-0.001, 2)", "-0.00"),
+    ("=fmt(3.14159, 2)", "3.14"), ("=fmt(z, 2)", "-"), ("=fmt(5)", "5"), ("=fmt(2.5, 3)", "2.500"), ("=fmt('x')", "x"), ("=fmt(-0.126, 2)", "-0.13"), ("=fmt(1234.5, 0)", "1235"), ("=fmt(-1 / 2.000000004, 0)", "-0"), ("=fmt(-0.4, 0)", "-0"), ("=fmt(-0.001, 2)", "-0.00"),
     ("=bytes(0)", "0 B"), ("=bytes(1023)", "1023 B"), ("=bytes(1536)", "1.5 KB"), ("=bytes(10 * 1024 * 1024)", "10 MB"), ("=bytes(-2048)", "-2.0 KB"), ("=bytes(z)", "-"),
     ("=bytes(1024)", "1.0 KB"), ("=bytes(5 * 1024 * 1024 * 1024 * 1024 * 1024)", "5120 TB"),
     ("=pct(37.5)", "38%"), ("=pct(37.5, 1)", "37.5%"), ("=pct(z)", "-"), ("=dur(5)", "5s"), ("=dur(65)", "1m 05s"), ("=dur(3725)", "1h 02m"),
@@ -283,19 +298,16 @@ def test_the_functions_compute_what_the_python_table_says(batch):
 
 
 FUNC_DIFFS = [
-    ("=str(1/3)", "0.333333333333333", "0.333333333"),                 # 15 significant digits for a float; a decimal keeps its 9 fraction digits
-    ("=str(2 / 3 * 3)", "2", "1.999999998"),
-    ("=num('1e3')", 1000.0, D("1000")),
-    ("=fmt(2.675, 2)", "2.67", "2.68"),                                  # the binary float 2.675 is below the tie; the decimal is on it, and rounds half up
-    ("=pct(2.5)", "2%", "3%"),                                           # python's format rounds half to even
+    ("=str(1/3)", "0.333333333"),                 # a decimal keeps its 9 fraction digits
+    ("=str(2 / 3 * 3)", "2.000000001"),
+    ("=num('1e3')", D("1000")),
+    ("=fmt(2.675, 2)", "2.68"),                   # the decimal is on the tie, and rounds half up
+    ("=pct(2.5)", "3%"),
 ]
 
 
-@pytest.mark.parametrize("src, py, ours", FUNC_DIFFS)
-def test_where_a_function_gives_another_text_than_python(src, py, ours):
-    from tmk.uiexpr import evaluate
-    got = evaluate(src, N)
-    assert got == py or got == float(py)
+@pytest.mark.parametrize("src, ours", FUNC_DIFFS)
+def test_where_a_function_gives_another_text_than_a_float_would(src, ours):
     assert _same(values([src], N)[0], _norm(ours) if not isinstance(ours, str) else ours)
 
 
@@ -357,7 +369,7 @@ def test_the_numbers_of_the_bounds_are_the_ones_of_the_spec():
     got = values(["=999999999999999999", "=999999999999999999 + 1", "=0.123456789", "=0.1234567891", "=999999999 * 999999999", "=999999999999 * 999999999999", "=-5 // 2", "=10000000000000 / 7",
                   "=9 / 2 * 2", "=2 * 0.000000001", "=0.000000001 * 0.1", "=str(123456789012345678)", "=str(1234567890123456.78)", "=str(0.000000123)"])
     assert got[0] == 999999999999999999 and "number too large" in got[1] and got[2] == D("0.123456789") and got[3] == D("0.123456789") and got[4] == 999999998000000001
-    assert "number too large" in got[5] and got[6] == -3 and got[7] == D("1428571428571.428571428") and got[8] == 9 and got[9] == D("0.000000002") and got[10] == 0
+    assert "number too large" in got[5] and got[6] == -3 and got[7] == D("1428571428571.428571429") and got[8] == 9 and got[9] == D("0.000000002") and got[10] == 0
     assert got[11] == "123456789012346000" and got[12] == "1234567890123460" and got[13] == "0.000000123"
 
 
@@ -590,19 +602,24 @@ def test_the_title_is_text_or_an_expression_of_the_state():
     assert status == 1 and out[0].startswith("! title: division by zero")
 
 
-def check(items):
-    files = {"/app/ev": "app t\ncheck\nnow 1 0\nwhen \n", "/app/check": pyjson.dumps(items)}
+def check(groups):
+    """The `check` event for [[names, [expression, ...]], ...]: (the lines printed, exit status)."""
+    files = {"/app/ev": "app t\ncheck\nnow 1 0\nwhen \n", "/app/check": pyjson.dumps(groups)}
     [(out, st)] = run(["app"], files)
     return "\n".join(lines(out)), st
 
 
 def test_check_reads_expressions_and_the_names_they_use_and_computes_nothing():
-    assert check([["=a + b * now", ["a", "b"]], ["len(a) if a else 1 / 0", ["a"]], ["='x'", []]]) == ("", 0)       # (a division by zero is not computed)
-    assert check([["=a", ["a"]], ["=a + c", ["a", "b"]]]) == ("! 1: unknown name 'c'", 1)
-    assert check([["=1 +", ["a"]]]) == ("! 0: this is not a valid expression", 1)
-    assert check([["=nope(1)", []]]) == ("! 0: unknown function 'nope'", 1)
-    assert check([["=len(a, a)", ["a"]]])[0].startswith("! 0: len takes 1 positional arguments")
-    assert check([["=a +", ["c"]], ["=b", []]])[0].startswith("! 0:") and check([["=x" * 300, []]])[0] == "! 0: an expression is at most 500 characters"
+    assert check([[["a", "b"], ["=a + b * now"]], [["a"], ["len(a) if a else 1 / 0"]], [[], ["='x'"]]]) == ("", 0)       # (a division by zero is not computed)
+    assert check([[["a", "b"], ["=a", "=a + c"]]]) == ("! 1: unknown name 'c'", 1)
+    assert check([[["a"], ["=a"]], [["b"], ["=b", "=a"]]]) == ("! 2: unknown name 'a'", 1)       # (the number counts every expression of every group)
+    assert check([[["a"], ["=1 +"]]]) == ("! 0: this is not a valid expression", 1)
+    assert check([[[], ["=nope(1)"]]]) == ("! 0: unknown function 'nope'", 1)
+    assert check([[["a"], ["=len(a, a)"]]])[0].startswith("! 0: len takes 1 positional arguments")
+    assert check([[["c"], ["=a +", "=b"]]])[0].startswith("! 0:") and check([[[], ["=x" * 300]]])[0] == "! 0: an expression is at most 500 characters"
+    assert check([["a", ["=a"]]])[0].startswith("! ") and check([[[], [1]]])[0].startswith("! ")      # (a shape that is not [names, expressions])
+    big = [[[f"v{i}" for i in range(60)], [f"=v{i % 60} + v{(i * 7) % 60} + now" for i in range(300)]]]
+    assert check(big) == ("", 0) and check([[big[0][0], big[0][1] + ["=v60"]]]) == ("! 300: unknown name 'v60'", 1)       # (the names are told once: 300 expressions over 60 names are one event)
 
 
 def test_it_runs_in_the_app_engine_only():
@@ -676,7 +693,7 @@ def test_numbers_with_more_than_nine_fraction_digits_are_rounded_half_up_where_t
                  {"body": body, "third": 0.3333333333333333, "py": 0.30000000000000004})
     assert got[0] == D("0.020980835") and got[1] == [D("0.3"), 0, 0, D("1.5")] and got[2] == D("52.52") and got[3] == D("0.333333333") and got[4] == D("0.3")
     assert got[5] == D("0.061728395") and got[6] == D("-0.061728395") and got[7] == D("0.000000001") and got[8] == 0 and got[9] == D("0.123456790")
-    assert "number too large" in got[10] and got[11] == D("0.3") and got[12] == D("0.666666666") and got[13] == D("0.125")
+    assert "number too large" in got[10] and got[11] == D("0.3") and got[12] == D("0.666666667") and got[13] == D("0.125")
     assert "number too large" in values(["=999999999999 * 999999999999"])[0]
 
 

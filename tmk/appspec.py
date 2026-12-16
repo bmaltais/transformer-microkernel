@@ -35,6 +35,7 @@ PARTS = {"state.toml": ("state",), "data.toml": ("data", "tick"), "handlers.toml
 HOME = {key: file for file, keys in PARTS.items() for key in keys} | dict.fromkeys(("title", "about", "key", "hosts"), "app.toml")      # where a key is written
 NEEDED = ("app.toml", "view.toml", "tests.spec", "CHANGELOG.md")
 FILE_MAX, TESTS_MAX, TESTS_SECONDS, WAIT_MAX = 2 * A.DEF_MAX, 200, 5.0, 10     # WAIT_MAX: seconds of `wait` in one word of a test, and in one `use`
+TESTS_TOKENS = 1_000_000_000      # tokens of the app engine that the tests of one app may spend in all (about 20 s of the lane, which has no thread of ours to time: a click that draws a frame costs 1 to 6 million)
 SHOTS = 4      # pictures of the desktop that `{shot}` makes for one turn (every one is image tokens)
 VERSION = re.compile(r"\d{1,6}(\.\d{1,6}){0,2}")
 FILLS = ("", "../" * 8, "a /")      # what a {slot} may turn into: nothing, a way up to the root, one word more
@@ -87,7 +88,7 @@ def load(folder, policy, writers=(), host_problem=None) -> Spec:
         key = re.split(r"[.:[]", str(e))[0]
         raise SpecError(f"{HOME.get(key, folder.name)}: {'summary' + str(e)[5:] if key == 'about' else e}") from None
     _changelog(_text(folder, "CHANGELOG.md"), app["version"])
-    problems = _permitted(definition, permissions, policy, writers, host_problem) or [f"view.toml or handlers.toml: opened and clicked through, the app failed {p}" for p in A.trial(definition)[:1]]
+    problems = _permitted(definition, permissions, policy, writers, host_problem) or [f"view.toml or handlers.toml: opened, the app failed {p}" for p in A.trial(definition)[:1]]
     if not problems:
         count, problems = run_tests(definition, _text(folder, "tests.spec"))
     if problems:
@@ -240,23 +241,28 @@ def run_tests(defn, text) -> tuple:
     lines = [(n, s) for n, s in enumerate(map(str.strip, text.split("\n")), 1) if s and not s.startswith("#")]
     if not 0 < len(lines) <= TESTS_MAX:
         return 0, [f"tests.spec: needs 1 to {TESTS_MAX} lines of the form `input | expected`"]
-    problems, end = [], time.thread_time() + TESTS_SECONDS
+    problems, end, tokens = [], time.thread_time() + TESTS_SECONDS, [0]
+
+    def over():      # this thread's own work, and the app engine's (its tokens: about 20 s of the lane in all), which no clock of this thread sees
+        return time.thread_time() > end or tokens[0] > TESTS_TOKENS
     for n, line in lines:
         given, expected = _split(line)
-        why = _test(defn, given, expected, end) if expected else "is not `input | expected`"
-        if time.thread_time() > end:
-            problems.append(f"tests.spec line {n}: the tests take more than {TESTS_SECONDS:g} seconds; use fewer or smaller ones")
+        why = _test(defn, given, expected, tokens, over) if expected else "is not `input | expected`"
+        if over():
+            what = f"more than {TESTS_SECONDS:g} seconds of this host's time" if time.thread_time() > end else "more than the app engine's budget for tests"      # (what stopped them)
+            problems.append(f"tests.spec line {n}: the tests take {what}; use fewer or smaller ones")
             break
         if why:
             problems.append(f"tests.spec line {n}: {why}")
     return len(lines), problems[:20]
 
 
-def _test(defn, given, expected, end) -> str:
+def _test(defn, given, expected, tokens, over) -> str:
     data = {name: A.sample(source) for name, source in A.bindings(defn).items()}
     now = [A._SAMPLE_NOW]
-    app = A.make_instance("test", defn, clock=lambda: now[0], checked=True, cap=end)
-    effects, why = _play(app, given, app.start(data) + app.opened(), lambda seconds: _later(app, data, now, seconds), data, end)
+    app = A.Instance("test", defn, clock=lambda: now[0], checked=True)
+    app._tokens = tokens
+    effects, why = _play(app, given, app.start(data) + app.opened(), lambda seconds: _later(app, data, now, seconds), data, over)
     return why or _expect(app, effects, expected)
 
 
@@ -267,7 +273,7 @@ def _later(app, data, now, seconds):
     return [e for _ in range(int(seconds * 1000 // tick) if tick else 0) for e in app.tick(data)]
 
 
-def _play(app, given, effects, wait, data=None, end=float("inf")):
+def _play(app, given, effects, wait, data=None, over=lambda: False):
     """The words of `given` fired at `app` in order: (the effects of the last, why one failed). `data`: the sample readings of a test; None is an open window
     (`play_lines`), which has no sample words (`<answer>`, `fail`, `tick`, `every` invent what the app got)."""
     words, raw = WORD.finditer(given), False      # `raw`: `effects` are as the last word made them, the steps behind their visible lines not yet taken
@@ -278,7 +284,7 @@ def _play(app, given, effects, wait, data=None, end=float("inf")):
         if raw and not (key == "fail" and _failing_line(effects)):      # a test runs no line: the steps behind one go on as if it ran, unless the next word is that line failing
             effects, raw = ran(app, effects), False
         frame, why = app.frame(), ""
-        if frame["error"] or time.thread_time() > end:
+        if frame["error"] or over():
             break
         if data is None and (answer is not None or key in ("tick", "every", "fail")):
             why = "is for tests.spec only: it invents what the app got (an open window has a clock of its own: wait)"

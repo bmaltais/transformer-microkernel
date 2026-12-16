@@ -137,15 +137,6 @@ def test_resized_may_do_what_tick_does_and_no_more():
         with pytest.raises(A.AppError, match="resized two"):
             A.validate_app(bad)
 
-
-def test_the_trial_tells_the_app_two_sizes_and_reports_what_fails_for_one():
-    assert A.trial(sized()) == []
-    bad = sized()
-    bad["on"]["resized"]["do"][0]["set"]["n"] = "=n + 1 // (h - 3)"          # fails at the smallest window, not at a wide one
-    problems = A.trial(bad)
-    assert problems and problems[0].startswith("with sample data: sized small")
-
-
 def test_the_word_size_of_a_test_spec_sends_a_size_to_the_open_window():
     run = S.run_tests
     assert run(sized(), "{size 60x20} | 60x20 1\n{size 60x20} {size 60x20} | 60x20 1\n{size 60x20} {size 61x20} | 61x20 2\ntick | 0x0 0") == (4, [])

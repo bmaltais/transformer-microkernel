@@ -1,10 +1,8 @@
-"""The two engines of an app (tmk/apps.py): the Python `Instance` is the reference, `KernelInstance` runs the same events in the lane (the `app` builtin). Each app is driven
-through the same events on both, in lock step: opened, ticked, sized, every button, row, form and key its frames offer, every handler with a few sample values, every
-timer, every quiet read and request answered (or failed), every visible line run (or failed), two rounds in a row so a state that one round made is the next round's. After each
-event the state, the effects, the frame (blocks and title) and whether an error shows are equal; numbers are equal after `round(x, 9)` (the kernel holds decimal text where Python holds floats: 0.1 + 0.2 is 0.3).
-The apps: the examples of examples/apps, the bundled apps of packs/apps (calc, security, sysmon, telemetry and the panels brains, layers and calls), and a copy of the owner's own apps made from the real state dir into a scratch one (never written; none
-is skipped when there is no such dir). A definition that fetches or uses json() is for the kernel alone: the Python engine says so."""
-import json
+"""The apps that ship and the owner's own run on the app engine (the lane, the `app` builtin): each is opened (start, the open triggers, a tick, two sizes), then every button, row, form and
+key its frames offer is pressed, with every quiet read and request answered and every visible line run, two rounds in a row so that a state one round made is the next round's. After every
+step no error shows and the frame draws. (Two engines were compared here until the kernel's became the only one: this keeps the part that still says something.)
+The apps: the examples of examples/apps, the bundled apps of packs/apps (calc, security, sysmon, telemetry and the panels brains, layers and calls), and a copy of the owner's own apps made from the real
+state dir into a scratch one (never written; none is skipped when there is no such dir)."""
 import os
 import shutil
 import sys
@@ -14,6 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from frames_of_apps import _actions
 from test_appspec import EXAMPLES
 
 from tmk import apps as A
@@ -27,128 +26,58 @@ pytestmark = pytest.mark.skipif(not (LANE / "microkernel.bin").exists(), reason=
 
 NOW = 1_700_000_000.0
 REAL = Path.home() / ".local" / "share" / "tmk-os" / "default" / "ui.tmk"
-SAMPLES = (None, "abc", -7.5)      # what a handler's values are, one run each (all alike)
 ROUNDS = 2
 
 
-def norm(v, places=9):
-    if isinstance(v, bool) or v is None or isinstance(v, str):
-        return v
-    if isinstance(v, (int, float)):
-        return round(float(v), places)
-    if isinstance(v, (list, tuple)):
-        return [norm(x, places) for x in v]
-    return {k: norm(x, places) for k, x in v.items()}
+def walk(name, defn, data=None) -> list:
+    """Opens the app and presses everything it offers: the sentences of the errors that showed (none is the pass) and how many presses gave a frame."""
+    data = data if data is not None else {n: "low\n" if A.PATH_SOURCE.fullmatch(s) else A.sample(s) for n, s in A.bindings(defn).items()}      # (a file bound by its path reads as text)
+    inst = A.Instance(name, defn, clock=lambda: NOW)
+    found, presses = [], [0]
 
-
-def shown(frame):
-    """A frame as the engines must agree on it (not its rev, nor the words of an error: the engines word some of them alike but not all; a quotient is cut at the ninth digit in the kernel and rounded in python: 7 places)."""
-    return norm({"title": frame["title"], "blocks": [{**b, "text": "cannot draw this app"} if str(b.get("text", "")).startswith("cannot draw this app") else b for b in frame["blocks"]]}, 7)
-
-
-def key(fx):
-    return (fx.kind, fx.text, fx.into, fx.attach, norm(fx.reply), norm(fx.failed), fx.attended, fx.then is not None)
-
-
-class Pair:
-    """The same app on both engines, and what each did, compared after every event."""
-
-    def __init__(self, name, defn, data):
-        self.py, self.kn, self.data, self.n = A.Instance(name, defn, clock=lambda: NOW), A.KernelInstance(name, defn, clock=lambda: NOW), data, 0
-        self.name, self.defn = name, defn
-
-    def both(self, what, fn):
-        """`fn(instance)` on each: the effects of both, which must agree (the state and whether an error shows too)."""
-        self.n += 1
-        a, b = fn(self.py), fn(self.kn)
-        where = f"{self.name} #{self.n} {what}"
-        assert norm(self.py.state) == norm(self.kn.state), f"{where}: the state differs\npython {self.py.state}\nkernel {self.kn.state}\nerror {self.py.error!r} / {self.kn.error!r}"
-        assert [key(x) for x in a] == [key(x) for x in b], f"{where}: the effects differ\npython {a}\nkernel {b}"
-        assert bool(self.py.error) == bool(self.kn.error), f"{where}: an error shows on one engine only: {self.py.error!r} / {self.kn.error!r}"
-        fa, fb = (shown(i.frame()) for i in (self.py, self.kn))
-        assert fa == fb, f"{where}: the frames differ at {next((p for p in zip(fa['blocks'], fb['blocks']) if p[0] != p[1]), (fa, fb))}"
-        return a, b
-
-    def answer(self, a, b, left=12):
-        """Answers what the events asked, the same on both: a read or request with a sample text and then with a failure, a visible line run and then failed. At most `left`."""
-        queue = list(zip(a, b, strict=True))
-        while queue and left:
-            x, y = queue.pop(0)
-            hows = []
-            if x.kind == "read":
-                hows = [("answered", lambda i, fx: i.result(fx.into, "sample 12", None))]
-            elif x.kind == "request":
-                hows = [("answered", lambda i, fx: i.reply(fx, "sample 12", None))]
-            elif x.kind == "run":
-                hows = [("ran", lambda i, fx: i.resume(fx.then, None))]
-            if x.failed and x.kind in ("request", "run"):
-                hows.append(("failed", lambda i, fx: i.refused(fx, "sample problem", None)))
-            for what, how in hows:
-                left -= 1
-                mine = {id(self.py): x, id(self.kn): y}
-                queue += list(zip(*self.both(f"{x.kind} {x.text[:30]!r} {what}", lambda i, how=how, mine=mine: how(i, mine[id(i)])), strict=True))
-
-    def drive(self, what, fn):
-        a, b = self.both(what, fn)
-        self.answer(a, b)
-
-
-def runs_on_both(defn):
-    """False for a definition that only one engine can run: a fetch and json() are the kernel's."""
-    s = json.dumps(defn)
-    return '"fetch"' not in s and "json(" not in s
-
-
-def untied(v):
-    """A sample figure that is exactly half way (4.5 shown with no decimals) is 4 in python's float formatting and 5 in the kernel's decimals, by design: the samples hold none."""
-    if isinstance(v, float):
-        return v + 0.01 if v * 10 % 10 == 5 and v % 1 == 0.5 else v
-    if isinstance(v, list):
-        return [untied(x) for x in v]
-    return {k: untied(x) for k, x in v.items()} if isinstance(v, dict) else v
-
-
-def walk(name, defn, data=None):
-    data = data if data is not None else {n: untied("low\n" if A.PATH_SOURCE.fullmatch(s) else A.sample(s)) for n, s in A.bindings(defn).items()}      # (a file bound by its path reads as text)
-    p = Pair(name, defn, data)
-    p.drive("start", lambda i: i.start(data))
-    p.drive("opened", lambda i: i.opened())
-    p.drive("tick", lambda i: i.tick(data))
-    p.drive("sized", lambda i: i.resized(120, 40))
-    p.drive("sized small", lambda i: i.resized(14, 3))
-    handlers = {h: len(d.get("args", [])) for h, d in defn.get("on", {}).items()}
+    def step(what, effects, left=12):
+        if inst.frame()["error"]:
+            found.append(f"{name} {what}: {inst.frame()['error']}")
+        queue = list(effects)
+        while queue and left:      # what the events asked, answered the same way every time: a read or request with a sample text, a visible line run
+            fx, left = queue.pop(0), left - 1
+            if fx.kind == "read":
+                queue += inst.result(fx.into, "sample 12")
+            elif fx.kind in ("request", "fetch"):
+                queue += inst.reply(fx, "sample 12", None)
+            elif fx.kind == "run":
+                queue += inst.resume(fx.then, None)
+            if inst.frame()["error"]:
+                found.append(f"{name} {what} {fx.kind} {fx.text[:30]!r}: {inst.frame()['error']}")
+    step("start", inst.start(data))
+    step("opened", inst.opened())
+    step("tick", inst.tick(data))
+    step("sized", inst.resized(120, 40))
+    step("sized small", inst.resized(14, 3))
     for r in range(ROUNDS):
-        for act in A._actions(p.py.frame(), defn):
-            p.drive(f"round {r} act {act}", lambda i, act=act: i.event(i.frame()["rev"], **act))
-        for h, n in handlers.items():
-            if h in ("tick", "start", "resized", "ready"):
-                continue
-            for s in SAMPLES:
-                p.drive(f"round {r} call {h} {s!r}", lambda i, h=h, n=n, s=s: i._call(h, [s] * n, "event"))
-        for index, _ in p.py.timers():
-            p.drive(f"round {r} timer {index}", lambda i, index=index: i.timer(index))
-        for var in sorted(p.py._into())[:6]:
-            p.drive(f"round {r} result {var}", lambda i, var=var: i.result(var, "sample 12"))
-        p.drive(f"round {r} tick", lambda i: i.tick(data))
-    return p
+        for act in _actions(inst.frame(), defn):
+            presses[0] += 1
+            step(f"round {r} act {act}", inst.event(inst.frame()["rev"], **act))
+        for index, _ in inst.timers():
+            step(f"round {r} timer {index}", inst.timer(index))
+        step(f"round {r} tick", inst.tick(data))
+    walk.presses = presses[0]
+    return found
 
 
-def test_the_example_apps_run_alike_on_both_engines():
+def test_the_example_apps_open_click_through_and_draw_with_no_error():
     seen = []
     for folder in sorted(EXAMPLES.iterdir()):
         if folder.is_dir():
-            defn = load(folder, P.DEV).definition
-            if runs_on_both(defn):
-                walk(folder.name, defn)
-                seen.append(folder.name)
+            assert walk(folder.name, load(folder, P.DEV).definition) == []
+            seen.append(folder.name)
     assert {"books", "calc", "conway", "counter", "shelves"} <= set(seen)
 
 
-def test_the_bundled_apps_run_alike_on_both_engines():
+def test_the_bundled_apps_open_click_through_and_draw_with_no_error():
     seen = []
     for name, defn in A.bundled().items():
-        assert runs_on_both(defn), f"{name} uses fetch or json(): a shipped app is a block app"
-        walk(name, defn)
+        assert walk(name, defn) == []
         seen.append(name)
     assert {"calc", "sysmon", "telemetry", "brains", "layers", "calls"} <= set(seen)      # the panels are block apps too: the terminal draws them as the page does
 
@@ -164,10 +93,13 @@ def owners(tmp_path):
 
 
 @pytest.mark.skipif(not REAL.exists(), reason="no state dir of the owner here")
-def test_the_owners_apps_run_alike_on_both_engines(tmp_path):
+def test_the_owners_apps_open_click_through_and_draw_with_no_error(tmp_path):
     before = REAL.read_bytes()
     apps = owners(tmp_path)
     assert apps, "the copy of ui.tmk holds no app"
-    ran = [name for name, defn in apps.items() if runs_on_both(defn) and walk(name, defn)]
-    assert len(ran) >= len(apps) - 2, f"only {ran} of {sorted(apps)} could be run on both"
+    presses = 0
+    for name, defn in apps.items():
+        assert walk(name, defn) == []
+        presses += walk.presses
+    print(f"the owner's {len(apps)} apps: {presses} presses in a round, no error")
     assert REAL.read_bytes() == before

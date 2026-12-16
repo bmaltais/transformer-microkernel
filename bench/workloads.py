@@ -141,7 +141,7 @@ EVENTS = {
 def event_tokens(name):
     """Tokens the app lane generates for one event of an app (the weights of build-out/lane): the setup events run first and are not counted."""
     from tmk import applane
-    from tmk.apps import KernelInstance
+    from tmk.apps import Instance
 
     applane.lane().up.wait(applane.START_WAIT)
     lane, counted = applane.lane(), []
@@ -154,7 +154,7 @@ def event_tokens(name):
     lane.rt._raw = counting
 
     def inst_of(app, defn):
-        inst = KernelInstance(app, defn, clock=lambda: 1_700_000_000.0)
+        inst = Instance(app, defn, clock=lambda: 1_700_000_000.0)
         inst.start({})
         return inst
     try:
