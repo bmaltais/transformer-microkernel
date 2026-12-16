@@ -376,6 +376,9 @@ pr = 194
 by = 34
 service = "draw"
 why = "a pane that is gone is not refitted (3 lines); a table cell that is longer than its column wraps in the terminal as it does on the page, instead of being cut: Textual's DataTable fits columns itself only to the widest cell, so the widest column is narrowed to the pane here; OS route considered: how a terminal widget lays out its cells is drawing, not something a kernel tool can decide"
+
+[[raise]]
+date = "2026-12-16"
 pr = 195
 by = 136
 service = "files"
