@@ -401,7 +401,7 @@ why = "an app's `open` with text for the opened app's state: the kernel's app bu
 
 [[raise]]
 date = "2026-12-16"
-pr = 198
+pr = 200
 by = 111
 service = "brain"
 why = "the Router (about 130 lines of Thompson sampling and a scorecard) is gone; the outcome log (outcomes.py: the host alone sees the time, tokens and cost of a call; it keeps the files in the state dir and shows them to the OS as the read-only folder /var/brains, so no line can write them and no runtime lock is taken), the seam that runs the tool `pick` and checks its answer against what the person priced and set, and the honest pass (what a turn made: a tool, an app that drew, a line exit) replace it; the choice itself is the grown tool `pick`, so only what the OS cannot see or do stays"
