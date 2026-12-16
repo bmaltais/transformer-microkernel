@@ -171,6 +171,11 @@ class _Win:
         return self.inst.defn.get("tick") if self.inst else None
 
     @property
+    def panel(self) -> str:
+        """The `panel` of an app's definition (tmk/apps.py): part of the desktop, in no window of any frontend. Web text never makes one (a web-shaped app is a window)."""
+        return self.inst.defn.get("panel", "") if self.inst and not self.inst.shaped else ""
+
+    @property
     def trust(self):
         """An app's is its instance's (it changes as the state touches things); a card's is its UI's."""
         return self.inst.trust if self.inst else self._trust
@@ -568,6 +573,8 @@ class Desktop:
         out = []
         for n in sorted({*entries, *shipped}):
             d = entries[n].definition if n in entries else shipped[n]
+            if d.get("panel") and not (n in entries and entries[n].web):      # not an app of the launcher or the lists (web text never makes one: it stays in them)
+                continue
             title = d["title"]
             out.append({"name": n, "title": n if A.is_expr(title) else title, "about": d.get("about", ""), "icon": d.get("icon", ""),
                         "key": mapped.get(f"app:{n}") if n in entries else d.get("key"),      # an installed app: the key that really opens it, else the one it suggests
@@ -598,7 +605,7 @@ class Desktop:
         frame, trust, d = self._view(w) if w.kind == "app" else (self._card_frame(w), w.trust, {})
         size = d.get("window") or {"w": 420, "h": 480}
         return {"win": w.id, "kind": w.kind, "name": w.name, "title": frame["title"], "icon": d.get("icon", ""), "w": size["w"], "h": size["h"],
-                "trust": self._marked(trust), "frame": frame, **({"test": True} if w.test else {})}
+                "trust": self._marked(trust), "frame": frame, **({"test": True} if w.test else {}), **({"panel": w.panel} if w.panel else {})}
 
     # ---- windows ----------------------------------------------------------------------------------------------------------------
     def open(self, name, install=True, focus=False, own=False):
@@ -618,6 +625,8 @@ class Desktop:
             applane.lane().up.wait(applane.START_WAIT)
         with self._sync_lock:
             win = self._named(name)
+            if win is not None and win.panel:      # one only, always open: nothing to raise
+                return win.id
             new = win is None
             if new:
                 self._room(name)
@@ -761,11 +770,11 @@ class Desktop:
     def close(self, which="all"):
         """Close a window by its id or by the name of its app; `all` closes every one. True when something closed."""
         if which == "all":
-            closed = [self._close(w) for w in self._windows()]
+            closed = [self._close(w) for w in self._windows() if not w.panel]      # (a panel app is not closed)
             return any(closed)
         with self._lock:
             hit = self._wins.get(which) or next((w for w in self._wins.values() if w.name == which and not w.test), None)
-        return hit is not None and self._close(hit)
+        return hit is not None and not hit.panel and self._close(hit)
 
     def shutdown(self):
         """The end of the desktop: no more ticks, no window, no subscriber, no reading."""
@@ -777,7 +786,8 @@ class Desktop:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(2)
-        self.close("all")      # each window queues its last state
+        for w in self._windows():      # each window queues its last state
+            self._close(w)
         if self.runtime is not None:
             if not self.flush(FLUSH_WAIT):      # a run or a build still has the runtime: what is not written is told, and lost with the session
                 self._note(f"the state of the apps was not all written in {FLUSH_WAIT} s: a run or a build has the files")
@@ -1024,7 +1034,7 @@ class Desktop:
             self._drawn.wait_for(lambda: newest()["at"] > since, wait)
         view = self.scene_view(titles=False)
         win = self._named(name)
-        if view is None or win is None:
+        if view is None or win is None or win.panel:
             return ""
         if view["at"] <= since:
             return f"; the page was asked to raise {name} but has not said how its desktop looks since: cat /sys/ui/desktop shows the last it said"
@@ -1090,12 +1100,12 @@ class Desktop:
     def last_used(self):
         """The name of the open app window that was opened, raised or clicked last, or ''."""
         with self._lock:
-            return max((w for w in self._wins.values() if w.kind == "app" and not w.test), key=lambda w: w.touched, default=_Win("app", "")).name
+            return max((w for w in self._wins.values() if w.kind == "app" and not w.test and not w.panel), key=lambda w: w.touched, default=_Win("app", "")).name
 
     def names(self):
         """The names of the apps that have a window open."""
         with self._lock:
-            return frozenset(w.name for w in self._wins.values() if w.kind == "app" and not w.test)
+            return frozenset(w.name for w in self._wins.values() if w.kind == "app" and not w.test and not w.panel)
 
     def seen(self, which, wait=0.0, rev=0):
         """(how the open window `which` was drawn, its frame, its trust), each None when there is none. `which` is the name of an app (the person's window) or a window (`_Win`: a test one too). Waits up to
@@ -1919,9 +1929,18 @@ class Desktop:
             except Exception as e:   # noqa: BLE001 - an app that cannot start must not stop the cockpit from starting
                 self._note(f"autostart {ref}: {type(e).__name__}: {e}")
 
+    def panels(self):
+        """Open the panel apps (tmk/apps.py `panel`): the apps that ship and the installed ones, first of all at start."""
+        shipped, entries = A.bundled(), self.ui.apps()
+        for name in sorted(n for n in {*shipped, *entries} if (entries[n].definition if n in entries else shipped[n]).get("panel")):
+            try:
+                self.open(name)
+            except Exception as e:   # noqa: BLE001 - an app that cannot start must not stop the cockpit from starting
+                self._note(f"panel {name}: {type(e).__name__}: {e}")
+
     def autostart_soon(self):
-        """`autostart` on a thread of its own: the cockpit answers whatever ui.tmk holds, and an app's first quiet reads can take a while."""
-        threading.Thread(target=self.autostart, name="tmk-autostart", daemon=True).start()
+        """The panel apps and `autostart`, on a thread of their own: the cockpit answers whatever ui.tmk holds, and an app's first quiet reads can take a while."""
+        threading.Thread(target=lambda: (self.panels(), self.autostart()), name="tmk-autostart", daemon=True).start()
 
     # ---- what the cockpit tells us -----------------------------------------------------------------------------------------------
     def _cards(self):

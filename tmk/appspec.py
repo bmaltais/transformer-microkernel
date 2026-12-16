@@ -3,7 +3,7 @@ file holds keys of that definition under their own names, and `apps.validate_app
 
   app.toml       [app] name, version, summary (`about`), title, key?; [permissions] host?, ask?, read?, write?, tools?, hosts?
   view.toml      [[view]], one per block        state.toml?  [state]       data.toml?  tick, [data]
-  handlers.toml? [on.NAME], [keys], [[triggers]]   style.toml?  icon, [window]
+  handlers.toml? [on.NAME], [keys], [[triggers]]   style.toml?  icon, [window], panel?, face?
   tests.spec     `input | expected` lines, each on a fresh app               CHANGELOG.md  "## VERSION", the newest first
 
 load() reads a folder, compiles it and checks all of it: what the app does against what it says it needs, that against the policy, and its tests. It
@@ -31,7 +31,7 @@ from . import uifiles
 from .netaccess import MAX_APP_HOSTS, clean_host
 from .ui_schema import slots
 
-PARTS = {"state.toml": ("state",), "data.toml": ("data", "tick"), "handlers.toml": ("on", "keys", "triggers"), "view.toml": ("view",), "style.toml": ("icon", "window")}
+PARTS = {"state.toml": ("state",), "data.toml": ("data", "tick"), "handlers.toml": ("on", "keys", "triggers"), "view.toml": ("view",), "style.toml": ("icon", "window", "panel", "face")}
 HOME = {key: file for file, keys in PARTS.items() for key in keys} | dict.fromkeys(("title", "about", "key", "hosts"), "app.toml")      # where a key is written
 NEEDED = ("app.toml", "view.toml", "tests.spec", "CHANGELOG.md")
 FILE_MAX, TESTS_MAX, TESTS_SECONDS, WAIT_MAX = 2 * A.DEF_MAX, 200, 5.0, 10     # WAIT_MAX: seconds of `wait` in one word of a test, and in one `use`

@@ -871,9 +871,10 @@ def test_the_cockpit_answers_while_the_apps_that_open_at_start_are_still_reading
     t0 = time.monotonic()
     w.desk.autostart_soon()
     assert time.monotonic() - t0 < 0.5 and w.rt.apart_started.wait(5)       # the read is on, and this thread is free
-    assert w.desk.snapshot()["windows"][0]["name"] == "r"                  # (the window is in the table while it reads)
+    win = lambda: next(x for x in w.desk.snapshot()["windows"] if x["name"] == "r")      # (the panel apps open too, before it)
+    assert win()["name"] == "r"                  # (the window is in the table while it reads)
     w.rt.apart_hold.set()
-    assert wait_for(lambda: "read wc f" in w.text(w.desk.snapshot()["windows"][0]["win"]))
+    assert wait_for(lambda: "read wc f" in w.text(win()["win"]))
 
 
 def test_a_rename_that_follows_into_the_apps_is_made_of_what_the_layer_holds_when_it_is_written(world):

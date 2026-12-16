@@ -562,7 +562,7 @@ def test_trial_runs_nothing_and_does_not_change_the_definition():
 def test_the_bundled_apps_are_valid_and_pass_the_trial():
     notes = []
     b = bundled(notes)
-    assert sorted(b) == ["brains", "calc", "calls", "layers", "security", "sysmon", "telemetry"] and notes == []
+    assert sorted(b) == ["brains", "calc", "calls", "dock", "layers", "security", "sysmon", "telemetry"] and notes == []
     for name, d in b.items():
         assert validate_app(d) is d and trial(d) == [], name
         assert len(json.dumps(d)) < 20_000 and d["title"] and d["about"] and d["window"]
@@ -618,7 +618,7 @@ def test_bundled_never_asks_the_lane_so_a_lane_that_is_down_or_slow_hides_nothin
         asked.append(1)
         raise applane.LaneError("the app engine is not running")
     monkeypatch.setattr(applane, "lane", down)
-    names = ["brains", "calc", "calls", "layers", "security", "sysmon", "telemetry"]
+    names = ["brains", "calc", "calls", "dock", "layers", "security", "sysmon", "telemetry"]
     notes = []
     assert sorted(bundled(notes)) == names and notes == [] and asked == []      # (the lane is down: the shipped apps are listed all the same, and it was never asked)
     assert sorted(bundled(notes)) == names and notes == []      # (kept: a lane that comes up later changes nothing)
@@ -637,7 +637,7 @@ def test_bundled_skips_damaged_files_with_a_note_and_rereads_only_changed_ones(t
     monkeypatch.setattr(apps, "_seen", {})
     notes = []
     b = bundled(notes)
-    assert sorted(b) == ["brains", "calc", "calls", "layers", "security", "sysmon", "telemetry"] and len(notes) == 6 and all(n.startswith("app file skipped, ") for n in notes)
+    assert sorted(b) == ["brains", "calc", "calls", "dock", "layers", "security", "sysmon", "telemetry"] and len(notes) == 6 and all(n.startswith("app file skipped, ") for n in notes)
     assert any("broken.json" in n for n in notes) and any("baddef.json" in n and "needs 'view'" in n for n in notes) and any("extra.json" in n for n in notes)
     assert bundled() == b                                   # no notes list: still fine
     reads = []

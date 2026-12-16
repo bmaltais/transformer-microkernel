@@ -5,7 +5,7 @@ the definition's structure, keeps an app's state and trust and turns what the ke
 Definition (strict: an unknown key is an error, at most 64 KB):
   {"title": "=expr|text", "about"?, "icon"?, "window"?: {"w", "h"}, "key"?: "f2".."f9", "state"?: {var: json}, "data"?: {name: source},
    "tick"?: 250..3600000 ms, "on"?: {handler: {"args"?: [names], "do": [steps]}}, "keys"?: {key: [handler, literal args...]}, "view"?: [blocks], "face"?: "HTML", "line"?: {"into": text state var, "hint"?: text},
-   "hosts"?: [at most 8 host names], "triggers"?: [at most 8: {"at": "open"} | {"every": "15m"} | {"when": "=expr"}, plus "on": handler, "with"?: [values]]}
+   "hosts"?: [at most 8 host names], "panel"?: "dock", "triggers"?: [at most 8: {"at": "open"} | {"every": "15m"} | {"when": "=expr"}, plus "on": handler, "with"?: [values]]}
 Names are [a-z][a-z0-9_]{0,23} and may not be a function, `now`, `it`, `i` or `row`. A state value is plain JSON (at most 64 KB in all, always). A data
 name holds the latest value of a source (see SOURCES; any value may be None) and is read at open and before every tick.
 Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} (every value is computed from the state before the step) |
@@ -25,6 +25,8 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   one is skipped) or {"when": "=expr"} (once each time it goes from false to true, looked at after every start, tick, event and reply); "on" names its handler,
   "with" gives the handler's values.
   A step that fails changes nothing: the error shows in the window.
+Panel: `"panel": "dock"` makes an app part of the desktop: it opens at start, cannot be closed or minimized, is in no list of windows and is drawn in no window (and not in the list of apps). The page draws the
+tiles of its state in the Dock (the shipped app `dock`: its `tiles`, and the handlers `pin`, `unpin` and `move` that a tile's menu calls through a face). Web text never makes one (tmk/desktop.py `_Win.panel`).
 Face: a web page for the desktop (tmk/face.py, tmk/web/face/bridge.js): one string of HTML, CSS and JS, drawn in a frame of the window under the CSP of an html card (no network). It
 gets the state and the data by name, calls a handler of the app by name (`Instance.call`) and stores declared state (`Instance.set`); it is not a block, so `view` may be absent:
 an app has a view, a face or both (the terminal draws the view and the desktop draws either; with none, one line says the app needs the desktop). Web text never shapes one (tmk/uilayer.py).
@@ -89,7 +91,8 @@ FRAME_MAX, EACH_MAX, STEPS_MAX, EFFECTS_MAX, FRAMES_KEPT, IF_DEPTH, TEXT_MAX = 2
 NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 VAR = re.compile(r"[a-z][a-z0-9_]{0,23}")
 KEY = re.compile(r"[!-~]|ctrl\+[a-z]|enter|backspace|delete|tab|space|up|down|left|right|home|end|pageup|pagedown")
-TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "face", "line", "hosts", "triggers"}
+TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "face", "line", "hosts", "triggers", "panel"}
+PANELS = ("dock",)      # what a panel app is for: `dock` (the desktop draws the tiles of its state in the Dock)
 NEEDS_DESKTOP = "This app needs the desktop: open it at /desk/ in a browser."      # the one line of an app that has a face and no view, for a frontend that draws only blocks
 ACTS = {"table": ("click", "open"), "tree": ("click", "toggle")}      # what can be done to a block (the others: click)
 TREE_CALLS = ("on_click", "on_toggle")      # a tree's callbacks: they see the item that was acted on
@@ -230,13 +233,15 @@ SOURCES = {
 # The OS facts (tmk/cockpit.py `_fact_producers`, a test holds the two together): `tmk.NAME` reads the file /sys/NAME.json, as a line does. `"/PATH"` is the text of any file.
 FACT_SOURCES = tuple(f"tmk.{n}" for n in ("apps", "brains", "calls", "changes", "evolution", "layers", "net", "requests", "scores", "security", "stats", "telemetry"))
 PRIVATE_FACTS = {"calls": "the brain trace", "net": "the hosts the user allowed", "requests": "what the apps asked the brains"}      # an app that web text shaped is given none, a line only on the user's own act
-# What the OS facts that the shipped panel apps draw (packs/apps: brains, layers, calls) look like, for their tests and trials: not in SOURCES, so a brain is not told their shapes (it reads the file
+# What the OS facts that the shipped panel apps draw (packs/apps: brains, layers, calls, dock) look like, for their tests and trials: not in SOURCES, so a brain is not told their shapes (it reads the file
 # /sys/NAME.json for them). The other facts have none: an app of theirs is tried with no reading.
 FACT_SAMPLES = {
     "tmk.scores": {"scores": [{"task": "build", "brain": "sample", "tries": 4, "passes": 3, "seconds": 8.0, "avg_seconds": 2.0, "why": ""},
                               {"task": "ask", "brain": "other", "tries": 2, "passes": 0, "seconds": 1.0, "avg_seconds": 0.5, "why": "timed out"}],
                    "settings": [{"brain": "sample", "model": "default", "effort": "default"}],
                    "talks": [{"brain": "sample", "questions": 3, "tokens": 1200, "limit": 200_000, "web": False, "summary": False}]},
+    "tmk.apps": [{"name": "calc", "title": "Calculator", "about": "", "icon": "calc", "key": "f9", "installed": True, "open": False, "by": "host", "web": False},
+                 {"name": "sysmon", "title": "System monitor", "about": "", "icon": "", "key": None, "installed": False, "open": False, "by": "host", "web": False}],
     "tmk.layers": [{"name": "user-fs", "type": "user", "summary": "Your files.", "explain": "user-fs: user-fs.tmk, user layer\nYour files."},
                    {"name": "packs/notes", "type": "pack", "summary": "A pack of notes.", "explain": "packs/notes: notes.tmk, pack layer\nA pack of notes."}],
     "tmk.calls": [{"id": 1, "turn": 1, "label": "turn", "brain": "sample", "started": _SAMPLE_NOW - 30, "asked": "list my files", "sent": 900, "status": "ok", "seconds": 1.5,
@@ -683,6 +688,8 @@ def validate_app(defn, expressions=True) -> dict:
             _fail("window", "w and h are whole numbers from 160 to 4000")
     if "key" in defn and not (isinstance(defn["key"], str) and re.fullmatch(r"f[2-9]", defn["key"])):
         _fail("key", "must be f2 to f9")
+    if "panel" in defn and defn["panel"] not in PANELS:
+        _fail("panel", f"must be {' or '.join(map(repr, PANELS))}")
     if not isinstance(defn.get("state", {}), dict) or not isinstance(defn.get("data", {}), dict):
         _fail("state", "state and data are objects")
     for n in defn.get("state", {}):

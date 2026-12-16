@@ -1,0 +1,8 @@
+# tiles: the Dock's tiles in order. offered: the ids that got a tile once, so a tile the person took off stays off (an app that is gone leaves it).
+# c, d: where the clock is in its walk over the apps (upwards) and over the tiles and the offers (downwards, -1: done). sig: the apps as the last walk saw them.
+[state]
+tiles = [ "tmk-os-terminal" ]
+offered = [ "tmk-os-terminal" ]
+c = 0
+d = -1
+sig = ""

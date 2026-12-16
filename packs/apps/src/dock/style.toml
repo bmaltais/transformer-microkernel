@@ -1,0 +1,7 @@
+# A panel app opens at start, cannot be closed and is drawn in no window: the desktop reads the tiles from its state. A frontend can call a handler of a face only, so it has the shortest face there is.
+panel = "dock"
+face = "<!doctype html><meta charset=utf-8><p>The Dock. Its tiles are the file /apps/dock/state/tiles.</p>"
+
+[window]
+w = 320
+h = 160

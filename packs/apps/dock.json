@@ -1,0 +1,157 @@
+{
+ "name": "dock",
+ "def": {
+  "title": "Dock",
+  "about": "The Dock: the tiles and their order, kept as files.",
+  "state": {
+   "tiles": [
+    "tmk-os-terminal"
+   ],
+   "offered": [
+    "tmk-os-terminal"
+   ],
+   "c": 0,
+   "d": -1,
+   "sig": ""
+  },
+  "tick": 250,
+  "data": {
+   "apps": "tmk.apps"
+  },
+  "on": {
+   "pin": {
+    "args": [
+     "id",
+     "at"
+    ],
+    "do": [
+     {
+      "if": "=not (id in tiles)",
+      "then": [
+       {
+        "set": {
+         "tiles": "=tiles + [id] if at < 0 else slice(tiles, 0, at) + [id] + slice(tiles, at)"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=not (id in offered)",
+      "then": [
+       {
+        "set": {
+         "offered": "=offered + [id]"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "unpin": {
+    "args": [
+     "id"
+    ],
+    "do": [
+     {
+      "if": "=id in tiles",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, id)"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "move": {
+    "args": [
+     "id",
+     "to"
+    ],
+    "do": [
+     {
+      "if": "=id in tiles",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, id) + [id] if to < 0 else slice(toggle(tiles, id), 0, to) + [id] + slice(toggle(tiles, id), to)"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "tick": {
+    "do": [
+     {
+      "if": "=sig != join(col(if_none(apps, []), \"name\"), \" \") + str(sum(col(if_none(apps, []), \"installed\")))",
+      "then": [
+       {
+        "set": {
+         "sig": "=join(col(if_none(apps, []), \"name\"), \" \") + str(sum(col(if_none(apps, []), \"installed\")))",
+         "c": 0,
+         "d": "=max(len(tiles), len(offered)) - 1"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=c < sum(col(if_none(apps, []), \"installed\")) and not (\"tmk-\" + get(get(sort(apps, \"installed\", True), c), \"name\", \"\") in offered)",
+      "then": [
+       {
+        "set": {
+         "tiles": "=tiles + [\"tmk-\" + get(get(sort(apps, \"installed\", True), c), \"name\", \"\")]",
+         "offered": "=offered + [\"tmk-\" + get(get(sort(apps, \"installed\", True), c), \"name\", \"\")]"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=d >= 0 and len(if_none(apps, [])) > 0 and get(tiles, d, \"\") != \"\" and get(tiles, d, \"\") != \"tmk-os-terminal\" and not (startswith(get(tiles, d, \"\"), \"tmk-\") and get(find(apps, \"name\", slice(get(tiles, d, \"\"), 4)), \"installed\", False))",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, get(tiles, d, \"\"))"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=d >= 0 and len(if_none(apps, [])) > 0 and get(offered, d, \"\") != \"\" and get(offered, d, \"\") != \"tmk-os-terminal\" and not (startswith(get(offered, d, \"\"), \"tmk-\") and get(find(apps, \"name\", slice(get(offered, d, \"\"), 4)), \"installed\", False))",
+      "then": [
+       {
+        "set": {
+         "offered": "=toggle(offered, get(offered, d, \"\"))"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=c < sum(col(if_none(apps, []), \"installed\")) or d >= 0",
+      "then": [
+       {
+        "set": {
+         "c": "=c + 1",
+         "d": "=max(d - 1, -1)"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "view": [
+   {
+    "type": "text",
+    "text": "=\"Dock: \" + join(tiles, \" \")"
+   }
+  ],
+  "panel": "dock",
+  "face": "<!doctype html><meta charset=utf-8><p>The Dock. Its tiles are the file /apps/dock/state/tiles.</p>",
+  "window": {
+   "w": 320,
+   "h": 160
+  }
+ }
+}

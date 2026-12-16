@@ -10,11 +10,12 @@ import icons from "@own/icons.ts";
 import { atRest, reportSize, room, type Drawn } from "@own/reports.ts";
 import { watchScene } from "@own/scene.ts";
 import { makePrompt, folded } from "@own/prompt.ts";
+import { feed as feedDock, revert as revertDock, unfeed as unfeedDock } from "@own/dock.ts";
 import { ASK_ARM_MS, DEFAULT_LEVEL, LOG_MAX, SYNC_MS, TERMINAL, TEST_TITLE, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean; web?: boolean }
 interface Frame { rev: number; title?: string; blocks: any[]; error?: string | null; keys?: string[]; line?: { hint: string }; face?: { stamp: string; view: boolean; state: object; data: object; epoch: number } }
-interface Rec { win: string; name: string; title: string; icon: string; w: number; h: number; trust?: string; frame: Frame }
+interface Rec { win: string; name: string; title: string; icon: string; w: number; h: number; trust?: string; frame: Frame; panel?: string }
 
 export const tmk = { apps: [] as TmkApp[], onApps: (_: TmkApp[]) => {} };
 export const CONSOLE = TERMINAL.window;
@@ -133,7 +134,15 @@ for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, (
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { views.forEach(rest); tellScene(true); } });      // a page seen again says how its windows are drawn (it said nothing in the background)
 
 const want = new Set<string>();      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
+// A panel app (tmk/apps.py `panel`) is no window: the Dock reads the tiles from the frame of the `dock` one (dock.ts), and calls its handlers through the face channel; any other is drawn nowhere.
+let dockWin = "", dockRev = 0;
+function takeDock(rec: Rec, frame: Frame) {
+	if (rec.win === dockWin && frame.rev < dockRev) return;      // (an older frame than the one held)
+	dockWin = rec.win; dockRev = frame.rev;
+	feedDock(frame, (name, values) => { api("/api/desk_call", { win: rec.win, name, values, epoch: frame.face?.epoch }).catch((e: Error) => { warn(e); revertDock(); }); });
+}
 function openRec(rec: Rec, take = false) {
+	if (rec.panel) { if (rec.panel === "dock") takeDock(rec, rec.frame); return; }
 	const id = wid(rec.win), web = rec.trust === "web";
 	let v = views.get(rec.win);
 	if (v) { v.web = web; wm.update(id, { title: shownTitle(v) }); if (take) { wm.focus(id); tellScene(true); } paint(v, rec.frame); return; }      // (a raise says the desktop again, whether or not it changed: tmk waits for it to tell a brain what came of it)
@@ -166,6 +175,7 @@ document.addEventListener("focusin", (e) => { if (!following && !(e.target as El
 document.addEventListener("click", (e) => touched(((e.target as Element | null)?.closest?.("#dock [data-win]") as HTMLElement | null)?.dataset.win?.replace(/^tmk-/, "")), true);      // a Dock tile, by mouse or key
 
 function closeRec(win: string) {
+	if (win === dockWin) { dockWin = ""; dockRev = 0; unfeedDock(); return; }
 	const v = views.get(win);
 	if (v) { v.sees.disconnect(); v.gone = true; clearTimeout(v.rest); v.bar?.dispose(); }
 	views.delete(win); wm.remove(wid(win));
@@ -259,7 +269,12 @@ function onDesk(msg: any) {
 	}
 	switch (msg.type) {
 		case "open": { const take = want.delete(msg.win.win) || msg.focus === true; openRec(msg.win, take); break; }
-		case "frame": { const v = views.get(msg.win); if (v) { v.web = msg.trust === "web"; wm.update(wid(msg.win), { title: shownTitle(v) }); paint(v, msg.frame); } break; }
+		case "frame": {
+			if (msg.win === dockWin) { takeDock({ win: dockWin } as Rec, msg.frame); break; }
+			const v = views.get(msg.win);
+			if (v) { v.web = msg.trust === "web"; wm.update(wid(msg.win), { title: shownTitle(v) }); paint(v, msg.frame); }
+			break;
+		}
 		case "room": { const v = views.get(msg.win); if (v) setRoom(v, msg.size); break; }
 		case "press": { const v = views.get(msg.win); if (v && performance.now() - msg.at < (Number(msg.wait) || 2) * 1000) facePress(v, msg); break; }      // a brain's `use` presses a control of a face (blocks.js `facePress`)
 		case "close": closeRec(msg.win); break;

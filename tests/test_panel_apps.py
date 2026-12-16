@@ -15,7 +15,7 @@ from tmk.appspec import load
 from tmk.jsonlayer import same_json
 
 SRC = Path(A.PACK_DIR) / "src"
-BINDS = {"brains": {"sc": "tmk.scores"}, "layers": {"ls": "tmk.layers"}, "calls": {"calls": "tmk.calls"}}
+BINDS = {"brains": {"sc": "tmk.scores"}, "layers": {"ls": "tmk.layers"}, "calls": {"calls": "tmk.calls"}, "dock": {"apps": "tmk.apps"}}
 
 
 @pytest.mark.parametrize("name", sorted(BINDS))

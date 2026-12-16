@@ -19,6 +19,7 @@ const SWAP: Record<string, string> = {
 	"src/apps/index.ts": "apps.ts",                  // 100+ Linux apps; ours are tmk's
 	"src/components/Apps.tsx": "no-apps.tsx",       // the Settings and System windows of a Linux machine
 	"src/themes/index.ts": "themes.ts",              // five themes that imitate other systems; ours is tmk's own
+	"src/pins.ts": "dock.ts",                        // the Dock's tiles in the page's own storage; ours are the state of the OS's dock app
 };
 const swapped = new Map(Object.entries(SWAP).map(([k, v]) => [path.join(web, k), own(v)]));
 

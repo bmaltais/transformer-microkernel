@@ -1,0 +1,27 @@
+# pin(id, at): a tile at place `at` (the end for a negative `at`); unpin(id); move(id, to): to place `to` of the list without it. The desktop calls them from a tile's menu.
+[on.pin]
+args = [ "id", "at" ]
+do = [
+  { if = "=not (id in tiles)", then = [ { set = { tiles = '=tiles + [id] if at < 0 else slice(tiles, 0, at) + [id] + slice(tiles, at)' } } ] },
+  { if = "=not (id in offered)", then = [ { set = { offered = "=offered + [id]" } } ] },
+]
+
+[on.unpin]
+args = [ "id" ]
+do = [ { if = "=id in tiles", then = [ { set = { tiles = "=toggle(tiles, id)" } } ] } ]
+
+[on.move]
+args = [ "id", "to" ]
+do = [ { if = "=id in tiles", then = [ { set = { tiles = '=toggle(tiles, id) + [id] if to < 0 else slice(toggle(tiles, id), 0, to) + [id] + slice(toggle(tiles, id), to)' } } ] } ]
+
+# When the list of apps changes (which are there, which are installed) the clock walks the lists once, one place of each in every tick (the language has no loop). Upwards over the apps: an installed
+# app that was never offered gets a tile (the end of the list, once). Downwards over the tiles and the offers (`d`), so that taking one out moves no place that is still to come: a tile or an offer
+# of an app that is gone leaves. Then it is quiet: no state changes, so no frame goes out. An empty list of apps means they are not known yet (the apps that ship are always there), so nothing leaves then.
+[on.tick]
+do = [
+  { if = '=sig != join(col(if_none(apps, []), "name"), " ") + str(sum(col(if_none(apps, []), "installed")))', then = [ { set = { sig = '=join(col(if_none(apps, []), "name"), " ") + str(sum(col(if_none(apps, []), "installed")))', c = 0, d = "=max(len(tiles), len(offered)) - 1" } } ] },
+  { if = '=c < sum(col(if_none(apps, []), "installed")) and not ("tmk-" + get(get(sort(apps, "installed", True), c), "name", "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(get(sort(apps, "installed", True), c), "name", "")]', offered = '=offered + ["tmk-" + get(get(sort(apps, "installed", True), c), "name", "")]' } } ] },
+  { if = '=d >= 0 and len(if_none(apps, [])) > 0 and get(tiles, d, "") != "" and get(tiles, d, "") != "tmk-os-terminal" and not (startswith(get(tiles, d, ""), "tmk-") and get(find(apps, "name", slice(get(tiles, d, ""), 4)), "installed", False))', then = [ { set = { tiles = '=toggle(tiles, get(tiles, d, ""))' } } ] },
+  { if = '=d >= 0 and len(if_none(apps, [])) > 0 and get(offered, d, "") != "" and get(offered, d, "") != "tmk-os-terminal" and not (startswith(get(offered, d, ""), "tmk-") and get(find(apps, "name", slice(get(offered, d, ""), 4)), "installed", False))', then = [ { set = { offered = '=toggle(offered, get(offered, d, ""))' } } ] },
+  { if = "=c < sum(col(if_none(apps, []), \"installed\")) or d >= 0", then = [ { set = { c = "=c + 1", d = "=max(d - 1, -1)" } } ] },
+]
