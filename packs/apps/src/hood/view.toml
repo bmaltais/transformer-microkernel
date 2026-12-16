@@ -34,8 +34,8 @@ type = "table"
 
 [[view]]
 align = "left"
-sub = "=\"kernel tokens of the engines running now; \" + (\"apps on the lane: \" + str(sum(col(json(eng, \"apps\"), \"tokens\"))) if len(json(eng, \"apps\")) > 0 else \"no app has used the lane yet\")"
-text = "=str(sum(col(json(eng, \"engines\"), \"tokens\"))) if len(json(eng, \"engines\")) > 0 else \"-\""
+sub = "=(\"kernel tokens of the engines running now; \" + (\"apps on the lane: \" + str(sum(col(json(eng, \"apps\"), \"tokens\"))) if len(json(eng, \"apps\")) > 0 else \"no app has used the lane yet\")) if startswith(eng, \"{\") else \"no engine yet\""
+text = "=(str(sum(col(json(eng, \"engines\"), \"tokens\"))) if len(json(eng, \"engines\")) > 0 else \"-\") if startswith(eng, \"{\") else \"-\""
 type = "display"
 
 [[view]]
@@ -58,7 +58,7 @@ rows = { each = "=json(br, \"brains\") if startswith(br, \"{\") else []", item =
 type = "table"
 
 [[view]]
-text = "=\"All brains: \" + str(json(br, \"calls\")) + \" calls, \" + str(json(br, \"input\")) + \" in, \" + str(json(br, \"output\")) + \" out, cost USD \" + (\"-\" if json(br, \"cost\") == None else fmt(json(br, \"cost\"), 2)) if len(json(br, \"brains\")) > 0 else \"No brain calls read yet.\""
+text = "=(\"All brains: \" + str(json(br, \"calls\")) + \" calls, \" + str(json(br, \"input\")) + \" in, \" + str(json(br, \"output\")) + \" out, cost USD \" + (\"-\" if json(br, \"cost\") == None else fmt(json(br, \"cost\"), 2)) if len(json(br, \"brains\")) > 0 else \"No brain calls read yet.\") if startswith(br, \"{\") else \"No brain calls read yet.\""
 tone = "dim"
 type = "text"
 
@@ -103,23 +103,3 @@ items = [
   { label = "=if_none(gpu.name, \"no GPU found\")", text = "=\"-\" if gpu.percent == None else str(round(gpu.percent)) + \"%\"", value = "=None if gpu.percent == None else gpu.percent / 100" },
 ]
 type = "meters"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
