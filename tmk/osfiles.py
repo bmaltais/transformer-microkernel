@@ -145,18 +145,19 @@ def _brains(reg, may, secret, say) -> Folder:
                 if secret(*bl.words(new[name])):
                     raise ValueError(f"/etc/brains/{name} holds what looks like a secret: name the environment variable that holds the key (api_key_env) or the file (api_key_file), never the key")
         added = [n for n, t in new.items() if t is not None and (n not in now or bl.endpoint(t) != bl.endpoint(now[n][0]))]
-        if why := may(bool(added), by):      # (before the checks of the entry: a write that may not be made says so, whatever else is wrong with it)
+        # a removal brings back another endpoint (the entry of brains.toml) and /etc/brains/off hides a brain, so both change where a prompt goes as an added url does
+        if why := may(bool(added) or off is not None or None in new.values(), by):      # (before the checks of the entry: a write that may not be made says so, whatever else is wrong with it)
             raise ValueError(why)
         for name, t in new.items():
             if t is not None:
-                bl.entry_table(name, {**t, "by": by})
+                bl.entry_table(name, reg.entry(name, t, by))
 
         def edit(doc):
             for name, t in new.items():
                 if t is None:
                     del doc["brains"][name]
-                elif {k: v for k, v in doc["brains"].get(name, {}).items() if k != "by"} != t:
-                    doc["brains"][name] = {**t, "by": by}
+                elif (e := reg.entry(name, t, by)) and {k: v for k, v in doc["brains"].get(name, {}).items() if k != "by"} != {k: v for k, v in e.items() if k != "by"}:
+                    doc["brains"][name] = e
             if off is not None:
                 doc["off"] = off
         reg.layer.change(edit, by, f"brains: {', '.join(sorted(writes))}", dry=dry)

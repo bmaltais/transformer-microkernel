@@ -1,9 +1,10 @@
 """brains.tmk: the brains the person adds while tmk runs, as files `/etc/brains/NAME` (tmk/osfiles.py): one JSON document in a TMK2 PACK layer (tmk/livelayer.py: change, undo, history row)
 
-  {"subtype": "brains", "version": 1, "brains": {NAME: {KEY: VALUE, ..., "by": "user"|"host"|"brain:X"}}, "off": [NAME ...]}
+  {"subtype": "brains", "version": 1, "brains": {NAME: {KEY: VALUE, ..., "by": "user"|"host"|"brain:X", "over": {KEY: VALUE, ...}}}, "off": [NAME ...]}
 
 A file is the `key = value` lines of one `[[brain]]` table of brains.toml (a pasted table with its `[[brain]]` line works), checked as brains.toml is (`brains._brain_from`: an unknown key is an
 error). The brains in use are brains.toml's, each replaced by the entry of the same name here, plus the new ones; /etc/brains/off (one name a line) hides one. Nothing migrates.
+An entry that stands over a brains.toml table keeps that table as it was when written (`over`): a key the writer did not change follows brains.toml afterwards (`merged`), so a line that only appends `effort` does not freeze the url.
 `ENDPOINT` are the keys that decide where a prompt or a key goes, what runs and what is spent: only a line the person typed writes them (`Cockpit._brains_may`). An entry holds the NAME of a
 variable or the PATH of a file for a key, never a key."""
 
@@ -32,7 +33,9 @@ def entry_table(name, entry):
         raise ValueError(f"{name} is not a brain name: /etc/brains/{name} is a file of its own")
     if not isinstance(entry, dict) or not (isinstance(entry.get("by"), str) and BY.fullmatch(entry["by"])):
         raise ValueError(f"brain {name} needs by: user, host or brain:NAME")
-    table = {"name": name, **{k: v for k, v in entry.items() if k != "by"}}
+    if not isinstance(entry.get("over", {}), dict):
+        raise ValueError(f"brain {name}: over must be the table it stands over")
+    table = {"name": name, **{k: v for k, v in entry.items() if k not in ("by", "over")}}
     try:
         _brain_from(table, 0, set())
     except BrainError as e:
@@ -72,8 +75,8 @@ def parse(name, text):
 
 
 def words(table):
-    """Every text an entry holds (its string values, the models of a cost table), for the vault."""
-    return [v for v in table.values() if isinstance(v, str)] + [m for v in table.values() if isinstance(v, dict) for m in v]
+    """Every text an entry holds (its key names, its string values, the models of a cost table), for the vault."""
+    return [*map(str, table), *(v for v in table.values() if isinstance(v, str)), *(m for v in table.values() if isinstance(v, dict) for m in v)]
 
 
 def endpoint(table):
@@ -117,13 +120,32 @@ class Registry:
         self.layer.poll()
         return self.layer.generation
 
+    def entry(self, name, table, by):
+        """The layer entry of `table` written by `by`: over the table of brains.toml of that name, as it is now, when there is one."""
+        return {**table, "by": by, **({"over": {k: v for k, v in self.toml[name].items() if k != "name"}} if name in self.toml else {})}
+
     def tables(self):
         """{name: (table, where it comes from)}: brains.toml's in its order, an own entry in the place of the one it replaces, and the new ones after."""
         doc = self.layer.doc
         out = {n: (t, "brains.toml") for n, t in self.toml.items()}
         for n, e in doc["brains"].items():
-            out[n] = ({"name": n, **{k: v for k, v in e.items() if k != "by"}}, f"your own entry ({e['by']})" + (", it replaces the one of brains.toml" if n in self.toml else ""))
+            out[n] = (self.merged(n, e), f"your own entry ({e['by']})" + (", it replaces the one of brains.toml" if n in self.toml else ""))
         return {n: v for n, v in out.items() if n not in doc["off"]}
+
+    def merged(self, name, entry):
+        """The table of an entry: what its writer set, and for every other key what brains.toml says now (a key the entry has as `over` had it is the entry's no more than brains.toml's).
+        The entry itself when brains.toml's change would not make a brain of it."""
+        own, over = {k: v for k, v in entry.items() if k not in ("by", "over")}, entry.get("over")
+        if name not in self.toml or over is None:
+            return {"name": name, **own}
+        now, gone = {k: v for k, v in self.toml[name].items() if k != "name"}, object()
+        table = {"name": name, **{k: own.get(k, gone) if own.get(k, gone) != over.get(k, gone) else now.get(k, gone) for k in dict.fromkeys((*now, *own, *over))}}
+        table = {k: v for k, v in table.items() if v is not gone}
+        try:
+            _brain_from(table, 0, set())
+        except BrainError:
+            return {"name": name, **own}
+        return table
 
     def brains(self):
         made = {}

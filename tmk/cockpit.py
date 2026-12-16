@@ -277,6 +277,11 @@ class _Hold(Exception):
         self.action, self.trust, self.why = action, trust, why
 
 
+def _is_model(path):
+    """`path` is /etc/model, or a folder above it (`cp -r x /etc`, `curl -o /etc`)."""
+    return path == MODEL_FILE or MODEL_FILE.startswith(path.rstrip("/") + "/")
+
+
 class _Stale(Exception):
     """The answer would wait for :approve only because of web text of earlier turns: that text goes and the same line is asked again (`_ask`)."""
 
@@ -2292,8 +2297,9 @@ class Cockpit:
             self._write_gate = ok, self._by() if explicit and self._brain else "user", web, approved, bool(fx and fx.writer) or (self._req_depth > 0 and self._write_gate[4])      # (last: a grown tool ran in this line, or in the line whose request this is)
             if any(self._touches(w, code=True) for w in writes) and (web or (self.gate.lv.own_rules and not self._typed)):
                 raise _Denied(_CODE_RULE + ": nothing was changed")
-            if any(w == MODEL_FILE or MODEL_FILE.startswith(w.rstrip("/") + "/") for w in writes) and (low < Trust.MODEL or self._web_raw() or not self._hand):
-                raise _Denied(f"{MODEL_FILE} chooses what a brain is paid for: only your own act changes it, never a line or an app that web text shaped, at any security level: nothing was changed")
+            if (any(map(_is_model, writes)) or (fx and fx.writer)) and (low < Trust.MODEL or self._web_raw() or not self._hand):      # (a grown tool that writes may write it, and the gate cannot see where: `fx.writes` is empty)
+                raise _Denied(f"{MODEL_FILE} chooses what a brain is paid for: only your own act changes it, never a line or an app that web text shaped, at any security level"
+                              + (" (a command grown here may write anywhere, it too)" if fx and fx.writer else "") + ": nothing was changed")
             if not ok and any(map(self._touches, writes)):
                 raise _Hold(action, trust, "it would change the look, the keys, an element, a skill or an app, which only your own typed line or click does (or what you approve)")
         if action.kind == "security":
@@ -2981,6 +2987,8 @@ class Cockpit:
 
     def _fetch(self, url, outfile, allowlist_only=False):
         access = self.access
+        if outfile and _is_model(P.norm(outfile, self.runtime.cwd())):      # a page is web text, and /etc/model is changed only by the person's own act
+            raise _Fail(f"cannot save {outfile}: {MODEL_FILE} chooses what a brain is paid for, and a page never changes it (type the line yourself)")
         if outfile and self._root_of(P.norm(outfile, self.runtime.cwd())):      # a line writes these, and the cockpit applies the write after it (`_apply_files`): this is no line
             raise _Fail(f"cannot save {outfile}: write it with a line (echo ... > {outfile})")
         if self.net is None:
@@ -4023,7 +4031,7 @@ def open_cockpit(opts):
     ck = Cockpit(runtime, router, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
                  gate=gate, one_shot=getattr(opts, "one_shot", False))
     ck.access, ck.policy_dir = access, (runtime.state, abi)
-    ck.evolution = evolution = Evolution(runtime, router.brains, router, trace, runtime.state, abi, lambda: ck._system(("tiny-c",)), gate)
+    ck.evolution = evolution = Evolution(runtime, lambda: router.brains, router, trace, runtime.state, abi, lambda: ck._system(("tiny-c",)), gate)
     from .components import ComponentLayer
     from .desktop import Desktop
     from .skills import SkillLayer

@@ -1022,8 +1022,8 @@ def _brain_from(table, number, seen):
     if kind not in _KEYS:
         raise bad("kind", f"must be one of {', '.join(_KEYS)}")
     for key in table:
-        if key not in _KEYS[kind]:
-            raise bad(key, f"is not a key of a {kind} brain (allowed: {', '.join(sorted(_KEYS[kind]))})")
+        if key not in _KEYS[kind]:      # (echoed only when it is shaped like a setting: a line pasted with a secret as its name must not come back in an error)
+            raise bad(key if isinstance(key, str) and re.fullmatch(r"[a-z][a-z_]{0,23}", key) else "a key", f"is not a key of a {kind} brain (allowed: {', '.join(sorted(_KEYS[kind]))})")
     for key in _REQUIRED[kind]:
         if key not in table:
             raise bad(key, "is required")
@@ -1122,7 +1122,7 @@ class Router:
         self._brains, self.store, self.rng, self.clock = list(brains), store, rng or random.Random(), clock
         self.registry, self._seen = registry, None
         self.scrub = scrub or Gate().scrub
-        self._lock = threading.Lock()
+        self._lock, self._sync = threading.Lock(), threading.Lock()
         self._down = {}     # brain name -> time of its last transport failure; not saved, a restart gives every brain a chance
         try:
             self._doc = _clean(json.loads(store.get(SCORECARD) or b""))
@@ -1138,10 +1138,13 @@ class Router:
 
     @property
     def brains(self) -> list[Brain]:
-        """The brains in use. With a registry (brains.toml and brains.tmk) they are read again when its layer changed (in place: whoever holds the list sees them)."""
-        if self.registry is not None and (now := self.registry.generation()) != self._seen:
-            self._seen = now
-            self._brains[:] = self.registry.brains()
+        """The brains in use. With a registry (brains.toml and brains.tmk) they are read again when its layer changed: a new list, so a thread that reads the old one keeps a whole list
+        (a holder asks again each time: `Evolution` takes this function)."""
+        if self.registry is not None:
+            with self._sync:      # (the registry keeps what it built: two threads must not read it at once)
+                if (now := self.registry.generation()) != self._seen:
+                    self._seen = now
+                    self._brains = self.registry.brains()
         return self._brains
 
     def rank(self, task, vision=False) -> list[Brain]:

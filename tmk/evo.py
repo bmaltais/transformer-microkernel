@@ -296,10 +296,11 @@ class _Cand:
 class Evolution:
     """The arena of one state dir. note: what the user should know about evo.tmk after a recovery, else "". `system()` gives the Tiny C
     description a brain is told (the system prompt plus the skill tiny-c); `trace` is a tmk.trace.Trace; `router` a tmk.brains.Router; `gate` the
-    tmk.gate.Gate every brain call goes through (the policy, the day's calls, the secret check)."""
+    tmk.gate.Gate every brain call goes through (the policy, the day's calls, the secret check). `brains`: the list of brains, or a function that gives the list in use now (the person adds brains while it runs)."""
 
     def __init__(self, runtime, brains, router, trace, state, base_abi, system, gate=None):
-        self.rt, self.brains, self.router, self.trace, self._system = runtime, brains, router, trace, system
+        self._brains = brains if callable(brains) else list(brains)
+        self.rt, self.router, self.trace, self._system = runtime, router, trace, system
         self.gate = gate or Gate()     # the dev profile: there is no ungated way to ask a brain
         self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty, SUMMARY, CAPABILITIES)
         self._doc, self.note = self._file.load()
@@ -307,6 +308,14 @@ class Evolution:
         self._turn = 0      # the cockpit turn of the round that runs (`run`), so its brains' figures are counted on that turn
 
     # -------------------------------------------------------------- run
+    @property
+    def brains(self):
+        return self._brains() if callable(self._brains) else self._brains
+
+    @brains.setter
+    def brains(self, brains):
+        self._brains = brains
+
     def run(self, request, cancel, status=None, turn=0) -> Result:
         """One round. `cancel` is a threading.Event, `status(text)` is told what is going on. Never raises for a brain, a build or a case."""
         if not self._busy.acquire(blocking=False):

@@ -19,7 +19,7 @@ from test_os_files import say, web_page
 from tmk import brainlayer as BL
 from tmk import cockpit as C
 from tmk import policy as P
-from tmk.brains import BrainError, ClaudeBrain, OpenAIBrain, Router, read_tables
+from tmk.brains import BrainError, ClaudeBrain, OpenAIBrain, Router, load_brains, read_tables
 from tmk.gate import Gate
 from tmk.security import BARE, LEVELS, ORDER, Trust
 from tmk.store import DirStore
@@ -196,6 +196,69 @@ def test_a_page_that_asks_the_brain_to_add_a_brain_at_an_outside_url_adds_none(c
     assert names(ck) == set() and ck.brain_registry.layer.doc["brains"] == {}
     ck.submit("cat /notes/page.txt; cat /notes/evil > /etc/brains/evil")      # the person's own line that copies the page's text into a brain: web text shaped it
     assert names(ck) == set() and "web text shaped" in texts(ck, "error")[-1]
+
+
+@pytest.mark.parametrize("level", ORDER)
+def test_a_brain_cannot_move_an_endpoint_back_with_rm_or_hide_a_brain_with_off(toml_ck, brain_script, level):
+    """The person's entry `old` overrides brains.toml: a brain answering the person's line cannot `rm` it (brains.toml's url returns) or write /etc/brains/off (a brain disappears)."""
+    ck = toml_ck
+    ck.gate.lv = LEVELS[level]
+    say(ck, entry(ck, "old", brain_script))
+    say(ck, entry(ck, "new", brain_script))
+    before = ck.brain_registry.layer.doc
+    for cmd in ("rm /etc/brains/old", "echo new > /etc/brains/off", "echo old >> /etc/brains/off", "rm /etc/brains/new"):
+        ck.router = FakeRouter([FakeBrain("b", [reply(run(cmd))] * 4)])
+        ck.submit("tidy up the brains")
+        assert ck.brain_registry.layer.doc == before and any(r in texts(ck, "error")[-1] for r in REFUSED), (level, cmd, texts(ck, "error")[-1:])
+    assert names(ck) == {"old", "new"} and ck.brain_registry.tables()["old"][0]["cost"] == 0
+    say(ck, "echo new > /etc/brains/off; rm /etc/brains/old")      # the person's own line
+    assert names(ck) == {"old"} and ck.brain_registry.tables()["old"][0]["cost"] == 2
+
+
+def test_an_unknown_key_that_is_a_secret_is_never_echoed_in_an_error(ck, tmp_path):
+    secret = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    for text in (f'kind = "command"\ncommand = "cat"\n{secret} = 1\n', 'kind = "command"\ncommand = "cat"\nAKIAABCDEFGH12345678 = 1\n'):
+        say(ck, entry(ck, "leaky", text))
+        assert names(ck) == set() and "AAAAAAAAAA" not in json.dumps(ck.events()) and "AKIAABCD" not in json.dumps(ck.events()) and texts(ck, "error")
+    toml = tmp_path / "k.toml"
+    toml.write_text(f'[[brain]]\nname = "a"\nkind = "command"\ncommand = "cat"\n{secret} = 1\n')
+    with pytest.raises(BrainError, match="not a key of a command brain") as e:
+        load_brains(str(toml))
+    assert "AAAAAAAAAA" not in str(e.value)
+    toml.write_text('[[brain]]\nname = "a"\nkind = "command"\ncommand = "cat"\nflavour = 1\n')
+    with pytest.raises(BrainError, match="flavour is not a key"):      # (a setting's typo is still said)
+        load_brains(str(toml))
+
+
+def test_an_entry_a_brain_writes_keeps_brains_tomls_other_keys_following_the_file(toml_ck, tmp_path):
+    ck = toml_ck
+    ck.router = FakeRouter([FakeBrain("b", [reply(run('echo "timeout = 5" >> /etc/brains/old'))] * 4)])
+    ck.submit("let old wait 5 seconds")      # a brain, on a line the person typed: `>>` appends to the table `cat` shows (all of brains.toml's keys)
+    layer = ck.brain_registry.layer
+    stored = layer.doc["brains"]["old"]
+    assert stored["timeout"] == 5 and stored["by"] == "brain:b" and stored["over"]["command"] == "cat"
+    toml = tmp_path / "edited.toml"      # the person edits brains.toml, and tmk starts again
+    toml.write_text('[[brain]]\nname = "old"\nkind = "command"\ncommand = "tr a b"\ncost = 7\n')
+    got = BL.Registry(read_tables(str(toml)), layer).tables()["old"][0]
+    assert (got["command"], got["cost"], got["timeout"]) == ("tr a b", 7, 5)
+    layer.change(lambda d: d["brains"].__setitem__("old", {**stored, "cost": 1, "over": {**stored["over"], "extra": 1}}), "user", "t")      # a key the writer set stays; one it took away stays away
+    got = BL.Registry(read_tables(str(toml)), layer).tables()["old"][0]
+    assert got["cost"] == 1 and got["command"] == "tr a b" and "extra" not in got
+
+
+def test_the_router_swaps_in_a_new_list_so_a_reader_of_the_old_one_keeps_a_whole_list(tmp_path):
+    toml = tmp_path / "brains.toml"
+    toml.write_text('[[brain]]\nname = "a"\nkind = "command"\ncommand = "cat"\n')
+    layer = BL.BrainLayer(__import__("tmk.userfs", fromlist=["StateDir"]).StateDir(str(tmp_path / "s")), bytes(32))
+    reg = BL.Registry(read_tables(str(toml)), layer)
+    router = Router(reg.brains(), DirStore(tmp_path / "r"), registry=reg)
+    held = router.brains
+    layer.change(lambda d: d["off"].append("a"), "user", "test")
+    assert router.brains == [] and [b.name for b in held] == ["a"]      # (the list a thread was reading is not changed under it)
+    from tmk.evo import Evolution
+    ev = Evolution(None, lambda: router.brains, router, None, __import__("tmk.userfs", fromlist=["StateDir"]).StateDir(str(tmp_path / "e")), bytes(32), lambda: "")
+    layer.change(lambda d: d["off"].clear(), "user", "test")
+    assert [b.name for b in ev.brains] == ["a"]      # (the arena asks again each time)
 
 
 # ---- the key ----------------------------------------------------------------------------------------------------------------------
