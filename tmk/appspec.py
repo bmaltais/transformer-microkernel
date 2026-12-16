@@ -236,7 +236,7 @@ def _line_problem(wants, step, tools, writers=(), fills=FILLS) -> str:
 # ---- tests.spec ---------------------------------------------------------------------------------------------------------------------------
 
 def run_tests(defn, text) -> tuple:
-    """(how many tests, problems) of the `input | expected` lines, each on an app just opened with the sample data of apps.SOURCES."""
+    """(how many tests, problems) of the `input | expected` lines, each on an app just opened with the sample data of apps.sample (SOURCES, and FACT_SAMPLES for the panel apps)."""
     lines = [(n, s) for n, s in enumerate(map(str.strip, text.split("\n")), 1) if s and not s.startswith("#")]
     if not 0 < len(lines) <= TESTS_MAX:
         return 0, [f"tests.spec: needs 1 to {TESTS_MAX} lines of the form `input | expected`"]
@@ -253,7 +253,7 @@ def run_tests(defn, text) -> tuple:
 
 
 def _test(defn, given, expected, end) -> str:
-    data = {name: A.SOURCES.get(source) for name, source in A.bindings(defn).items()}
+    data = {name: A.sample(source) for name, source in A.bindings(defn).items()}
     now = [A._SAMPLE_NOW]
     app = A.make_instance("test", defn, clock=lambda: now[0], checked=True, cap=end)
     effects, why = _play(app, given, app.start(data) + app.opened(), lambda seconds: _later(app, data, now, seconds), data, end)

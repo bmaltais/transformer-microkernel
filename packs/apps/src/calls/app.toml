@@ -1,0 +1,8 @@
+# The brain trace (it was `:trace`) as an app: the last 20 brain calls, newest first; a click on one shows what it was asked, what the brain thought and answered, and the steps that followed.
+# It draws /sys/calls.json, a private fact: this app is not made by web text, so it may bind it (a web-shaped app is given none). `cat /sys/calls.json` shows the same data.
+
+[app]
+name = "calls"
+version = "1.0.0"
+summary = "The brain trace: the last brain calls, with what each was asked, thought and answered."
+title = "Brain trace"

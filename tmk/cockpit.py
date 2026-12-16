@@ -10,7 +10,7 @@ run again: every repair prompt lists what was done. A brain that raises BrainErr
 next brain gets the task. An unexpected exception (engine died) ends the turn with an error: asking a brain again cannot help.
 
 An app's `ask` with `into` or `reply` is no turn: it is a request to `self.brain_service` (tmk/brainservice.py), which runs beside the turns on worker threads. This module gives the service what
-it needs (the gate, the brains, the system text, the network, and `_read_attached`, which reads an app's files under the turn lock only for the moment of the read) and shows `:requests`.
+it needs (the gate, the brains, the system text, the network, and `_read_attached`, which reads an app's files under the turn lock only for the moment of the read) and gives `:requests stop` (what the apps asked is the fact /sys/requests.json).
 
 Scorecard: one record per brain per turn, ok = its first answer worked ("first-try pass rate", the issue's metric), why = what failed
 first, prefixed "repaired:" when a repair then succeeded. A cancelled turn records nothing.
@@ -31,7 +31,7 @@ Milestone 5 (optional too: None switches each off). trace.tmk keeps one record p
 (never a meta line, a UI callback, a mini-app, a cancelled turn or a refused secret); `:forget` reaches it before it changes memory. `:sleep`
 runs a pass of tmk/sleep.py as an ordinary turn, and `start_sleep(minutes)` runs one per idle period on a thread: the pass reads and writes
 the layers only through _commit(), which takes the turn lock without waiting (a typed line, a UI event or cancel() stops the pass first, and a
-turn that finds the lock taken while no turn runs waits a moment for the commit rather than fail with Busy). `:evolve`, `:devolve`, `:evolution`, `:undo`, `:history` and `:compile` are typed
+turn that finds the lock taken while no turn runs waits a moment for the commit rather than fail with Busy). `:evolve`, `:devolve`, `:undo` and `:compile` are typed
 meta lines only: no brain action and no UI callback reaches them, because they change the tools.
 
 Grown commands are removed, renamed and replaced (#32) by `:rm-cmd` and `:mv-cmd`, or by a brain's remove_tool, rename_tool and build of a grown name, and only on
@@ -139,12 +139,12 @@ _CODE_RULE = ("an element or a skill is read as code and instructions in every a
               "not a click, an app's clock or a mini-app")
 _LOOK_ROOTS = ("/etc/style", "/etc/keys", "/etc/desk")      # the roots of the OS (osfiles.py) where a line that read web text is held, as a write to code is denied
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
-_META = (":approve", ":no", ":trust PATH", ":layers", ":explain NAME", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME", ":notes", ":brains", ":stats", ":trace",
+_META = (":approve", ":no", ":trust PATH", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME",
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
-         ":sleep", ":budget [N|off]", ":evolve NAME", ":evolution", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]", ":history",
-         ":apps", ":app NAME", ":app DIR", ":rm-app NAME", ":close NAME", ":undo-ui",
+         ":sleep", ":budget [N|off]", ":evolve NAME", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]",
+         ":app NAME", ":app DIR", ":close NAME", ":undo-ui",
          ":pack list", ":pack add FILE", ":pack remove NAME", ":net [on|off]", ":net-allow HOST [--save] [--lan]", ":net-deny HOST",
-         ":requests [stop [APP]]", ":bar [on|off]")
+         ":requests stop [APP]", ":bar [on|off]")
 _MEMORY_KINDS = ("remember", "recall", "forget")
 _NET_LINES = re.compile(r"\s*:\s*net-(?:allow|deny)")      # the lines that name a host (`_meta_line` takes a blank after the colon too): no prompt quotes them (the host is the user's business, a LAN host perhaps)
 _TURNS_CAUSE = "web text (a page, a pack, a web file, a mini-app) is in the recent turns"      # the two reasons that `:clear` ends: when they are the only ones, say so
@@ -174,8 +174,8 @@ _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside",
                 "_res", "_said_q", "_see", "_again", "_shots", "_shot_n", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
                 "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth", "_via", "_hand", "_click", "_level_touched", "_persisting")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
 _APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps", **{f"/sys/{n}.json": what for n, what in PRIVATE_FACTS.items()}}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
-_BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
-_LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
+_BESIDE_LOOKS = frozenset({"help", "memory", "reflexes", "pins"})      # the `:` lines (with no argument) that look and change nothing
+_LOOKS = _BESIDE_LOOKS | {"recall", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
 
 
 def _action_of(req):
@@ -258,9 +258,9 @@ def _waiting_for_a_brain(why):
 def _beside_meta(name, args):
     """Why a `:` line may not run beside a turn that waits for a brain, or "": only the looks that change nothing may (`:requests stop` too: it takes back
     what apps asked, and touches no turn). Every other one changes what the turn is judged by, the tools, the files or the layers, or needs a brain."""
-    if (name in _BESIDE_LOOKS and not args) or name in ("explain", "recall") or (name == "requests" and (not args or (args[0] == "stop" and len(args) <= 2))):
+    if (name in _BESIDE_LOOKS and not args) or name == "recall" or (name == "requests" and args[:1] == ["stop"] and len(args) <= 2):
         return ""
-    return f":{name} is not one of the looks that run beside a turn that waits ({', '.join(':' + n for n in sorted(_BESIDE_LOOKS | {'explain', 'recall', 'requests'}))})"
+    return f":{name} is not one of the looks that run beside a turn that waits ({', '.join(':' + n for n in sorted(_BESIDE_LOOKS | {'recall', 'requests stop'}))})"
 
 
 class _Cancelled(Exception):
@@ -479,18 +479,17 @@ class Cockpit:
         self.bar_on = self.store.get("/sys/bar") != b"off"      # `:bar off` is kept
         self._last_act = time.monotonic()      # the user's last typed line, key or click (the fact `telemetry`: `idle`)
         self.facts = uifiles.Facts(self._fact_producers(), self.gate.scrub)      # /sys/NAME.json (`_fact_producers`)
-        self._meta = {"approve": self._m_approve, "no": self._m_no, "trust": self._m_trust, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
+        self._meta = {"approve": self._m_approve, "no": self._m_no, "trust": self._m_trust, "policy": self._m_policy,
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
-                      "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "trace": self._m_trace, "help": self._m_help, "clear": self._m_clear,
+                      "help": self._m_help, "clear": self._m_clear,
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
-                      "reflexes": self._m_reflexes, "sleep": self._m_sleep, "budget": self._m_budget, "evolution": self._m_evolution, "devolve": self._m_devolve, "undo": self._m_undo, "history": self._m_history,
+                      "reflexes": self._m_reflexes, "sleep": self._m_sleep, "budget": self._m_budget, "devolve": self._m_devolve, "undo": self._m_undo,
                       "rm-cmd": self._m_rm_cmd, "mv-cmd": self._m_mv_cmd}
-        self._meta.update({"apps": self._m_apps, "app": self._m_app, "rm-app": self._m_rm_app, "close": self._m_close,
-                           "undo-ui": self._m_undo_ui, "security": self._m_security})
+        self._meta.update({"app": self._m_app, "close": self._m_close, "undo-ui": self._m_undo_ui, "security": self._m_security})
         self._meta.update({"net": self._m_net, "net-allow": self._m_net_allow, "net-deny": self._m_net_deny, "requests": self._m_requests,
                            "bar": self._m_bar})
         self._raw = {"evolve": self._m_evolve, "compile": self._m_compile, "pack": self._m_pack}   # these take the rest of the line as typed
-        self._ui_verbs = {"open": self._open_entry, ":open": self._m_open_arg, ":explain": lambda name: self._m_explain([name]),
+        self._ui_verbs = {"open": self._open_entry, ":open": self._m_open_arg,
                           ":app": lambda name: self._desk().open(name, install=False),
                           ":security": lambda word: self._perform(Action("security", {"level": word}))}   # the only local verbs a payload may call
 
@@ -504,11 +503,6 @@ class Cockpit:
                 if fn in self._subs:
                     self._subs.remove(fn)
         return unsubscribe
-
-    @property
-    def brainlog(self):
-        """The trace of the last brain calls (tmk/brainlog.py), for the terminal cockpit's `:trace` panel."""
-        return self.gate.brainlog
 
     @staticmethod
     def in_window(ev):
@@ -937,7 +931,7 @@ class Cockpit:
                     self._end_question()
                 asked, self._net_q = self._net_q, None      # and the question about a host: only its own answer (the next line) keeps it
                 self._answering = answer if answer is not None and answer[0] is asked else None
-                if not label.startswith(":"):      # a look at :stats does not answer the brain's question
+                if not label.startswith(":"):      # a look at :pins does not answer the brain's question
                     self._asked, self._said_q = self._said_q, False
             if trust < Trust.MODEL:
                 self._cause("a mini-app asked" if app else "this button belongs to a UI that web text drew")
@@ -1445,22 +1439,13 @@ class Cockpit:
         return bar.View(self.history, cands, frozenset(self.runtime.commands()), _LOOKS, self._secret, usage, safe)
 
     def _m_requests(self, args):
-        """`:requests`: what the apps asked of a brain (the log of the brain service), and `:requests stop [APP]`: cancel what is still out. What an app or a
-        page wrote is shown as one defanged line and kept out of every prompt (`record=False`)."""
-        if args and (args[0] != "stop" or len(args) > 2):
-            raise ValueError("usage: :requests   or   :requests stop [APP]")
-        if args:
-            n = self.brain_service.stop(args[1] if len(args) > 1 else None)
-            if self.desktop is not None:      # the apps hear it as a failure of the request
-                self.desktop.stopped(args[1] if len(args) > 1 else None)
-            text = f"stopped {n} request{'s' * (n != 1)}" + ("" if n else ": none was out")
-        else:
-            def one(value, n):
-                return _clip(" ".join(defang(str(value)).split()), n)
-            rows = [(time.strftime("%H:%M:%S", time.localtime(e.time)), one(e.client, 30), "user" if e.attended else "itself", one((f"{e.count} x " if e.count > 1 else "") + (e.outcome or e.state), 80),
-                     f"{e.seconds:g}", one(e.brain, 30), one(",".join(e.hosts), 60), one(e.text, 100)) for e in self.brain_service.log()]
-            text = _grid(("time", "app", "asked by", "state", "seconds", "brain", "fetched", "message"), rows) if rows else "no app has asked a brain yet"
-        self._emit("output", record=False, text=text, cmd=":requests", tokens=0, seconds=0)
+        """`:requests stop [APP]`: cancel what the apps still have out with a brain. What they asked is the fact /sys/requests.json (`cat` shows it)."""
+        if args[:1] != ["stop"] or len(args) > 2:
+            raise ValueError("usage: :requests stop [APP]   (what the apps asked of a brain: cat /sys/requests.json)")
+        n = self.brain_service.stop(args[1] if len(args) > 1 else None)
+        if self.desktop is not None:      # the apps hear it as a failure of the request
+            self.desktop.stopped(args[1] if len(args) > 1 else None)
+        self._emit("output", record=False, text=f"stopped {n} request{'s' * (n != 1)}" + ("" if n else ": none was out"), cmd=":requests", tokens=0, seconds=0)
 
     # ---- lines beside a turn that waits for a brain (#34) ---------------------------------------------------------------------------
     def beside_problem(self, line, atts=()):
@@ -1532,8 +1517,6 @@ class Cockpit:
         verb, _, rest = text.partition(" ")
         if verb == "open":      # `_open_entry`: a listing, or a `cat` of the path
             return self._beside_why_run(f"cat {rest.strip()}", trust)
-        if verb == ":explain":
-            return ""
         if verb in self._ui_verbs:
             return f"{verb} opens a window or a pin"
         cmd = text.strip()
@@ -2653,7 +2636,7 @@ class Cockpit:
                        "(:unpin NAME removes one)")
         for n in sorted(app_still):
             out.append(f"apps that still run {n}, " + ("which is another command now" if n in self.runtime.commands() else "which is deleted")
-                       + f": {', '.join(app_still[n])} (:rm-app NAME removes one)")
+                       + f": {', '.join(app_still[n])} (rm -r /sys/ui/NAME removes one)")
         if unsaved:
             out.append(f"pinned UIs that could not be updated and still run the old name: {', '.join(unsaved)}")
         if app_unsaved:
@@ -2907,9 +2890,6 @@ class Cockpit:
         got = self.desktop.picture(name)
         return (got[1], name) if got else (Trust.KEYBOARD, "")
 
-    def _do_remove_app(self, name):
-        return self._ui_change(f"app {name} removed", lambda: self._desk().remove_app(name, self._by()), "remove_app")
-
     def _do_open_app(self, name):
         # an answer web text shaped opens an installed app only: a shipped one would be installed and mapped to a key. A window that the user's own act made come (and no web text shaped) takes
         # the front and the keys, as one opened from the launcher does; one an app's clock or a web-shaped turn opened never takes them from the person
@@ -2941,7 +2921,7 @@ class Cockpit:
         if not path.startswith(_BRAIN_PATHS):
             raise _Fail(f"persist: paths must start with {' or '.join(_BRAIN_PATHS)}")
         self._label(self.gate.write_doc, path, self._cur, lambda: self.store.put(path, text.encode()))     # WEB first, a label dropped after the write
-        # The store is the cockpit's own copy (:notes, the prompt, restarts). The kernel's files are what `cat` reads, so the
+        # The store is the cockpit's own copy (the prompt, restarts). The kernel's files are what `cat` reads, so the
         # note is also written there, with its folders, and user-fs.tmk saves it with the other files. A kernel file holds any bytes
         # but control characters (and 128 KiB, more than a document): a note with one stays in the store only, and the brain is told so.
         self._label(self.gate.mark_file, path, self._cur)
@@ -3228,20 +3208,6 @@ class Cockpit:
         said = introspect.explain(infos, name)
         return None if said is None else (said, _layers_trust([introspect.find(infos, name)], self._ui_text_trust()))
 
-    def _m_layers(self, args):
-        infos = self._infos()
-        self._say_out(introspect.table(infos), ":layers", _layers_trust(infos, self._ui_text_trust()))
-        rows = [[i.name, i.type.name.lower(), i.manifest.summary if i.manifest else i.note] for i in infos]
-        self._emit_ui({"title": "Layers", "blocks": [{"type": "table", "columns": ["name", "type", "what it is"], "rows": rows,
-                                                       "on_row": {"run": ":explain {name}"}}]}, view="layers")
-
-    def _m_explain(self, args):
-        name = " ".join(args)
-        said = self._explain(name) if name else None
-        if said is None:
-            raise ValueError("usage: :explain NAME (a layer: :layers lists them)")
-        self._say_out(said[0], ":explain", said[1])
-
     def _m_policy(self, args):
         pol, used = self.gate.policy, self.gate.spend.used() if self.gate.spend else None
         shown = {c.name: c.example.partition(": ")[2] for c in P.capabilities(pol)}
@@ -3276,26 +3242,6 @@ class Cockpit:
         name = self._one(args, ":unpin NAME")
         self._say_out(f"unpinned {name}" if self.unpin(name) else f"no pinned UI named {name!r}", ":unpin")
 
-    def _m_notes(self, args):
-        notes = self._notes()
-        self._say_out("\n".join(f"{p}\n{t}" for p, t in notes) or "no notes yet", ":notes", min((self.gate.doc_trust(p) for p, _ in notes), default=None))
-
-    def _m_brains(self, args):
-        got, low = self.facts.read("scores", False)      # the same data as /sys/scores.json (and `tmk.scores`)
-        rows = got["scores"]
-        cols = list(dict.fromkeys(k for r in rows for k in r))
-        table = [[r.get(c, "") for c in cols] for r in rows]
-        setting_cols = ["brain", "model", "effort"]
-        setting_rows = [[s[c] for c in setting_cols] for s in got["settings"]] if any("default" != s[c] for s in got["settings"] for c in setting_cols[1:]) else []
-        talk_cols = ["brain", "questions", "tokens (about)", "limit", "web text", "from a summary"]
-        talks = [[t["brain"], t["questions"], t["tokens"], t["limit"], "web" if t["web"] else "", "yes" if t["summary"] else ""] for t in got["talks"]]
-        self._say_out("\n\n".join([_grid(cols, table) if rows else "no scores yet: ask a brain something first",
-                                   *([_grid(setting_cols, setting_rows)] if setting_rows else []),
-                                   *([_grid(talk_cols, talks)] if talks else [])]), ":brains", low)
-        blocks = [{"type": "table", "columns": c, "rows": r} for c, r in ((cols, table), (setting_cols, setting_rows), (talk_cols, talks)) if r]
-        if blocks:
-            self._emit_ui({"title": "Brains", "blocks": blocks}, view="brains")
-
     def _m_clear(self, args):
         """Typed only (a button, an app, a brain's action or a reflex runs kernel lines, never this): the conversations with the brains end and the
         recent turns are forgotten, so what they held, web text above all, cannot come back through either. The screen, the files, the facts, the
@@ -3312,17 +3258,6 @@ class Cockpit:
         self._emit("output", record=False, cmd=":clear", tokens=0, seconds=0, text=f"{said}; the recent turns are forgotten")
 
     # ---- the desktop's typed lines: only the user types these (a brain does the same with actions, on the user's own act) -------------
-    def _m_apps(self, args):
-        found = self._desk().apps()
-        rows = [[a["name"], a["title"], (a["key"] or "").upper() if a["installed"] else "ships", "open" if a["open"] else "", a["by"] + (", web" if a["web"] else ""),
-                 a["about"]] for a in found]
-        notes = self._desk().ui.note
-        self._say_out((_grid(["name", "title", "key", "", "by", "about"], rows) if rows else "no apps yet: ask for one, or :app NAME") + (f"\n{notes}" if notes else ""),
-                      ":apps", self._desk().ui.text_trust())      # the note quotes the entries that are not offered too: the raw document decides
-        if rows:
-            self._emit_ui({"title": "Apps", "blocks": [{"type": "table", "columns": ["name", "title", "key", "", "by", "about"], "rows": rows,
-                                                         "on_row": {"run": ":app {name}"}}]}, view="apps")
-
     def _m_app(self, args):
         path = " ".join(args)
         if "/" in path or os.sep in path:      # no app name holds one
@@ -3356,11 +3291,6 @@ class Cockpit:
             return
         self._ask_net((NA.Question(tuple(need), app=spec.name), [f"the app {gate_show(spec.name)} says it needs to fetch from {', '.join(need)}, which you have not allowed:"]))
 
-    def _m_rm_app(self, args):
-        name = self._one(args, ":rm-app NAME")
-        self._desk().remove_app(name, "user")
-        self._say_out(f"removed the app {name}, with its keys (:undo-ui brings it back)", ":rm-app")
-
     def _m_close(self, args):
         name = self._one(args, ":close NAME|all")
         if not self._desk().close(name):
@@ -3369,13 +3299,6 @@ class Cockpit:
 
     def _m_undo_ui(self, args):
         self._say_out(self._desk().undo("user"), ":undo-ui")
-
-    def _m_stats(self, args):
-        self._say_out("\n".join(f"{k}: {v}" for k, v in self.telemetry().items()), ":stats")
-
-    def _m_trace(self, args):
-        """The trace is a panel of the terminal cockpit, which opens it itself (even while a turn runs, when no line is taken); here there is none."""
-        self._say_out("the brain trace is a panel of the terminal cockpit: start tmk with --tui and type :trace there (or map a key: echo trace > /etc/keys/f7)", ":trace")
 
     def _m_help(self, args):
         self._say_out(self._skill_text("help")[0], ":help")
@@ -3638,13 +3561,6 @@ class Cockpit:
                           trust=Trust.KEYBOARD if outsider is None else outsider)
         self._check_cancel()
 
-    def _m_evolution(self, args):
-        cols = ["run", "when", "tool", "brain", "verdict", "tokens", "digest", "state"]
-        rows = [[r["run"], time.strftime("%Y-%m-%d %H:%M", time.localtime(r["time"])), r["tool"], r["brain"], r["verdict"],
-                 r["tokens"] if r["tokens"] is not None else "", r["digest"], "in use" if r["live"] else ""]
-                for r in self._need(self.evolution).rows()]
-        self._table("Evolution", "evolution", ":evolution", cols, rows, "no evolution yet: :evolve NAME")
-
     def _m_devolve(self, args):
         evo = self._need(self.evolution)
         had = set(self.runtime.tools())
@@ -3670,13 +3586,6 @@ class Cockpit:
             if still.get(b):
                 lines.append(f"apps that run {b}: {', '.join(still[b])}. {b} is back as it was; one that ran {a} before the change runs {b} now: ask a brain to make it run {a} again")
         self._say_out("\n".join([r["text"], *self._tools_changed(edits), *lines]), ":undo")
-
-    def _m_history(self, args):
-        cols = ["change", "when", "who", "what", "changed", "state"]
-        rows = [[c["n"], time.strftime("%Y-%m-%d %H:%M", time.localtime(c["time"])), c["who"], c["why"], c["layer"] or " ".join(c["tools"]),
-                 " ".join(filter(None, ["web" if c["web"] else "", "taken back" if c["undone"] else ""]))]
-                for c in reversed(self.runtime.history.changes())]
-        self._table("History", "history", ":history", cols, rows, "no change yet")
 
     def _m_rm_cmd(self, args):
         self._edit_tools([("remove", self._one(args, ":rm-cmd NAME"))], ":rm-cmd")
@@ -3867,16 +3776,13 @@ class Cockpit:
             pool = set(self.pins())
         elif words[0] in (":evolve", ":devolve", ":rm-cmd", ":mv-cmd") and len(words) == 2:
             pool = set(self.runtime.tools())
-        elif words[0] in (":app", ":rm-app", ":close") and len(words) == 2 and self.desktop is not None:
+        elif words[0] in (":app", ":close") and len(words) == 2 and self.desktop is not None:
             pool = {a["name"] for a in self.desktop.apps()} | ({"all"} if words[0] == ":close" else set())
         elif words[0] == ":mv-cmd" and len(words) == 3:
             pool = set()       # the new name is free text
         else:
             pool = set(self.runtime.paths(word))
         return sorted(p for p in pool if p.startswith(word))
-
-    def layers(self):
-        return {"layers": self.runtime.layers(), "tools": sorted(self.runtime.tools())}
 
     # ---- the OS facts: read-only files /sys/NAME.json, and what an app binds of them (`tmk.NAME`, "/PATH") ------------------------------------------
     def _fact_producers(self):
@@ -3885,7 +3791,7 @@ class Cockpit:
         def desk(fn, empty):
             return lambda: fn(self.desktop) if self.desktop is not None else empty
 
-        def scores():      # what `:brains` shows; `tmk.brains` stays the tokens the brains used (`gate.tokens`)
+        def scores():      # what the app `brains` shows; `tmk.brains` stays the tokens the brains used (`gate.tokens`)
             rows = [{k: _cell(v) for k, v in r.items()} for r in self.router.scores()]
             shown = [(b, b.model_shown() if hasattr(b, "model_shown") else "") for b in sorted(self.router.brains, key=lambda b: b.name)]
             with self._lock:
@@ -3912,7 +3818,7 @@ class Cockpit:
         def changes():
             got = self.runtime.history.changes()
             ui = self._ui_text_trust()
-            layer = (ui() if ui else Trust.WEB) if any(c["layer"] for c in got) else None      # (a layer change keeps no web mark: its text has the layer's, as `:layers` has it)
+            layer = (ui() if ui else Trust.WEB) if any(c["layer"] for c in got) else None      # (a layer change keeps no web mark: its text has the layer's, as `explain` has it)
             lows = [*(Trust.WEB if c["web"] else Trust.MODEL if c["who"].startswith("brain") else None for c in got), layer]
             return got, min((t for t in lows if t is not None), default=None)
 

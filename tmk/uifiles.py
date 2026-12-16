@@ -382,6 +382,25 @@ class _Dir(Node):
         return sorted(((n, k) for n in self.list() if (k := self.lookup(n)) and k.id > after), key=lambda p: p[1].id)
 
 
+class _Folder(_Dir):
+    """A folder of /sys/ui that `rm -r` can take away: `drop(name, whole)` is told of each entry that goes, `whole` when the removal is of the folder with all it holds (it may refuse with OSError), and a rollback puts the node back."""
+
+    def __init__(self, vfs, names, make, drop):
+        super().__init__(vfs, names, make)
+        self.drop = drop
+
+    def remove(self, name):
+        self.drop(name, self.vfs.removing)
+        return self.kids.pop(name, None)
+
+    def create(self, name, kind, node=None):
+        if node is None:
+            raise OSError("a window has no files of a line's making")
+        node.parent, node.name = self, name
+        self.kids[name] = node
+        return node
+
+
 def mount(vfs, see, source, note, known, definition, desk, box, live, shots=lambda name: None):
     """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame, trust) of an open window, `note(trust, name)`
     called when a file gives its text to a reader, `known()` the installed apps (one that is not open has the files too, saying how to open it), `definition(name)`
@@ -404,7 +423,8 @@ def mount(vfs, see, source, note, known, definition, desk, box, live, shots=lamb
             return _Leaf(vfs, place, f"{name}/definition") if file == "definition" else _File(vfs, picture(name, lambda: shots(name)) if file == SHOT else make, lambda low: note(low, name))
 
         base = ["layout", "screen", "definition"]
-        return _Dir(vfs, lambda: [*base, *(f"screen.{i}" for i in block_ids(name)), *[SHOT] * (shots(name) is not None)] if name in see() else base if name in known() else [], kid)
+        return _Folder(vfs, lambda: [*base, *(f"screen.{i}" for i in block_ids(name)), *[SHOT] * (shots(name) is not None)] if name in see() else base if name in known() else [], kid,
+                       lambda file, whole: place.put(f"{name}/definition", None) if file == "definition" else None if whole else refuse("read-only"))      # (`rm -r` of the app: its definition goes, the window's files with it)
 
     def desktop_file():
         who = [""]
@@ -424,7 +444,17 @@ def mount(vfs, see, source, note, known, definition, desk, box, live, shots=lamb
     def top():
         there = desk and desk() is not None
         return sorted((see() | known()) - {DESKTOP, SHOT} | ({DESKTOP} if there else set()) | ({SHOT} if there and shots("") is not None else set()))
-    return _Dir(vfs, top, lambda name: desktop_file() if name == DESKTOP else desk_shot() if name == SHOT else app(name))
+
+    def refuse(why):
+        raise OSError(why)
+
+    def drop(name, whole):
+        if name == DESKTOP:
+            refuse("the desktop is the page's")
+        if name == SHOT:
+            refuse("a picture of the desktop is the page's")
+
+    return _Folder(vfs, top, lambda name: desktop_file() if name == DESKTOP else desk_shot() if name == SHOT else app(name), drop)
 
 
 def picture(what, get):

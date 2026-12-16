@@ -1,0 +1,3 @@
+[on.pick]
+args = ["id"]
+do = [ { set = { sel = "=0 if sel == id else id" } } ]

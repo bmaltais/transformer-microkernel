@@ -1,0 +1,2 @@
+[state]
+sel = 0      # the id of the call whose detail shows (a number only: nothing a brain said is kept in the state)

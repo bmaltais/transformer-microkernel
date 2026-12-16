@@ -798,7 +798,7 @@ def body() -> bytes:
 def layer_bytes(base_abi_hash) -> bytes:
     """security.tmk for this build: the rules, a fixed manifest (one `rule` per group, the history above), read-only."""
     b = body()
-    caps = tuple(Capability("rule", name, ":explain security", about) for name, about in GROUPS)
+    caps = tuple(Capability("rule", name, "explain security", about) for name, about in GROUPS)
     log = tuple(Entry(len(HISTORY) - i, at, "host", why) for i, (at, why) in enumerate(HISTORY))
     manifest = Manifest(SUMMARY, caps, len(HISTORY), log, body_digest(b))
     return encode_layer(LayerType.SECURITY, b, base_abi_hash, flags=FLAG_READ_ONLY, manifest=manifest.encode())

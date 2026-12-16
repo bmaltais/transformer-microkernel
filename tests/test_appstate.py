@@ -570,17 +570,16 @@ def test_an_open_when_a_refresh_is_due_runs_none_on_the_calling_thread_and_the_w
     assert not b.desk._named("multi").loading and b.inst("multi").state["n"] == 2
 
 
-def test_rm_app_removes_the_state_files_so_a_later_app_of_that_name_starts_from_nothing(box):
+def test_rm_app_keeps_the_last_save_and_a_later_app_that_takes_the_name_starts_from_nothing(box):
     b = box({"multi": multi()})
     wid, _ = b.open("multi")
     b.press(wid, "Go")
-    with held(b):                                             # the last save of the closing window is queued first, the removal behind it
+    with held(b):                                             # the last save of the closing window is queued while a run holds the runtime
         holding(b, b.click, wid, "Go")
         holding(b, b.desk.remove_app, "multi", "user")
     b.desk.flush()
-    with pytest.raises(OSError):
-        b.rt.details("/apps/multi/state")
-    b.desk.ui.put_app("multi", multi(), "user")               # an app of this name that came later
+    assert b.rt.details("/apps/multi/state")                  # removal keeps the state (:undo brings the app back whole), the last click included
+    b.desk.ui.put_app("multi", dict(multi(), title="Other"), "user")      # another app that takes the name
     assert b.open("multi")[1].state == multi()["state"]
 
 

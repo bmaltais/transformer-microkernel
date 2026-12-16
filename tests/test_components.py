@@ -203,7 +203,7 @@ def world(tmp_path):
     def make(*replies):
         w = World(tmp_path, [FakeBrain("b", list(replies))])
         w.skills = w.ck.skills = S.SkillLayer(w.state, H)
-        w.rt.state = w.state      # `:layers`, `:explain` and the layer lines read the state dir
+        w.rt.state = w.state      # `/sys/layers.json`, `explain` and the layer lines read the state dir
         made.append(w)
         return w
     yield make
@@ -224,9 +224,8 @@ def prompt(w, line):
 def test_components_are_a_layer_like_the_others_and_explain_names_the_file_that_undoes_an_off(world):
     w = world(reply(say="ok"))
     switch(w.components, "chip", False)
-    w.ck.submit(":layers")
-    assert any(line.split()[0] == "components" for line in texts(w.ck)[-1].splitlines())
-    w.ck.submit(":explain components")
+    assert "components" in [row["name"] for row in w.ck.facts.read("layers", False)[0]]      # /sys/layers.json
+    w.ck.submit("explain components")
     assert "element chip off" in texts(w.ck)[-1] and "rm /components/chip/off" in texts(w.ck)[-1]
     layers = prompt(w, "what is the weather").split("\n\n")[0]
     assert layers.startswith("Layers of this system") and "components.tmk" not in layers and "\ncomponents:" not in layers      # the layer lines leave it out, as they do ui and style

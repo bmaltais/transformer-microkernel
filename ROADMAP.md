@@ -237,7 +237,7 @@ Open:
 ### M5 status ([#12](https://github.com/bmaltais/transformer-microkernel/issues/12))
 Done: `trace.tmk` (typed turns, no outputs, forgettable); sleep (`:sleep`, `--sleep MINUTES`: a third answer for reflexes, facts quoted from typed lines,
 a check from the files, never blocks a typed line); `Runtime.swap_tools` and copies of the state; the arena (`:evolve NAME`, `:evolve NAME TASK -- CMD => OUTPUT -- CMD => OUTPUT`,
-`:evolution`, `:devolve`) with `evo.tmk`; the pseudocode compiler in Tiny C (`packs/pseudo/pseudo.c`, `:compile NAME FILE`, 0 brain tokens);
+`cat /sys/evolution.json`, `:devolve`) with `evo.tmk`; the pseudocode compiler in Tiny C (`packs/pseudo/pseudo.c`, `:compile NAME FILE`, 0 brain tokens);
 using packs (`:pack add|list|remove`, example `packs/textkit`).
 Open:
 - [ ] Evolution without a typed command, and evolving a tool that has no kept source: refused on purpose.
@@ -250,9 +250,9 @@ Done: `ui.tmk` (the apps, the function keys, the layout, what opens at start) an
 rollback copy per change, undo (`:undo-ui`), quarantine of a damaged file and a poll for a file changed by hand; apps as data (`tmk/apps.py`, a bounded total expression language in
 `tmk/uiexpr.py`, `display`, `meters` and `buttons` blocks) with three that ship (`calc`, `sysmon`, `telemetry`); read-only data for them (`tmk/sources.py`: `host.*`, `tmk.*`); the
 `Desktop` shared by both frontends (windows, a clock for the apps, quiet reads through `Cockpit.peek`, trust of a window); windows in the
-terminal (panes, the Apps panel, the key bar from `ui.tmk`) and in the browser (windows, dock, launcher, settings, a desktop layout); the actions `app remove_app open_app`
-for a brain, on a typed line only; the typed lines `:apps :app :rm-app :close :undo-ui`, and the files `/etc/keys/KEY`, `/etc/style/KEY` and `/etc/desk/{layout,autostart}` (written by a line, applied after it).
-The brain as a service apps are clients of ([#68](https://github.com/bmaltais/transformer-microkernel/issues/68), `tmk/brainservice.py`): requests from any handler that run beside the user's turns, replies and failures as handlers, the `open`, `every` and `when` triggers, `hosts` per app, `:requests`, a mark on a window that has requests out, and `examples/apps/weather`.
+terminal (panes, the Apps panel, the key bar from `ui.tmk`) and in the browser (windows, dock, launcher, settings, a desktop layout); the actions `app open_app`
+for a brain, on a typed line only; the typed lines `:app :close :undo-ui` (an app is removed by `rm -r /sys/ui/NAME`), and the files `/etc/keys/KEY`, `/etc/style/KEY` and `/etc/desk/{layout,autostart}` (written by a line, applied after it).
+The brain as a service apps are clients of ([#68](https://github.com/bmaltais/transformer-microkernel/issues/68), `tmk/brainservice.py`): requests from any handler that run beside the user's turns, replies and failures as handlers, the `open`, `every` and `when` triggers, `hosts` per app, `:requests stop`, `/sys/requests.json`, a mark on a window that has requests out, and `examples/apps/weather`.
 Open:
 - [ ] Window positions are not kept across restarts (the browser keeps them for the tab, the terminal in memory).
 - [ ] `ui.tmk` and `style.tmk` are not encrypted at rest, and there is no way to share an app as a pack yet.
@@ -264,7 +264,7 @@ Open:
 The foundation is done; the rest is planned. Details and security invariants: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#planned-tmk2-layers--modality-packs).
 
 Done:
-- [x] Manifest in every layer of the state dir, with one writer that refuses a description that does not match; `:layers`, `explain NAME`, the layers panel.
+- [x] Manifest in every layer of the state dir, with one writer that refuses a description that does not match; `explain NAME`, the fact /sys/layers.json and the app `layers` (9c: the panels became apps).
 - [x] `security.tmk`: secrets hidden on the way to a brain and put back here, trust levels and web labels, held actions with `:approve`.
 - [x] `policy.tmk`: `dev`, `strict`, `offline` and custom profiles for file scopes, hosts, builds, turn tokens and daily brain calls.
 - [x] Private layers flagged non-exportable; pack export from declared sources only; import as read-only data with no grants.

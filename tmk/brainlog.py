@@ -1,4 +1,4 @@
-"""The brain trace: what the last few brain calls were asked, thought and answered, kept in memory for the terminal cockpit's `:trace` panel (#33).
+"""The brain trace: what the last few brain calls were asked, thought and answered, kept in memory for the fact /sys/calls.json and the app `calls` (#33).
 
 It is read-only for the user and for everything else: no prompt, no cockpit event, no history, no layer file and no app source ever holds text from
 here, and `:forget` and `:clear` empty it. (The cockpit's events are replayed, quoted in prompts and read by apps; the trace is none of those.)

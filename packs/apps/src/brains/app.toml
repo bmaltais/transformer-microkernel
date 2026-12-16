@@ -1,0 +1,8 @@
+# The brains panel (it was F4 and `:brains`) as an app: how each brain did on each kind of task, what each is set to and the conversations open with them.
+# It draws /sys/scores.json; `cat` shows the same data.
+
+[app]
+name = "brains"
+version = "1.0.0"
+summary = "The brains: how each did on each task, what each is set to, and the conversations open with them."
+title = "Brains"

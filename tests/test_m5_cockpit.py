@@ -381,7 +381,7 @@ def test_a_sleep_pass_shows_in_the_trace_with_the_turn_of_a_typed_sleep_and_none
     typed = ck._turn
     brain.replies.append(reply(say=""))
     ck._sleep_ask("p", threading.Event(), "b")                       # the idle loop asks outside a turn
-    assert [(c.label, c.turn) for c in ck.brainlog.snapshot()] == [("turn", 1), ("turn", 2), ("sleep", typed), ("sleep", 0)]
+    assert [(c.label, c.turn) for c in ck.gate.brainlog.snapshot()] == [("turn", 1), ("turn", 2), ("sleep", typed), ("sleep", 0)]
     ck.close()
 
 
@@ -670,7 +670,7 @@ def test_sleep_minutes_below_one_are_refused_and_help_lists_the_option():
 
 
 # ---- only a typed line reaches the tools --------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("line", [":sleep", ":evolve dice", ":devolve dice", ":compile x /f", ":evolution"])
+@pytest.mark.parametrize("line", [":sleep", ":evolve dice", ":devolve dice", ":compile x /f"])
 def test_a_brain_action_or_a_ui_callback_cannot_reach_the_meta_lines(mk, line):
     evo = Evolution()
     brain = FakeBrain("b", [reply(run(line)), *[reply(say="no")] * 6])
@@ -792,17 +792,17 @@ def test_close_waits_a_bounded_time_for_a_turn_that_ignores_the_cancel(mk, monke
 def test_evolution_and_devolve(mk):
     evo = Evolution()
     ck, _rt = mk(FakeBrain("b", []), evolution=evo)
-    assert ck.submit(":evolution")["ok"] and "dice" in texts(ck)[-1] and "in use" in texts(ck)[-1]
+    assert [r["tool"] for r in ck.facts.read("evolution")[0]] == ["dice"] and ck.facts.read("evolution")[0][0]["live"]      # /sys/evolution.json
     assert ck.submit(":devolve")["ok"] and ck.submit(":devolve dice")["ok"] and evo.undone == [None, "dice"]
     assert texts(ck)[-1] == "dice is back as it was" and not ck.submit(":devolve a b")["ok"]
     evo.table = []
-    ck.submit(":evolution")
-    assert "no evolution yet" in texts(ck)[-1]
+    ck.facts.forget()
+    assert ck.facts.read("evolution")[0] == []
 
 
 def test_evolution_off_says_so(mk):
     ck, _rt = mk(FakeBrain("b", []))
-    for line in (":evolve dice", ":evolution", ":devolve"):
+    for line in (":evolve dice", ":devolve"):
         assert not ck.submit(line)["ok"] and "evolution is off" in errors(ck)[-1]
 
 
@@ -861,14 +861,14 @@ def test_a_failed_build_of_the_output_is_reported_with_its_stage(mk):
 def test_help_and_completion_know_the_new_lines(mk):
     ck, rt = mk(FakeBrain("b", []), evolution=Evolution())
     rt.grown = {"dice"}
-    for word in (":sleep", ":evolve", ":evolution", ":devolve", ":compile"):
+    for word in (":sleep", ":evolve", ":devolve", ":compile"):
         assert word in PT.help_text()
     assert "two examples" in C.EVOLVE_USAGE and "different outputs" in PT.help_text()
-    assert ck.complete(":ev") == [":evolution", ":evolve"] and ck.complete(":sl") == [":sleep"] and ck.complete(":co") == [":compile"]
+    assert ck.complete(":ev") == [":evolve"] and ck.complete(":sl") == [":sleep"] and ck.complete(":co") == [":compile"]
     assert ck.complete(":evolve di") == ["dice"] and ck.complete(":devolve d") == ["dice"] and ck.complete(":compile sq a") == ["a.txt"]
     from tmk import panels
     rows = panels._cockpit_rows(PT.help_text())
-    assert all(r[0] == "pair" for r in rows if r[1].startswith(":")) and {":sleep", ":compile NAME FILE", ":evolution"} <= {r[1] for r in rows}
+    assert all(r[0] == "pair" for r in rows if r[1].startswith(":")) and {":sleep", ":compile NAME FILE", ":evolve NAME"} <= {r[1] for r in rows}
 
 
 def test_the_web_page_shows_a_status_outside_a_turn_as_a_line():
@@ -957,8 +957,8 @@ def test_evolve_with_scripted_brains_installs_the_cheaper_tool_and_devolve_puts_
         assert any(e["type"] == "status" and e["working"] for e in ck.events() if e["turn"] == ck._turn)
         assert ck.submit(LINE)["ok"] and len(chat.calls) == 3 and "3 lines" in texts(ck)[-1]          # the reflex still serves, with the new tool
         fast_tokens = next(e["tokens"] for e in reversed(ck.events()) if e["type"] == "output" and e["cmd"] == "lines /home/a.txt")
-        assert fast_tokens < slow_tokens * 0.95 and "lines" in ck.complete("li") and "lines" in ck.layers()["tools"]
-        assert ck.submit(":evolution")["ok"] and "in use" in texts(ck)[-1]
+        assert fast_tokens < slow_tokens * 0.95 and "lines" in ck.complete("li")
+        assert ck.facts.read("evolution")[0][0]["live"]
         assert ck.submit(":devolve")["ok"] and "is back as it was before change" in texts(ck)[-1] and rt.tool_entries() == before
         assert ck.submit(LINE)["ok"] and len(chat.calls) == 3 and "3 lines" in texts(ck)[-1] and "lines" in ck.complete("li")
         assert texts_before == texts(ck)[:len(texts_before)]

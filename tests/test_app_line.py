@@ -202,9 +202,9 @@ def test_a_line_that_writes_a_meta_line_and_an_unknown_command_all_run_as_a_type
     assert "$ echo hi > out.txt" in state(w, win)["out"]      # ... a person's line may
     typed(w, ui, win, "nosuchcmd")
     until(lambda: "no brain is configured" in state(w, win)["out"], "the unknown command's answer: no brain here")
-    typed(w, ui, win, ":stats")
+    typed(w, ui, win, ":pins")
     until(lambda: state(w, win)["out"].count("$ ") == 3, "the meta line")
-    assert w.ck.history[:3] == ["echo hi > out.txt", "nosuchcmd", ":stats"] and len(w.ck.history) == 3
+    assert w.ck.history[:3] == ["echo hi > out.txt", "nosuchcmd", ":pins"] and len(w.ck.history) == 3
 
 
 def test_a_line_that_is_not_a_command_asks_a_brain_and_its_words_are_the_models_trust_at_most(desk):

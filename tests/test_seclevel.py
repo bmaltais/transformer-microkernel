@@ -484,7 +484,6 @@ OPEN_ACTIONS = {
     "app (a face)": ({"kind": "app", "name": "habits", "def": FACE}, lambda w: w.ui.apps()["habits"].web),
     "app made from an evil definition": ({"kind": "app", "name": "evil", "def": EVIL}, lambda w: "evil" in w.ui.apps()),
     "open_app": ({"kind": "open_app", "name": "keep"}, lambda w: True),
-    "remove_app": ({"kind": "remove_app", "name": "keep"}, lambda w: "keep" not in w.ui.apps()),
     "the look": ({"kind": "run", "cmd": "echo compact > /etc/style/density"}, lambda w: True),
     "a key": ({"kind": "run", "cmd": "echo app:keep > /etc/keys/f6"}, lambda w: True),
     "remember": (WORK[3], lambda w: True),

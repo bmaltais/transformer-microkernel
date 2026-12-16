@@ -267,9 +267,13 @@ def test_changes_by_a_web_shaped_layer_change_are_labelled_web(ck):
     assert low == Trust.WEB and obj, obj
 
 
-def test_the_brains_panel_is_drawn_from_the_scores_fact(ck):
+def test_the_shipped_brains_app_draws_the_scores_fact_and_is_lowered_to_the_trust_of_what_it_quotes(ck):
     ck.router.record("slow", "command", False, 0.1, why="a page said")
-    ck.submit(":brains")
-    out = texts(ck)[-1]
-    assert "slow" in out and "a page said" in out
+    ck.desktop.open("brains")
+
+    def drawn():
+        win = next((w for w in ck.desktop.snapshot()["windows"] if w["name"] == "brains"), None)
+        return json.dumps(win["frame"]["blocks"]) if win else ""
+    assert wait_for(lambda: "a page said" in drawn() and "command / slow" in drawn(), 5), drawn()
+    assert ck.desktop._wins[next(w for w in ck.desktop.snapshot()["windows"] if w["name"] == "brains")["win"]].inst.trust == Trust.WEB      # (a failure quotes a server)
     assert ck.facts.read("scores", False)[0]["scores"][0]["brain"] == "slow"

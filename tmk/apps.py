@@ -205,6 +205,29 @@ SOURCES = {
 # The OS facts (tmk/cockpit.py `_fact_producers`, a test holds the two together): `tmk.NAME` reads the file /sys/NAME.json, as a line does. `"/PATH"` is the text of any file.
 FACT_SOURCES = tuple(f"tmk.{n}" for n in ("apps", "brains", "calls", "changes", "evolution", "layers", "net", "requests", "scores", "security", "stats", "telemetry"))
 PRIVATE_FACTS = {"calls": "the brain trace", "net": "the hosts the user allowed", "requests": "what the apps asked the brains"}      # an app that web text shaped is given none, a line only on the user's own act
+# What the OS facts that the shipped panel apps draw (packs/apps: brains, layers, calls) look like, for their tests and trials: not in SOURCES, so a brain is not told their shapes (it reads the file
+# /sys/NAME.json for them). The other facts have none: an app of theirs is tried with no reading.
+FACT_SAMPLES = {
+    "tmk.scores": {"scores": [{"task": "build", "brain": "sample", "tries": 4, "passes": 3, "seconds": 8.0, "avg_seconds": 2.0, "why": ""},
+                              {"task": "ask", "brain": "other", "tries": 2, "passes": 0, "seconds": 1.0, "avg_seconds": 0.5, "why": "timed out"}],
+                   "settings": [{"brain": "sample", "model": "default", "effort": "default"}],
+                   "talks": [{"brain": "sample", "questions": 3, "tokens": 1200, "limit": 200_000, "web": False, "summary": False}]},
+    "tmk.layers": [{"name": "user-fs", "type": "user", "summary": "Your files.", "explain": "user-fs: user-fs.tmk, user layer\nYour files."},
+                   {"name": "packs/notes", "type": "pack", "summary": "A pack of notes.", "explain": "packs/notes: notes.tmk, pack layer\nA pack of notes."}],
+    "tmk.calls": [{"id": 1, "turn": 1, "label": "turn", "brain": "sample", "started": _SAMPLE_NOW - 30, "asked": "list my files", "sent": 900, "status": "ok", "seconds": 1.5,
+                   "thinking": "", "text": "", "usage": "", "error": "", "say": "Here they are.", "actions": [["run", "ls"]], "actions_more": 0, "parsed": True,
+                   "steps": [["ok", "ls", "3 files"]], "steps_cut": 0},
+                  {"id": 2, "turn": 2, "label": "app", "brain": "other", "started": _SAMPLE_NOW - 2, "asked": "what is new", "sent": 400, "status": "running", "seconds": 0.0,
+                   "thinking": "Looking at the files.", "text": "{\"say\": \"Wait", "usage": "", "error": "", "say": "", "actions": [], "actions_more": 0, "parsed": False,
+                   "steps": [], "steps_cut": 0}],
+}
+
+
+def sample(source):
+    """What an app that binds `source` is tried with: the sample of SOURCES or FACT_SAMPLES, None for a source with neither."""
+    return SOURCES.get(source, FACT_SAMPLES.get(source))
+
+
 PATH_SOURCE = re.compile(r"/[^\x00-\x1f\x7f]{1,199}")
 
 
@@ -1793,7 +1816,7 @@ def trial(defn) -> list:
     problems, end, tally = [], time.thread_time() + TRIAL_SECONDS, [0]
     kernel = kernel_engine() or needs_kernel(defn)
     try:
-        for label, data in (("with sample data", {n: SOURCES.get(s) for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
+        for label, data in (("with sample data", {n: sample(s) for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
             if kernel and label == "with no data" and not data:      # (an app that binds nothing has one try: the kernel engine's are dear)
                 continue
             found = _try(defn, data, end, tally, kernel)

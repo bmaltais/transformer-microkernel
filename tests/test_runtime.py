@@ -148,35 +148,6 @@ def test_absent_reads_the_host_files_and_not_the_cached_listing(rt):
     assert rt.run("rm /tmp/ab")["text"] == ""                # the shared session is left as it was
 
 
-def test_layers_lists_the_base_and_every_layer_file_from_introspect_with_its_summary_and_generation(rt):
-    from tmk import introspect
-    from tmk import memory as M
-
-    d = rt.state.path
-    mem = M.Memory(rt.state, b"\x22" * 32)
-    mem.tell("my editor is vim")
-    mem.save()                                                                # written through the manifest gate: it has a summary
-    L.write_layer(os.path.join(d, "reflex.tmk"), L.LayerType.REFLEX, b"rr", b"\x22" * 32)       # as an older build wrote it: no manifest
-    os.makedirs(os.path.join(d, "packs"), exist_ok=True)
-    L.write_layer(os.path.join(d, "packs", "extra.tmk"), L.LayerType.PACK, b"p", b"\x22" * 32)
-    Path(d, "bad.tmk").write_bytes(b"junk")                                   # not a layer of the state dir: not listed
-    try:
-        got = rt.layers()
-        assert got[0] == {"name": "base", "type": "BASE", "bytes": os.path.getsize(rt.live.path("bin")),
-                          "summary": introspect.BASE_SUMMARY, "generation": 1}
-        assert [x["name"] for x in got] == [i.name for i in introspect.layers(rt.state)]         # the listing is introspect's, in its order
-        by = {x["name"]: x for x in got}
-        assert set(by["memory"]) == {"name", "type", "bytes", "summary", "generation"} and by["memory"]["type"] == "MEMORY"
-        assert by["memory"]["summary"] == M.SUMMARY and by["memory"]["generation"] == 1
-        assert by["reflex"] == {"name": "reflex", "type": "REFLEX", "bytes": L.HEADER_SIZE + 2}   # no manifest: no summary, no generation
-        assert by["packs/extra"]["type"] == "PACK" and "bad" not in by and "bad.tmk" not in by
-        assert by["memory"]["bytes"] == os.path.getsize(os.path.join(d, "memory.tmk"))
-    finally:
-        for n in ("memory.tmk", "reflex.tmk", "bad.tmk", os.path.join("packs", "extra.tmk")):
-            os.unlink(os.path.join(d, n))
-        os.rmdir(os.path.join(d, "packs"))
-
-
 def test_odd_names_are_listed_and_a_scan_stays_bounded(rt):
     """A name with a space used to send the directory scan round in circles (`ls / x` lists `/` again)."""
     assert rt.run('mkdir " x";mkdir "q\\"uote";echo hi > "a b"')["text"] == ""

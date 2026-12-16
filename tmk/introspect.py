@@ -1,4 +1,4 @@
-"""What the layers of a state dir are and offer, answered without an engine or a brain (Issue #15): `:layers` and `explain <layer>`.
+"""What the layers of a state dir are and offer, answered without an engine or a brain (Issue #15): the fact /sys/layers.json (the app `layers`) and `explain <layer>`.
 
 layers(state) reads the header and the manifest of every layer file of the state dir (tmk/layers.py read_head: never the body, so a
 layer of any size costs the same), bottom to top: the base kernel, then security, policy, user-code, user-fs, reflex, memory,

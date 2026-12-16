@@ -55,7 +55,7 @@ MAX_EXAMPLES, MAX_CMD = 8, 500
 GRACE = 5.0                   # seconds a brain that ignores a cancel is waited for
 VERDICTS = ("brain", "build", "output", "benchmark", "won", "lost")
 SUMMARY = "Which brains tried to make which grown tool cheaper or to write a new one, with the tokens and the verdict of each. Private: never exported."
-CAPABILITIES = (Capability("command", "evolution", ":evolution", "lists the tools brains tried to make cheaper"),
+CAPABILITIES = (Capability("store", "evolution", "cat /sys/evolution.json", "lists the tools brains tried to make cheaper"),
                 Capability("command", "devolve", ":devolve NAME", "puts the tool back as it was before its last evolution"))
 _TOOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,14}")
 _FENCE = re.compile(r"```[A-Za-z+]*[ \t]*\n(.*?)```", re.DOTALL)

@@ -99,13 +99,19 @@ def _named(items, layer, key, label, parse, view=lambda o: o) -> Folder:
 
 
 def _apps(desk) -> Folder:
+    """/sys/ui/NAME/definition is an app: a write makes or changes it, `rm -r /sys/ui/NAME` removes it with its keys (`:undo` and `:undo-ui` bring it back with its saved state: removing keeps /apps/NAME/state, and a new app that takes the name erases it)."""
     def apply(writes, by, dry, web):
         for path, t in writes.items():
             name, _, rest = path.partition("/")
             try:
-                if rest != "definition" or t is None:
-                    raise ValueError(f"an app is its file /sys/ui/NAME/definition (:rm-app removes one), not {path}")
-                desk.ui.put_app(name, json.loads(t), by, web, dry=dry)
+                if rest != "definition":
+                    raise ValueError(f"an app is its file /sys/ui/NAME/definition, not {path}")
+                if t is not None:
+                    desk.ui.put_app(name, json.loads(t), by, web, dry=dry)
+                elif name not in desk.ui.apps():
+                    raise ValueError(f"there is no app called {name}")
+                elif not dry:
+                    desk.remove_app(name, by)
             except json.JSONDecodeError:
                 raise ValueError(f"/sys/ui/{name}/definition is not JSON") from None
     return Folder(None, None, apply)

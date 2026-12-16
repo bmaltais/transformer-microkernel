@@ -164,7 +164,7 @@ class Gate:
         self.net_allow = tuple(net_allow)
         self.lv = LEVELS[BARE]      # the security level of the line in flight (the cockpit sets it at the start of each line: a lowering takes effect from the next one)
         self.windows = None      # the cockpit's `path -> (lowest trust of the windows a read of it shows, the name of that window)`
-        self.brainlog = BrainLog(self.scrub)  # what the last calls were asked and answered, for `:trace` (tmk/brainlog.py): memory only, scrubbed
+        self.brainlog = BrainLog(self.scrub)  # what the last calls were asked and answered, for /sys/calls.json (tmk/brainlog.py): memory only, scrubbed
         self.tokens = TokenUse()    # the figures of the calls (tmk/tokenuse.py): the data of the app source `tmk.brains`
 
     @classmethod
@@ -588,8 +588,8 @@ class Gate:
         if action.kind == "app":
             return (f"make or replace the app {_show(a['name'])}, whole definition:\n{_show(json.dumps(a['def'], indent=1, ensure_ascii=False), _TEXT)}" if "def" in a else
                     f"change the app {_show(a['name'])}, paths and their new values:\n{_show(json.dumps(a['set'], indent=1, ensure_ascii=False), _TEXT)}")
-        if action.kind in ("remove_app", "open_app"):
-            return f"{action.kind.replace('_app', '')} the app {_show(a['name'])}"
+        if action.kind == "open_app":
+            return f"open the app {_show(a['name'])}"
         if action.kind == "security":
             return f"set the security level to {_show(a['level'])}"
         if action.kind == "use":

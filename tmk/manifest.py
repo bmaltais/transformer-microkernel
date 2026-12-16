@@ -1,5 +1,5 @@
 """The manifest every TMK2 layer carries (Issue #15): what the layer does, what it offers and what changed, next to the data it
-describes. `:layers` and `explain <layer>` (tmk/introspect.py) read it without a brain.
+describes. The fact /sys/layers.json (the app `layers`) and `explain <layer>` (tmk/introspect.py) read it without a brain.
 
 A manifest is JSON in the layer file (tmk/layers.py, FLAG_MANIFEST):
   summary       one or two plain sentences

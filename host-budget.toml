@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40951
+lines = 40532
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -118,7 +118,7 @@ why = "OS facts readable by lines and apps: /sys/NAME.json files for eleven read
 "tmk/offload.py" = "net"
 "tmk/osfiles.py" = "files"
 "tmk/packs.py" = "files"      # pack files: hostile input, read and written here
-"tmk/panels.py" = "moving:9"
+"tmk/panels.py" = "draw"
 "tmk/policy.py" = "gate"
 "tmk/prompting.py" = "brain"      # composes what a brain is sent
 "tmk/reflex.py" = "input"      # the routing fast path (a learned line answered with no brain)
