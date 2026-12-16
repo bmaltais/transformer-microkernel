@@ -8,8 +8,8 @@
  *   - syscall layer with switch dispatch: read write open close mkdir
  *     unlink stat readdir pipe chdir getpid uname
  *   - per-process fd tables, process table (ps), pipes, > >> < redirection
- *   - shell: help uname ls mkdir cd pwd echo cat wc rm grep head tr touch
- *     stat ps wait, separators ';' and newline, '|' pipelines, '&' jobs
+ *   - shell: help uname ls mkdir cd pwd echo cat wc rm grep head tail tr touch
+ *     stat ps wait (builtins/*.c: head -n -c, tail -n -c, wc -l -w -c, grep -v -i -c), separators ';' and newline, '|' pipelines, '&' jobs
  *   - host-backed files (vfs[0] on): the same syscalls answered by the host through vcall(), see "host-backed files"
  *
  * Rules for transformer-friendly code: no function pointers, no jump

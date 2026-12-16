@@ -285,6 +285,6 @@ def test_a_skill_read_whole_with_cat_or_grep_is_not_cut_at_8000_but_other_reads_
                                         ("ls /skills", True), ("head -50 /skills/gui-app/ref/talk.md", True), ("grep key /skills/gui-app/skill.md", True),
                                         ("cat /skills/x /notes/big", False), ("cat /skills/../notes/a", False), ("cat /notes/a | grep -v /skills/", False), ("cat /notes/a # /skills/", False),
                                         ("cat /notes/* /skills/a", False), ("cat /skills/a && rm /notes/a", False), ("cat /skills/a $(rm /notes/a)", False), ("cat /skills/a `rm /notes/a`", False),
-                                        ("cat /skills/* ", False), ("cat /skills/a || rm /notes/a", False)])
+                                        ("cat /skills/* ", False), ("cat /skills/a || rm /notes/a", False), ("tail /skills/gui-app/skill.md", True), ("tail -n 5 /skills/gui-app/skill.md", True), ("tail /notes/a", False)])
 def test_only_a_line_that_reads_files_under_skills_counts_as_a_skill_read(cmd, reads):
     assert bool(C._SKILL_READ.fullmatch(cmd.strip())) is reads

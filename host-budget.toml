@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40240
+lines = 40243
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -363,14 +363,16 @@ by = 22
 service = "files"
 why = "a folder a line makes in a folder of the OS (mkdir /skills/x) is kept for the next line until a file lands in it (Cockpit._made), and a write into a folder that was never made says so instead of the kernel's bare cannot write (Cockpit._folder_hint); OS route considered: a folder is no layer entry and the kernel cannot know the layers' names"
 
-pr = 192
+[[raise]]
+date = "2026-12-16"
+pr = 194
 by = 13
 service = "gate"
 why = "the flags head -c, tail, wc -l and grep -i -v -c are in the kernel's C; the policy and the dialect are static ports of how each builtin opens its files (`_OPS`, `_fits`), so they must read the same flags or a flagged line would be judged on the wrong file name; the stage limit left the port (a line holds at most 256 stages)"
 
 [[raise]]
 date = "2026-12-16"
-pr = 192
-by = 31
+pr = 194
+by = 34
 service = "draw"
-why = "a table cell that is longer than its column wraps in the terminal as it does on the page, instead of being cut: Textual's DataTable fits columns itself only to the widest cell, so the widest column is narrowed to the pane here; OS route considered: how a terminal widget lays out its cells is drawing, not something a kernel tool can decide"
+why = "a pane that is gone is not refitted (3 lines); a table cell that is longer than its column wraps in the terminal as it does on the page, instead of being cut: Textual's DataTable fits columns itself only to the widest cell, so the widest column is narrowed to the pane here; OS route considered: how a terminal widget lays out its cells is drawing, not something a kernel tool can decide"

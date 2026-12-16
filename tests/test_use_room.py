@@ -86,8 +86,13 @@ def room_world(world, *screens, app=TALL, **kw):  # noqa: F811
     return w
 
 
-def play(w, *lines):
-    with w.desk.using("life", Trust.MODEL, w.ck._pause) as win:
+def play(w, *lines, waited=None):
+    """`waited`, a list, gets the seconds of each wait the run asked for (so a test counts the waits, not the clock under a loaded machine)."""
+    def pause(seconds):
+        if waited is not None:
+            waited.append(seconds)
+        return w.ck._pause(seconds)
+    with w.desk.using("life", Trust.MODEL, pause) as win:
         got = appspec.play_lines(win, list(lines), win.wait)
         return got, list(win.named)
 
@@ -220,9 +225,9 @@ def test_what_the_app_reads_at_a_size_in_a_test_is_read_for_real_and_theirs_read
 
 def test_after_one_refused_size_a_bigger_one_fails_at_once_a_smaller_one_still_goes_and_a_size_below_the_least_says_so(world):  # noqa: F811
     w = room_world(world, {"cap": (60, 25), "floor": (20, 6)})
-    t0 = time.monotonic()
-    (right, of, wrong), _ = play(w, *["{size 100x30}"] * 20, "{size 50x20} | fits", "{size 60x40}", "{size 5x2}", "{size 40x20} | fits")
-    assert time.monotonic() - t0 < 1.5 and len(wrong) == 22 and (right, of) == (2, 2)
+    waited = []
+    (right, of, wrong), _ = play(w, *["{size 100x30}"] * 20, "{size 50x20} | fits", "{size 60x40}", "{size 5x2}", "{size 40x20} | fits", waited=waited)
+    assert sum(waited) < 1.5 and len(wrong) == 22 and (right, of) == (2, 2)
     assert set(wrong[:20]) == {*wrong[:20]} and wrong[0] == "line 1: {size 100x30}: cannot be 100x30 here: the window gets 60x25, at most 60 columns and 25 rows"
     assert wrong[20] == "line 22: {size 60x40}: cannot be 60x40 here: the window gets 60x25, at most 25 rows" and "cannot be 5x2 here: the window gets 20x6" in wrong[21]
 

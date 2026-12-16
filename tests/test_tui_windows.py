@@ -1654,6 +1654,21 @@ def test_a_long_cell_wraps_in_a_table_and_its_row_is_as_tall_as_it_needs(world):
     run(go())
 
 
+def test_a_refit_queued_for_a_pane_that_is_then_removed_does_nothing(world):
+    """`call_after_refresh(self.refit)` runs after the window was closed: it must not read the size of a parent that is gone (it crashed the terminal)."""
+    w = world("calc")
+
+    async def go():
+        async with desktop(w, size=(140, 40)) as (app, pilot):
+            calc = pane(app, "calc")
+            calc.call_after_refresh(calc.refit)
+            app.desk.drop(calc.wid)
+            await settle(pilot, 0.2)                                      # the queued one runs now, and the app does not fail
+            assert calc.wid not in app.desk.panes and not calc.is_attached
+            assert calc.refit() is False                                  # gone: no parent to measure
+    run(go())
+
+
 # ---- a window whose buttons are many fits them (the owner's 12 x 12 board scrolled) -----------------------------------------------------------------
 def board_app(rows, kw):
     return {"title": "Board", "on": {"x": {"do": []}}, "view": [{"type": "text", "text": "a board"},
