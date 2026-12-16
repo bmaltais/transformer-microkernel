@@ -216,6 +216,15 @@ def test_an_app_that_web_text_shaped_is_refused_and_not_written(world, repo, cap
     assert code == 1 and "refused app:tally" in out
 
 
+def test_a_tool_that_web_text_shaped_is_refused_and_not_written(world, repo, capsys):
+    peek = (ROOT / "packs/devkit/peek.c").read_text()
+    write_tools(world, peek=peek + "// changed\n")
+    path = Path(world.path) / "code" / "ext_tools.json"
+    path.write_text(json.dumps([e | {"web": True} for e in json.loads(path.read_text())]))
+    code, out, _ = run(capsys, *args(world, repo), "peek", "--no-build")
+    assert code == 1 and "refused tool:peek" in out and (repo[1] / "packs/devkit/peek.c").read_text() == peek
+
+
 def test_anything_that_looks_like_a_secret_is_refused_whatever_the_kind(world, repo, capsys):
     token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
     defn = appspec.load(ROOT / "examples/apps/counter", P.DEV).definition | {"about": f"counts, token {token}"}

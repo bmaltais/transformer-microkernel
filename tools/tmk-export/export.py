@@ -198,7 +198,8 @@ def items(dir_: Path, repo: Path, notes: list, pack="devkit") -> list:
         else:
             it = Item("tool", name, "new", "?", False, [f"packs/{pack}/{name}.c", f"packs/{pack}/pack.toml"], "no pack has it: written only when named",
                       {"source": e["source"], "usage": e.get("usage", name), "pack": pack}, named_only=True)
-        out.append(_vet(it, vault, e["source"]))
+        it.web = bool(e.get("web"))
+        out.append(_vet(it, vault, e["source"], "web text shaped it, so it is not exported (`:trust /sys/cmd/NAME` if you vouch for it, or rebuild it in a typed turn)" if it.web else ""))
     return out
 
 
