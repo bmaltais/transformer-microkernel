@@ -35,6 +35,11 @@ class TokenUse:
                 row[2] += tokens_out
                 row[3] += cost or 0.0
 
+    def totals(self) -> tuple:
+        """(calls, input, output, cost) since the start: a turn's own figures are the difference of two reads."""
+        with self._lock:
+            return tuple(self._total)
+
     def snapshot(self) -> dict:
         """The shape of `apps.SOURCES["tmk.brains"]`."""
         with self._lock:
