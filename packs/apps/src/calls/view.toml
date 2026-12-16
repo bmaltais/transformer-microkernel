@@ -1,0 +1,50 @@
+# The detail of the chosen call is read from the data at each drawing, never kept in the state: what a brain said is not saved in a file of the app.
+
+[[view]]
+type = "text"
+text = '="no brain call yet: each one shows here as it happens (the last 20, in memory only)" if len(if_none(calls, [])) == 0 else "Click a call for its detail"'
+tone = "dim"
+
+[[view]]
+type = "table"
+columns = [ "time", "brain", "what", "status", "took", "asked" ]
+rows = { each = '=sort(if_none(calls, []), "id", True)', item = { id = "=it.id", cells = [ '=clock(it.started, "%H:%M:%S")', "=it.brain", "=it.label", "=it.status", '=dur(it.seconds) if it.status != "running" else "..."', "=it.asked" ] } }
+selected = "=sel"
+on_select = { on = "pick", with = [ "=id" ] }
+on_open = { on = "pick", with = [ "=id" ] }
+height = "fill"
+
+[[view]]
+type = "text"
+text = '="> " + find(calls, "id", sel).asked + " (prompt of " + fmt(find(calls, "id", sel).sent, 0) + " characters)"'
+show = '=find(calls, "id", sel) != None'
+tone = "dim"
+
+[[view]]
+type = "text"
+text = '="thinking: " + find(calls, "id", sel).thinking'
+show = '=find(calls, "id", sel).thinking'
+tone = "dim"
+
+[[view]]
+type = "text"
+text = '=find(calls, "id", sel).say if find(calls, "id", sel).parsed else find(calls, "id", sel).text'
+show = '=find(calls, "id", sel).say or find(calls, "id", sel).text'
+
+[[view]]
+type = "table"
+columns = [ "action", "what" ]
+rows = { each = '=find(calls, "id", sel).actions', item = [ "=it[0]", "=it[1]" ] }
+show = '=len(if_none(find(calls, "id", sel).actions, [])) > 0'
+
+[[view]]
+type = "text"
+text = '=find(calls, "id", sel).error'
+show = '=find(calls, "id", sel).error'
+tone = "err"
+
+[[view]]
+type = "table"
+columns = [ "step", "what", "result" ]
+rows = { each = '=find(calls, "id", sel).steps', item = [ "=it[0]", "=it[1]", "=it[2]" ] }
+show = '=len(if_none(find(calls, "id", sel).steps, [])) > 0'

@@ -1,0 +1,35 @@
+# One block each, so the terminal draws the same as the page. A column of a table that holds nothing yet is a table with no rows: the text above says so.
+
+[[view]]
+type = "text"
+text = '="no scores yet: ask a brain something first" if len(if_none(sc.scores, [])) == 0 else "Task and brain: tries, passes and the time a try took"'
+tone = "dim"
+
+[[view]]
+type = "table"
+columns = [ "task / brain", "tries", "pass", "rate", "avg", "last failure" ]
+rows = { each = "=if_none(sc.scores, [])", item = [ '=it.task + " / " + it.brain', "=it.tries", "=it.passes", '=pct(100 * it.passes / it.tries, 0) if it.tries else "-"', "=dur(it.avg_seconds)", "=it.why" ] }
+
+[[view]]
+type = "text"
+text = "Settings"
+tone = "dim"
+show = "=len(if_none(sc.settings, [])) > 0"
+
+[[view]]
+type = "table"
+columns = [ "brain", "model", "effort" ]
+rows = { each = "=if_none(sc.settings, [])", item = [ "=it.brain", "=it.model", "=it.effort" ] }
+show = "=len(if_none(sc.settings, [])) > 0"
+
+[[view]]
+type = "text"
+text = "Conversations"
+tone = "dim"
+show = "=len(if_none(sc.talks, [])) > 0"
+
+[[view]]
+type = "table"
+columns = [ "brain", "questions", "tokens (about)", "limit", "web text", "from a summary" ]
+rows = { each = "=if_none(sc.talks, [])", item = [ "=it.brain", "=it.questions", "=it.tokens", "=it.limit", '="web" if it.web else ""', '="yes" if it.summary else ""' ] }
+show = "=len(if_none(sc.talks, [])) > 0"
