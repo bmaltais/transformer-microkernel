@@ -464,7 +464,7 @@ why = "roles: /etc/brains/roles (parse, check, show: brainlayer.py), the typed @
 
 [[raise]]
 date = "2026-12-16"
-pr = 214
+pr = 213
 by = 2
 service = "brain"
 why = "a near-same ask put to another brain (an @NAME prefix or a role that pins one) is a comparison, not a retry: the cockpit keeps which brain answered the last ask and compares it with the pin of this turn, so the `corrected` marks that feed pick are not false; only the host knows the pin and the last answering brain"
