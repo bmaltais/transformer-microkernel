@@ -452,7 +452,7 @@ def test_a_click_in_the_edited_security_app_or_one_a_brain_drew_asks_once_and_th
     assert w.ck.levels.level == "open" and not w.ck._held
     for app, defn, by in (("security", edited, "host"), ("security", shipped, "user"), ("security", shipped, "brain:b"), ("card", shipped, "brain:b")):
         w = _lowering_click(world, app, defn, by)
-        assert w.ck.levels.level == "moderate" and w.ck._held and any("lower security" in t for t in out(w.ck)), (app, by)
+        assert w.ck.levels.level == "moderate" and w.ck._held and any("lower security" in t and "not the shipped security app" in t for t in out(w.ck)), (app, by)
         w.ck.submit(":approve")
         assert w.ck.levels.level == "open", (app, by)
 
@@ -464,7 +464,7 @@ def test_a_card_a_brain_drew_whose_ok_runs_the_lowering_asks_even_on_a_clean_tur
     w.ck.submit("tidy up")
     ui = [e for e in w.ck.events() if e["type"] == "ui"][-1]["ui"]
     assert w.ck.ui_event(ui, 0)["ok"]
-    assert w.ck.levels.level == "moderate" and w.ck._held and any("lower security" in t for t in out(w.ck))
+    assert w.ck.levels.level == "moderate" and w.ck._held and any("lower security" in t and "web text" not in t for t in out(w.ck))
     w.ck.submit(":approve")
     assert w.ck.levels.level == "open"
 

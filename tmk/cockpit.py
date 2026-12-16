@@ -3426,7 +3426,8 @@ class Cockpit:
             return
         verdict = self._lower_verdict()
         if verdict == "ask" and not approved:
-            raise _Hold(action, trust, f"it would lower security to {word}, and web text shaped this request: only you can say that")
+            why = "web text shaped this request" if self._web_raw() else "a button of an app that is not the shipped security app asked for it"
+            raise _Hold(action, trust, f"it would lower security to {word}, and {why}: only you can say that")
         if verdict not in ("yes", "ask"):
             raise _Fail(f"security: {verdict}")
 
