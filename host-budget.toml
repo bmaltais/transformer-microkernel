@@ -329,7 +329,7 @@ why = "limits that were only caution are raised (skill when 200 to 1000, prompt 
 
 [[raise]]
 date = "2026-12-16"
-pr = 189
+pr = 188
 by = 75
 service = "engine"
 why = "an app (Under the hood) must see every engine, not only the cockpit's: roles, pid, device, tokens and a rate over seconds, and each app's lane tokens, are counters that live in host memory (Runtime._spend, Instance._tokens) and nothing else reads them; OS route considered: a grown tool or app cannot read host counters, so the smallest seam is one fact /sys/engines.json that an app binds like the others"
