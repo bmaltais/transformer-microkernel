@@ -351,7 +351,9 @@ def _run(cmd, data, cancel, timeout, who, cwd=None, on_chunk=None, env=None):
                 raise Cancelled(f"{who}: cancelled")
             if why := patience.spent():
                 _kill_group(p)
-                raise BrainError(f"{TRANSPORT} {who}: timed out, {why}")
+                timed = BrainError(f"{TRANSPORT} {who}: timed out, {why}")
+                timed.output = b"".join(out).decode(errors="replace")      # what it printed before (a run that hung after a tool event: AgentBrain._exec reads it)
+                raise timed
         err.seek(0)
         text = err.read(4096)
     finally:
@@ -369,7 +371,7 @@ def _run(cmd, data, cancel, timeout, who, cwd=None, on_chunk=None, env=None):
                 pass
     if p.returncode != 0:
         failed = BrainError(f"{who}: exited {p.returncode}: {text.decode(errors='replace').strip()[:200]}")
-        failed.output = b"".join(out).decode(errors="replace")      # what it printed before: a run that failed may have run a tool (AgentBrain._exec reads it)
+        failed.output = b"".join(out).decode(errors="replace")      # what it printed before: a run that failed may have run a tool (AgentBrain._exec reads it, as it does for a timeout)
         raise failed
     return b"".join(out).decode(errors="replace")
 
@@ -620,7 +622,10 @@ PROFILE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 _PARSERS = ("claude-stream-json", "copilot-jsonl")
 _PROFILE_KEYS = {"exe", "parser", "argv", "tools_off", "format", "model_argv", "effort_argv", "env", "files", "stdin", "live", "vision",
                  "model", "models", "efforts", "model_efforts", "probe", "version_argv", "credit_usd", "prompt_prefix", "clean_env", "env_pass", "escape_at"}
-_ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_", "TERM", "TMPDIR", "XDG_", "DBUS_SESSION_BUS_ADDRESS", "SSL_CERT", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")      # what a `clean_env` CLI gets of ours (by start of name)
+_ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TERM", "COLORTERM", "TZ", "SHELL", "TMPDIR", "DBUS_SESSION_BUS_ADDRESS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+             "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+             "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_SESSION_TYPE", "XDG_CONFIG_DIRS", "XDG_DATA_DIRS")      # what a `clean_env` CLI gets of ours: these exact names
+_ENV_FAMILY = ("LC_",)      # and every name that starts with these (a real family: LC_ALL, LC_CTYPE...)
 WORD_JOINER = "\u2060"      # invisible, and a model reads `@` + it + `path` as the path (grok's mention parser does not)
 _AT = re.compile(f"@(?!{WORD_JOINER})")
 _HOLE = re.compile(r"\{(exe|system|prompt|model|effort)\}")
@@ -728,12 +733,12 @@ def _parse_copilot(out, profile):
 _PARSE = {"claude-stream-json": _parse_stream, "copilot-jsonl": _parse_copilot}
 _TOOLISH = ("toolRequests", "tool_calls", "toolCalls", "toolUse", "tool_use")      # (a key with a dict or a list in it: copilot has a `tool_use` score, a number)
 _KNOWN = ("system", "user", "assistant", "thinking", "result", "retry", "stream_event", "rate_limit_event", "session.", "commands.", "subagent.", "instruction.", "model.")      # the event types of the CLIs of the profiles
-_BENIGN = ("session.tools_updated",)      # (an event of copilot's that every run has, with no tool in it)
+_TOOLS_UPDATED = "session.tools_updated"      # (an event of copilot's that every run has: its data names the model only (1.0.124); a list in it is a list of tools)
 
 
 def tool_events(out) -> tuple[int, int]:
     """(tools, odd) of the lines of an output. `tools`: the events that show a tool: an object anywhere in an event whose `type` has "tool" in it (tool_call, tool_use, server_tool_use, tool.execution_start)
-    or is function_call, or a non-empty list or object under toolRequests, tool_calls, toolCalls, toolUse or tool_use. `odd`: lines that are no JSON object, and events whose type is not one of `_KNOWN`:
+    or is function_call, or a non-empty list or object under toolRequests, tool_calls, toolCalls, toolUse or tool_use, or a `session.tools_updated` whose data holds a non-empty list or object (its tool list; the real one holds the model's name only). `odd`: lines that are no JSON object, and events whose type is not one of `_KNOWN`:
     output that cannot be read cannot show that no tool ran. What the self-check counts, and what an ordinary call refuses."""
     tools = odd = 0
     for raw in out.splitlines():
@@ -747,7 +752,8 @@ def tool_events(out) -> tuple[int, int]:
             item = stack.pop()
             if isinstance(item, dict):
                 kind = item.get("type").lower() if isinstance(item.get("type"), str) else ""
-                tools += ("tool" in kind and kind not in _BENIGN) or kind == "function_call" or any(isinstance(item.get(k), (dict, list)) and item[k] for k in _TOOLISH)
+                tools += (("tool" in kind and kind != _TOOLS_UPDATED) or kind == "function_call" or any(isinstance(item.get(k), (dict, list)) and item[k] for k in _TOOLISH)
+                          or (kind == _TOOLS_UPDATED and isinstance(item.get("data"), dict) and any(isinstance(v, (dict, list)) and v for v in item["data"].values())))
                 stack.extend(item.values())
             elif isinstance(item, list):
                 stack.extend(item)
@@ -788,11 +794,11 @@ class AgentBrain(Brain):
 
     @property
     def _env(self):
-        """The environment of the CLI: ours with the profile's on top (None, ours as it is, when the profile sets none); with `clean_env` only what `_ENV_KEEP` and the profile's `env_pass` name,
+        """The environment of the CLI: ours with the profile's on top (None, ours as it is, when the profile sets none); with `clean_env` only the names of `_ENV_KEEP` (exact; `_ENV_FAMILY` by start) and the profile's `env_pass`,
         because a CLI that is made to read a file by a word of the prompt (grok: `@/proc/self/environ`) would send our keys to its provider."""
         p = self.profile
         if p["clean_env"]:
-            return {**{k: v for k, v in os.environ.items() if k.startswith(_ENV_KEEP) or k in p["env_pass"]}, **p["env"]}
+            return {**{k: v for k, v in os.environ.items() if k in _ENV_KEEP or k.startswith(_ENV_FAMILY) or k in p["env_pass"]}, **p["env"]}
         return {**os.environ, **p["env"]} if p["env"] else None
 
     def _argv(self, system, model=None, effort=None, prompt=""):
@@ -810,7 +816,7 @@ class AgentBrain(Brain):
         return argv
 
     def _exec(self, system, prompt, cancel, model=None, effort=None, extra=None):
-        """One run of the CLI: its stdout. The folder it runs in is empty but for the profile's files (and `extra`, name to text), and goes with the call. A run that fails after it showed a tool turns the brain off too."""
+        """One run of the CLI: its stdout. The folder it runs in is empty but for the profile's files (and `extra`, name to text), and goes with the call. A run that fails or times out after it showed a tool turns the brain off too."""
         p = self.profile
         prompt = p["prompt_prefix"] + prompt      # (a prompt that starts with `/name` runs a skill in grok)
         if p["escape_at"]:      # (`@path` in the text of a prompt attaches the file in grok, whoever wrote it: the person, a page, a file)

@@ -18,7 +18,7 @@ from tmk.brains import AgentBrain, BrainError, ClaudeBrain
 @pytest.fixture
 def cli(tmp_path, monkeypatch):
     """`make(flavor, tools=, version=, fail=)`: an AgentBrain of the shipped profile of that name whose exe is the fake CLI; `checks` is a folder of the test's; the log of its runs is `.log`."""
-    monkeypatch.setattr(B, "_ENV_KEEP", (*B._ENV_KEEP, "FAKE_"))      # (the fake CLI is told what to do by its environment)
+    monkeypatch.setattr(B, "_ENV_FAMILY", (*B._ENV_FAMILY, "FAKE_"))      # (the fake CLI is told what to do by its environment)
 
     def make(flavor, tools="none", version="fake 1.0", fail=False, name=None, exe_path=None, **kw):
         exe, log = fake_agent.install(tmp_path, flavor)
@@ -118,6 +118,18 @@ def test_grok_gets_no_at_mention_in_the_prompt_or_the_system_text_and_its_answer
     assert run["prompt"] == f"Input:\nread @{WJ}/etc/hostname" and run["system"] == f"rules: @{WJ}run and @{WJ}fetch" and "@/" not in run["prompt"] + run["system"]
     monkeypatch.setattr(b, "_exec", lambda *a, **k: json.dumps({"type": "result", "result": f"@{WJ}run x", "is_error": False}))
     assert b.ask("S", "q") == "@run x"      # the request line the brain writes is what tmk reads
+
+
+def test_a_clean_env_passes_exact_names_and_the_lc_family_not_names_that_only_start_like_them(cli, monkeypatch):
+    for name in ("PATHOLOGICAL_SECRET", "XDG_FOO_TOKEN", "TERMINAL_KEY", "HOMEBREW_TOKEN", "SSL_CERT_SECRET", "LANGUAGE_PACK_KEY"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1")
+    b = cli("copilot")
+    assert ask(b) == "pong"
+    got = set(fake_agent.runs(b.log)[-1]["environ"])
+    assert not got & {"PATHOLOGICAL_SECRET", "XDG_FOO_TOKEN", "TERMINAL_KEY", "HOMEBREW_TOKEN", "SSL_CERT_SECRET", "LANGUAGE_PACK_KEY"}
+    assert {"PATH", "LC_ALL", "XDG_RUNTIME_DIR"} <= got
 
 
 def test_copilot_has_no_prefix_and_no_environment_of_ours(cli, monkeypatch):
@@ -239,6 +251,8 @@ def test_tool_events_are_counted_in_any_json_line_and_unreadable_output_is_odd()
             {"type": "session.auto_mode_resolved", "data": {"categoryScores": {"tool_use": 0.04}}}]
     assert B.tool_events("\n".join(map(json.dumps, calm))) == (0, 1)      # {"type": "x"} is an unknown type
     assert B.tool_events("\n".join(map(json.dumps, calm[:2] + calm[3:]))) == (0, 0)      # (a `tool_use` score is a number)
+    updated = lambda data: B.tool_events(json.dumps({"type": "session.tools_updated", "data": data}))          # (copilot's event: the real one names the model only)
+    assert updated({"model": "m"}) == (0, 0) and updated({"model": "m", "tools": []}) == (0, 0) and updated({"tools": ["bash"]}) == (1, 0) and updated({"x": {"tools": ["bash"]}}) == (1, 0)
     assert B.tool_events("bash\nread_file") == (0, 2) and B.tool_events('{"type": "assistant",\n "x": 1}') == (0, 2) and B.tool_events("") == (0, 0)      # JSON over several lines does not parse: odd
 
 
@@ -364,6 +378,18 @@ def test_a_run_that_showed_a_tool_and_then_failed_still_turns_the_brain_off(cli,
     b = cli("grok", tools="none")
     assert b.check() == ""
     monkeypatch.setenv("FAKE_FAIL", "tool")
+    with pytest.raises(BrainError, match="tool event"):
+        ask(b)
+    monkeypatch.delenv("FAKE_FAIL")
+    with pytest.raises(BrainError, match="switched off"):
+        ask(b)
+
+
+def test_a_run_that_showed_a_tool_and_then_hung_until_the_timeout_still_turns_the_brain_off(cli, monkeypatch):
+    b = cli("grok", tools="none")
+    assert b.check() == ""
+    monkeypatch.setenv("FAKE_FAIL", "hang")
+    b.timeout = 1.5
     with pytest.raises(BrainError, match="tool event"):
         ask(b)
     monkeypatch.delenv("FAKE_FAIL")
