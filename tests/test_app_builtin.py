@@ -1,7 +1,7 @@
 """The `app` builtin (kernel/builtins/app.c): one event of one window of an app, in the kernel. The kernel runs here as the original wasm in wasmtime with a
-TinyHost behind the files (tests/vfs_host.py) serving the `/app` tree, as tests/test_json_builtin.py does. The expression tables are test_uiexpr.py's, run through
-the one door there is: a handler `{"do": [{"set": {"r": EXPR}}]}` and the line `=r JSON` it prints (`! WHY` when the event fails). The Python engine (tmk/uiexpr.py)
-is the reference. Where a float shows in it and a decimal here, the case is in DIFFS with what each gives."""
+TinyHost behind the files (tests/vfs_host.py) serving the `/app` tree, as tests/test_json_builtin.py does. The expression tables run through
+the one door there is: a handler `{"do": [{"set": {"r": EXPR}}]}` and the line `=r JSON` it prints (`! WHY` when the event fails). Numbers are decimal text, not floats (0.1 + 0.2 is 0.3
+and 1.5 * 2 is 3): the cases that show it are in DIFFS and FUNC_DIFFS."""
 import json as pyjson
 import os
 import struct
@@ -154,7 +154,7 @@ def D(x):
     return Decimal(x)
 
 
-# ---- values and operators: test_uiexpr.py's table (the part without functions). A number is a Decimal here; True is the one bool.
+# ---- values and operators (the part without functions). A number is a Decimal here; True is the one bool.
 WHAT = [
     ("=1 + 2 * 3", 7), ("=(1 + 2) * 3", 9), ("=7 // 2", 3), ("=-7 // 2", -4), ("=7 % 4", 3), ("=1 / 4", D("0.25")), ("=-a", -3), ("=+a", 3), ("=not a", False),
     ("=a + b", D("7.5")), ("=s + s", "hihi"), ("=[1, 2] + [3]", [1, 2, 3]), ("=a < b", True), ("=1 < a < 5", True), ("=1 < a < 2", False), ("=a == 3", True),
@@ -188,20 +188,18 @@ def test_what_it_computes(batch):
         assert _same(g, _norm(want)), (src, g, want)
 
 
-# Where the python engine shows a float and the kernel a decimal: (source, python's value, the kernel's)
+# What a decimal gives where a binary float would not: (source, the kernel's value)
 DIFFS = [
-    ("=0.1 + 0.2", 0.30000000000000004, D("0.3")),                  # a binary float; decimals add exactly
-    ("=2 / 3 * 3", 2.0, D("1.999999998")),                          # 9 fraction digits, the floor rule: 0.666666666 * 3
-    ("=1.5 * 2", 3.0, D("3")),                                      # python shows 3.0; a decimal 3 is 3
-    ("=1 / 3 * 3", 1.0, D("0.999999999")),
-    ("=10 / 4", 2.5, D("2.5")),
+    ("=0.1 + 0.2", D("0.3")),                  # a binary float is 0.30000000000000004; decimals add exactly
+    ("=2 / 3 * 3", D("1.999999998")),          # 9 fraction digits, the floor rule: 0.666666666 * 3
+    ("=1.5 * 2", D("3")),                      # not 3.0
+    ("=1 / 3 * 3", D("0.999999999")),
+    ("=10 / 4", D("2.5")),
 ]
 
 
-@pytest.mark.parametrize("src, py, ours", DIFFS)
-def test_where_a_float_and_a_decimal_differ(src, py, ours):
-    from tmk.uiexpr import evaluate
-    assert evaluate(src, N) == py
+@pytest.mark.parametrize("src, ours", DIFFS)
+def test_where_a_float_and_a_decimal_differ(src, ours):
     assert _same(values([src], N)[0], ours)
 
 
@@ -233,7 +231,7 @@ def test_what_it_refuses_says_why_and_the_failure_names_its_place(batch):
         assert g.startswith("handler h") and " step 1 (set 'r')" in g, g
 
 
-# ---- the functions: the same table, the cases of the first python test that name one. `x` marks a case the python engine answers with a float.
+# ---- the functions. `x` marks a case where a float would answer differently.
 FUNCS = [
     ("=str(0.1 + 0.2)", "0.3"), ("=str(3.0)", "3"), ("=str(-0.0)", "0"), ("=str(None)", ""), ("=str(True)", "true"), ("=str(12)", "12"),
     ("=round(2.567, 2)", D("2.57")), ("=round(2.5)", 3), ("=round(-2.5)", -3), ("=round(2.675, 2)", D("2.68")), ("=round(7)", 7), ("=round(z)", None),
@@ -283,19 +281,16 @@ def test_the_functions_compute_what_the_python_table_says(batch):
 
 
 FUNC_DIFFS = [
-    ("=str(1/3)", "0.333333333333333", "0.333333333"),                 # 15 significant digits for a float; a decimal keeps its 9 fraction digits
-    ("=str(2 / 3 * 3)", "2", "1.999999998"),
-    ("=num('1e3')", 1000.0, D("1000")),
-    ("=fmt(2.675, 2)", "2.67", "2.68"),                                  # the binary float 2.675 is below the tie; the decimal is on it, and rounds half up
-    ("=pct(2.5)", "2%", "3%"),                                           # python's format rounds half to even
+    ("=str(1/3)", "0.333333333"),                 # a decimal keeps its 9 fraction digits
+    ("=str(2 / 3 * 3)", "1.999999998"),
+    ("=num('1e3')", D("1000")),
+    ("=fmt(2.675, 2)", "2.68"),                   # the decimal is on the tie, and rounds half up
+    ("=pct(2.5)", "3%"),
 ]
 
 
-@pytest.mark.parametrize("src, py, ours", FUNC_DIFFS)
-def test_where_a_function_gives_another_text_than_python(src, py, ours):
-    from tmk.uiexpr import evaluate
-    got = evaluate(src, N)
-    assert got == py or got == float(py)
+@pytest.mark.parametrize("src, ours", FUNC_DIFFS)
+def test_where_a_function_gives_another_text_than_a_float_would(src, ours):
     assert _same(values([src], N)[0], _norm(ours) if not isinstance(ours, str) else ours)
 
 

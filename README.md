@@ -668,7 +668,7 @@ tmk/metrics.py, theme.py Figures of the terminal's stats panel; colours and font
 tmk/security.py, policy.py, gate.py   Secrets, trust and the profiles that limit a brain
 tmk/manifest.py, introspect.py       What each layer says about itself; /sys/layers.json and explain
 tmk/packs.py             Export, import, list and remove packs (python -m tmk.packs)
-tmk/uiexpr.py, apps.py   The expression language and the app definitions: apps are data, never code (M6)
+apps.py, applane.py     The app definitions and their state; the engine that runs them is the kernel's `app` builtin in the lane (apps are data, never code, M6)
 tmk/appspec.py           An app written as a folder of commented spec files, compiled into that definition (python -m tmk.appspec)
 tmk/uilayer.py, style.py ui.tmk and style.tmk: the apps, keys and layout; the look (M6)
 tmk/uifiles.py           /sys/ui/NAME/layout, screen and definition: how an app's window was drawn and the app as stored, /sys/ui/desktop: which window covers which, what is minimized, focused, in the Dock or wrong in the page, and /sys/cmd/NAME: the source of a grown command, as read-only files a brain reads (#80)

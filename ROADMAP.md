@@ -248,7 +248,7 @@ Open:
 ### M6 status ([#27](https://github.com/bmaltais/transformer-microkernel/issues/27))
 Done: `ui.tmk` (the apps, the function keys, the layout, what opens at start) and `style.tmk` (theme, font, density, window tokens), both `PACK` layers with a
 rollback copy per change, undo (`:undo-ui`), quarantine of a damaged file and a poll for a file changed by hand; apps as data (`tmk/apps.py`, a bounded total expression language in
-`tmk/uiexpr.py`, `display`, `meters` and `buttons` blocks) with three that ship (`calc`, `sysmon`, `telemetry`); read-only data for them (`tmk/sources.py`: `host.*`, `tmk.*`); the
+the app engine (the `app` builtin, `kernel/builtins/app.c`), `display`, `meters` and `buttons` blocks) with three that ship (`calc`, `sysmon`, `telemetry`); read-only data for them (`tmk/sources.py`: `host.*`, `tmk.*`); the
 `Desktop` shared by both frontends (windows, a clock for the apps, quiet reads through `Cockpit.peek`, trust of a window); windows in the
 terminal (panes, the Apps panel, the key bar from `ui.tmk`) and in the browser (windows, dock, launcher, settings, a desktop layout); the actions `app open_app`
 for a brain, on a typed line only; the typed lines `:app :close :undo-ui` (an app is removed by `rm -r /sys/ui/NAME`), and the files `/etc/keys/KEY`, `/etc/style/KEY` and `/etc/desk/{layout,autostart}` (written by a line, applied after it).

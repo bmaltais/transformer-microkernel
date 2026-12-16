@@ -96,7 +96,7 @@ Not done: files in host folders behind virtual mounts (goal 4's second tier) nee
             \                                            /
              Desktop (tmk/desktop.py)      one per cockpit: the windows, the clock of the apps, the frames both frontends draw
             /        |         \
-   apps.py + uiexpr.py   sources.py        ui.tmk (uilayer.py), style.tmk (style.py)
+   apps.py + applane.py  sources.py        ui.tmk (uilayer.py), style.tmk (style.py)
    (an app: data, a      (host.* and       (what is shown, how it looks; one writer each)
     total language)       tmk.* readings)
              |
@@ -224,7 +224,7 @@ and `act`, so a test never sees an index; an id that is not in sight, an act tha
 
 | Module | Holds |
 |---|---|
-| `tmk/uiexpr.py` | the expression language of a definition: a subset of Python expressions parsed with `ast`, walked by our own evaluator (never `eval`), bounded in size, depth and steps, every failure one `ExprError` |
+| `kernel/builtins/app.c` | the expression language, the handlers and the view of an app: the only app engine, run by `tmk/applane.py` on the lane kernel; its token limit bounds every event and frame |
 | `tmk/apps.py` | `validate_app`, `trial` and `Instance` (state, events, frames, the effects it asks the host for: a quiet read, a visible turn, a request, `open`, `close`; the replies and failures of requests; the `at`, `every` and `when` triggers) of an app definition; the bundled apps of `packs/apps/*.json` (`sysmon`, `calc`, `telemetry`) |
 | `tmk/appspec.py` | a spec folder (`examples/apps/*`: commented TOML, permissions, `tests.spec`) compiled into that same definition and checked; `:app DIR` installs it, `python -m tmk.appspec DIR` only checks. The permissions are compared with `policy.check_line` and the profile before the install; a running line is judged by the gate as ever |
 | `tmk/ui_schema.py` | the blocks (`display`, `meters`, `buttons` and `tree` next to the older ones) and the `on` callbacks that only an app frame may carry; `pane`, an app's marker for a column, and `variant`/`align` of `buttons` |
