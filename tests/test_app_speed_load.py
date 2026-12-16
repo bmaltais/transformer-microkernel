@@ -76,7 +76,6 @@ def p95(times):
 
 
 def test_click_to_frame_stays_under_100_ms_while_a_build_of_a_20_kb_tool_holds_the_live_engine(tmp_path, monkeypatch):
-    monkeypatch.setenv("TMK_APP_ENGINE", "kernel")
     assert len(big_tool("x")) > 20_000
     rt = Runtime(str(tmp_path / "state"))
     w = World(tmp_path, (FakeBrain("b", []),), runtime=rt)
@@ -85,7 +84,7 @@ def test_click_to_frame_stays_under_100_ms_while_a_build_of_a_20_kb_tool_holds_t
         w.ui.put_app("todo", TODO, "user")
         applane.lane().up.wait(applane.START_WAIT)
         sw, td = w.desk.open("stopwatch"), w.desk.open("todo")
-        assert isinstance(w.desk._wins[sw].inst, A.KernelInstance) and isinstance(w.desk._wins[td].inst, A.KernelInstance)
+        assert isinstance(w.desk._wins[sw].inst, A.Instance) and isinstance(w.desk._wins[td].inst, A.Instance)
         form = next(b["id"] for b in w.win(td)["frame"]["blocks"] if b["type"] == "form")
         labels = ["Start", "Lap", "Lap", "Reset"]
         for _ in range(3):      # (warm: the first events read the weights into the caches)
