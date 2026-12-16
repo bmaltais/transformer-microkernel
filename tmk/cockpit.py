@@ -106,7 +106,7 @@ from .prompting import no_brain_managed as _no_brain_managed
 from .prompting import textual as _textual
 from .prompting import why_not as _why_not
 from .reflex import key as reflex_key
-from .runtime import ENTRY_KEYS, FILE_MAX, HARD_TOKENS, Held
+from .runtime import ENTRY_KEYS, FILE_MAX, HARD_TOKENS, Held, engines
 from .security import BARE, DEFAULT, LEVELS, ORDER, Trust
 from .shell import sanitize
 from .sleep import IdleLoop, Sleeper
@@ -3913,6 +3913,7 @@ class Cockpit:
                 "telemetry": lambda: ({**self.telemetry(), "idle": round(time.monotonic() - self._last_act, 1)}, None), "brains": lambda: (self.gate.tokens.snapshot(), None),
                 "stats": desk(lambda d: (d._stats(), None), (None, None)), "scores": scores, "layers": layers, "calls": calls, "net": net, "requests": requests, "changes": changes,
                 "apps": desk(lambda d: (d.listing(), self.desktop.ui.text_trust()), ([], None)),
+                "engines": lambda: ({"engines": engines(), "apps": self.desktop.lane_tokens() if self.desktop is not None else []}, None),
                 "evolution": lambda: (self.evolution.rows() if self.evolution is not None else [], None)}
 
     def read_text(self, path):
@@ -3981,7 +3982,7 @@ def open_cockpit(opts):
     policy, policy_note = P.load(state)
     brains = load_brains(brains_file)     # before the weights boot: a typo in the registry should fail at once
     caps = [n for n in (getattr(opts, "turn_max_tokens", 0), P.effective(policy).turn_tokens) if n]
-    runtime = Runtime(state, threads=getattr(opts, "threads", 1), **{k: v for k, v in (
+    runtime = Runtime(state, threads=getattr(opts, "threads", 1), role="live", **{k: v for k, v in (
         ("turn_max_tokens", min(caps) if caps else 0), ("turn_timeout_ms", getattr(opts, "turn_timeout_ms", 0))) if v})
     store = open_store(runtime.state)     # after the mount: a damaged user-fs.tmk has been set aside by then
     from .evo import Evolution

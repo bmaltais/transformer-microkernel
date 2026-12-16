@@ -377,8 +377,16 @@ Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
 .stats() -> dict                      # tok_s, context_tokens, instructions, tools, weights_mb, post, refreshes, engine_mb (None off Linux),
                                       # dma_reads, dma_read_bytes, dma_writes, dma_write_bytes (this process, tmk/dma.py)
 .layers() -> list[dict]               # the Base ROM and every *.tmk of the state dir; type from the 64-byte header
+.engine() -> dict                     # one row of the fact `engines`: role, pid, device, threads, tokens, busy_s, tok_s, busy, window_s, rss_mb
 .close()
 ```
+- **Engines and their counters.** Every engine of the process that has a `role` (`Runtime(role=)`: `live` is the cockpit's, `lane` the app lane's, `bar` the input bar's, `shadow` an arena copy) is in `runtime.ENGINES`;
+  `runtime.engines()` gives one row each, the live one first, and is the fact `/sys/engines.json` (`tmk.engines`) beside `apps`, `[{name, tokens, tok_s, open}]`: what each app has cost the lane since tmk started
+  (`Instance.tokens`, kept by `Desktop` across closed windows; an event the lane gave up on is booked as the whole `applane.LIMIT`, so this is the one charged figure; the engine's own `tokens` are measured). Measured: `tokens` and `busy_s`
+  are sums over every line the engine ran (`Runtime._spend`: the session's own `generated_tokens` and `wall_seconds`, so a line taken back counts its time and no tokens; the boot of the engine is no line), `device` is the flag the
+  engine was started with (`Session.device`: a live shell is always `cpu`), `pid` and `rss_mb` are the process's. `tok_s` and `busy` (the share of the time inside a line, 0 to 1) are over the last `Rate.WINDOW` (5) seconds
+  of readings of those sums: no timer, a reading is the sample, and `window_s` says how long it measured (the first reading after a quiet gap averages the gap; 0 at rest). Cost of a reading: about 50 microseconds, 400 bytes of JSON; an
+  app that binds it reads about 280k kernel tokens a tick on top of its own (measured), so bind it in the tab that shows it and not for every frame.
 - A cancelled turn reports `aborted: "cancelled"` (`run`, `build`, `edit_tools`) or raises (`details`). `put_files` cannot be cancelled: it is one write that
   is done or refused, never half a file. A missing path raises `FileNotFoundError`; a state dir in use raises
   `StateLocked`; a line over 511 bytes raises `ValueError`.

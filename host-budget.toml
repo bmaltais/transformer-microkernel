@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39699
+lines = 39774
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -326,3 +326,10 @@ pr = 187
 by = 2
 service = "brain"
 why = "limits that were only caution are raised (skill when 200 to 1000, prompt clips, memory room): the two lines are one constant row for what goes back to a brain and one clamp that gives a memory layer saved with fewer slots the room of today; OS route considered: they are host prompt and layer-load constants"
+
+[[raise]]
+date = "2026-12-16"
+pr = 189
+by = 75
+service = "engine"
+why = "an app (Under the hood) must see every engine, not only the cockpit's: roles, pid, device, tokens and a rate over seconds, and each app's lane tokens, are counters that live in host memory (Runtime._spend, Instance._tokens) and nothing else reads them; OS route considered: a grown tool or app cannot read host counters, so the smallest seam is one fact /sys/engines.json that an app binds like the others"
