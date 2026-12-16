@@ -1,9 +1,10 @@
 // The block renderer: what a window or a card of tmk draws from a frame's blocks. The desktop (desktop/, built in tmk/web/desk/) imports
 // this one file from the server (`/blocks.js`), so a change here reaches it without a build. Everything a brain or the kernel wrote goes in with textContent.
-// The page gives it what it cannot own: `setHost({api, note, front})`, the way to the server, to the page's note line and (the desktop only) to a window's raise.
+// The page gives it what it cannot own: `setHost({api, note, front, dock, act})`, the way to the server, to the page's note line and (the desktop only) to a window's raise, to the Dock's
+// layout (`dock`) and to what a click in the Dock's face asks of the windows (`act`).
 "use strict";
 
-const host = { api: null, note: null, front: null };
+const host = { api: null, note: null, front: null, dock: null, act: null };
 export function setHost(h) {
   Object.assign(host, h);
 }
@@ -467,9 +468,9 @@ window.addEventListener("message", (e) => {
 
 // ---- a face: the web page of an app (tmk/face.py) ---------------------------------------------------------------------
 // A frame that holds `face` is drawn as an iframe of the window, sandboxed like an html block, whose document the server makes for the window (`/api/desk_face`, served from
-// /frame/<id>). The state goes into it as messages ({tmk:"state"}), and out of it come only seven: `call` (the name of a handler of the app and its values, after a click or
+// /frame/<id>). The state goes into it as messages ({tmk:"state"}), and out of it come only these: `call` (the name of a handler of the app and its values, after a click or
 // a key in that frame, as an html block's callbacks), `set` (declared state, the server checks the names), `key` (a key the app maps), `up` (a shortcut of the desktop) and
-// `seen` (how the bridge measured the page, for a brain to read: data only, built again here from the fields it knows, `faceReport`) and `pressed` (the bridge has done a brain's press: it only ends the wait of the `use`). A `call` or `set` tagged with the token of a press (`pressOf`) is a brain's, on the server's word and not for a gesture. The
+// `seen` (how the bridge measured the page, for a brain to read: data only, built again here from the fields it knows, `faceReport`), `pressed` (the bridge has done a brain's press: it only ends the wait of the `use`) and, from the Dock's face only, `dock`, `bar` and `act` (below). A `call` or `set` tagged with the token of a press (`pressOf`) is a brain's, on the server's word and not for a gesture. The
 // server decides what each means: it checks the handler's name and the values against the app's definition.
 // None of them is ever a line: a window's input bar (a definition's `line`) is the page's own, outside this frame (bridge.ts `paintLine`), and sends /api/desk_line only for text a person
 // typed in it. Do not add a message that reaches that route (AGENTS.md rule 16, "A window's line"; tests/test_desk_line.py).
@@ -478,7 +479,7 @@ const lookOf = () => document.documentElement.dataset.theme || (matchMedia("(pre
 function faceState(fc) {
   const f = fc.f;      // a state that waits for the answer of a `set` (its frame is not here yet) or for the frame's document is not told: the face holds what it set until the frame that has it
   if (!fc.ready || !f || fc.iframe.contentWindow == null || f.rev < fc.waitRev) return;
-  fc.iframe.contentWindow.postMessage({ tmk: "state", state: { ...f.face.data, ...f.face.state }, keys: f.keys || [], ack: fc.acked, look: lookOf(), rev: f.rev }, "*");
+  fc.iframe.contentWindow.postMessage({ tmk: "state", state: { ...f.face.data, ...f.face.state, ...fc.w.page }, keys: f.keys || [], ack: fc.acked, look: lookOf(), rev: f.rev }, "*");
 }
 
 // A failed load leaves the stamp as it was, and is tried again with the next frame and by a timer (a static app has no next frame): after 1 s, 2 s, 4 s ... 30 s, six times.
@@ -526,6 +527,11 @@ function faceFrame(w, f) {
   fc.f = f;
   if (f.face.stamp !== fc.loaded) void faceLoad(fc); else faceState(fc);
   return true;
+}
+
+/** The page changed what it adds to a window's state (`w.page`: the desktop's windows, for the Dock's face): the face is told again. */
+function faceSay(w) {
+  if (w.face) faceState(w.face);
 }
 
 function faceGone(w) {
@@ -635,6 +641,9 @@ function fromFace(fc, d) {
   if (d.tmk === "ready") { fc.epoch = fc.next; fc.ready = true; faceState(fc); return; }
   if (d.tmk === "gesture") { if (hasFocus(fc)) fc.armed = performance.now(); if (d.down === 1) raise(fc); return; }
   if (d.tmk === "seen") { const r = faceReport(d); if (r) { fc.seen = r; faceTell(fc); } return; }
+  // The Dock's face (the page says which window it is, `dock` of the host): where its shelf and tiles are, and what a click on a tile asks of the windows. The page checks every number; a click needs a person's gesture as a call does.
+  if (d.tmk === "dock" || d.tmk === "bar") { if (host.dock) host.dock(w, d); return; }
+  if (d.tmk === "act") { if (host.act && spend(fc)) host.act(w, d); return; }
   if (d.tmk === "set") {      // declared state, with no click (the page does not tell them apart: a face that sets state can do no more than the app lets it)
     if (!d.values || typeof d.values !== "object" || Array.isArray(d.values) || !Number.isInteger(d.n)) return;
     if (fc.epoch < 0) { fc.acked = Math.max(fc.acked, d.n); return; }      // (no document has said `ready` yet: this is the old one's, and it is answered as a refused set)
@@ -944,4 +953,4 @@ function keyName(e) {
 /** A field that takes the keys itself. */
 const typing = (n) => !!n && (/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) || n.isContentEditable);
 
-export { PAGE, app, block, buttons, chart, compactFmt, facePress, fillLast, form, fullFmt, h, inOrder, keyName, numFmt, pane, paintFrame, s, sendEvent, span, table, tree, typing };
+export { PAGE, app, block, buttons, chart, compactFmt, facePress, faceSay, fillLast, form, fullFmt, h, inOrder, keyName, numFmt, pane, paintFrame, s, sendEvent, span, table, tree, typing };
