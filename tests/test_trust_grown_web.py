@@ -113,3 +113,40 @@ def test_a_pack_of_tmks_own_repo_is_not_web_and_one_from_a_file_is(ck, tmp_path)
     f = pack_file(tmp_path, name="devkit", tools=(("peek", 'int peek() { puts("mine"); return 0; }'),))
     assert add_pack(ck, f)["ok"]
     assert tagged(ck).get("web") and not tagged(ck).get("shipped") and ck.gate.read_trust(P.line_effects("peek", "/", ck.runtime.tools())) == Trust.WEB
+
+
+# ---- the packs of tmk's own repo are in every world: built when a line first names a tool -----------------------------------------------
+def test_a_fresh_world_has_peek_with_no_pack_add_and_the_turn_stays_clean(ck):
+    assert "peek" not in ck.runtime.tools() and ck.runtime.tool_entries() == []
+    assert ask(ck)["ok"]
+    peek = tagged(ck)
+    assert peek["pack"] == "devkit" and peek["shipped"] and not peek.get("web") and peek["usage"] == "peek FILE TEXT"
+    assert ck.gate.read_trust(runs_peek(ck)) > Trust.WEB and ck._causes == []
+    dock = ck.desktop.ui.apps()["dock"]
+    assert not dock.web and FACE.replace("margin:0", "margin:0 ") in dock.definition["face"]
+    assert [e["name"] for e in ck.runtime.tool_entries()] == ["peek"]       # only the pack that a line named
+    assert ck.submit(":pack list")["ok"] and "devkit: ships with tmk, built here: peek" in [e["text"] for e in ck.events() if e["type"] == "output"][-1]
+
+
+def test_a_line_the_person_types_builds_the_shipped_tool_too_and_pack_remove_takes_it_away(ck):
+    assert ck.submit("peek /sys/ui/dock/definition shelf")["ok"]
+    assert "peek" in ck.runtime.tools() and tagged(ck)["shipped"] and "shelf" in [e["text"] for e in ck.events() if e["type"] == "output"][-1]
+    assert ck.submit(":pack remove devkit")["ok"] and "peek" not in ck.runtime.tools()
+    assert ck.submit(":pack add devkit")["ok"] and "peek" in ck.runtime.tools() and not tagged(ck).get("web")        # no file, no first showing: the repo's own
+
+
+def test_a_command_of_the_persons_own_keeps_its_name_and_so_does_their_pack_file(ck, tmp_path):
+    assert ck.runtime.build("peek", PEEK, "peek FILE TEXT", by="user")["ok"]
+    ask(ck)
+    assert tagged(ck)["source"] == PEEK and not tagged(ck).get("pack")
+    assert ck.submit(":rm-cmd peek")["ok"]
+    PK.import_pack(pack_file(tmp_path, name="devkit", tools=(("peek", 'int peek() { puts("mine"); return 0; }'),)), ck.runtime.state.path)
+    ask(ck)
+    assert "peek" not in ck.runtime.tools()          # their pack of that name is theirs to :pack add (shown first, web)
+
+
+def test_no_build_is_made_where_the_policy_forbids_building(ck):
+    ck.gate.policy = P.STRICT
+    assert not ck.gate.policy.build
+    ask(ck)
+    assert "peek" not in ck.runtime.tools()
