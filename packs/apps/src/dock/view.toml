@@ -1,0 +1,5 @@
+# What a terminal or a brain sees of it (the desktop draws the tiles itself).
+
+[[view]]
+type = "text"
+text = '="Dock: " + join(tiles, " ")'

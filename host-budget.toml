@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39393
+lines = 39434
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -69,6 +69,13 @@ pr = 159
 by = 167
 service = "files"
 why = "OS facts readable by lines and apps: /sys/NAME.json files for eleven readings (Facts, 0.25 s shared, no Runtime lock, labelled and scrubbed where they quote outside text; calls, net and requests private to apps that web text did not shape) and the sources of an app that bind them or a file (tmk.NAME, \"/PATH\")"
+
+[[raise]]
+date = "2026-12-16"
+pr = 170
+by = 41
+service = "draw"
+why = "the panel key: an OS app that is the Dock (9d). Its tiles are the state of the shipped app dock, so the desktop runs panel apps from their shipped definition (no install, no history), opens them at start, keeps them out of every window list and the cap of windows and refuses to close them, and the TUI draws none"
 
 # Every tmk/**/*.py maps to one service, or to "moving:N": it goes into the OS at move N of the
 # planned moves (N orders them; see docs/HOST-BOUNDARY.md).

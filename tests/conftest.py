@@ -17,6 +17,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -178,6 +179,10 @@ def ck(tmp_path):
     from tmk import security
     (tmp_path / "brains.toml").write_text("")
     ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=str(tmp_path / "brains.toml"), net=False, net_allow=[]))
+    for _ in range(500):      # (the panel apps open at start, on a thread of their own, and read and write the files of their state: a test starts after that, not in the middle of it)
+        if ck.desktop._named("dock") is not None and ck.desktop.flush():
+            break
+        time.sleep(0.02)
     ck.levels, ck.gate.lv = None, security.LEVELS[security.BARE]      # these tests are about the rules as written (moderate); tests/test_seclevel.py runs the levels
     ck.got = []
     ck.desktop.subscribe(ck.got.append)

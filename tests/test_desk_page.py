@@ -19,7 +19,7 @@ from cdp_page import CHROMIUM, IN_PROCESS, Browser
 from fill_cases import app as fill_app
 from test_desktop_cockpit import files_world, texts
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
-from web_fixtures import desk_page, desk_url, opened, still, ticks
+from web_fixtures import desk_page, desk_url, dock_ticks, opened, still, ticks
 
 from tmk import cockpit as C
 from tmk import netaccess as NA
@@ -264,6 +264,7 @@ def test_an_app_named_terminal_breaks_nothing_and_a_reload_shows_everything(live
     monkeypatch.setattr(w.desk, "_apps", lambda wins: [*real(wins), {**real(wins)[0], "name": "Bad-Name"}, {"title": "no name"}, real(wins)[0], {**real(wins)[0], "title": None}])
     w.desk.open("terminal")
     desk_page(page, ui)
+    dock_ticks(w)
     for again in (False, True):
         page.wait("document.querySelector('.tmk-app')", 10, "the window of the app")
         page.wait("document.querySelector('#dock [aria-label=Later]')", 10, "the list of apps")
@@ -362,6 +363,7 @@ def test_the_focused_window_gets_the_keys_after_a_launch_a_title_bar_and_a_dock_
     w, ui = live
     w.ui.put_app("keys", KEYS, "user")
     desk_page(page, ui)
+    dock_ticks(w)
     dv = "document.querySelector('.tmk-app .dv').textContent"
     page.wait("document.querySelector('#dock [aria-label=Keys]')", what="the list of apps")
     page.click_on("#dock-launcher")      # the launcher: the window opens by a click, and has the keys
@@ -377,7 +379,7 @@ def test_the_focused_window_gets_the_keys_after_a_launch_a_title_bar_and_a_dock_
     page.wait(f"{FOCUSED} === 'Terminal' && {IN_PROMPT}", what="the Terminal and its prompt")
     page.type("ab")
     assert page.eval(PROMPT) == "ab"
-    page.click_on("#win-tmk-w1 .wm-name")
+    page.click_on("#win-tmk-w2 .wm-name")      # (w1 is the dock app, a window of the desktop that is drawn nowhere)
     page.wait(f"{FOCUSED} === 'Keys' && {IN_APP}", what="the focus after the title bar")
     page.type("7")
     page.wait(f"{dv} === '47'", what="the key after the title bar")
@@ -1110,16 +1112,19 @@ def test_a_windows_menu_removes_its_app_and_undo_brings_it_back(live, page):
     w, ui = live
     w.ui.put_app("keys", KEYS, "user")
     opened(page, w, ui, "keys")
+    dock_ticks(w)
     page.wait("document.querySelector('#dock [aria-label=Keys]')", what="the tile")
     items = menu_of(page, "#dock [aria-label=Keys]")
     assert "Remove Keys" in items and "Undo last change" in items and "Close Window" in items
     page.eval("[...document.querySelectorAll('[role=menuitem]')].find((e) => e.textContent.trim() === 'Remove Keys').click()")
     page.wait(f"{LOG}.includes('Removed Keys')", 10, "the line")
+    dock_ticks(w)      # (the dock app takes the gone app's tile off)
     page.wait("!document.querySelector('#dock [aria-label=Keys]') && !document.querySelector('.tmk-app')", 10, "the app to be gone from the dock and the page")
     assert "keys" not in w.ui.apps()
     items = menu_of(page, "#dock [aria-label=Terminal]")
     assert "Undo last change" in items and "Remove Terminal" not in items      # the Terminal is not an app that can be removed
     page.eval("[...document.querySelectorAll('[role=menuitem]')].find((e) => e.textContent.trim() === 'Undo last change').click()")
+    dock_ticks(w)
     page.wait("document.querySelector('#dock [aria-label=Keys]')", 10, "the app to come back")
     assert "keys" in w.ui.apps()
 
@@ -1286,6 +1291,7 @@ def test_a_tile_taken_off_the_dock_stays_off_when_the_apps_change_and_after_a_re
     d = {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}
     w.ui.put_app("tiny", d, "user")
     desk_page(page, ui)
+    dock_ticks(w)
     page.wait("document.querySelector('#dock [aria-label=Tiny]')", what="the tile")
     r = page.rect("#dock [aria-label=Tiny]")
     page.mouse("mousePressed", r["cx"], r["cy"], button="right")
@@ -1294,7 +1300,7 @@ def test_a_tile_taken_off_the_dock_stays_off_when_the_apps_change_and_after_a_re
     page.eval("[...document.querySelectorAll('[role=menuitem]')].find((e) => /Remove/.test(e.textContent)).click()")
     page.wait("!document.querySelector('#dock [aria-label=Tiny]')", what="the tile to go")
     w.ui.put_app("other", {**d, "title": "Other"}, "user")      # any change of the apps: the tile does not come back
-    w.tick()      # (the desktop of this test is ticked by hand: its poll sends the change of the apps)
+    dock_ticks(w)      # (the desktop of this test is ticked by hand: its poll sends the change of the apps, and the dock app gives the new one its tile)
     page.wait("document.querySelector('#dock [aria-label=Other]')", what="the new tile")
     assert "Tiny" not in page.eval(DOCK)
     page.call("Page.reload")      # nor after a reload

@@ -608,6 +608,8 @@ class Desk:
 
     def open(self, win: dict, again=False):
         """`again`: a window docked or floated anew, which has the focus only when it had it."""
+        if win.get("panel"):      # a panel app is no window (tmk/apps.py)
+            return
         pane = self.panes.get(win["win"])
         if pane is not None:
             pane.mark(win.get("trust", ""))

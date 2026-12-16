@@ -1,0 +1,358 @@
+{
+ "name": "dock",
+ "def": {
+  "title": "Dock",
+  "about": "The Dock: the tiles and their order, kept as files.",
+  "state": {
+   "tiles": [
+    "tmk-os-terminal"
+   ],
+   "offered": [
+    "tmk-os-terminal"
+   ],
+   "c": 0,
+   "d": -1,
+   "e": -1,
+   "sig": "",
+   "walking": false,
+   "go": false,
+   "n": 0,
+   "names": []
+  },
+  "tick": 2000,
+  "data": {
+   "apps": "tmk.apps"
+  },
+  "on": {
+   "pin": {
+    "args": [
+     "id",
+     "at"
+    ],
+    "do": [
+     {
+      "if": "=not (id in tiles)",
+      "then": [
+       {
+        "set": {
+         "tiles": "=tiles + [id] if at < 0 else slice(tiles, 0, at) + [id] + slice(tiles, at)"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "unpin": {
+    "args": [
+     "id"
+    ],
+    "do": [
+     {
+      "if": "=id in tiles",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, id)"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "move": {
+    "args": [
+     "id",
+     "to"
+    ],
+    "do": [
+     {
+      "if": "=id in tiles",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, id) + [id] if to < 0 else slice(toggle(tiles, id), 0, to) + [id] + slice(toggle(tiles, id), to)"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "tick": {
+    "do": [
+     {
+      "if": "=sig != join(col(if_none(apps, []), \"name\"), \" \") + join(col(if_none(apps, []), \"installed\"), \" \")",
+      "then": [
+       {
+        "set": {
+         "sig": "=join(col(if_none(apps, []), \"name\"), \" \") + join(col(if_none(apps, []), \"installed\"), \" \")",
+         "n": "=sum(col(if_none(apps, []), \"installed\"))",
+         "names": "=col(sort(if_none(apps, []), \"installed\", True), \"name\")",
+         "c": 0,
+         "d": "=len(tiles) - 1",
+         "e": -2,
+         "walking": "=len(if_none(apps, [])) > 0",
+         "go": false
+        }
+       }
+      ]
+     },
+     {
+      "if": "=walking",
+      "then": [
+       {
+        "set": {
+         "go": "=not go"
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "walk": {
+    "do": [
+     {
+      "if": "=c + 0 < n and not (\"tmk-\" + get(names, c + 0, \"\") in offered)",
+      "then": [
+       {
+        "set": {
+         "tiles": "=tiles + [\"tmk-\" + get(names, c + 0, \"\")] if not (\"tmk-\" + get(names, c + 0, \"\") in tiles) else tiles",
+         "offered": "=offered + [\"tmk-\" + get(names, c + 0, \"\")]"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=c + 1 < n and not (\"tmk-\" + get(names, c + 1, \"\") in offered)",
+      "then": [
+       {
+        "set": {
+         "tiles": "=tiles + [\"tmk-\" + get(names, c + 1, \"\")] if not (\"tmk-\" + get(names, c + 1, \"\") in tiles) else tiles",
+         "offered": "=offered + [\"tmk-\" + get(names, c + 1, \"\")]"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=c + 2 < n and not (\"tmk-\" + get(names, c + 2, \"\") in offered)",
+      "then": [
+       {
+        "set": {
+         "tiles": "=tiles + [\"tmk-\" + get(names, c + 2, \"\")] if not (\"tmk-\" + get(names, c + 2, \"\") in tiles) else tiles",
+         "offered": "=offered + [\"tmk-\" + get(names, c + 2, \"\")]"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=c + 3 < n and not (\"tmk-\" + get(names, c + 3, \"\") in offered)",
+      "then": [
+       {
+        "set": {
+         "tiles": "=tiles + [\"tmk-\" + get(names, c + 3, \"\")] if not (\"tmk-\" + get(names, c + 3, \"\") in tiles) else tiles",
+         "offered": "=offered + [\"tmk-\" + get(names, c + 3, \"\")]"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=c + 4 < n and not (\"tmk-\" + get(names, c + 4, \"\") in offered)",
+      "then": [
+       {
+        "set": {
+         "tiles": "=tiles + [\"tmk-\" + get(names, c + 4, \"\")] if not (\"tmk-\" + get(names, c + 4, \"\") in tiles) else tiles",
+         "offered": "=offered + [\"tmk-\" + get(names, c + 4, \"\")]"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=c + 5 < n and not (\"tmk-\" + get(names, c + 5, \"\") in offered)",
+      "then": [
+       {
+        "set": {
+         "tiles": "=tiles + [\"tmk-\" + get(names, c + 5, \"\")] if not (\"tmk-\" + get(names, c + 5, \"\") in tiles) else tiles",
+         "offered": "=offered + [\"tmk-\" + get(names, c + 5, \"\")]"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=d - 0 >= 0 and get(tiles, d - 0, \"\") != \"\" and get(tiles, d - 0, \"\") != \"tmk-os-terminal\" and (not startswith(get(tiles, d - 0, \"\"), \"tmk-\") or get(find(apps, \"name\", slice(get(tiles, d - 0, \"\"), 4)), \"installed\", \"gone\") == \"gone\" or (not get(find(apps, \"name\", slice(get(tiles, d - 0, \"\"), 4)), \"installed\", False) and get(tiles, d - 0, \"\") in offered))",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, get(tiles, d - 0, \"\"))",
+         "offered": "=toggle(offered, get(tiles, d - 0, \"\")) if get(tiles, d - 0, \"\") in offered else offered"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=d - 1 >= 0 and get(tiles, d - 1, \"\") != \"\" and get(tiles, d - 1, \"\") != \"tmk-os-terminal\" and (not startswith(get(tiles, d - 1, \"\"), \"tmk-\") or get(find(apps, \"name\", slice(get(tiles, d - 1, \"\"), 4)), \"installed\", \"gone\") == \"gone\" or (not get(find(apps, \"name\", slice(get(tiles, d - 1, \"\"), 4)), \"installed\", False) and get(tiles, d - 1, \"\") in offered))",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, get(tiles, d - 1, \"\"))",
+         "offered": "=toggle(offered, get(tiles, d - 1, \"\")) if get(tiles, d - 1, \"\") in offered else offered"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=d - 2 >= 0 and get(tiles, d - 2, \"\") != \"\" and get(tiles, d - 2, \"\") != \"tmk-os-terminal\" and (not startswith(get(tiles, d - 2, \"\"), \"tmk-\") or get(find(apps, \"name\", slice(get(tiles, d - 2, \"\"), 4)), \"installed\", \"gone\") == \"gone\" or (not get(find(apps, \"name\", slice(get(tiles, d - 2, \"\"), 4)), \"installed\", False) and get(tiles, d - 2, \"\") in offered))",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, get(tiles, d - 2, \"\"))",
+         "offered": "=toggle(offered, get(tiles, d - 2, \"\")) if get(tiles, d - 2, \"\") in offered else offered"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=d - 3 >= 0 and get(tiles, d - 3, \"\") != \"\" and get(tiles, d - 3, \"\") != \"tmk-os-terminal\" and (not startswith(get(tiles, d - 3, \"\"), \"tmk-\") or get(find(apps, \"name\", slice(get(tiles, d - 3, \"\"), 4)), \"installed\", \"gone\") == \"gone\" or (not get(find(apps, \"name\", slice(get(tiles, d - 3, \"\"), 4)), \"installed\", False) and get(tiles, d - 3, \"\") in offered))",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, get(tiles, d - 3, \"\"))",
+         "offered": "=toggle(offered, get(tiles, d - 3, \"\")) if get(tiles, d - 3, \"\") in offered else offered"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=d - 4 >= 0 and get(tiles, d - 4, \"\") != \"\" and get(tiles, d - 4, \"\") != \"tmk-os-terminal\" and (not startswith(get(tiles, d - 4, \"\"), \"tmk-\") or get(find(apps, \"name\", slice(get(tiles, d - 4, \"\"), 4)), \"installed\", \"gone\") == \"gone\" or (not get(find(apps, \"name\", slice(get(tiles, d - 4, \"\"), 4)), \"installed\", False) and get(tiles, d - 4, \"\") in offered))",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, get(tiles, d - 4, \"\"))",
+         "offered": "=toggle(offered, get(tiles, d - 4, \"\")) if get(tiles, d - 4, \"\") in offered else offered"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=d - 5 >= 0 and get(tiles, d - 5, \"\") != \"\" and get(tiles, d - 5, \"\") != \"tmk-os-terminal\" and (not startswith(get(tiles, d - 5, \"\"), \"tmk-\") or get(find(apps, \"name\", slice(get(tiles, d - 5, \"\"), 4)), \"installed\", \"gone\") == \"gone\" or (not get(find(apps, \"name\", slice(get(tiles, d - 5, \"\"), 4)), \"installed\", False) and get(tiles, d - 5, \"\") in offered))",
+      "then": [
+       {
+        "set": {
+         "tiles": "=toggle(tiles, get(tiles, d - 5, \"\"))",
+         "offered": "=toggle(offered, get(tiles, d - 5, \"\")) if get(tiles, d - 5, \"\") in offered else offered"
+        }
+       }
+      ]
+     },
+     {
+      "set": {
+       "c": "=c + 6",
+       "d": "=max(d - 6, -1)"
+      }
+     },
+     {
+      "if": "=d < 0 and e == -2",
+      "then": [
+       {
+        "set": {
+         "e": "=len(offered) - 1"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=e - 0 >= 0 and get(offered, e - 0, \"\") != \"\" and get(offered, e - 0, \"\") != \"tmk-os-terminal\" and (not startswith(get(offered, e - 0, \"\"), \"tmk-\") or not get(find(apps, \"name\", slice(get(offered, e - 0, \"\"), 4)), \"installed\", False))",
+      "then": [
+       {
+        "set": {
+         "offered": "=toggle(offered, get(offered, e - 0, \"\"))"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=e - 1 >= 0 and get(offered, e - 1, \"\") != \"\" and get(offered, e - 1, \"\") != \"tmk-os-terminal\" and (not startswith(get(offered, e - 1, \"\"), \"tmk-\") or not get(find(apps, \"name\", slice(get(offered, e - 1, \"\"), 4)), \"installed\", False))",
+      "then": [
+       {
+        "set": {
+         "offered": "=toggle(offered, get(offered, e - 1, \"\"))"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=e - 2 >= 0 and get(offered, e - 2, \"\") != \"\" and get(offered, e - 2, \"\") != \"tmk-os-terminal\" and (not startswith(get(offered, e - 2, \"\"), \"tmk-\") or not get(find(apps, \"name\", slice(get(offered, e - 2, \"\"), 4)), \"installed\", False))",
+      "then": [
+       {
+        "set": {
+         "offered": "=toggle(offered, get(offered, e - 2, \"\"))"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=e - 3 >= 0 and get(offered, e - 3, \"\") != \"\" and get(offered, e - 3, \"\") != \"tmk-os-terminal\" and (not startswith(get(offered, e - 3, \"\"), \"tmk-\") or not get(find(apps, \"name\", slice(get(offered, e - 3, \"\"), 4)), \"installed\", False))",
+      "then": [
+       {
+        "set": {
+         "offered": "=toggle(offered, get(offered, e - 3, \"\"))"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=e - 4 >= 0 and get(offered, e - 4, \"\") != \"\" and get(offered, e - 4, \"\") != \"tmk-os-terminal\" and (not startswith(get(offered, e - 4, \"\"), \"tmk-\") or not get(find(apps, \"name\", slice(get(offered, e - 4, \"\"), 4)), \"installed\", False))",
+      "then": [
+       {
+        "set": {
+         "offered": "=toggle(offered, get(offered, e - 4, \"\"))"
+        }
+       }
+      ]
+     },
+     {
+      "if": "=e - 5 >= 0 and get(offered, e - 5, \"\") != \"\" and get(offered, e - 5, \"\") != \"tmk-os-terminal\" and (not startswith(get(offered, e - 5, \"\"), \"tmk-\") or not get(find(apps, \"name\", slice(get(offered, e - 5, \"\"), 4)), \"installed\", False))",
+      "then": [
+       {
+        "set": {
+         "offered": "=toggle(offered, get(offered, e - 5, \"\"))"
+        }
+       }
+      ]
+     },
+     {
+      "set": {
+       "e": "=max(e - 6, -1) if e >= 0 else e"
+      }
+     },
+     {
+      "if": "=c >= n and d < 0 and e == -1",
+      "then": [
+       {
+        "set": {
+         "walking": false
+        }
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "triggers": [
+   {
+    "when": "=walking and go",
+    "on": "walk"
+   }
+  ],
+  "view": [
+   {
+    "type": "text",
+    "text": "=\"Dock: \" + join(tiles, \" \")"
+   }
+  ],
+  "panel": "dock",
+  "face": "<!doctype html><meta charset=utf-8><p>The Dock. Its tiles are the file /apps/dock/state/tiles.</p>",
+  "window": {
+   "w": 320,
+   "h": 160
+  }
+ }
+}

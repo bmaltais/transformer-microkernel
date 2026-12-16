@@ -36,6 +36,14 @@ def live(world):  # noqa: F811
     ui.stop()
 
 
+def dock_ticks(w, n=4):
+    """The dock app (a panel app, opened at start by a real cockpit) of a World that is ticked by hand: open it, and let its clock walk the apps n times."""
+    w.desk.panels()
+    for _ in range(n):
+        w.sources.values["tmk.apps"] = w.desk.listing()      # (the World has no files of /sys: the fact of the apps is what the desktop lists)
+        w.tick(2.1)
+
+
 @pytest.fixture
 def waiting_site(world):  # noqa: F811
     """A page on a cockpit whose only brain waits for the Stop: a turn that asks it is parked (#34)."""

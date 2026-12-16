@@ -23,7 +23,7 @@ commented files, and **the folder is the source of the app**: you edit a file, t
 | `state.toml` | optional: what the app remembers, with its start values |
 | `handlers.toml` | optional: what each click, key, tick, answer or trigger does, the keys, and the `[[triggers]]` |
 | `data.toml` | optional: live values from tmk-os or this computer, and how often to read them |
-| `style.toml` | optional: the icon and the size of the window |
+| `style.toml` | optional: the icon and the size of the window; `panel` (`"dock"`: an app of the desktop itself, opened at start, in no window; only the shipped `dock` can have it, and web text never makes one) and `face` (a web page in one string; a spec app is blocks, but a panel app needs the shortest face so the desktop can call its handlers) |
 
 Other files (notes, a licence) may sit beside them; an unknown `.toml` is refused, since it is most often a misspelt name.
 

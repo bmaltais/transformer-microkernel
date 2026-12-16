@@ -1,0 +1,9 @@
+# The Dock's list as an app: which apps have a tile, in what order, and which were already offered one. The desktop draws the tiles (a panel app is no window: `panel = "dock"`);
+# the list is the files /apps/dock/state/tiles and /apps/dock/state/offered, so `cat` and `echo` work on it (a line that writes state is not history: `:undo` does not take it back). Tile ids are the desktop's app ids: tmk-NAME, and tmk-os-terminal.
+# It reads /sys/apps.json, which holds the installed apps and the ones that ship.
+
+[app]
+name = "dock"
+version = "1.0.0"
+summary = "The Dock: the tiles and their order, kept as files."
+title = "Dock"

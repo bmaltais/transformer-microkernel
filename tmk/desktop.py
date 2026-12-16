@@ -96,6 +96,7 @@ from .runtime import Held
 from .security import Trust
 from .sources import Sources
 from .ui_schema import UIError
+from .uilayer import Entry
 from .userfs import quote
 
 MAX_WINDOWS = 16
@@ -169,6 +170,11 @@ class _Win:
     @property
     def tick(self):
         return self.inst.defn.get("tick") if self.inst else None
+
+    @property
+    def panel(self) -> str:
+        """The `panel` of an app's definition (tmk/apps.py): part of the desktop, in no window of any frontend. Web text never makes one (a web-shaped app is a window)."""
+        return self.inst.defn.get("panel", "") if self.inst and not self.inst.shaped and self.name in A.PANELS else ""
 
     @property
     def trust(self):
@@ -568,6 +574,8 @@ class Desktop:
         out = []
         for n in sorted({*entries, *shipped}):
             d = entries[n].definition if n in entries else shipped[n]
+            if n in A.PANELS and d.get("panel") and not (n in entries and entries[n].web):      # not an app of the launcher or the lists (web text never makes one: it stays in them)
+                continue
             title = d["title"]
             out.append({"name": n, "title": n if A.is_expr(title) else title, "about": d.get("about", ""), "icon": d.get("icon", ""),
                         "key": mapped.get(f"app:{n}") if n in entries else d.get("key"),      # an installed app: the key that really opens it, else the one it suggests
@@ -598,7 +606,7 @@ class Desktop:
         frame, trust, d = self._view(w) if w.kind == "app" else (self._card_frame(w), w.trust, {})
         size = d.get("window") or {"w": 420, "h": 480}
         return {"win": w.id, "kind": w.kind, "name": w.name, "title": frame["title"], "icon": d.get("icon", ""), "w": size["w"], "h": size["h"],
-                "trust": self._marked(trust), "frame": frame, **({"test": True} if w.test else {})}
+                "trust": self._marked(trust), "frame": frame, **({"test": True} if w.test else {}), **({"panel": w.panel} if w.panel else {})}
 
     # ---- windows ----------------------------------------------------------------------------------------------------------------
     def open(self, name, install=True, focus=False, own=False):
@@ -618,6 +626,8 @@ class Desktop:
             applane.lane().up.wait(applane.START_WAIT)
         with self._sync_lock:
             win = self._named(name)
+            if win is not None and win.panel:      # one only, always open: nothing to raise
+                return win.id
             new = win is None
             if new:
                 self._room(name)
@@ -651,7 +661,7 @@ class Desktop:
         for it, so cards can never fill the cap and keep an app, a launcher or a key from opening; an app is never closed for room. `evict=False` only asks."""
         if self._named(name) is not None:
             return
-        wins = self._windows()
+        wins = [w for w in self._windows() if not w.panel]      # (a panel app is not a window of the person's)
         if len(wins) < MAX_WINDOWS:
             return
         cards = [w for w in wins if w.kind == "card"]
@@ -688,14 +698,14 @@ class Desktop:
 
     def _app(self, name, install):
         entries = self.ui.apps()
-        if name not in entries:
+        if name not in entries and name not in self._shipped_panels():
             if install and name in A.bundled():
                 self._install(name)
                 entries = self.ui.apps()
             if name not in entries:
                 raise ValueError(f"there is no app called {name} (cat /sys/apps.json lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
         self._track(entries)      # a new entry has no state: what a removed app of its name left is erased, queued before the window reads its files
-        entry = entries[name]
+        entry = entries.get(name) or self._shipped_panels()[name]
         inst = A.Instance(name, entry.definition, self._clock, checked=True, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
         saved = self._saved(name)
@@ -745,6 +755,12 @@ class Desktop:
         now = self._mono()
         w.timers = [[n, seconds, now + seconds] for n, seconds in w.inst.timers()]
 
+    @staticmethod
+    def _shipped_panels():
+        """name -> Entry of the panel apps as they ship (tmk/apps.py `PANELS`): part of the desktop, run from the shipped definition with no entry in ui.tmk (so no history row, and `:undo` never takes
+        them away). An entry the person made of the same name (edited or web-shaped) is used instead."""
+        return {n: Entry(d, "host", False) for n, d in A.bundled().items() if n in A.PANELS and d.get("panel")}
+
     def _install(self, name):
         """An app that ships, installed by "host" with its suggested key in one change (the layer maps the key only when nobody has said anything of it)."""
         defn = A.bundled()[name]
@@ -761,11 +777,11 @@ class Desktop:
     def close(self, which="all"):
         """Close a window by its id or by the name of its app; `all` closes every one. True when something closed."""
         if which == "all":
-            closed = [self._close(w) for w in self._windows()]
+            closed = [self._close(w) for w in self._windows() if not w.panel]      # (a panel app is not closed)
             return any(closed)
         with self._lock:
             hit = self._wins.get(which) or next((w for w in self._wins.values() if w.name == which and not w.test), None)
-        return hit is not None and self._close(hit)
+        return hit is not None and not hit.panel and self._close(hit)
 
     def shutdown(self):
         """The end of the desktop: no more ticks, no window, no subscriber, no reading."""
@@ -777,7 +793,8 @@ class Desktop:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(2)
-        self.close("all")      # each window queues its last state
+        for w in self._windows():      # each window queues its last state
+            self._close(w)
         if self.runtime is not None:
             if not self.flush(FLUSH_WAIT):      # a run or a build still has the runtime: what is not written is told, and lost with the session
                 self._note(f"the state of the apps was not all written in {FLUSH_WAIT} s: a run or a build has the files")
@@ -1024,7 +1041,7 @@ class Desktop:
             self._drawn.wait_for(lambda: newest()["at"] > since, wait)
         view = self.scene_view(titles=False)
         win = self._named(name)
-        if view is None or win is None:
+        if view is None or win is None or win.panel:
             return ""
         if view["at"] <= since:
             return f"; the page was asked to raise {name} but has not said how its desktop looks since: cat /sys/ui/desktop shows the last it said"
@@ -1090,12 +1107,12 @@ class Desktop:
     def last_used(self):
         """The name of the open app window that was opened, raised or clicked last, or ''."""
         with self._lock:
-            return max((w for w in self._wins.values() if w.kind == "app" and not w.test), key=lambda w: w.touched, default=_Win("app", "")).name
+            return max((w for w in self._wins.values() if w.kind == "app" and not w.test and not w.panel), key=lambda w: w.touched, default=_Win("app", "")).name
 
     def names(self):
         """The names of the apps that have a window open."""
         with self._lock:
-            return frozenset(w.name for w in self._wins.values() if w.kind == "app" and not w.test)
+            return frozenset(w.name for w in self._wins.values() if w.kind == "app" and not w.test and not w.panel)
 
     def seen(self, which, wait=0.0, rev=0):
         """(how the open window `which` was drawn, its frame, its trust), each None when there is none. `which` is the name of an app (the person's window) or a window (`_Win`: a test one too). Waits up to
@@ -1132,7 +1149,7 @@ class Desktop:
             with self._lock:
                 if any(x.test and x.name == name for x in self._wins.values()):
                     raise ValueError(f"{name} is being tested already")
-                if len(self._wins) >= MAX_WINDOWS:
+                if sum(1 for x in self._wins.values() if not x.panel) >= MAX_WINDOWS:
                     raise ValueError(f"{MAX_WINDOWS} windows are open: close one first")
                 live = next((x for x in self._wins.values() if x.name == name and not x.test and not x.loading), None)
             if live is not None:
@@ -1785,7 +1802,7 @@ class Desktop:
                 self._track(entries)
                 for w in self._windows():
                     if w.kind == "app":
-                        self._reload(w, entries.get(w.name), todo)
+                        self._reload(w, entries.get(w.name) or self._shipped_panels().get(w.name), todo)
                 self._cards()
                 self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows())})
             if gen == (self.ui.generation, self.style.generation, self.components.generation):
@@ -1799,7 +1816,7 @@ class Desktop:
         now = {n: e.definition for n, e in entries.items()}
         for n in now.keys() - self._known.keys():
             back = self._removed.pop(n, None)
-            if not undone and self.runtime is not None and (back is None or not same_json(back[0], now[n]) or back[1] != entries[n].web) and self._left_state(n):      # (a web-shaped copy of the same definition does not inherit the state)
+            if not undone and n not in A.PANELS and self.runtime is not None and (back is None or not same_json(back[0], now[n]) or back[1] != entries[n].web) and self._left_state(n):      # (a web-shaped copy of the same definition does not inherit the state)
                 self._writer.put(_Job("erase", arg=n))
         moved = {n for n, d in now.items() if n not in self._known or not same_json(self._known[n], d)}
         self._changed = ({*self._changed} - moved if undone else {*self._changed} | moved) & now.keys()
@@ -1919,9 +1936,20 @@ class Desktop:
             except Exception as e:   # noqa: BLE001 - an app that cannot start must not stop the cockpit from starting
                 self._note(f"autostart {ref}: {type(e).__name__}: {e}")
 
+    def panels(self):
+        """Open the panel apps (tmk/apps.py `PANELS`) from their shipped definition, or the person's own edit of one, first of all at start."""
+        entries = self.ui.apps()
+        for name in sorted(self._shipped_panels()):
+            if (entry := entries.get(name)) is not None and (entry.web or not entry.definition.get("panel")):      # (web text starts nothing at start; the person's own edit of a panel app that is not one any more stays a plain app)
+                continue
+            try:
+                self.open(name, install=False)
+            except Exception as e:   # noqa: BLE001 - an app that cannot start must not stop the cockpit from starting
+                self._note(f"panel {name}: {type(e).__name__}: {e}")
+
     def autostart_soon(self):
-        """`autostart` on a thread of its own: the cockpit answers whatever ui.tmk holds, and an app's first quiet reads can take a while."""
-        threading.Thread(target=self.autostart, name="tmk-autostart", daemon=True).start()
+        """The panel apps and `autostart`, on a thread of their own: the cockpit answers whatever ui.tmk holds, and an app's first quiet reads can take a while."""
+        threading.Thread(target=lambda: (self.panels(), self.autostart()), name="tmk-autostart", daemon=True).start()
 
     # ---- what the cockpit tells us -----------------------------------------------------------------------------------------------
     def _cards(self):
