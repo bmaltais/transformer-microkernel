@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40643
+lines = 40660
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -128,6 +128,7 @@ why = "OS facts readable by lines and apps: /sys/NAME.json files for eleven read
 "tmk/scheduler.py" = "engine"
 "tmk/scripts.py" = "engine"
 "tmk/security.py" = "gate"
+"tmk/seclevel.py" = "gate"
 "tmk/selfcheck.py" = "engine"
 "tmk/session.py" = "engine"
 "tmk/shadow.py" = "engine"
@@ -221,3 +222,10 @@ pr = 165
 by = 97
 service = "engine"
 why = "step 7b: a window's frame is drawn in the kernel (the `frame` event: the template, `=expr`, each, show, pane) and its table, tree and form callbacks run as `cb`; the host keeps drawing (_tidy, _rows, _tree, the checks) and gains _parts and _tidied in KernelInstance, the computed-callback hook and the lane's view file (apps.py about 30, applane.py 4); 7b speed: a click's event prints the frame with it (Instance._pre, one lane run, about 10); the trial of a kernel app opens it once and forks it for each action (Instance.fork, _try, about 45) and counts the engine's tokens (Out.tokens, run_apart, 7); 7c deletes the Python renderer"
+
+[[raise]]
+date = "2026-12-15"
+pr = 0      # TODO: the PR number of feat/security-levels, once it is opened
+by = 260
+service = "gate"
+why = "security levels (open, low, moderate, tight): one table in security.py read by Gate.judge and the cockpit's own-act and web checks, the layer level.tmk (seclevel.py), the lowering rule (Cockpit._lower_verdict) and the four routes in (a typed :security, /etc/security/level, a brain's security action, an app's ui verb). OS route considered: the table has to sit in the host, because it decides what every other act may do, and a layer that held it could lower itself"
