@@ -1,12 +1,44 @@
 """A headless chromium for the tests of /desk/ (tests/test_desk_*.py): tmk/cdp.py (the DevTools code tmk/shot.py shares) and the real pointer and key input only a test needs."""
-from tmk import cdp
-from tmk.cdp import CHROMIUM, FLAGS, IN_PROCESS, WS  # noqa: F401 - what the tests import from here
+import contextlib
 
+from tmk import cdp
+from tmk.cdp import CHROMIUM, FLAGS, WS  # noqa: F401 - what the tests import from here
+
+IN_PROCESS = ["--disable-features=IsolateSandboxedIframes"]      # a sandboxed frame (a face, an html card) stays in the page's process, so the debugger can run a script in it
 MODS = {"alt": 1, "ctrl": 2, "meta": 4, "shift": 8}
 
 
 class Page(cdp.Page):
-    """A tab with real input."""
+    """A tab with real input. `errors` collects what the page threw or logged as an error; the page keeps the focus when it is not the one in front."""
+
+    def __init__(self, ws):
+        self.errors = []
+        super().__init__(ws)
+        for m in ("Runtime.enable", "Log.enable"):
+            self.call(m)
+        self.call("Emulation.setFocusEmulationEnabled", enabled=True)
+
+    def _note(self, msg):
+        p = msg.get("params", {})
+        if msg.get("method") == "Runtime.exceptionThrown":
+            d = p["exceptionDetails"]
+            self.errors.append((d.get("exception") or {}).get("description") or d.get("text"))
+        elif msg.get("method") == "Runtime.consoleAPICalled" and p.get("type") == "error":
+            self.errors.append(" ".join(str(a.get("value", a.get("description"))) for a in p.get("args", [])))
+        elif msg.get("method") == "Log.entryAdded" and p["entry"].get("level") == "error" and "Failed to load resource" not in p["entry"].get("text", ""):
+            self.errors.append(p["entry"]["text"])
+        else:
+            super()._note(msg)
+
+    def wait(self, js, timeout=5, what=""):
+        try:
+            return super().wait(js, timeout, what)
+        except AssertionError as e:
+            raise AssertionError(f"{e}\n  errors: {self.errors[-3:]}") from None
+
+    def goto(self, url, width=1100, height=700):
+        self.resize(width, height)
+        self.call("Page.navigate", url=url)
 
     def mouse(self, kind, x, y, **kw):
         return self.send("Input.dispatchMouseEvent", type=kind, x=x, y=y, button=kw.pop("button", "left"), clickCount=kw.pop("clicks", 1), **kw)
@@ -55,3 +87,9 @@ class Page(cdp.Page):
 
 class Browser(cdp.Browser):
     page_class = Page
+
+    def drop(self, page):
+        self.pages.remove(page)
+        page.ws.close()
+        with contextlib.suppress(TimeoutError):                    # a tab that closed itself is gone already
+            self._call("Target.closeTarget", targetId=page.target)

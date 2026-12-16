@@ -300,7 +300,8 @@ class WebUI:
     def _fan_out(self, event):
         with self._lock:
             for c in self._clients:
-                c.push(event)
+                if not c.viewer:      # (a viewer reads the desk only: the Terminal of its copy would draw the log, which the trust of the picture does not count)
+                    c.push(event)
 
     def _desk_out(self, msg):
         """A message of the desktop to every page, as one named event (serialized once). Never blocks: a client's queue is bounded."""
@@ -325,10 +326,10 @@ class WebUI:
                 self._clients.remove(c)
                 self.desk and not c.viewer and self.desk.drawers(-1)
 
-    def _shoot(self, want, scene):
-        """A picture of this desktop for a brain (`Desktop.shoot`): tmk/shot.py takes it in a copy of /desk/ that holds a viewer's token for as long as it runs."""
+    def _shoot(self, want, scene, stop):
+        """A picture of this desktop for a brain (`Desktop.shoot`): tmk/shot.py takes it in a copy of /desk/ that holds a viewer's token for as long as it runs (and ends when `stop` is set)."""
         with self.viewing() as viewer:
-            return shot.take(self.url, viewer, want, scene)
+            return shot.take(self.url, viewer, want, scene, stop)
 
     @contextlib.contextmanager
     def viewing(self):
@@ -679,7 +680,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
             self.end_headers()
             last = since
-            for ev in cockpit.events(since):
+            for ev in () if client.viewer else cockpit.events(since):      # (a viewer's page has no transcript to draw)
                 if ev["id"] > last:
                     self._sse(ev)
                     last = ev["id"]

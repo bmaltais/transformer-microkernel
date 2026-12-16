@@ -3,6 +3,7 @@
              Of a face (a page the desktop draws in a frame): the size of the page and a line for each control, with what is wrong with it there (`face.N`).
   screen     the text of the window, from the newest frame (runs shortened: `. x40`); `screen.N` is block N alone. Of a face: the text the page shows.
   definition the app as stored (compact JSON).
+  shot.png   the newest picture a brain made of the window with `{shot}` (only once there is one), with the trust of what is in it; /sys/ui/shot.png is the newest of the desktop (`{shot desk}`).
 /sys/ui/desktop is the desktop as a whole, as the page that spoke last said it (`desktop`): a line for each window from the top (its name, title, place, whether it is minimized, focused or covered, and by
 which windows), then the page's size, the Dock and the page's errors. It is there on the user's own act (a typed line, or a click in a window of tmk), for no app can have its name.
 A window is there only for the apps `Cockpit._seeing` allows; the cockpit and desktop come in through callbacks.
@@ -107,6 +108,7 @@ def face_control(face, what, label, reach=True):
 LOOK_FONT = 60      # the longest font family a look says (tmk/webui.py `_win_look`, `_face_look`; settings.ts SCENE_MAX.font and the bridge's `look` are the page's side)
 DESK_WINDOWS, DESK_DOCK, DESK_ERRORS, DESK_TEXT, DESK_TITLE, DESK_TILE = 40, 40, 5, 200, 120, 80      # the most that a page's account of its desktop holds (tmk/webui.py `_scene` checks them again; settings.ts SCENE_MAX is the page's side)
 DESKTOP = "desktop"      # /sys/ui/desktop: no app has this name in /sys/ui
+SHOT = "shot.png"      # the newest picture of a window (/sys/ui/NAME/shot.png) and of the desktop (/sys/ui/shot.png): an app's name has no dot
 WEB_LABEL = "[web]"      # said first in the title of what web text shaped (desktop/overlay/settings.ts WEB_LABEL: the page shows it so)
 _OWN = re.compile(r"tmk-(w\d{1,9})")      # the id that the page gives a window of tmk (`wid` in bridge.ts); the Terminal and the page's own windows have others
 
@@ -339,7 +341,7 @@ class _File(Node):
     @property
     def size(self):
         text, self.low = self.make()
-        self.data = text.encode("utf-8", "replace")
+        self.data = text if isinstance(text, bytes) else text.encode("utf-8", "replace")
         return len(self.data)
 
     def read(self, off, n):
@@ -380,11 +382,12 @@ class _Dir(Node):
         return sorted(((n, k) for n in self.list() if (k := self.lookup(n)) and k.id > after), key=lambda p: p[1].id)
 
 
-def mount(vfs, see, source, note, known, definition, desk, box, live):
+def mount(vfs, see, source, note, known, definition, desk, box, live, shots=lambda name: None):
     """The folder /sys/ui for `vfs`: `see()` the names of the windows that may be read, `source(name)` the (report, frame, trust) of an open window, `note(trust, name)`
     called when a file gives its text to a reader, `known()` the installed apps (one that is not open has the files too, saying how to open it), `definition(name)`
     the (text, trust) of its `definition`. `desk()` is None while no line may read the file `desktop`: then there is no such file, and an app of that name is not shown (`DESKTOP` is the file's);
-    else a function that gives its (text, trust, app) as `desktop(...)` has them, called when the file is read. `box` takes what a line writes to a `definition` (`Place`), and `live` says it may."""
+    else a function that gives its (text, trust, app) as `desktop(...)` has them, called when the file is read. `box` takes what a line writes to a `definition` (`Place`), and `live` says it may.
+    `shots(name)` is the (PNG, trust) of the newest picture a brain made of the window `name` ('' the desktop's), or None: the file `shot.png`, there as the window's other files are."""
     place = Place("/sys/ui", lambda: [f"{n}/definition" for n in known()], lambda rel: definition(rel.partition("/")[0]), note, box, live)
 
     def block_ids(name):
@@ -398,10 +401,10 @@ def mount(vfs, see, source, note, known, definition, desk, box, live):
                 if frame is None:
                     return f"{name} is not open: open_app it first (a `use` of it opens it)\n", None
                 return (layout(report, frame) if file == "layout" else screen(frame, int(file[7:]) if file != "screen" else None, report) or ""), trust
-            return _Leaf(vfs, place, f"{name}/definition") if file == "definition" else _File(vfs, make, lambda low: note(low, name))
+            return _Leaf(vfs, place, f"{name}/definition") if file == "definition" else _File(vfs, picture(name, lambda: shots(name)) if file == SHOT else make, lambda low: note(low, name))
 
         base = ["layout", "screen", "definition"]
-        return _Dir(vfs, lambda: [*base, *(f"screen.{i}" for i in block_ids(name))] if name in see() else base if name in known() else [], kid)
+        return _Dir(vfs, lambda: [*base, *(f"screen.{i}" for i in block_ids(name)), *[SHOT] * (shots(name) is not None)] if name in see() else base if name in known() else [], kid)
 
     def desktop_file():
         who = [""]
@@ -415,7 +418,21 @@ def mount(vfs, see, source, note, known, definition, desk, box, live):
             return got[0], got[1]
         return _File(vfs, make, lambda low: note(low, who[0]))
 
-    return _Dir(vfs, lambda: sorted((see() | known()) - {DESKTOP} | ({DESKTOP} if desk and desk() is not None else set())), lambda name: desktop_file() if name == DESKTOP else app(name))
+    def desk_shot():
+        return _File(vfs, picture("the desktop", lambda: shots("")), lambda low: note(low, ""))
+
+    def top():
+        there = desk and desk() is not None
+        return sorted((see() | known()) - {DESKTOP, SHOT} | ({DESKTOP} if there else set()) | ({SHOT} if there and shots("") is not None else set()))
+    return _Dir(vfs, top, lambda name: desktop_file() if name == DESKTOP else desk_shot() if name == SHOT else app(name))
+
+
+def picture(what, get):
+    """What makes the text of a file `shot.png`: (the PNG, the trust of what is in it) of the newest picture `get()`, or a sentence when none was made."""
+    def make():
+        got = get()
+        return (got[0], got[1]) if got else (f"no picture of {what} was made: a use of it with {{shot}} makes one\n", None)
+    return make
 
 
 FACT_FRESH = 0.25      # seconds a reading of a fact is shared (as `sources.FRESH`): lines and apps that ask together cost one producer run

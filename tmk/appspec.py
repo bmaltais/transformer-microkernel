@@ -35,6 +35,7 @@ PARTS = {"state.toml": ("state",), "data.toml": ("data", "tick"), "handlers.toml
 HOME = {key: file for file, keys in PARTS.items() for key in keys} | dict.fromkeys(("title", "about", "key", "hosts"), "app.toml")      # where a key is written
 NEEDED = ("app.toml", "view.toml", "tests.spec", "CHANGELOG.md")
 FILE_MAX, TESTS_MAX, TESTS_SECONDS, WAIT_MAX = 2 * A.DEF_MAX, 200, 5.0, 10     # WAIT_MAX: seconds of `wait` in one word of a test, and in one `use`
+SHOTS = 4      # pictures of the desktop that `{shot}` makes for one turn (every one is image tokens)
 VERSION = re.compile(r"\d{1,6}(\.\d{1,6}){0,2}")
 FILLS = ("", "../" * 8, "a /")      # what a {slot} may turn into: nothing, a way up to the root, one word more
 MARKED = re.compile(r"(.*?)\|\s*([!~] .*)")      # `input | ! run a | b`: what is expected may hold a bar when it starts with ! or ~

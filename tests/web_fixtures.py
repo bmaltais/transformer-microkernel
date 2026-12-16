@@ -1,9 +1,5 @@
 """What the tests of the real page share: one headless chromium for a file, a tab for a test, a page with a World behind it (tests/test_desktop.py) and its
 apps. Not a test file: a test module imports the fixtures it uses (and `home`, which keeps Omarchy out of the tests)."""
-import shutil
-import tempfile
-from pathlib import Path
-
 import pytest
 from cdp_page import CHROMIUM, Browser
 from test_desktop import world  # noqa: F401 - the fixture the pages below build on
@@ -14,13 +10,10 @@ MARKS = [pytest.mark.slow, pytest.mark.xdist_group("web-page"), pytest.mark.skip
 
 
 @pytest.fixture(scope="module")
-def browser():
-    cache = Path.home() / ".cache"
-    root = Path(tempfile.mkdtemp(prefix="tmk-chromium-", dir=cache if cache.is_dir() else Path.home()))     # the home disk, not the tmpfs
-    b = Browser(root / "profile")
+def browser(tmp_path_factory):
+    b = Browser(tmp_path_factory.mktemp("chromium") / "profile")      # (under the run's basetemp: a killed run leaves nothing of its own behind)
     yield b
     b.close()
-    shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.fixture

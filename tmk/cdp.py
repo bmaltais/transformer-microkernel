@@ -3,7 +3,6 @@
 Never on anybody's screen (no DISPLAY, WAYLAND_DISPLAY or XAUTHORITY), a throwaway profile, and no address but loopback can be reached.
 Every wait is on a condition (`Page.wait`), never a sleep."""
 import base64
-import contextlib
 import json
 import os
 import shutil
@@ -18,7 +17,7 @@ CHROMIUM = shutil.which("chromium") or shutil.which("chromium-browser") or shuti
 FLAGS = ["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--disable-component-update",
          "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
          "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1", "--remote-debugging-port=0"]
-IN_PROCESS = ["--disable-features=IsolateSandboxedIframes"]      # a sandboxed frame (a face, an html card) stays in the page's process, so the debugger can run a script in it
+START = 15      # seconds chromium has to open its debugging port
 
 
 class WS:
@@ -84,25 +83,14 @@ class WS:
 
 
 class Page:
-    """One tab: `eval`, `wait`, real pointer and key input, screenshots. `errors` collects what the page threw or logged as an error."""
+    """One tab: `eval`, `wait`, screenshots. `events` holds what the page has said (`_note`: a test keeps its errors apart); `halt`, an Event, ends every call of the tab once it is set."""
 
     def __init__(self, ws):
-        self.ws, self.n, self.errors, self.events = ws, 0, [], []
-        for m in ("Page.enable", "Runtime.enable", "Log.enable"):
-            self.call(m)
-        self.call("Emulation.setFocusEmulationEnabled", enabled=True)
+        self.ws, self.n, self.events, self.halt = ws, 0, [], None
+        self.call("Page.enable")
 
     def _note(self, msg):
-        p = msg.get("params", {})
-        if msg.get("method") == "Runtime.exceptionThrown":
-            d = p["exceptionDetails"]
-            self.errors.append((d.get("exception") or {}).get("description") or d.get("text"))
-        elif msg.get("method") == "Runtime.consoleAPICalled" and p.get("type") == "error":
-            self.errors.append(" ".join(str(a.get("value", a.get("description"))) for a in p.get("args", [])))
-        elif msg.get("method") == "Log.entryAdded" and p["entry"].get("level") == "error" and "Failed to load resource" not in p["entry"].get("text", ""):
-            self.errors.append(p["entry"]["text"])
-        else:
-            self.events.append(msg)
+        self.events.append(msg)
 
     def send(self, method, **params):
         self.n += 1
@@ -112,6 +100,8 @@ class Page:
     def result(self, want, timeout=10):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
+            if self.halt and self.halt.is_set():
+                raise RuntimeError("the picture is not wanted any more")
             raw = self.ws.recv(max(0.01, end - time.monotonic()))
             if raw is None:
                 break
@@ -152,11 +142,7 @@ class Page:
                              "await new Promise(r=>setTimeout(r,15))}while(Date.now()<t);return null})()", timeout + 2)
             if last:
                 return last["v"]
-        raise AssertionError(f"timed out waiting for {what or js}\n  errors: {self.errors[-3:]}")
-
-    def goto(self, url, width=1100, height=700):
-        self.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
-        self.call("Page.navigate", url=url)
+        raise AssertionError(f"timed out waiting for {what or js}")
 
     def resize(self, width, height):
         self.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
@@ -179,25 +165,27 @@ class Browser:
     page_class = Page
 
     def __init__(self, profile, flags=()):
-        self.profile = Path(profile)
+        self.profile, self.pages = Path(profile), []
         env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
         env["HOME"] = str(self.profile.parent)
         self.proc = subprocess.Popen([CHROMIUM, *FLAGS, *flags, f"--user-data-dir={self.profile}", "about:blank"], env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.port, mark = None, self.profile / "DevToolsActivePort"
-        end = time.monotonic() + 15
-        while time.monotonic() < end and self.port is None:
-            if self.proc.poll() is not None:
-                raise RuntimeError("chromium did not start")
-            if mark.exists() and mark.read_text().strip():
-                self.port, self.path = int(mark.read_text().split()[0]), mark.read_text().split()[1]
-            else:
-                time.sleep(0.02)
-        if self.port is None:
+        try:      # (a chromium that does not come up, or does not answer, is stopped before the error goes on)
+            end = time.monotonic() + START
+            while time.monotonic() < end and self.port is None:
+                if self.proc.poll() is not None:
+                    raise RuntimeError("chromium did not start")
+                if mark.exists() and mark.read_text().strip():
+                    self.port, self.path = int(mark.read_text().split()[0]), mark.read_text().split()[1]
+                else:
+                    time.sleep(0.02)
+            if self.port is None:
+                raise RuntimeError("chromium opened no debugging port")
+            self.ws = WS(f"ws://127.0.0.1:{self.port}{self.path}")
+        except Exception:
             self.close()
-            raise RuntimeError("chromium opened no debugging port")
-        self.ws = WS(f"ws://127.0.0.1:{self.port}{self.path}")
-        self.pages = []
+            raise
 
     def _call(self, method, **params):
         self.n = getattr(self, "n", 0) + 1
@@ -210,22 +198,14 @@ class Browser:
             if msg.get("id") == self.n:
                 return msg.get("result", {})
 
-    def _open(self, target, width, height):
+    def page(self, width=1100, height=700):
+        target = self._call("Target.createTarget", url="about:blank")["targetId"]
         p = self.page_class(WS(f"ws://127.0.0.1:{self.port}/devtools/page/{target}"))
         p.target = target
         if width:
             p.resize(width, height)
         self.pages.append(p)
         return p
-
-    def page(self, width=1100, height=700):
-        return self._open(self._call("Target.createTarget", url="about:blank")["targetId"], width, height)
-
-    def drop(self, page):
-        self.pages.remove(page)
-        page.ws.close()
-        with contextlib.suppress(TimeoutError):                    # a tab that closed itself is gone already
-            self._call("Target.closeTarget", targetId=page.target)
 
     def close(self):
         for p in self.pages:
