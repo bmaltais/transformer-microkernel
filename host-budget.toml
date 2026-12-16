@@ -422,7 +422,7 @@ why = "appspec.needed is the one reading of an app's run lines that both the loa
 
 [[raise]]
 date = "2026-12-16"
-pr = 208
+pr = 206
 by = 2
 service = "gate"
 why = "a change of an app that comes out web names what clears the tag (:clear for the turns, :undo for the app's own tag), as a held action names :clear: the line is the user's only place to learn it"
