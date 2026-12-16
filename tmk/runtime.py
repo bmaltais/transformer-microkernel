@@ -554,6 +554,12 @@ class Runtime:
         """The most one user command may add to the context, whatever is left of the session."""
         return min(self.turn_max, HARD_TOKENS) if self.turn_max else HARD_TOKENS
 
+    def _retry_room(self, cmd):
+        """True when a line cut off at the 35M-token limit may run once more with a build step's budget: it runs tc or a grown tool (never a name: any
+        tool), nobody (the person, the policy) set a limit of their own, and the session has the room. The cut line left nothing behind, so the second run is exact."""
+        return (self.turn_max == HARD_TOKENS and self._budget(BUILD_TURN_TOKENS) > self._budget()
+                and bool(P.refused_word(cmd, ("tc", *self.tools()))))
+
     def _budget(self, cap=None):
         """Tokens one turn may use. A user command: the user's limit, never past HARD_TOKENS. A build step passes its own `cap`
         (BUILD_TURN_TOKENS) and is not held to the user's limit. Never past the end of the session: a tool that loops for ever
@@ -603,8 +609,13 @@ class Runtime:
         with self._op("run"):
             self._refresh(self._budget_cap())
             self.shell.turn_max_tokens = self._budget()
+            retried = 0
             with (watch.hooked(self.shell.sh.vfs) if watch is not None else contextlib.nullcontext()), self._cancellable_turns():
                 step = self.shell.run(cmd, tag)
+                if step.get("aborted") == "max_tokens" and self._retry_room(cmd):
+                    retried = self._budget(BUILD_TURN_TOKENS)      # the line was rolled back: it runs again from the same state, with what a build step may use
+                    self.shell.turn_max_tokens = retried
+                    step = self.shell.run(cmd, tag)
             miss = missing_commands(step["stdout"])
             self._ctx = step["context_tokens"]
             if not step.get("aborted"):
@@ -623,7 +634,7 @@ class Runtime:
             refused = [f"{r.get('tool_name')}: not added to the weights: {_plain_reason(r.get('reason', 'rejected'))}\n"
                        for r in (*(step.get("persist") or ()), *([step["tas"]] if step.get("tas") else ())) if not r.get("pass")]
             return {"text": strip_echo(step["stdout"]) + "".join(refused), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
-                    "missing": miss, "aborted": step.get("aborted"), "exit": 0 if step.get("aborted") or self.shell.sh.halted is not None else dma.status(self.shell.sh)}   # a halted engine answers no peek
+                    **({"retried": retried} if retried else {}), "missing": miss, "aborted": step.get("aborted"), "exit": 0 if step.get("aborted") or self.shell.sh.halted is not None else dma.status(self.shell.sh)}   # a halted engine answers no peek
 
     def _rescan(self):
         """The completion cache after a line that ran and was recorded."""

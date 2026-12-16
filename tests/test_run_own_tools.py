@@ -294,3 +294,38 @@ def test_the_watch_hears_a_file_and_a_listing_that_web_text_made_and_taints_the_
     assert w.tainted and w.web_read == "/d" and labels.of("/out") == Trust.WEB      # what it wrote before it read is web too
     w.read("/dl/page.txt")
     assert w.web_read == "/d"
+
+
+# ---- 3. one retry at the build budget ---------------------------------------------------------------------------------------------------------------
+BURN = ('int burn(int argc, char **argv) { int i, n = 0, k = atoi(argv[1]); for (i = 0; i < k; i++) n += i; '
+        'puti(n); puts(""); return 0; }')      # about 47 kernel tokens a turn of the loop: 1.2M turns are about 57M tokens, over the 35M a line may use
+
+
+def test_a_line_that_runs_a_grown_tool_past_the_usual_limit_runs_again_with_the_build_budget_and_says_what_it_used(tmp_path):
+    ck, brain = cockpit(tmp_path)
+    try:
+        assert ck.runtime.build("burn", BURN, "burn N")["ok"]
+        brain.replies += [reply(run("burn 1200000"))]
+        assert ck.submit("please run the burn tool for a while")["ok"] and not errs(ck)
+        assert any(t.strip() == "-1555105728" for t in outs(ck))      # sum of 0..1199999 in 32 bits, outs(ck)
+        said = [e["text"] for e in ck.events() if e["type"] == "status"]
+        assert any("ran again with up to 150M" in t and "used 5" in t for t in said), said
+        assert ck.submit("burn 1000")["ok"] and not [t for t in [e["text"] for e in ck.events() if e["type"] == "status"][len(said):] if "ran again" in t]
+    finally:
+        ck.close()
+
+
+def test_the_retry_is_for_tc_and_tools_only_and_never_when_a_limit_was_set(tmp_path):
+    ck, _brain = cockpit(tmp_path)
+    try:
+        rt = ck.runtime
+        assert rt.build("burn", BURN, "burn N")["ok"]
+        assert rt._retry_room("burn 5") and rt._retry_room("echo a | burn 5") and rt._retry_room("tc /x.c -n x -o /x.tas")
+        assert not rt._retry_room("echo burn") and not rt._retry_room("cat /x")      # a builtin that loops is not retried
+        rt.turn_max = 10_000_000                                                      # the person or the policy set one
+        assert not rt._retry_room("burn 5")
+        rt.turn_max = 35_000_000
+        r = rt.run("burn 5000000")                                                    # 235M: past the build budget too
+        assert r["aborted"] == "max_tokens" and r["retried"] == 150_000_000 and rt.run("burn 3")["text"].strip() == "3"      # rolled back, and the next line runs
+    finally:
+        ck.close()

@@ -207,3 +207,10 @@ pr = 0   # TODO: the PR number of feat/run-own-tools, once it is opened
 by = 32
 service = "gate"
 why = "a grown tool's trust comes from the files it really opens, not from reading '/': the VFS tells the line's watch before a file is opened for reading (vfs.on_read, gate.Watch.read, Gate.opened_cause), the policy marks a tool run as opens instead of a read of '/', and the cockpit lowers a line when the watch heard web text; the labels and the VFS are host, no OS route holds them"
+
+[[raise]]
+date = "2026-12-15"
+pr = 0   # TODO: the PR number of feat/run-own-tools, once it is opened
+by = 14
+service = "engine"
+why = "a run line cut at the 35M-token limit that runs tc or a grown tool runs once more at the build budget (Runtime.run, _retry_room) and the cockpit says what it used; the limit and the watchdog are the host's, and the OS cannot raise the cap it is held to"

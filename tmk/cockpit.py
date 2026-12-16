@@ -105,7 +105,7 @@ from .prompting import no_brain_managed as _no_brain_managed
 from .prompting import textual as _textual
 from .prompting import why_not as _why_not
 from .reflex import key as reflex_key
-from .runtime import FILE_MAX, Held
+from .runtime import FILE_MAX, HARD_TOKENS, Held
 from .security import Trust
 from .shell import sanitize
 from .sleep import IdleLoop, Sleeper
@@ -2334,8 +2334,11 @@ class Cockpit:
                 self._check_cancel()
                 raise _Fail(str(e)) from None
             self._check_cancel()
+            big = res.get("retried", 0) // 10**6      # a line that passed the usual limit ran once more with a build step's: its cost is said
             if res.get("aborted"):
-                raise _Fail(f"`{cmd}` was aborted ({res['aborted']}) and its state rolled back")
+                raise _Fail(f"`{cmd}` was aborted ({res['aborted']}{f', also with the larger limit of {big}M kernel tokens it was run again with' if big else ''}) and its state rolled back")
+            if big:
+                self._status(f"`{_clip(cmd, 60)}` passed the usual limit of {HARD_TOKENS // 10**6}M kernel tokens, so it ran again with up to {big}M, and used {res['tokens'] // 10**6}M")
         finally:       # whatever happened, a path the ramfs does not hold takes its label with it (a line that failed wrote nothing)
             self._window_read = None
             for note in self.gate.end(began, self.runtime.absent, self.runtime.folders):
