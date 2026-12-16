@@ -137,6 +137,7 @@ _CORRECTION = re.compile(r"^(no[,.!]|wrong\b|that'?s not\b|that is not\b)", re.I
 LOWERING = "Only your typed line, your click, or a brain on your own request lowers it"
 _CODE_RULE = ("an element or a skill is read as code and instructions in every app, so it is never made from text the web shaped, and only a line you typed (or a brain's answer to one) writes it, "
               "not a click, an app's clock or a mini-app")
+SKILLS_ROOT = "/skills"      # the root of the skills (osfiles.folders): a brain writes here by `_skills_may`
 _LOOK_ROOTS = ("/etc/style", "/etc/keys", "/etc/desk")      # the roots of the OS (osfiles.py) where a line that read web text is held, as a write to code is denied
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
 _META = (":approve", ":no", ":trust PATH", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME",
@@ -2480,6 +2481,8 @@ class Cockpit:
             if not ok and not all(self._os_folders[r].free for r in todo):      # (the level's file says who may lower it itself)
                 raise ValueError("only your own typed line or click changes it (or what you approve): nothing was changed")
             for root, files in todo.items():
+                if root == SKILLS_ROOT and (why := self._skills_may(by)):
+                    raise ValueError(why + ": nothing was changed")
                 if self._os_folders[root].code and (web or (self.gate.lv.own_rules and (not self._typed or grown))):
                     raise ValueError(_CODE_RULE + ": nothing was changed" if not grown or web or not self._typed else f"a command grown here ran in this line and may write anywhere, so it does not write {', '.join(sorted(f'{root}/{f}' for f in files))}: type the redirect, echo, cp or rm yourself: nothing was changed")
                 if web and not approved and root in _LOOK_ROOTS:
@@ -3529,12 +3532,28 @@ class Cockpit:
         self._emit("error", text=f"{MODEL_FILE} {_MODEL_RULE}: nothing was changed")
         return True
 
+    def _web_shaped_raw(self):
+        """Web text shaped this line (what the turn read or was told, and what the line read), by the raw trust, never `gate.lift`: the one test of the rules that hold at every security level (`_brains_may`, `_skills_may`)."""
+        return self._web_raw() or self._res < Trust.MODEL
+
+    def _skills_may(self, by):
+        """Why a brain's write to /skills (a skill, its ref files, `off`, a removal) is refused, or "" (owner, 2026-12-16): it is accepted when the brain answers the line the person typed. Never after web text
+        shaped the line, at every security level (`_web_shaped_raw`, as for /etc/brains). Where the level asks for the person's own act (`own_rules`): not a reflex, and not a request line a brain wrote. Whoever
+        else is refused (a click, an app's clock, a grown tool, `core`) is `_apply_files`' and `osfiles`' own rule; the person's own line is no brain's, and follows the level."""
+        if not by.startswith("brain:"):
+            return ""
+        if self._web_shaped_raw():
+            return "web text shaped this line, and a brain does not add, change or remove a skill from it, at any security level: ask the person to type it, or to ask again once the page is out of the turn (:clear)"
+        if self.gate.lv.own_rules and (by == "brain:reflex" or self._req_depth > 0):
+            return "a reflex or a request line is not the person's own line: only a brain answering the line they typed writes a skill"
+        return ""
+
     def _brains_may(self, endpoint, by):
         """Why a line may not write /etc/brains (osfiles._brains), or "". At every security level, by the raw trust (never `gate.lift`): web text shaped the line, never. A brain that is added,
         or a key that says where a prompt or a key goes, what runs or what is spent (`brainlayer.ENDPOINT`): only a line the person typed that holds the write itself (no brain's action, grown
         tool, request line, click, app or reflex). Any other key or file: also a brain's action on the person's own act."""
         grown = self._write_gate[4]
-        if self._web_raw() or self._res < Trust.MODEL:
+        if self._web_shaped_raw():
             return "web text shaped this line, and a brain is never added or changed by it, at any security level: type the line yourself"
         if endpoint and not (by == "user" and self._typed and not grown and not self._persisting and self._req_depth == 0 and self._brain != "reflex"
                              and self._turn_thread == threading.get_ident()):
