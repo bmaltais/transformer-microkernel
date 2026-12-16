@@ -1610,6 +1610,8 @@ class KernelInstance(Instance):
     `Effect`s are the same, so the Desktop does not know which engine it has (`make_instance`): an event is posted as a snapshot of the state and the definition, and what it
     printed and requested is turned back into the state and the effects here. The frame is rendered in the kernel too (the `frame` event, `_parts`); `_tidy`, `_rows` and `_tree` stay here, as does everything that checks the frame."""
 
+    _pre = None      # (state, data, definition, title, blocks, now): the frame the last click's event printed, good while those three are still the ones it was drawn from
+
     def _opening(self):
         triggers = self.defn.get("triggers")
         if not triggers:
@@ -1621,7 +1623,7 @@ class KernelInstance(Instance):
         return self._event(f"fire {index}", "tick", False, fire=True)
 
     def _resume(self, rest):
-        return self._event(f"resume {rest.name} {rest.path} {json.dumps(rest.args)}", "event", rest.attended)
+        return self._event(f"resume {rest.name} {rest.path} {json.dumps(rest.args)}", "event", rest.attended, frame=True)
 
     def _call(self, name, args, origin, until=None, fuel=None):
         return self._run(name, f"call {name} {json.dumps(args)}", origin)
@@ -1633,11 +1635,15 @@ class KernelInstance(Instance):
         if name not in self.defn.get("on", {}) and not self.defn.get("triggers"):
             self._dirty = True
             return []
-        return self._event(event, origin, origin == "event", own=name in self.defn.get("on", {}))
+        return self._event(event, origin, origin == "event", own=name in self.defn.get("on", {}), frame=origin == "event")
 
     def _parts(self, env, fuel):
-        """The frame is rendered in the lane (`frame`: the template, the expressions and `each`); what drawing needs of it is done here, as `_render` does for each object: `_tidy`."""
+        """The frame is rendered in the lane (`frame`: the template, the expressions and `each`); what drawing needs of it is done here, as `_render` does for each object: `_tidy`. The frame that the
+        event of a click printed with it (`_event`, `frame`) is the one when the state, the data and the definition are still those it was drawn from: one run of the lane for a click."""
         from . import applane
+        pre, self._pre = self._pre, None
+        if pre and pre[0] is self.state and pre[1] is self.data and pre[2] is self.defn and self._clock() - pre[5] < 1:      # (a frame is of its second: `now` is part of what it was drawn from)
+            return _tidied(pre[3], fuel), _tidied(pre[4], fuel)
         now = self._clock()
         try:
             out = applane.lane().run(applane.snapshot(self.name, "frame", self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff))
@@ -1649,7 +1655,7 @@ class KernelInstance(Instance):
             raise ExprError(out.error)
         return _tidied(out.title, fuel), _tidied(out.blocks, fuel)
 
-    def _event(self, event, origin, attended, fire=False, own=False) -> list:
+    def _event(self, event, origin, attended, fire=False, own=False, frame=False) -> list:
         """One event in the lane, as `_call`, `_fire` and `_whens` do it: the variables it set are stored, a failure (its own, or a trigger's) shown, the `when` bits kept, and what it
         asked of the host made into effects. A failed event changes nothing; a failed trigger took back its own work in the kernel. `fire`: the triggers it names run, no handler
         (an `at: open` or an `every`); `own`: the handler it names exists, and its success takes away the error of the origin."""
@@ -1658,7 +1664,7 @@ class KernelInstance(Instance):
         now = self._clock()
         bits = "".join("1" if "when" in t and self._was.get(n) == t["when"] else "0" for n, t in enumerate(triggers))
         try:
-            out = applane.lane().run(applane.snapshot(self.name, event, self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff, bits if "1" in bits else ""))
+            out = applane.lane().run(applane.snapshot(self.name, event, self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff, bits if "1" in bits else "", frame))
         except applane.LaneError as e:
             self._tokens[0] += applane.LIMIT
             return self._fail(origin, e)
@@ -1671,6 +1677,8 @@ class KernelInstance(Instance):
                 self._store({**self.state, **out.sets})
         except (ExprError, ui_schema.UIError) as e:
             return self._fail(origin, e)
+        if frame and out.blocks is not None:      # (an event asked for the frame that follows it: it is kept for the next look, while nothing else has changed)
+            self._pre = (self.state, self.data, self.defn, out.title, out.blocks, now)
         rising = False
         for n, t in enumerate(triggers if out.when is not None else ()):
             if "when" in t:

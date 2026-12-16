@@ -2251,12 +2251,11 @@ static void ap_rv(int v) {                              /* a value of the templa
     } else if (t == AP_OBJ) ap_robj(v, 0);
     else ap_dump(v);
 }
-static int ap_frame(void) {                             /* the frame of the window: every block that is in sight, then the title */
+static void ap_fbody(void) {                            /* the frame of the window, `"blocks":[...],"title":T`: every block that is in sight, then the title */
     int view = ap_file("/app/def/", "view"), tpl, ty, i, n = ap_found && ap_ty(view) == AP_LIST ? AP_N(view) : 0, closed = 0, off, sh, first = 1;
     char b[12];
-    ap_obeg(AP_OUT);
     ap_ofm = "this frame is too big";
-    ap_os("{\"blocks\":[", 11);
+    ap_os("\"blocks\":[", 10);
     for (i = 0; i < n && !ap_bad; i++) {
         tpl = AP_L(view)[i];
         ap_pd = 0; ap_loc = 0;
@@ -2282,6 +2281,11 @@ static int ap_frame(void) {                             /* the frame of the wind
     view = ap_file("/app/def/", "title");
     if (!ap_found && !ap_bad) { ap_mb("this app has no title"); ap_failm(); }
     ap_rv(view);
+}
+static int ap_frame(void) {                             /* the event `frame`: the frame as one JSON object */
+    ap_obeg(AP_OUT);
+    ap_oc('{');
+    ap_fbody();
     ap_oc('}');
     if (ap_bad) return ap_fails("");
     ap_oend();
@@ -2329,6 +2333,14 @@ static int ap_checks(void) {                          /* /app/check: [[expressio
     return 0;
 }
 static int ap_fi[8];
+static int ap_wantf;                                   /* the event asks for the frame that follows it in its own output (a fifth line of /app/ev: `frame`) */
+static void ap_embed(void) {                           /* the frame, as it is after the event (the names the event set are read as it set them), `"blocks":[...],"title":T`, in the output. One that cannot be drawn is left out: the host asks for it by itself and says why */
+    char *o0 = ap_o;
+    int hp = ap_hp;
+    ap_oc(ap_o > ap_out ? ',' : '{');
+    ap_fbody();
+    if (ap_bad) { ap_bad = 0; ap_psyn = 0; ap_ev = 1; ap_hp = hp; ap_o = o0; }
+}
 static int cmd_app(void) {
     const char *l, *e;
     char w[32], nm[32], path[32];
@@ -2371,6 +2383,9 @@ static int cmd_app(void) {
     if (*l) l++;
     ap_line(&l, ap_was, 16);                             /* when BITS: the word after `when` is the bits */
     if (seq(ap_was, "when")) { ap_was[0] = 0; ap_line(&l, ap_was, 16); } else ap_was[0] = 0;
+    while (*l && *l != '\n') l++;
+    if (*l) l++;
+    ap_wantf = ap_line(&l, nm, 32) && seq(nm, "frame");  /* frame */
     if (ap_bad) { err("app", ap_bad, 0); return 2; }
     ap_envset("now", ap_now ? ap_now : ap_nnew(0));
     if (seq(w, "title")) return ap_title();
@@ -2390,6 +2405,7 @@ static int cmd_app(void) {
     if (!ap_bad) {
         ap_obeg(AP_OUT - ap_ol);
         if (ap_now_b[0]) { ap_oc(ap_o > ap_out ? ',' : '{'); ap_os("\"when\":\"", 8); ap_os(ap_now_b, slen(ap_now_b)); ap_oc('"'); }
+        if (ap_wantf) ap_embed();
         if (ap_o > ap_out) ap_oc('}');
         ap_oend();
     }

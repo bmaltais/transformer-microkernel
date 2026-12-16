@@ -53,9 +53,9 @@ class Out:
     tokens: int = 0
 
 
-def snapshot(name, event, state, data, defn, now, tz, when="") -> dict:
+def snapshot(name, event, state, data, defn, now, tz, when="", frame=False) -> dict:
     """The files of the `/app` tree for one event: a path -> a function that makes its text when the kernel reads it. `event`: `call H [ARGS]`, `resume H PLACE~STEPS [ARGS]`, `fire K...`, `cb view.N.KEY ENV`, `title`, `check` or `frame`. `state` and `data` are read, never changed, by whoever holds them (a value is never changed in place)."""
-    files = {"ev": lambda: f"app {name}\n{event}\nnow {now:.6f} {tz}\nwhen {when}\n"}
+    files = {"ev": lambda: f"app {name}\n{event}\nnow {now:.6f} {tz}\nwhen {when}\n" + ("frame\n" if frame else "")}
     for h, d in (defn.get("on") or {}).items():
         files[f"def/on/{h}"] = lambda d=d: json.dumps(d)
     files["def/triggers"] = lambda: json.dumps(defn.get("triggers", []))
