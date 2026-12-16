@@ -326,3 +326,24 @@ def test_at_open_the_brain_is_told_nothing_of_web_text_but_the_level_line(world)
     w.ck._refresh_level()
     assert "(web)" not in w.ck._windows_line(["a"]) and "approval" not in w.ck._system() and "web" not in w.ck._system().lower().replace("fetched pages", "")
     assert "Security level: open." in w.ck._compose("hi", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())[0]
+
+
+# ---- item 2: the web-face refusal is a level's rule, and a web-shaped turn is held or refused for no trust reason at open ----------------------------------------
+from test_face import FACE
+
+
+@pytest.mark.parametrize(("level", "made", "held"), [("open", True, False), ("low", True, False), ("moderate", False, True), ("tight", False, False)])
+def test_an_app_with_a_face_that_web_text_shaped_is_made_at_open_and_low_held_for_one_approve_at_moderate_and_refused_at_tight(world, level, made, held):
+    w = world(TC.FakeBrain("b", [TC.reply({"kind": "app", "name": "habits", "def": FACE})]), level=level)
+    web_page(w)
+    w.ck.submit("make a habit tracker")
+    ui = w.desk.ui
+    assert ("habits" in ui.apps()) is made and bool(w.ck._held) is held, out(w.ck)
+    if held:      # one :approve installs it, tagged web (the layer no longer refuses it after the question)
+        w.ck.submit(":approve")
+        assert ui.apps()["habits"].web and "face" in ui.apps()["habits"].definition
+    if level == "tight":
+        w.ck.submit(":approve")
+        assert "habits" not in ui.apps() and any("cannot have a face" in t for t in out(w.ck))
+    elif made or held:
+        assert ui.apps()["habits"].web

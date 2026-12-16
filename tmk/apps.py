@@ -1055,15 +1055,15 @@ class Instance:
                 raise AppError(f"tmk.set: not plain JSON, or the state would pass {STATE_MAX // 1024} KB") from None
             self._dirty = True
 
-    def line(self, epoch) -> str:
+    def line(self, epoch, lifted=False) -> str:
         """The state variable that a line typed in this window's bar goes into (`line_out`), when the window may run one: the app has a `line`, the entry is not web
-        (web text never gives a face, so never a line: checked again here), the instance is open and `epoch` is the one the page was drawn in (a stale page is
+        (web text never gives a face, so never a line: checked again here, unless the security level lifts it: `lifted`), the instance is open and `epoch` is the one the page was drawn in (a stale page is
         refused, as for `call`). AppError says why not."""
         with self._lock:
             self._face_epoch(epoch)
             if "line" not in self.defn:
                 raise AppError("this app has no input line")
-            if self._entry < Trust.MODEL:
+            if self._entry < Trust.MODEL and not lifted:
                 raise AppError("an app that web text shaped cannot run a line")
             return self.defn["line"]["into"]
 

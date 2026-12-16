@@ -1324,6 +1324,8 @@ class Cockpit:
     def _use_level(self, word):
         """The gate reads `word` from now; a window's mark and the apps list follow when what the level shows changed (`Level.quiet`)."""
         was, self.gate.lv = self.gate.lv, LEVELS[word]
+        if self.desktop is not None:
+            self.desktop.ui.set_web_faces(self.gate.lv.web_faces)
         if was.quiet != self.gate.lv.quiet and self.desktop is not None:
             self.desktop.level_changed()
 

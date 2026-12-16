@@ -164,6 +164,7 @@ class UILayer(LiveLayer):
 
     def __init__(self, state, base_abi, validate=None, trial=None):
         self._validate, self._trial, self._offered, self._verdicts = validate, trial, {}, {}
+        self.web_faces = False      # may an app that web text shaped have a face? Not in a bare layer; the cockpit sets it from the security level (`set_web_faces`)
         super().__init__(state, base_abi, NAME, "ui", {"apps": {}, "config": {}}, _check, SUMMARY, _capabilities)
 
     def _checkers(self):
@@ -181,7 +182,7 @@ class UILayer(LiveLayer):
             seen = self._verdicts.get(n)
             if seen is None or not same_json(seen[0], e["def"]):
                 try:
-                    if _web_face(e):
+                    if _web_face(e) and not self.web_faces:
                         raise ValueError("an app that web text shaped cannot have a face")
                     _refuse(f"app {n}", validate, e["def"])
                     seen = (e["def"], "", Entry(copy.deepcopy(e["def"]), e["by"], e["web"]))
@@ -198,6 +199,14 @@ class UILayer(LiveLayer):
         unused = [f"{path}: {why}" for path, _, why in _usable(self._doc["config"])[1]]
         self._problems = "; ".join(filter(None, ["not offered: " + "; ".join(bad) if bad else "", "not used from config: " + "; ".join(unused) if unused else ""]))
 
+    def set_web_faces(self, on):
+        """Let an app that web text shaped have a face (`on`), or not (the security level says: tight refuses). An entry already in the document is offered or not as the new rule says."""
+        with self._lock:
+            if bool(on) != self.web_faces:
+                self.web_faces, self._verdicts = bool(on), {}
+                self.generation += 1
+                self._reindex()
+
     def _check_change(self, old, new, proven=False):
         kept = {(p, json.dumps(v, sort_keys=True, default=str)) for p, v, _ in _usable(old["config"])[1]}
         for path, value, why in _usable(new["config"])[1]:
@@ -207,7 +216,7 @@ class UILayer(LiveLayer):
         for n, e in new["apps"].items():
             if n in old["apps"] and same_json(old["apps"][n]["def"], e["def"]) and not (_web_face(e) and not _web_face(old["apps"][n])):
                 continue
-            if _web_face(e):
+            if _web_face(e) and not self.web_faces:
                 raise UILayerError(f"app {n} is refused: an app that web text shaped cannot have a face (it is code; make it with blocks)")
             _refuse(f"app {n} is refused", validate, e["def"])
             if not proven and (problems := _refuse(f"app {n} is refused", trial, e["def"])):

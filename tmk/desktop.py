@@ -931,7 +931,7 @@ class Desktop:
         """The window `win` when a line typed in its bar may run now (`Instance.line`: the app has a `line`, a face, an entry web text did not shape, and `epoch` is the
         page's): else ValueError says why not."""
         w = self._face_window(win)
-        w.inst.line(epoch)
+        w.inst.line(epoch, lifted=not self.cockpit.gate.lv.holds_web)
         return w
 
     def line(self, w, epoch, text):
@@ -1677,11 +1677,12 @@ class Desktop:
         inst.lower(min((t for t in lows.values() if t is not None), default=None))      # (what a reading quotes of outside text is no more trusted than that text)
         return epoch, {n: got.get(s) for n, s in bound.items()}
 
-    @staticmethod
-    def _asked(inst):
-        """(epoch, the sources the app is given): an app that web text shaped is given no private fact (`apps.PRIVATE_FACTS`: the brain trace, the requests, the user's hosts) and no path of one."""
+    def _asked(self, inst):
+        """(epoch, the sources the app is given): an app that web text shaped is given no private fact (`apps.PRIVATE_FACTS`: the brain trace, the requests, the user's hosts) and no path of one,
+        where the security level holds web text at all (not at open or low)."""
         epoch, bound = inst.ticket()
-        return epoch, {n: s for n, s in bound.items() if not (inst.shaped and s.removeprefix("tmk.") in A.PRIVATE_FACTS)}
+        hidden = inst.shaped and self.cockpit.gate.lv.holds_web
+        return epoch, {n: s for n, s in bound.items() if not (hidden and s.removeprefix("tmk.") in A.PRIVATE_FACTS)}
 
     def _loop(self):
         while not self._closed:
