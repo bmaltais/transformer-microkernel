@@ -4,6 +4,6 @@
 
 [app]
 name = "dock"
-version = "1.2.0"
+version = "1.2.1"
 summary = "The Dock: the tiles and their order, kept as files."
 title = "Dock"

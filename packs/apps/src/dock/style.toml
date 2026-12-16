@@ -200,7 +200,7 @@ function openMenu(el){const it=el._it,w=it.w,rows=['<div class=hd>'+esc(it.t||it
   menu.onclick=ev=>{const b=ev.target.closest("button");if(!b)return;const op=b.dataset.op;closeMenu();
     if(op==="unpin"||op==="pin")tmk.call(op,op==="pin"?{id:it.id,at:-1}:{id:it.id});
     else if(op==="launcher"||op==="undo")post({tmk:"act",op});
-    else if(op==="quit")((st.desk||{}).wins||[]).forEach(x=>{if(x.a===it.id)post({tmk:"act",op:"close",id:x.id})});
+    else if(op==="quit")post({tmk:"act",op:"quit",app:it.id});
     else if(op==="remove")post({tmk:"act",op,id:it.id});
     else{post({tmk:"act",op,id:op==="open"?it.id:w&&w.id,app:it.id,rect:rectOf(el)});if(op==="open")startBounce(it.id)}}}
 function closeMenu(){if(!menuOf)return;menuOf=null;menu.hidden=true;report()}

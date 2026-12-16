@@ -1,5 +1,9 @@
 # Changelog of dock
 
+## 1.2.1
+
+- Quit closes all of an app's windows as one act (one `quit` act of the strip, not a close for each window, which the strip's one-destructive-act gap refused for the second). Made inside by tmk's brain.
+
 ## 1.2.0
 
 - Magnification and the row's shift exist only while the pointer is over the shelf: past either end the tiles relax at once and nothing follows the pointer; the hit area is the shelf plus the spread, not 146 px beyond it, so a click beside the Dock reaches the window.
