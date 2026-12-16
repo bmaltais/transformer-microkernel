@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 import re
 
+from .kernel import unclosed_quote
+
 MAX_BYTES = 256 * 1024
 MAX_BLOCKS, MAX_ROWS, MAX_FIELDS, MAX_ITEMS = 32, 1000, 32, 256
 MAX_DEPTH = 16          # the deepest item of a tree
@@ -259,6 +261,8 @@ def resolve_callback(cb, values) -> tuple[str, str]:
     the slot may be glued to other text too (`--to={x}` gives `--to="a b"`): the line has the same words and operators whatever the value is. A value that
     cannot be carried is refused: one with a `'` inside single quotes, one that needs quoting right after a backslash of the template inside double quotes."""
     kind, tpl = next(iter(cb.items()))
+    if kind == "run" and any(unclosed_quote(line) for line in tpl.split("\n")):      # a quote open at a newline or at the end: the kernel refuses it, and a value must not be read after it
+        raise UIError("the command template has a quote that never closes")
 
     def sub(m):
         if m.group(1) not in values:

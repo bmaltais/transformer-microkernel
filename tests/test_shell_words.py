@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(not os.path.exists(KERNEL_WASM), reason="run ./b
 
 TOO_LONG = "sh: line too long (511 bytes at most)\n"
 EMPTY = "sh: empty pipe stage\n"
+UNCLOSED = "sh: unclosed quote\n"      # a quote that never closes before the end of the line: sh refuses it, and the segment runs nothing
 NO_FILE = "sh: redirect with no file name\n"
 TWICE_OUT, TWICE_IN = "sh: more than one > in a line\n", "sh: more than one < in a line\n"
 
@@ -61,9 +62,9 @@ def test_single_quotes_make_one_literal_word_as_in_sh():
         (r"cat /tmp/s", "a b\n"),
         (r"echo ''", "\n"),
         (r"echo ' x ' y", " x  y\n"),
-        (r"echo it's ok", "its ok\n"),      # a quote opens anywhere in a word, as in sh: this one never closes and holds the rest of the line
         (r"""echo "it's" 'say "hi"'""", 'it\'s say "hi"\n'),
-        (r"echo 'open ; echo no", "open ; echo no\n"),
+        (r"echo 'open ; echo no", UNCLOSED), (r"echo it's ok", UNCLOSED), ('echo "open', UNCLOSED), (r"echo 'a\' x'", UNCLOSED), ("echo a # it's", UNCLOSED), ('echo "a\\" x', UNCLOSED),
+        (r"echo don''t", "dont\n"),
     ]
     got = live([line for line, _ in cases])
     assert got == [want for _, want in cases]
@@ -73,7 +74,7 @@ def test_single_quotes_make_one_literal_word_as_in_sh():
 GLUED = [      # (what follows `echo `, the words the kernel makes of it): a word goes on across a quote, as in sh
     ("'my file'.txt", ["my file.txt"]), ("'a'b", ["ab"]), ('"a"b', ["ab"]), ("a'b c'", ["ab c"]), ("'x'\"y\"", ["xy"]), ("\"a b\"'c d'e f", ["a bc de", "f"]),
     ('--to="a b" x', ["--to=a b", "x"]), ("'a'#b", ["a#b"]), ("x'a;b'y", ["xa;by"]), ("'a'\"b|c\"'d>e'", ["ab|cd>e"]), ("''x''", ["x"]), ("''''", [""]),
-    ("a'b'c'd'e", ["abcde"]), ("it's ok", ["its ok"]), ('a"b', ["ab"]), (r"'a\'b", ["a\\b"]), (r'"a\"b"c', ['a"bc']),
+    ("a'b'c'd'e", ["abcde"]), (r"'a\'b", ["a\\b"]), (r'"a\"b"c', ['a"bc']),
 ]
 
 
@@ -90,6 +91,15 @@ def test_a_word_goes_on_across_quotes_as_in_sh_in_the_kernel_and_in_the_host_rea
     assert batch(script) == ["a;bc\n", "d\n", "xy;zw\n"]
     assert P.shell_segments(script) == ["echo 'a;b'c", " echo d", " echo x'y;z'w"]
     assert live(["echo 'a'|cat", "echo a'b c'&&echo d"]) == ["a\n", "ab c\nd\n"]      # an operator right after a closing quote ends the word
+
+
+def test_a_quote_that_never_closes_is_refused_by_the_kernel_and_the_gate_alike():
+    """sh refuses it, and so does the kernel ("sh: unclosed quote", nothing of the segment runs, the segments before it have run); the gate's readers all say so too
+    (policy._parse, policy.refusal, dialect.kernel_parse), so a sentence with an apostrophe never runs as a command."""
+    lines = ["echo a; echo it's ok", "echo keep > /tmp/q", "echo gone > /tmp/q; echo 'x > /tmp/q", "cat /tmp/q", "echo a && echo 'b", 'echo "a\\" b']
+    assert live(lines) == ["a\n", UNCLOSED, "", "", UNCLOSED, "gone\n", UNCLOSED, UNCLOSED]
+    for line in ("echo it's ok", "echo 'x > /tmp/q", 'echo "a\\" b', "echo a # it's"):
+        assert P._parse(line)[3] == P.UNCLOSED == "unclosed quote" and P.refusal(line) == P.UNCLOSED and kernel_parse(line) is None
 
 
 def test_the_worst_line_for_the_word_buffer_fits_exactly():

@@ -69,10 +69,14 @@ def test_the_status_of_grep_follows_what_it_printed():
 def test_head_and_tail_take_the_obsolete_dash_number_for_dash_n():
     """`head -3 f` is `head -n 3 f`: a word of `-` and digits only (`-3x`, `-` and `-n` are not)."""
     got = live(["head -1 /f", "head -2 /g", "cat /f | head -1", "head -0 /f", "head -1", "head -3x /g", "tail -1 /f", "tail -2 /g", "cat /f | tail -1", "tail -0 /f", "tail -2",
-                "tail -2x /g", "head -1 -n 2 /f", "head -n -1 /f", "head - /g", "head -1 /nope"])
+                "tail -2x /g", "head -1 -n 2 /f", "head -n -1 /f", "head - /g", "head -1 /nope",
+                "head -2147483648 /g", "head -4294967295 /g", "tail -99999999999999999999 /g", "head -2147483647 /g", "head -4294967297 /g"])
     assert got[0] == "Alpha one\n" and got[1] == "a\nb\n" and got[2] == "Alpha one\n" and got[3] == "" and got[4] == ""
     assert "no such file" in got[5] and got[6] == "alpha three\n" and got[7] == "b\nc" and got[8] == "alpha three\n" and got[9] == "" and got[10] == ""
     assert "no such file" in got[11] and "no such file" in got[12] and got[13] == "" and "no such file" in got[14] and "no such file" in got[15]
+    assert got[16:] == ["a\nb\nc"] * 5      # a run of digits is a count, however big (it saturates at 2147483647): never a file name
+    for line in ("head -2147483648 f", "head -4294967295 f", "tail -99999999999999999999 f", "head -4294967297 f"):
+        assert set(P.line_effects(line).reads) == {"/f"}, line      # the gate reads what the kernel opens
 
 
 # ------------------------------------------------------------------ the host reads the flags as the kernel does

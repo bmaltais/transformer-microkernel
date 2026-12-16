@@ -58,6 +58,22 @@ def segment_spans(line):
     return out
 
 
+def unclosed_quote(seg):
+    """True when a quote of the segment never closes before its end: the kernel's run_script refuses such a segment ("unclosed quote") as sh does, and runs nothing of it."""
+    q, i = "", 0
+    while i < len(seg):
+        c = seg[i]
+        if q:
+            if c == "\\" and q == '"' and seg[i + 1:i + 2] in ('"', "\\"):
+                i += 1
+            elif c == q:
+                q = ""
+        elif c in "\"'":
+            q = c
+        i += 1
+    return bool(q)
+
+
 def shell_segments(line):
     """The parts of a shell line, split at ';', a newline, `&&` and `||` as the kernel's run_script and run_chain do (see segment_spans)."""
     return [line[a:b] for a, b in segment_spans(line)]

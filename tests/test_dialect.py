@@ -41,6 +41,7 @@ def test_known_lines_go_native_unchanged(line):
     "write a haiku about kernels into haiku.txt", "write a poem", "post a note", "persist the notes",
     "head over to the tmp folder and tell me what is there?", "ls the files in my folder", "rm the old files please",
     "cat the notes and tell me", "cd to the tmp folder", "help me with this", "grep what is this?",
+    "cd Bob's folder", "head bob's file", "rm bob's file", "echo it's ok", "grep -i it's f", "cat Bob's notes", 'echo say "hi',      # an apostrophe or a quote that never closes: the kernel refuses it, so it is a sentence
 ])
 def test_prose_that_starts_with_a_command_is_asked(line):
     assert got(line) == (ASK, line)

@@ -228,15 +228,23 @@ def _shape(line):
 def test_a_glued_slot_is_quoted_so_no_value_changes_the_shape_of_the_line():
     """The kernel's word goes on across quotes, so `{x}` glued to a template's next `"` is carried like any other: whatever the value, the line has the words, stages and
     segments of the line with a plain value (an empty one is `""`, no word of its own)."""
-    for tpl in ('say {x}" ";rm a;"', 'echo {x}"', 'echo a{x}b', 'echo {x}#c | wc', "echo --to={x} x", "echo {x}'q;r' > f", 'echo "a" {x}"b c"'):
+    for tpl in ('say {x}" ";rm a;"x"', 'echo {x}"a"', 'echo a{x}b', 'echo {x}#c | wc', "echo --to={x} x", "echo {x}'q;r' > f", 'echo "a" {x}"b c"'):
         want = _shape(tpl.replace("{x}", "ab"))
         for value in ("", " ", "a ", "a b", ";", "a;b", "|", ">", "#", "'", '"', "\\", "x; rm a", "> f"):
             _, line = resolve_callback({"run": tpl}, {"x": value})
             assert _shape(line) == want, (tpl, value, line)
-    assert resolve_callback({"run": 'say {x}" ";rm a;"'}, {"x": ""})[1] == 'say """ ";rm a;"'      # glued to the start of a word: an explicit empty part, not nothing
-    assert resolve_callback({"run": "say a{x}\" \";rm a;\""}, {"x": ""})[1] == 'say a" ";rm a;"'      # after a character of a word an empty value takes nothing away from it
+    assert resolve_callback({"run": 'say {x}" ";rm a;"x"'}, {"x": ""})[1] == 'say """ ";rm a;"x"'      # glued to the start of a word: an explicit empty part, not nothing
+    assert resolve_callback({"run": 'say a{x}" ";rm a;"x"'}, {"x": ""})[1] == 'say a" ";rm a;"x"'      # after a character of a word an empty value takes nothing away from it
     for tpl_, value, want_ in (("echo {x} now", "a b", 'echo "a b" now'), ("echo {x}", " ", 'echo " "'), ("echo {x} {y}", "", "echo  ")):
         assert resolve_callback({"run": tpl_}, {"x": value, "y": ""})[1] == want_
+
+
+def test_a_template_with_a_quote_that_never_closes_is_refused_whole():
+    """An open quote at a newline or at the end would make every slot after it read as inside it (the kernel refuses such a line, `sh: unclosed quote`)."""
+    for tpl in ("echo it's done\nrm {x}", "echo it's done", 'echo "a {x}', "echo {x} 'a\nb'", 'echo "a\\" {x}'):
+        with pytest.raises(UIError, match="never closes"):
+            resolve_callback({"run": tpl}, {"x": "a b; rm -r /home"})
+    assert resolve_callback({"ask": "it's {x}"}, {"x": "a"}) == ("ask", "it's a")      # a prompt is prose, not a line
 
 
 def test_an_empty_value_is_refused_or_an_explicit_empty_word_where_it_would_change_the_shape():
@@ -258,7 +266,7 @@ EVIL = ["a b", " ", "a ", " a", "a  b", "a;b", "x; rm a", "x | cat", "x > f", "x
         "'", "a'b", "'; rm a; '", "x' > f '", "it's"]
 
 
-GLUED_QUOTE = ['say {x}" ";rm a;"', 'echo {x}"', "echo --to={x}", "echo a{x}b | wc", "echo {x}.txt"]      # a slot glued to a quote or to other text of its word
+GLUED_QUOTE = ['say {x}" ";rm a;"x"', 'echo {x}"a"', "echo --to={x}", "echo a{x}b | wc", "echo {x}.txt"]      # a slot glued to a quote or to other text of its word
 SINGLE = ["echo '{x}'", "echo 'a; {x}' b", "echo \"it's\" '{x}' | wc"]      # a slot inside single quotes: nothing escapes there, so a value with a `'` cannot be carried
 ODD_BACKSLASH = ['echo "C:\\{x}"', 'echo "a\\\\\\{x}"', 'echo "\\{x}" done', 'echo "a\\{x}b" | wc']      # an odd run of backslashes right before the slot, inside quotes
 
@@ -283,7 +291,7 @@ def test_a_slot_after_an_odd_run_of_backslashes_in_quotes_refuses_a_value_that_n
 
 
 @pytest.mark.parametrize("tpl", ["echo {x}", "echo {x} done", 'echo "{x}"', "cat f | wc {x}", "echo a; echo {x}", "echo {x} | wc",
-                                 'echo "a\\\\{x}"', 'echo "\\"{x}', 'echo "\\\\" {x}', 'echo "a" "{x}" b', *ODD_BACKSLASH, *SINGLE, 'say {x}" ";rm a;"', 'echo {x}"'])
+                                 'echo "a\\\\{x}"', 'echo "\\"{x}"', 'echo "\\\\" {x}', 'echo "a" "{x}" b', *ODD_BACKSLASH, *SINGLE, 'say {x}" ";rm a;"x"', 'echo {x}"a"'])
 @pytest.mark.parametrize("value", EVIL)
 def test_a_form_value_can_never_become_a_second_command_a_redirect_or_a_comment(tpl, value):
     """L9: whatever the value holds, the kernel (policy's port of its parser) reads the line with the stages and redirects of the template alone

@@ -762,14 +762,20 @@ static int atoi_s(const char *p) {
     return n;
 }
 
-/* "-NUM", the obsolete form of "-n NUM" (head -3): NUM, or -1 for any other word. */
+/* "-NUM", the obsolete form of "-n NUM" (head -3): NUM (at most 0x7fffffff), or -1 for any other word. */
 static int dash_num(const char *p) {
     const char *q = p + 1;
+    int n = 0;
     if (*p != '-') return -1;
     if (*q == 0) return -1;
-    while (*q >= '0') { if (*q > '9') break; q++; }
+    while (*q >= '0') {
+        if (*q > '9') break;
+        if (n > 200000000) n = 0x7fffffff;   /* any run of digits is a count, a huge one the most: atoi_s would wrap it to a negative or a small number */
+        else { int t = n + n; int t8 = t + t; t8 = t8 + t8; n = t8 + t + (*q - '0'); }
+        q++;
+    }
     if (*q) return -1;
-    return atoi_s(p + 1);
+    return n;
 }
 
 static void pwd_rec(int ino) {
@@ -1047,6 +1053,7 @@ static char *sargv[ARGCAP / 2 + MAXSTAGE];
 static int sh_err(const char *msg) { verr = 0; err("sh", msg, 0); return 2; }   /* the status of a segment the shell refuses */
 #define NO_FILE "redirect with no file name"
 #define EMPTY_STAGE "empty pipe stage"
+#define UNCLOSED "unclosed quote"
 
 /* A blank or an operator: a word of a command line ends here. Letters and digits leave after two or three compares. The barriers keep the
  * compares apart: clang folds them into one bit test (1 << c & mask), and the lowering does a shift by a variable in a loop: 1100 tokens for
@@ -1229,6 +1236,7 @@ static void run_script(const char *input) {
     int status = 0;
     while (*s) {
         const char *e = s;
+        int bad = 0;   /* a quote that never closes before the end of the line: the segment is refused, as sh does */
         for (;;) {
             int c = byte_at(e);
             if (c == 0) break;
@@ -1242,7 +1250,7 @@ static void run_script(const char *input) {
                     if (*e == '\\') { if (e[1] == '"' || e[1] == '\\') e++; }
                     e++;
                 }
-                if (*e != '"') break;
+                if (*e != '"') { bad = 1; break; }
             }
             if (c == '\'') {
                 e++;
@@ -1251,7 +1259,7 @@ static void run_script(const char *input) {
                     if (*e == '\'') break;
                     e++;
                 }
-                if (*e != '\'') break;
+                if (*e != '\'') { bad = 1; break; }
             }
             e++;
         }
@@ -1261,7 +1269,8 @@ static void run_script(const char *input) {
             putchar('$'); putchar(' ');
             const char *q = t; while (q < e) { putchar(*q); q++; }
             putchar('\n');
-            status = run_chain(t, e, status);
+            if (bad) status = sh_err(UNCLOSED);
+            else status = run_chain(t, e, status);
         }
         putchar(30);
         if (*e == 0) break;

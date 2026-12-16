@@ -10,6 +10,7 @@ from tmk import layers as L
 from tmk import manifest as M
 from tmk import policy as P
 from tmk import userfs as U
+from tmk.dialect import kernel_parse
 from tmk.kernel import KERNEL_BIN, builtin_names, kernel_defines
 from tmk.runner import ENGINE
 
@@ -59,9 +60,7 @@ def test_typed_line_as_the_live_shell_keeps_it():
     ("echo 'a\\n \\\\ \" ;|&<>#' x", [["echo", 'a\\n \\\\ " ;|&<>#', "x"]]),
     ("echo a'b c' ''", [["echo", "ab c", ""]]),                                # as `"` does; an empty pair is an empty word
     ("echo 'a' | cat 'b | c'", [["echo", "a"], ["cat", "b | c"]]),
-    ("echo 'open > f", [["echo", "open > f"]]),
     ('echo "it\'s" \'say "hi"\'', [["echo", "it's", 'say "hi"']]),
-    ('echo "open', [["echo", "open"]]),
     ("echo a#b #c d", [["echo", "a#b"]]),
     ("echo a & b && c", [["echo", "a", "b", "c"]]),                           # '&' is a blank
     ("echo a|cat", [["echo", "a"], ["cat"]]),
@@ -71,6 +70,14 @@ def test_typed_line_as_the_live_shell_keeps_it():
 ])
 def test_parse_words_and_stages(line, want):
     assert P._parse(line)[0] == want
+
+
+@pytest.mark.parametrize("line", ["echo 'open > f", 'echo "open', "echo it's ok", 'echo a"b', "rm bob's file", "echo a # it's", 'echo "a\\" x', "echo 'a\\' x'"])
+def test_a_quote_that_never_closes_refuses_the_segment_as_the_kernel_does(line):
+    """run_script reads the quotes first: a segment with one open at its end runs nothing ("sh: unclosed quote"), a comment's included, and no sentence with an apostrophe is a command."""
+    assert P._parse(line)[3] == P.UNCLOSED and P.refusal(line) == P.UNCLOSED
+    assert not P.line_effects(line).writes and kernel_parse(line) is None
+    assert P._parse("echo 'a b' \"c\" d'e'")[3] == ""
 
 
 def test_every_part_of_a_chain_may_run_and_the_one_after_an_operator_may_not_have_moved_the_shell():
@@ -129,7 +136,7 @@ def test_the_most_words_a_line_holds_is_what_the_kernel_has_room_for():
     """The kernel keeps every word of a line of LINE_MAX bytes in ARGCAP / 2 slots (+ one 0 per stage) and ARGCAP bytes of text:
     nothing a line can say needs more, whatever the quoting, so no word is ever dropped."""
     r, most, kept = random.Random(7), 0, 0
-    pieces = ["a", "b", '""', '"a"', '"a b"', ' ', ' ', '\t', '>', '>>', '<', '|', '&', '#', 'ab', '"x"y', '\\"', '"\\""']
+    pieces = ["a", "b", '""', '"a"', '"a b"', ' ', ' ', '\t', '>', '>>', '<', '|', '&', '#', 'ab', '"x"y', '\\', '"\\""']
     for _ in range(4000):
         line = "".join(r.choice(pieces) for _ in range(r.randint(1, 400)))[:P.LINE_MAX]
         stages, *_, refused = P._parse(line)

@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 41180
+lines = 41204
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -479,6 +479,6 @@ why = "the host's four readers of a kernel line (kernel.segment_spans, policy._p
 [[raise]]
 date = "2026-12-16"
 pr = 216
-by = 18
+by = 42
 service = "gate"
-why = "a word goes on across quotes in the kernel, so the gate's readers (kernel.segment_spans, policy._parse, dialect._word) and ui_schema's slot placement read it so too (a glued slot is quoted, an empty one is `\"\"` where it would move a redirect's file); head and tail take -NUM, which the gate reads as the kernel does (policy._OPS, dialect._fits)"
+why = "a word goes on across quotes in the kernel, so the gate's readers (kernel.segment_spans, policy._parse, dialect._word) and ui_schema's slot placement read it so too (a glued slot is quoted, an empty one is `\"\"` where it would move a redirect's file); head and tail take -NUM, which the gate reads as the kernel does (policy._OPS, dialect._fits); the kernel refuses a quote that never closes, as sh does, and the gate (policy._parse, kernel.unclosed_quote) and ui_schema's templates say so too"

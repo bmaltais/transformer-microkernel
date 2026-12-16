@@ -42,6 +42,7 @@ from .kernel import (
     kernel_defines,
     segment_spans,
     shell_segments,
+    unclosed_quote,
 )
 from .layers import MAGIC, LayerError, LayerType, read_layer, unique_suffix
 from .manifest import (
@@ -65,6 +66,7 @@ _K = kernel_defines()
 ARGCAP = _K["ARGCAP"]
 NO_FILE, EMPTY_STAGE = "redirect with no file name", "empty pipe stage"      # the kernel's words (run_line)
 LINE_MAX = ARGCAP - 1                     # bytes of a line the kernel reads whole (lbuf, run_line); a longer one it refuses
+UNCLOSED = "unclosed quote"      # the kernel's word (run_script)
 TOO_LONG = f"line too long ({LINE_MAX} bytes at most)"
 MAXPLACES = 16                            # places the shell may stand after a chain of cds that may fail
 
@@ -395,12 +397,14 @@ def _typed(text: str):
 def _parse(seg):
     """kernel run_line on one segment: (stages, redir_in, redir_out, refused). stages = the argv of each stage (every word). refused: the
     message after "sh: " when the kernel refuses the segment before anything runs ("" when it does not); whatever else is returned is then
-    not what happens. The kernel's checks, in its order: more than LINE_MAX bytes; at each `|` and each redirect, from the left, a redirect
+    not what happens. The kernel's checks, in its order: a quote that never closes (`run_script`); more than LINE_MAX bytes; at each `|` and each redirect, from the left, a redirect
     still waiting for its file name, a second `>` or `<`, an empty stage."""
     words, first = [], [0]       # first: where each stage starts in words
     pending, redir_in, redir_out = 0, None, None
     s, e = 0, len(seg)
     nothing = [], None, None
+    if unclosed_quote(seg):       # run_script reads the quotes first: a segment with one that never closes is refused whole, a comment after a '#' included
+        return *nothing, UNCLOSED
     if len(seg.lstrip(" ")) > LINE_MAX:       # run_script starts the line after its leading spaces
         return *nothing, TOO_LONG
     while s < e:
