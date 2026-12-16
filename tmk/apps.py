@@ -1643,7 +1643,7 @@ class KernelInstance(Instance):
         event of a click printed with it (`_event`, `frame`) is the one when the state, the data and the definition are still those it was drawn from: one run of the lane for a click."""
         from . import applane
         pre, self._pre = self._pre, None
-        if pre and pre[0] is self.state and pre[1] is self.data and pre[2] is self.defn and self._clock() - pre[5] < 1:      # (a frame is of its second: `now` is part of what it was drawn from)
+        if pre and pre[0] is self.state and pre[1] is self.data and pre[2] is self.defn and int(self._clock()) == int(pre[5]):      # (a frame is of its second: `now` is part of what it was drawn from; the same second, not under one: a clock showing seconds)
             return _tidied(pre[3], fuel), _tidied(pre[4], fuel)
         now = self._clock()
         try:
