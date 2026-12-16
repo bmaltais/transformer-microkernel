@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39434
+lines = 39474
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -235,3 +235,24 @@ pr = 167
 by = 309
 service = "gate"
 why = "security levels (open, low, moderate, tight): one table in security.py read by Gate.judge and the cockpit's own-act and web checks, the layer level.tmk (seclevel.py), the lowering rule (Cockpit._lower_verdict) and the four routes in (a typed :security, /etc/security/level, a brain's security action, an app's ui verb). OS route considered: the table has to sit in the host, because it decides what every other act may do, and a layer that held it could lower itself. Open also shows no trust text (Level.quiet read by the desktop, uifiles and the prompt), web faces and the line and private facts of a web app follow the level"
+
+[[raise]]
+date = "2026-12-16"
+pr = 172
+by = 16
+service = "draw"
+why = "the macOS Dock is the dock app's face: a panel app that a bad edit closed opens again when the edit is undone and a close keeps its state (desktop.py), a shot of the desk and a brain's edit of the Dock wait for no window or drawing report that no page makes for a panel; the windows, their closing and the page's reports are the host's, no OS file holds them"
+
+[[raise]]
+date = "2026-12-16"
+pr = 172
+by = 2
+service = "files"
+why = "/sys/ui/dock/definition reads the shipped Dock (and a line writes it) so a brain can edit the Dock from inside; the shipped definition is a host file, not one of the person's /sys/ui entries (cockpit.py)"
+
+[[raise]]
+date = "2026-12-16"
+pr = 172
+by = 22
+service = "brain"
+why = "a claude brain sizes its conversation to its model's window and a turn's done event says what the brains used (calls, tokens, cost), so a person editing the Dock from inside sees the price of each turn; the brain's window and its token record are the host's transport to brains (brains.py, tokenuse.py)"

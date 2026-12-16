@@ -25,8 +25,8 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   one is skipped) or {"when": "=expr"} (once each time it goes from false to true, looked at after every start, tick, event and reply); "on" names its handler,
   "with" gives the handler's values.
   A step that fails changes nothing: the error shows in the window.
-Panel: `"panel": "dock"` makes an app part of the desktop: it opens at start, cannot be closed or minimized, is in no list of windows and is drawn in no window (and not in the list of apps). The page draws the
-tiles of its state in the Dock (the shipped app `dock`: its `tiles`, and the handlers `pin`, `unpin` and `move` that a tile's menu calls through a face). Only an app that ships with one (`PANELS`) can have the key (tmk/uilayer.py `put_app`), and web text never makes one (tmk/desktop.py `_Win.panel`). A panel app runs from its shipped definition with no entry in ui.tmk, so nothing of it is in the history; an entry of the same name (the person's edit) is used instead.
+Panel: `"panel": "dock"` makes an app part of the desktop: it opens at start, cannot be closed or minimized, is in no list of windows and is drawn in no window (and not in the list of apps). The Dock is the
+face of the shipped app `dock`: its CSS and script draw the tiles (the page only holds the frame, tells it the windows and does what a click asks of them), its settings and its `tiles` are state, and the handlers `pin`, `unpin` and `move` are what a drag or a tile's menu calls. Only an app that ships with one (`PANELS`) can have the key (tmk/uilayer.py `put_app`), and web text never makes one (tmk/desktop.py `_Win.panel`). A panel app runs from its shipped definition with no entry in ui.tmk, so nothing of it is in the history; an entry of the same name (the person's edit) is used instead.
 Face: a web page for the desktop (tmk/face.py, tmk/web/face/bridge.js): one string of HTML, CSS and JS, drawn in a frame of the window under the CSP of an html card (no network). It
 gets the state and the data by name, calls a handler of the app by name (`Instance.call`) and stores declared state (`Instance.set`); it is not a block, so `view` may be absent:
 an app has a view, a face or both (the terminal draws the view and the desktop draws either; with none, one line says the app needs the desktop). Web text never shapes one (tmk/uilayer.py).
@@ -92,7 +92,7 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 VAR = re.compile(r"[a-z][a-z0-9_]{0,23}")
 KEY = re.compile(r"[!-~]|ctrl\+[a-z]|enter|backspace|delete|tab|space|up|down|left|right|home|end|pageup|pagedown")
 TOP = {"title", "about", "icon", "window", "key", "state", "data", "tick", "on", "keys", "view", "face", "line", "hosts", "triggers", "panel"}
-PANELS = ("dock",)      # the panel apps, each named for what it is for and shipped in packs/apps: `dock` (the desktop draws the tiles of its state in the Dock). No other app may have a `panel` (uilayer.put_app)
+PANELS = ("dock",)      # the panel apps, each named for what it is for and shipped in packs/apps: `dock` (its face is the Dock). No other app may have a `panel` (uilayer.put_app)
 NEEDS_DESKTOP = "This app needs the desktop: open it at /desk/ in a browser."      # the one line of an app that has a face and no view, for a frontend that draws only blocks
 ACTS = {"table": ("click", "open"), "tree": ("click", "toggle")}      # what can be done to a block (the others: click)
 TREE_CALLS = ("on_click", "on_toggle")      # a tree's callbacks: they see the item that was acted on
