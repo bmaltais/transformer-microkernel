@@ -351,7 +351,7 @@ why = "brains.tmk (the registry as a live layer: the design estimated +150): the
 
 [[raise]]
 date = "2026-12-16"
-pr = 193
+pr = 192
 by = 19
 service = "brain"
 why = "a brain that answers the person's own line may write a skill, never after web text at any level (owner, 2026-12-16): one shared test of raw web trust that /etc/brains already needed (Cockpit._web_shaped_raw) and one rule for /skills at the seam where a write lands (Cockpit._skills_may); OS route considered: a file cannot refuse its own writer, and the web trust of a line is host state"
