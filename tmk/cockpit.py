@@ -449,6 +449,7 @@ class Cockpit:
         self._hits = self._brain_calls = 0     # telemetry: reflex hits and brain.ask() calls
         self._exit = 0                         # the exit status of the last line this turn ran (`done` says it)
         self._core_note = ""                   # why the system prompt is the shipped `core` (told once: `_system` runs every turn)
+        self._made = set()      # the folders a line made in a folder of the OS (`mkdir /skills/x`), kept for the next line until a file lands in them: a folder is no layer entry, and the file is written by a line of its own
         self._outbox, self._os_folders = {}, {}     # what a line wrote to the files of the OS (osfiles.py), to apply after it (`_apply_files`); the folder of each root (`osfiles.folders`)
         self._req_depth = 0                    # how many request lines are being served around this one (`_serve_requests`)
         self._write_gate = (False, "user", False, False, False)     # may the line that runs write them (the user's own act, or approved: `_perform`), who is it (`by` of the layer's change), did web text shape it, was it approved
@@ -2369,15 +2370,16 @@ class Cockpit:
             raise _Fail(str(e)) from None
         began = self._label(self.gate.begin, cmd, self._fx, self._cur, self.runtime.folders())    # before the line, so no failure leaves web text without its label
         read, why = began.read, began.why      # decided before the line: `cat page; rm page` drops the label
-        self._outbox.clear()      # (what no line of this turn wrote is no write)
+        self._fresh_outbox()      # (what no line of this turn wrote is no write)
         self._window_read = lambda low, app: self._read_window(low, app, began.watch)
         try:
             try:
-                res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch, self._outbox.clear)    # (a rerun at the larger limit starts from an empty outbox: its OS writes and requests come once) # what a grown tool writes is labelled by the VFS, before the data lands
+                res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch, self._fresh_outbox)    # (a rerun at the larger limit starts from an empty outbox: its OS writes and requests come once) # what a grown tool writes is labelled by the VFS, before the data lands
             except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
                 self._check_cancel()
                 raise _Fail(str(e)) from None
             self._check_cancel()
+            res = {**res, "text": self._folder_hint(res["text"])}
             big = res.get("retried", 0) // 10**6      # a line that passed the usual limit ran once more with a build step's: its cost is said
             if res.get("aborted"):
                 raise _Fail(f"`{cmd}` was aborted ({res['aborted']}{f', also with the larger limit of {big}M kernel tokens it was run again with' if big else ''}) and its state rolled back")
@@ -2389,6 +2391,7 @@ class Cockpit:
                 self._status(note)
             wrote = {p: b for p, b in self._outbox.items() if not p.endswith("/")}      # (a folder a line made is no file)
             states = {m[1] for p in (*(began.fx.writes if began.fx else ()), *(began.watch.touched if began.watch else ()), *(began.watch.removed if began.watch else ())) if (m := re.match(r"/apps/([^/]+)(?:/state(?:/|$)|$)", p))}      # (open windows of these apps take what the line did to their state files: the writes it is known to make, and the ones the VFS told the watch of)
+            self._made = {p for p in self._outbox if p.endswith("/")}
             self._outbox.clear()
             if states and self.desktop is not None:      # (whatever the line did next, even one that printed a rejected line: what it wrote is in the files)
                 self.desktop.reread(states)
@@ -2409,8 +2412,26 @@ class Cockpit:
         reqs = wrote.pop(uifiles.REQ, None)
         if wrote:
             self._apply_files(wrote)
+            self._made = {d for d in self._made if not any(p.startswith(d) for p in wrote)}      # (a folder with a file is the layer's now)
         held = self._serve_requests(reqs.decode("utf-8", "replace")) if reqs else ""
         return f"run {cmd} -> " + _clip(res["text"].strip(), APP_CHARS if _WHOLE.search(cmd) else SKILL_READ_CHARS if _SKILL_READ.fullmatch(cmd.strip()) else RUN_CHARS) + held
+
+    def _fresh_outbox(self):
+        """A line starts with an empty outbox but for the folders earlier lines made (`_made`), so `mkdir /skills/x` and the line that writes its skill.md may be two lines."""
+        self._outbox.clear()
+        self._outbox.update({d: b"" for d in self._made})
+
+    def _folder_hint(self, text):
+        """The kernel says only `sh: PATH: cannot write` when a name's folder is missing. Under a folder of the OS (osfiles.py) the reason follows that line, while the line's own folders are still in the outbox."""
+        def why(m):
+            path = P.norm(m[1], self.runtime.cwd())
+            root = self._root_of(path)
+            parent = path.rpartition("/")[0]
+            if not root or parent == root or self._os_folders[root].names is None or parent + "/" in self._outbox:
+                return m[0]
+            rel = parent[len(root) + 1:] + "/"
+            return m[0] if any(n.startswith(rel) for n in self._os_folders[root].names()) else f"{m[0]} ({parent} is not a folder: `mkdir {parent}` first, in this line or an earlier one)"
+        return re.sub(r"^sh: (\S+): cannot write$", why, text, flags=re.MULTILINE)
 
     def _serve_requests(self, text):
         """After a line: its request lines (`/sys/req`, tmk/requests.py), each served as the action it is (`_perform`: `Gate.judge`, `_free_hosts` for a fetch) with the trust of the line, so a web file piped in

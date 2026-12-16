@@ -73,11 +73,12 @@ def plain(what, v, limit, multi=True):
     return v
 
 
-def front(text, what="skill.md"):
-    """(the front matter's keys, the rest) of a file that begins with `---`, lines of `key: value`, `---`; ValueError when it has no front matter."""
+def front(text, what="skill.md", keys="name and when"):
+    """(the front matter's keys, the rest) of a file that begins with `---`, lines of `key: value`, `---`; ValueError when it has no front matter (the sentence says what it is: a write is
+    checked as a whole file, so a first line `---` alone is refused with it)."""
     head, sep, rest = text.partition("\n---\n") if text.startswith("---\n") else ("", "", "")
     if not sep:
-        raise ValueError(f"{what} must begin with a front matter between --- lines")
+        raise ValueError(f"{what} must begin with a front matter: a --- line, the {keys} lines (key: value), a --- line, then the text; write the whole file in one line or one persist action")
     keys = {}
     for line in head[4:].split("\n"):
         k, colon, v = line.partition(":")

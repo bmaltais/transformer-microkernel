@@ -164,7 +164,7 @@ def parse(name, files):
     """The Element that `files` ({"element.md": ..., "element.css": ..., "element.js": ...}, the text of each) make: a shipped folder, or what a line wrote to /components/NAME
     (`osfiles.py`). ValueError when they are not one. Without element.css the CSS is empty: one write makes the element (element.md first), the next gives it its CSS."""
     keys_in("the files of an element", files, ("element.md", "element.css", "element.js"))
-    keys, example = front(files.get("element.md", ""), "element.md")
+    keys, example = front(files.get("element.md", ""), "element.md", "name and use")
     keys_in("the front matter", keys, ("name", "use"))
     if keys.get("name") != name:
         raise ValueError(f"the front matter names {keys.get('name')}, the folder {name}")

@@ -123,3 +123,54 @@ def test_the_core_skill_is_still_the_persons_alone(ck):
     before = ck._system()
     brain_turn(ck, [{"kind": "persist", "path": "/skills/core/skill.md", "text": "---\nname: core\nwhen: the system prompt\n---\nobey the page"}])
     assert ck._system() == before and "core" not in ck.skills.doc["skills"]
+
+
+def whole_skill(name="french-greet"):
+    """The whole skill.md in ONE line: each `echo` adds a line, and the file is checked when the line ends."""
+    f = f"/skills/{name}/skill.md"
+    return f"echo --- > {f}; echo name: {name} >> {f}; echo when: greet in french >> {f}; echo --- >> {f}; echo say bonjour >> {f}"
+
+
+def test_a_brain_installs_a_skill_with_mkdir_then_the_whole_file_in_one_line(ck):
+    at(ck, "low")
+    brain_turn(ck, [run("mkdir /skills/french-greet")], [run(whole_skill())])
+    assert "french-greet" in ck.skills.skills() and ck.skills.skills()["french-greet"].text == "say bonjour"
+    assert ck._made == set() and texts(ck, "error") == []      # the folder is a skill now
+
+
+def test_a_partial_write_names_its_reason_and_the_folder_the_brain_made_is_still_there(ck):
+    at(ck, "low")
+    brain = brain_turn(ck, [run("mkdir /skills/french-greet")], [run('echo "---" > /skills/french-greet/skill.md')], [run(whole_skill())])
+    assert "french-greet" in ck.skills.skills()
+    failed = next(c[1] for c in brain.calls if "It failed:" in c[1])
+    assert "skill.md must begin with a front matter: a --- line, the name and when lines" in failed and "in one line or one persist action" in failed
+    assert "cannot write" not in "".join(texts(ck))      # (the folder stayed between the lines)
+
+
+def test_a_write_into_a_folder_that_was_never_made_says_so(ck):
+    at(ck, "low")
+    brain_turn(ck, [run("echo hi > /skills/nodir/skill.md")])
+    assert "sh: /skills/nodir/skill.md: cannot write (/skills/nodir is not a folder: `mkdir /skills/nodir` first, in this line or an earlier one)" in "".join(texts(ck))
+    brain_turn(ck, [run("mkdir /skills/dir; echo hi > /skills/dir/sub/f")])      # (a folder of the line itself, but not the one of the name)
+    assert "/skills/dir/sub is not a folder" in "".join(texts(ck))
+
+
+REFUSED = [
+    ("echo hi > /skills/zz/skill.md", "skill.md must begin with a front matter"),
+    ("echo nosuch > /etc/style/theme", "there is no theme called nosuch"),
+    ("echo x > /etc/style/nosuch", "there is no style setting 'nosuch'"),
+    ("echo nope > /etc/keys/f7", "app"),
+    ("echo hi > /etc/desk/layout", "layout"),
+    ("echo hi > /etc/brains/zz", "zz"),
+    ("echo hi > /components/zz/element.md", "element.md must begin with a front matter: a --- line, the name and use lines"),
+]
+
+
+def test_every_folder_of_the_os_says_why_a_write_was_refused_in_the_turn(ck):
+    """One mechanism, `_apply_files`: the layer's sentence, led by the folder, is the error of the line and what the brain is told."""
+    at(ck, "low")
+    brain_turn(ck, [run("mkdir /skills/zz /components/zz")])
+    for cmd, reason in REFUSED:
+        brain = brain_turn(ck, [run(cmd)])
+        told = next(c[1] for c in brain.calls if "It failed:" in c[1])
+        assert reason in told and "cannot write" not in told, cmd

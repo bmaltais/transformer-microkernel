@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40174
+lines = 40196
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -355,3 +355,10 @@ pr = 192
 by = 19
 service = "brain"
 why = "a brain that answers the person's own line may write a skill, never after web text at any level (owner, 2026-12-16): one shared test of raw web trust that /etc/brains already needed (Cockpit._web_shaped_raw) and one rule for /skills at the seam where a write lands (Cockpit._skills_may); OS route considered: a file cannot refuse its own writer, and the web trust of a line is host state"
+
+[[raise]]
+date = "2026-12-16"
+pr = 193
+by = 22
+service = "files"
+why = "a folder a line makes in a folder of the OS (mkdir /skills/x) is kept for the next line until a file lands in it (Cockpit._made), and a write into a folder that was never made says so instead of the kernel's bare cannot write (Cockpit._folder_hint); OS route considered: a folder is no layer entry and the kernel cannot know the layers' names"
