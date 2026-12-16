@@ -874,7 +874,7 @@ def test_a_line_beside_changes_no_field_the_list_misses_and_every_field_comes_ba
     ck._turn_lock.acquire()
     ck._running = True
     ck._answering, ck._causes, ck._turn_low, ck._ran_low = ("q", "w"), ["a cause"], Trust.WEB, Trust.WEB
-    ck._last_ask, ck._last_rx, ck._logged, ck._brain, ck._context = ("x", 1.0), "rx", True, "b", [("user", "x", Trust.LOCAL)]
+    ck._last_ask, ck._last_rx, ck._logged, ck._brain, ck._context = ("x", 1.0, "b"), "rx", True, "b", [("user", "x", Trust.LOCAL)]
     ck._said_q, ck._asked, ck._cur, ck._res, ck._fx, ck._had, ck._trust = True, True, Trust.WEB, Trust.WEB, object(), frozenset({"q"}), Trust.MODEL
     before = {name: getattr(ck, name) for name in C._TURN_FIELDS}
     plain = dict(vars(ck))

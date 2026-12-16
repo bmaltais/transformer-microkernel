@@ -509,7 +509,7 @@ class Cockpit:
         self._turn_n = 0                       # turns begun (`_turn` is the id of the one that holds the fields: a line beside takes the next, the waiting turn gets its own back)
         self._turn_over = threading.Event()    # no turn runs (close() waits for it: the turn lock alone cannot say, a waiting turn has let it go)
         self._turn_over.set()
-        self._last_ask = None                  # (lowercased text, monotonic time) of the last brain-bound line
+        self._last_ask = None                  # (lowercased text, monotonic time, the brain that answered) of the last brain-bound line
         self._logged = False                   # the trace holds a record of that turn (a line with a credential, or an attachment, leaves none)
         self._asked, self._said_q = False, False   # the previous turn's last brain say held a "?" (this line answers it); this turn's so far
         self._history = self._load_history()
@@ -1646,7 +1646,8 @@ class Cockpit:
         """The same (or nearly the same) ask within RETRY_SECONDS, or a line that starts like a correction, means the last brain
         answer was not good: correct_last() once. An explicit correction also drops the reflex the previous turn used or taught.
         A reflex hit or a memory answer leaves no brain to blame (_last_ask is None after one), and typing the same line again after
-        a hit is normal use."""
+        a hit is normal use. The same ask put to another brain (`@grok X` then `@copilot X`, or a role that pins one) compares the
+        brains and blames none: only an explicit correction blames then."""
         low = text.lower()
         explicit = bool(_CORRECTION.match(low))
         rx, self._last_rx = self._last_rx, None
@@ -1655,7 +1656,8 @@ class Cockpit:
         prev = self._last_ask
         if prev is None:
             return
-        retry = (time.monotonic() - prev[1] <= RETRY_SECONDS and max(len(prev[0]), len(low)) <= RETRY_COMPARE_MAX
+        pinned = (self._pin or (self.brain_registry.roles().get(self._role) if self.brain_registry is not None else None) or (None,))[0]      # the brain this turn is pinned to; None: `pick` chooses
+        retry = (time.monotonic() - prev[1] <= RETRY_SECONDS and max(len(prev[0]), len(low)) <= RETRY_COMPARE_MAX and pinned in (None, prev[2])
                  and difflib.SequenceMatcher(None, prev[0], low).ratio() >= 0.8)
         # a habit typed again is served by its reflex: no sign that the brain that taught it was wrong
         habit = self.reflexes is not None and self.reflexes.serves(text, self.runtime.cwd(), self.runtime.reflex_commands())
@@ -2077,7 +2079,7 @@ class Cockpit:
         calls, tin, tout = (n - m for n, m in zip(self.gate.tokens.of_turn(self._turn)[:3], used[:3], strict=True))
         self._last_call = self.outcomes.record(brain, self._role, task, "down" if gone else "ok" if not first and self._honest(task, text) else "fail", time.monotonic() - t0, tin, tout,
                                                round(1000 * calls * (brain.cost_of(model) if hasattr(brain, "cost_of") else getattr(brain, "cost", 0.0))), getattr(brain, "answered", "") or model or "", effort or "")
-        self._last_ask, self._logged, self._last_made = (text.lower(), time.monotonic()), False, "tool" in self._did or "app" in self._did     # only a turn that left a record can be corrected
+        self._last_ask, self._logged, self._last_made = (text.lower(), time.monotonic(), brain.name), False, "tool" in self._did or "app" in self._did     # only a turn that left a record can be corrected
         clean = (not (first or fail or rounds or n0 or self._held) and self._turn_low >= Trust.MODEL and reply is not None
                  and bool(reply.actions) and all(a.kind == "run" for a in reply.actions))      # a prompt shaped by the web teaches nothing
         return not fail, fail, [a.args["cmd"] for a in reply.actions] if clean else None, shown or (_why_not(brain.name, fail) if fail else "")
