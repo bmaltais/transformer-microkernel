@@ -65,7 +65,7 @@ why = "request lines (steps 5 and 6): the OS asks the host in the file /sys/req,
 
 [[raise]]
 date = "2026-12-15"
-pr = 0      # TODO: the coordinator sets the PR number (slice 9b)
+pr = 159
 by = 167
 service = "files"
 why = "OS facts readable by lines and apps: /sys/NAME.json files for eleven readings (Facts, 0.25 s shared, no Runtime lock, labelled and scrubbed where they quote outside text; calls, net and requests private to apps that web text did not shape) and the sources of an app that bind them or a file (tmk.NAME, \"/PATH\")"
