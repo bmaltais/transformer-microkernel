@@ -304,7 +304,8 @@ class WebUI:
             self._theme_at = now            # of the last look, not of the last request: several tabs must not keep postponing it
             desk = self.desk
             if self._look is None:
-                self._look, changed = styles.Look(desk.style if desk is not None else None, fonts=True), True
+                hue = (lambda: desk.components.doc.get("accent")) if desk is not None else (lambda: None)
+                self._look, changed = styles.Look(desk.style if desk is not None else None, fonts=True, hue=hue), True
             else:
                 changed = self._look.poll()
             if changed:

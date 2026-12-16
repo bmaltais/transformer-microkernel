@@ -4,8 +4,13 @@ quarantine of a damaged file, poll). Every key is optional.
 
   {"subtype": "style", "version": 1, "theme": "auto"|"light"|"dark"|NAME, "themes": {NAME: {"dark": bool, "colors": {the keys of an Omarchy colors.toml}}},
    "font": {"mono": FAMILY, "sans": FAMILY}, "density": "compact"|"normal"|"roomy",
-   "window": {"radius": 0..24, "title": 24..48, "gap": 0..32, "shadow": 0..3, "opacity": 0.6..1, "buttons": "right"|"left",
+   "window": {"radius": 0..24, "title": 24..48, "shadow": 0..3, "opacity": 0.6..1, "buttons": "right"|"left",
               "wallpaper": "plain"|"gradient"|"dots"}}
+
+Where each key shows (tests/test_desk_style.py draws them in the real page; the same table for a brain is gui-app/ref/components.md): the page gets what is SET as custom properties in
+its stylesheet (`desk_props`: `--tmk-*`, `--wm-title`, `--pad`, `--row`, `--color-accent` from components.tmk's hue; desktop/overlay/glass.css holds the default of each and the CSS that reads it), every face gets
+`face_css` as the last style of its frame (radius `--r`, the fonts, the density's `--gap`; a face's own `:root{--r:..}` is after it and wins), the TUI reads theme, density and buttons. A `window.gap` of the first
+desktop (the gap of tiled windows) still loads and nothing reads it: it is no setting.
 
 The look of the app faces is no part of this layer: it is in components.tmk (tmk/components.py), the named elements that every face uses. A style.tmk
 written by the first form of faces, with a `components` CSS key, still loads: the key is ignored (never quarantined) and nothing reads it. The same holds for `font.size` (points; the old font-size setting): a file that holds one loads, nothing reads it, and no line sets it.
@@ -35,10 +40,12 @@ from .manifest import Capability
 NAME = "style.tmk"
 THEME_NAME = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 MAX_THEMES = 16
-DENSITY = ("compact", "normal", "roomy")      # (the desk has no counterpart: the TUI reads the word)
-WINDOW = {"radius": (0, 24), "title": (24, 48), "gap": (0, 32), "shadow": (0, 3), "opacity": (0.6, 1)}   # numbers: whole, bar opacity
+DENSITY = ("compact", "normal", "roomy")      # (the TUI reads the word; the desk takes padding, line height and the faces' gap from DESK_DENSITY)
+WINDOW = {"radius": (0, 24), "title": (24, 48), "shadow": (0, 3), "opacity": (0.6, 1)}   # numbers: whole, the glass's opacity
 WORDS = {"buttons": ("right", "left"), "wallpaper": ("plain", "gradient", "dots")}
-WINDOW_DEFAULTS = {"radius": 10, "title": 34, "gap": 8, "shadow": 2, "opacity": 1, "buttons": "right", "wallpaper": "gradient"}
+WINDOW_DEFAULTS = {"radius": 18, "title": 34, "shadow": 2, "opacity": 1, "buttons": "right", "wallpaper": "gradient"}      # (what the desk draws with nothing set)
+UNUSED = {"gap": (0, 32)}      # the gap of tiled windows of the first desktop: a file that holds one loads, nothing reads it and no line sets it
+DESK_DENSITY = {"compact": ("4px", "1.3", "8px"), "normal": ("8px", "1.45", "12px"), "roomy": ("12px", "1.65", "16px")}      # (padding and line height of the blocks, the gap of a face)
 SUMMARY = "How the cockpit looks: the theme, the fonts, the density and the window tokens. A line writes /etc/style/KEY (echo dark > /etc/style/theme), :undo goes back."
 PACKS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "themes")
 
@@ -83,14 +90,14 @@ def _check(doc):
         real("font size", font["size"], 5.0, 40.0)
     if "density" in doc:
         word("density", doc["density"], DENSITY)
-    win = keys_in("window", doc.get("window", {}), WINDOW_DEFAULTS)
+    win = keys_in("window", doc.get("window", {}), (*WINDOW_DEFAULTS, *UNUSED))
     for k, v in win.items():
         if k in WORDS:
             word(f"window {k}", v, WORDS[k])
         elif k == "opacity":
             real("window opacity", v, *WINDOW[k])
         else:
-            whole(f"window {k}", v, *WINDOW[k])
+            whole(f"window {k}", v, *(WINDOW | UNUSED)[k])
 
 
 def _capabilities(doc):
@@ -103,7 +110,7 @@ def _capabilities(doc):
         k, v = next(iter(font.items()))
         shown = f'"{v}"' if isinstance(v, str) else f"{v:g}"
         caps.append(Capability("rule", "font", f"echo {shown} > /etc/style/font-{k}", one_line("the fonts: " + ", ".join(f"{k} {v}" for k, v in font.items()))))
-    if win := doc.get("window"):
+    if win := {k: v for k, v in doc.get("window", {}).items() if k not in UNUSED}:
         k, v = next(iter(win.items()))
         caps.append(Capability("rule", "window", f"echo {v} > /etc/style/{k}", one_line("the windows: " + ", ".join(f"{k} {v}" for k, v in win.items()))))
     return tuple(caps)
@@ -192,7 +199,7 @@ def parse_setting(key, value):
     The range is checked when the patch is applied, in one place (the layer)."""
     key = str(key).strip().lower()
     if key not in SETTINGS:
-        raise StyleError(f"there is no style setting {one_line(key, 30)!r}; the settings are {', '.join(SETTINGS)}")
+        raise StyleError(f"there is no style setting {one_line(key, 30)!r}" + (" (the desktop draws no gap between windows)" if key in UNUSED else "") + f"; the settings are {', '.join(SETTINGS)}")
     path, read, _ = SETTINGS[key]
     v = None if blank(value) else read(_text(str(value)))
     patch = v
@@ -224,18 +231,38 @@ def patch_of(writes):
 
 
 # ---- what a frontend holds ------------------------------------------------------------------------------------------------------
+def desk_props(doc, hue=None):
+    """What is SET of the window tokens, the density and the accent hue, as the names of theme.DESK_NAMES (desktop/overlay/glass.css reads them and holds the default of each)."""
+    win = doc.get("window", {})
+    out = {f"win-{k}": f"{win[k]:g}" for k in ("radius", "shadow", "opacity") if k in win}
+    out.update({"win-title": f"{win['title']}px"} if "title" in win else {})
+    out.update({"win-buttons": "-1" if win["buttons"] == "left" else "1"} if "buttons" in win else {})
+    out.update({"win-wall": {"gradient": "0", "plain": "1", "dots": "2"}[win["wallpaper"]]} if "wallpaper" in win else {})
+    out.update(dict(zip(("pad", "row"), DESK_DENSITY[doc["density"]])) if "density" in doc else {})
+    return {**out, "accent": f"light-dark(oklch(.55 .2 {hue}), oklch(.72 .16 {hue}))"} if hue is not None else out      # (the formula of --accent in packs/components/tokens)
+
+
+def face_css(doc):
+    """The CSS that the settings add to every face, its last style (a face's own `:root{--r:..}` keeps its corners): the radius, the fonts and the density's gap, on the variables of components.tmk. "" when none is set."""
+    font, props = doc.get("font", {}), {}
+    props.update({"--r": f"{doc['window']['radius']}px"} if "radius" in doc.get("window", {}) else {})
+    props.update({f"--{k}": v for k, v in theme.font_props(font.get("mono"), font.get("sans")).items()})
+    props.update({"--gap": DESK_DENSITY[doc["density"]][2]} if "density" in doc else {})
+    return ":root{" + ";".join(f"{k}:{v}" for k, v in props.items()) + "}" if props else ""
+
+
 class Look:
     """The look of the cockpit: the Omarchy theme followed live (tmk.theme.Watcher) and, when there is one, style.tmk laid over it.
-    poll() every couple of seconds is a few stat() calls; it says whether anything a frontend draws with changed."""
+    poll() every couple of seconds is a few stat() calls; it says whether anything a frontend draws with changed. `hue` says the accent hue of the faces (components.tmk), which the desk follows."""
 
-    def __init__(self, layer=None, fonts=False):
-        self.layer, self._watch, self._seen = layer, theme.Watcher(fonts=fonts), None
+    def __init__(self, layer=None, fonts=False, hue=lambda: None):
+        self.layer, self._watch, self._seen, self._hue, self._hued = layer, theme.Watcher(fonts=fonts), None, hue, None
         self.theme, self.tokens, self._desk = None, {}, ""
         self._build()
 
     def poll(self):
         """True when the theme, the tokens or the stylesheet changed since the last call."""
-        moved = self._watch.poll()
+        moved = self._watch.poll() | (self._hue() != self._hued)
         if self.layer is not None:
             moved = self.layer.poll() | moved | (self.layer.generation != self._seen)
         if not moved:
@@ -264,6 +291,5 @@ class Look:
         extra = {} if base is not None else theme.font_props(font.get("mono"))
         if "sans" in font:
             extra["sans"] = theme.font_props(sans=font["sans"])["sans"]
-        if "title" in doc.get("window", {}):       # (the one window token that /desk/ has a counterpart for)
-            extra["win-title"] = f"{doc['window']['title']:g}px"
-        self._desk = theme.desk_css(base, extra)
+        self._hued = self._hue()
+        self._desk = theme.desk_css(base, {**extra, **desk_props(doc, self._hued)})
