@@ -1,6 +1,6 @@
 """packs/filekit: `cp` and `mv`, grown inside tmk for the Files app. They compile with `tc` in the real kernel, the pack is one that every world is given, and on the real
 engine they copy and move what a file manager asks: a missing source, an existing target, and a move across folders. The sources are exactly as tmk's brain grew them;
-what they do wrong is kept as xfail tests (reason on each), so the day the brain fixes one inside, the run shows it."""
+what they once did wrong (pinned as xfail until tmk's brain fixed cp and mv inside, 2026-12-16) is now tested as fixed."""
 import os
 import sys
 from pathlib import Path
@@ -54,7 +54,7 @@ def test_cp_copies_files_byte_for_byte(rt):
 def test_cp_refuses_a_missing_source_and_an_existing_target_and_changes_nothing(rt):
     rt.put_files({"/s.txt": b"source\n", "/t.txt": b"target\n"})
     assert say(rt, "mkdir /dir")[1] == 0
-    for line, said in (("cp /s.txt /t.txt", "cp: target exists"), ("cp /s.txt /s.txt", "cp: target exists"), ("cp /none /x.txt", "cp: no such file"),
+    for line, said in (("cp /s.txt /t.txt", "cp: target exists"), ("cp /s.txt /s.txt", "cp: same file"), ("cp /none /x.txt", "cp: no such file"),
                        ("cp /s.txt /nodir/x.txt", "cp: cannot write"), ("cp /s.txt", "usage: cp SRC DST")):
         assert say(rt, line) == (said + "\n", 1), line
     assert [rt.run(f"cat /{n}")["text"] for n in ("s.txt", "t.txt")] == ["source\n", "target\n"] and "x.txt" not in rt.run("ls /")["text"]
@@ -62,8 +62,6 @@ def test_cp_refuses_a_missing_source_and_an_existing_target_and_changes_nothing(
 
 
 @REAL
-@pytest.mark.xfail(reason="cp reads a byte at a time (getc): a file of about 50 KB or more goes over the turn's token budget, the line is rolled back and aborted max_tokens, "
-                          "and the person sees exit 0, no text and no copy. It should copy up to the file limit (128 KB): read(fd, buf, 4096) per block", strict=False)
 def test_cp_copies_a_big_file(rt):
     big = "".join(f"{n:06d} " + "x" * 71 + "\n" for n in range(1600))      # 126400 bytes: the file limit is 131072
     rt.put_files({"/big.txt": big.encode()})
@@ -72,8 +70,6 @@ def test_cp_copies_a_big_file(rt):
 
 
 @REAL
-@pytest.mark.xfail(reason="cp that fails on a full disk (write returns short) closes both files and leaves the half copy behind, so a later cp says `target exists` for a file that is not "
-                          "the source. It should unlink the target it made", strict=False)
 def test_cp_leaves_no_half_copy_when_the_disk_is_full(rt):
     rt.put_files({"/f.txt": b"x" * 30_000})
     vfs = rt.shell.sh.vfs
@@ -86,8 +82,6 @@ def test_cp_leaves_no_half_copy_when_the_disk_is_full(rt):
 
 
 @REAL
-@pytest.mark.xfail(reason="cp names the wrong cause for a folder (`no such file` for a folder as source, `cannot write` for a folder as target) and `target exists` for the file onto itself; "
-                          "opendir tells a folder from a missing name", strict=False)
 def test_cp_says_what_is_wrong_for_a_folder_and_the_same_file(rt):
     rt.put_files({"/same.txt": b"s\n"})
     say(rt, "mkdir /fold")
@@ -106,17 +100,15 @@ def test_mv_moves_across_folders_and_refuses_to_overwrite(rt):
     assert say(rt, "mv /top /top2") == ("", 0) and "top2/" in rt.run("ls /")["text"] and "sub/" in rt.run("ls /top2")["text"]
     for line, said in (("mv /m2.txt /m3.txt", "mv: target exists"), ("mv /m2.txt", "usage: mv OLD NEW")):
         assert say(rt, line) == (said + "\n", 1), line
-    assert say(rt, "mv /none /x") == ("mv: cannot rename\n", 1) and say(rt, "mv /m2.txt /nodir/x")[1] == 1
+    assert say(rt, "mv /none /x") == ("mv: no such file\n", 1) and say(rt, "mv /m2.txt /nodir/x")[1] == 1
     assert say(rt, "mv /m2.txt /top2")[1] == 1 and rt.run("cat /m2.txt")["text"] == "two\n" and rt.run("cat /m3.txt")["text"] == "one\n"
 
 
 @REAL
-@pytest.mark.xfail(reason="mv gives one message, `cannot rename`, for a missing source, a missing target folder, a folder as target and the same path twice; "
-                          "a person (and the Files app) cannot tell which. It should say which, and `same file` for the same path", strict=False)
 def test_mv_says_what_is_wrong(rt):
     rt.put_files({"/q1.txt": b"1\n"})
     say(rt, "mkdir /qd")
     assert say(rt, "mv /nonesuch /x")[0] == "mv: no such file\n"
-    assert say(rt, "mv /q1.txt /nodir/x")[0] == "mv: no such folder\n"
+    assert say(rt, "mv /q1.txt /nodir/x")[0] == "mv: no such folder for the target\n"
     assert say(rt, "mv /q1.txt /qd")[0] == "mv: target is a folder\n"
     assert say(rt, "mv /q1.txt /q1.txt")[0] == "mv: same file\n"
