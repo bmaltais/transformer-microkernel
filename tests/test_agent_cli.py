@@ -2,6 +2,7 @@
 tool lock is fragile (grok, copilot) is offered at all. Fake CLIs only (tests/fake_agent.py prints what the probe recorded); the claude profile's own behaviour is the other brain tests."""
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -215,3 +216,27 @@ def test_an_own_entry_of_this_kind_is_a_typed_endpoint_and_says_what_it_runs():
     assert "runs grok" in BL.said({"name": "g", **entry})
     with pytest.raises(ValueError, match="no such agent profile"):
         BL.entry_table("g", {**entry, "profile": "evil"})
+
+
+def test_a_lock_that_failed_in_a_call_stays_failed_for_the_version(cli):
+    b = cli("copilot", tools="event_call", version="v1")
+    with pytest.raises(BrainError, match="tool event"):
+        ask(b)
+    with pytest.raises(BrainError, match="switched off"):
+        ask(cli("copilot", tools="none", version="v1"))      # a new brain object, the same version: the file says off
+    assert ask(cli("copilot", tools="none", version="v2")) == "pong"
+
+
+def test_a_new_brain_checks_itself_in_a_thread_and_a_failure_to_run_is_the_first_calls_to_tell(cli):
+    b = cli("grok", version="v1")
+    b.prewarm()
+    for _ in range(100):      # (a daemon thread: nothing here waits for it but this)
+        if b._verdict is not None:
+            break
+        time.sleep(0.05)
+    assert b._verdict is not None and b._verdict[1] == "" and len(fake_agent.runs(b.log)) == 2
+    sick = cli("copilot", fail=True)
+    sick.prewarm()
+    time.sleep(0.5)
+    with pytest.raises(BrainError, match="not signed in"):
+        ask(sick)

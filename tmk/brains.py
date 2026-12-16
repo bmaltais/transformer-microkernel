@@ -755,7 +755,7 @@ class AgentBrain(Brain):
         super().__init__(name, prof["vision"] if vision is None else vision, cost, timeout, local, context or 100_000)
         self.model, self.exe, self.effort, self.default, self.default_effort = model, exe or prof["exe"], effort, prof["model"], None
         self.checks, self.answered = None, ""      # `checks`: the folder of the verdicts (the registry sets it); `answered`: the model that answered the last call, for the outcome log
-        self._verdict, self._check_lock = None, threading.Lock()
+        self._verdict, self._seen, self._check_lock = None, None, threading.Lock()
 
     @property
     def using(self) -> str:
@@ -804,8 +804,8 @@ class AgentBrain(Brain):
         self.answered = ""
         out = self._exec(system, prompt, cancel, model, effort)
         if n := tool_events(out):
-            self._verdict = (None, why := f"switched off: a call showed {n} tool event(s), so its tool lock does not hold")
-            raise BrainError(f"{self.name}: {why}")
+            self._keep(*(self._seen or ("", "?")), f"a call showed {n} tool event(s), so its lock does not hold")
+            raise BrainError(f"{self.name}: {self._verdict[1]}")
         try:
             got = _PARSE[self.profile["parser"]](out, self.profile)
         except BrainError as e:
@@ -831,23 +831,36 @@ class AgentBrain(Brain):
             if self._verdict is None:
                 version = self._version(cancel or threading.Event())
                 key = hashlib.sha256(json.dumps([self.exe, version, self.profile], sort_keys=True).encode()).hexdigest()
-                path = os.path.join(self.checks, f"{self.name}.json") if self.checks else None
                 saved = None
-                with contextlib.suppress(OSError, ValueError, TypeError), open(path, encoding="utf-8") as f:      # (no folder: path is None, a TypeError)
+                with contextlib.suppress(OSError, ValueError, TypeError), open(self._file(), encoding="utf-8") as f:      # (no folder: a TypeError)
                     saved = json.load(f)
                 if isinstance(saved, dict) and saved.get("key") == key and isinstance(saved.get("why"), str):
-                    self._verdict = (key, saved["why"])
+                    self._verdict, self._seen = (key, saved["why"]), (key, version)
                 else:
-                    why = self._probe(cancel or threading.Event())
-                    self._verdict = (key, (f"switched off: its tool check failed on {version} ({why}); it is asked again when the CLI's version changes, or when {path} is deleted" if path
-                                           else f"switched off: its tool check failed on {version} ({why})") if why else "")
-                    if path:
-                        with contextlib.suppress(OSError):
-                            os.makedirs(self.checks, exist_ok=True)
-                            with open(path + ".new", "w", encoding="utf-8") as f:
-                                json.dump({"key": key, "version": version, "why": self._verdict[1], "at": int(time.time())}, f)
-                            os.replace(path + ".new", path)
+                    self._keep(key, version, self._probe(cancel or threading.Event()))
             return self._verdict[1]
+
+    def _file(self):
+        return os.path.join(self.checks, f"{self.name}.json") if self.checks else None
+
+    def _keep(self, key, version, found):
+        """The verdict (`found`: what showed, "" for a pass) as it is said, kept in `checks`."""
+        again = f"it is asked again when the CLI's version changes{f', or when {self._file()} is deleted' if self.checks else ''}"
+        self._verdict, self._seen = (key, f"switched off: its tool check failed on {version} ({found}); {again}" if found else ""), (key, version)
+        if self.checks:
+            with contextlib.suppress(OSError):
+                os.makedirs(self.checks, exist_ok=True)
+                with open(self._file() + ".new", "w", encoding="utf-8") as f:
+                    json.dump({"key": key, "version": version, "why": self._verdict[1], "at": int(time.time())}, f)
+                os.replace(self._file() + ".new", self._file())
+
+    def prewarm(self):
+        """Start the check in a thread, so that a new brain's first question does not wait for it; what it finds, or why it could not run, is told by the first call."""
+        if self.profile["probe"]:
+            def warm():
+                with contextlib.suppress(BrainError):
+                    self.check()
+            threading.Thread(target=warm, daemon=True).start()
 
     def _probe(self, cancel) -> str:
         """"" when both questions pass, else what showed. A tool event in either run is the verdict at once. The first question (list your tools, or NONE) is asked up to ASKS times: a model

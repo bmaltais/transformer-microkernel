@@ -160,6 +160,7 @@ class Registry:
                 made[n] = (key, _brain_from(t, 0, set()))
                 if isinstance(made[n][1], AgentBrain):
                     made[n][1].checks = self.checks
+                    made[n][1].prewarm()
             except BrainError:      # (an entry that was valid when written: a brains.toml table that is not, was refused at the start)
                 continue
         self._made = made
