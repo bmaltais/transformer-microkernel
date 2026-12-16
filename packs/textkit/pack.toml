@@ -1,7 +1,7 @@
 [pack]
 name = "textkit"
-version = "1.0"
-summary = "Number the lines of a text and turn each line around."
+version = "1.1"
+summary = "Small text tools: nl, rev, sort, cut, uniq and printf."
 
 [[tool]]
 name = "nl"
@@ -12,6 +12,26 @@ usage = "nl [FILE]"
 name = "rev"
 source = "rev.c"
 usage = "rev [FILE]"
+
+[[tool]]
+name = "cut"
+source = "cut.c"
+usage = "cut [-d C] -f N|N-|N-M|-M [FILE]"
+
+[[tool]]
+name = "printf"
+source = "printf.c"
+usage = "printf FORMAT [ARG]..."
+
+[[tool]]
+name = "sort"
+source = "sort.c"
+usage = "sort [-r] [-n] [-u] [FILE]"
+
+[[tool]]
+name = "uniq"
+source = "uniq.c"
+usage = "uniq [-c] [FILE]"
 
 [[file]]
 path = "README.md"

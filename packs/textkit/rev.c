@@ -1,19 +1,20 @@
-char line[500];
+char line[131000];
 int rev(int argc, char **argv) {
-  int c, n = 0, fd = -1;
+  int c = 0, n, fd = -1;
   if (argc > 1) {
     fd = open(argv[1]);
     if (fd < 0) { puts("rev: no such file"); return 1; }
   }
-  while (1) {
-    if (argc > 1) c = getc(fd); else c = getchar();
-    if (c == -1 || c == '\n' || n == 500) {
-      while (n > 0) { n--; putchar(line[n]); }
-      if (c == '\n') putchar('\n');
+  while (c != -1) {
+    n = 0;
+    while (1) {
+      if (fd < 0) c = getchar(); else c = getc(fd);
+      if (c == -1 || c == '\n') break;
+      if (n >= 131000) { puts("rev: line too long"); return 1; }
+      line[n++] = c;
     }
-    if (c == -1) break;
-    if (c != '\n') { line[n] = c; n++; }
+    while (n > 0) putc(line[--n]);
+    if (c == '\n') putc('\n');
   }
-  if (argc > 1) close(fd);
   return 0;
 }

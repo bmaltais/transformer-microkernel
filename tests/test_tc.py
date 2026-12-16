@@ -819,8 +819,8 @@ def test_tc_more_than_a_thousand_labels():
 
 # #42 added builtins to tc (fopen write unlink mkdir rename opendir readdir). A source that does not use them must compile to the same bytes
 # as before: the sha256 (first 16 hex digits) of `tc SRC -n x -o OUT` for every Tiny C source in the repo, recorded with the compiler of
-# the commit that made `tc` store with tool.store8 / tool.store and add with local.addi (re-recorded then). A function of one of those names in a source still wins over the builtin.
-SAME_BYTES = {"packs/pseudo/pseudo.c": "b7b74957ee5007f4", "packs/textkit/nl.c": "3954d592b2a4e485", "packs/textkit/rev.c": "2a130fac57e37299",
+# the commit that made `tc` store with tool.store8 / tool.store and add with local.addi (re-recorded then; nl.c and rev.c re-recorded when their sources changed, 2026-12-16). A function of one of those names in a source still wins over the builtin.
+SAME_BYTES = {"packs/pseudo/pseudo.c": "b7b74957ee5007f4", "packs/textkit/nl.c": "456243f381ed2f04", "packs/textkit/rev.c": "094d111f404c86ad",
               "tests/tc_tools/suite.c": "c5752fbd1edd0cfc", "tests/tc_tools/topwords.c": "4ca38685016d0221"}
 SHADOWING = """int write(int fd, char *b, int n) { return n + 1; }
 int rename(char *a) { return 7; }
