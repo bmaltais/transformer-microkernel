@@ -14,6 +14,7 @@ from dock_face import (
     choose,
     click_tile,
     in_dock,
+    menu_of,
     move_to,
     tiles,
     until,
@@ -202,3 +203,108 @@ def test_position_left_puts_the_dock_at_the_left_edge_and_the_workspace_beside_i
     assert pos[1] < pos[2] < 140 and pos[4] > pos[3]      # a tall shelf at the left edge
     until(page, "the workspace to end beside it", lambda: page.eval("document.getElementById('workspace').getBoundingClientRect().left") >= pos[2])
     assert page.eval("getComputedStyle(document.getElementById('app')).getPropertyValue('--dock-b')") in ("", "0px")
+
+
+# ---- the magnification is a behaviour, not a frame rate: where the tiles are while a pointer moves along the shelf and off its ends (the owner saw the row stick to the pointer) ----
+RECTS = "(() => { const r = [...document.querySelectorAll('.tile')].map((e) => e.getBoundingClientRect()); return {x: r.map((b) => b.x), w: r.map((b) => b.width), y: r.length ? r[0].y + r[0].height / 2 : 0}; })()"
+
+
+def rects(page):
+    return in_dock(page, RECTS)
+
+
+def at(page, x, y):
+    page.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+
+
+def still(page):
+    """The rects of the tiles once none has moved for two reads (the magnified row eases to where the pointer wants it)."""
+    last = [None]
+
+    def stopped():
+        now, was = rects(page), last[0]
+        last[0] = now
+        return now if now and was and all(abs(a - b) < .3 for k in ("x", "w") for a, b in zip(now[k], was[k], strict=True)) else None
+    return until(page, "the tiles to stand still", stopped)
+
+
+def rest_rects(page):
+    at(page, 5, 5)
+    return still(page)
+
+
+def test_a_pointer_beyond_either_end_of_the_dock_leaves_every_tile_at_rest(site):
+    ck, ui, browser = site
+    page = load(ui, browser)
+    ck.desktop.open("calc")
+    wait_tile(page, "Calculator")
+    rest = rest_rects(page)
+    y = rest["y"]
+    BAR = "(() => { const b = document.getElementById('bar').getBoundingClientRect(); return [b.left, b.right]; })()"
+    for start, side in ((rest["x"][-1] + rest["w"][-1] / 2, 1), (rest["x"][0] + rest["w"][0] / 2, 0)):
+        for d in (12, 60, 120):
+            at(page, start, y)      # over the end tile: the shelf is magnified and has grown, and the pointer is on it
+            still(page)
+            x = in_dock(page, BAR)[side] + d * (1 if side else -1)      # past the end of the shelf as it is drawn then: nothing follows the pointer
+            at(page, x, y)
+            now = still(page)
+            assert all(abs(a - b) < 1.5 for k in ("x", "w") for a, b in zip(now[k], rest[k], strict=True)), (x, rest, now)
+            assert not page.eval(f"document.elementFromPoint({x}, {y}) === document.querySelector('iframe.face')"), f"the Dock still takes the pointer at {x}"
+
+
+def test_during_a_sweep_the_tile_under_the_pointer_stays_under_it(site):
+    ck, ui, browser = site
+    page = load(ui, browser)
+    ck.desktop.open("calc")
+    wait_tile(page, "Calculator")
+    rest = rest_rects(page)
+    y = rest["y"]
+    for x in range(int(rest["x"][0]) + 4, int(rest["x"][-1] + rest["w"][-1]) - 3, 11):
+        at(page, x, y)
+        now = still(page)
+        j = next(i for i, (a, w) in enumerate(zip(rest["x"], rest["w"], strict=True)) if x < a + w + 3)      # the tile that rests under that point (a gap belongs half to each side), and how far along it the point is
+        f = min(1, max(0, (x - rest["x"][j]) / rest["w"][j]))
+        assert abs(now["x"][j] + f * now["w"][j] - x) < 3, (x, j, f, now)
+
+
+# ---- the bounce is drawn above the shelf (the iframe's clip-path cuts what is drawn as well as what takes the pointer), and the hit area goes back to the shelf at rest ----
+def clip_top(page):
+    return float(page.eval("/inset\\((-?[\\d.]+)px/.exec(document.querySelector('iframe.face').style.clipPath)?.[1] ?? 'NaN'"))
+
+
+def test_a_bouncing_tile_is_drawn_above_the_shelf_not_cut_by_the_hit_area_and_the_hit_area_comes_back(site):
+    _ck, ui, browser = site
+    page = load(ui, browser)
+    shelf = "(() => { const b = document.getElementById('bar').getBoundingClientRect(); return b.top; })()"
+    tile = "(() => document.querySelector('.tile[aria-label=Terminal] .bn').getBoundingClientRect().top)()"
+    rest = until(page, "the hit area of a Dock at rest", lambda: (c := clip_top(page)) == c and c)
+    assert abs(rest - in_dock(page, shelf)) < 2      # at rest the hit area is the shelf: a click above it reaches the window there
+    in_dock(page, "startBounce('tmk-os-terminal'); 1")
+    top = until(page, "the tile above the shelf", lambda: (t := in_dock(page, tile)) is not None and t < in_dock(page, shelf) - 8 and t)
+    assert clip_top(page) <= top, (clip_top(page), top)      # what is drawn there is not cut
+    in_dock(page, "bounced.set('tmk-os-terminal', performance.now() - 5700); 1")      # (the bounce's own clock is nearly out)
+    until(page, "the hit area to be the shelf again", lambda: abs(clip_top(page) - in_dock(page, shelf)) < 2)
+
+
+def test_the_tile_menu_quits_removes_and_undoes_and_a_window_that_waits_for_a_brain_shows_a_pulsing_dot(site):
+    ck, ui, browser = site
+    page = load(ui, browser)
+    ck.desktop._install("calc")      # (an app of the person's own can be removed; one that only ships cannot)
+    ck.desktop.open("calc")
+    wait_tile(page, "Calculator")
+    windows = "document.querySelectorAll('[id^=win-tmk-w]').length"
+    until(page, "the Calculator's window", lambda: page.eval(windows) == 1)
+    ck.desktop._send({"type": "busy", "seq": 50, "apps": {"calc": 1}})
+    until(page, "the busy dot", lambda: in_dock(page, "!!document.querySelector('.tile[aria-label=Calculator] i.dot.b')"))
+    ck.desktop._send({"type": "busy", "seq": 51, "apps": {}})
+    until(page, "the busy dot to go", lambda: in_dock(page, "!document.querySelector('.tile[aria-label=Calculator] i.dot.b')"))
+    until(page, "the face to know the app as installed", lambda: in_dock(page, "(st.apps || []).some((a) => a.name === 'calc' && a.installed)"))
+    items = menu_of(page, "Calculator")
+    assert items[:3] == ["Show", "Hide", "Quit"] and items[-2:] == ["Remove Calculator", "Undo last change"], items
+    page.call("Input.dispatchMouseEvent", type="mouseMoved", x=5, y=5)
+    choose(page, "Calculator", "Quit")      # closes the app's windows
+    until(page, "the window to close", lambda: page.eval(windows) == 0)
+    choose(page, "Calculator", "Remove Calculator")      # an installed app goes, and Undo last change brings it back
+    until(page, "the app to go", lambda: "calc" not in ck.desktop.ui.apps())
+    choose(page, "Terminal", "Undo last change")
+    until(page, "the app to come back", lambda: "calc" in ck.desktop.ui.apps())

@@ -1,18 +1,19 @@
 # A panel app opens at start, cannot be closed and is drawn in no window. Its face IS the Dock: the page keeps only a strip that places this frame over the desktop and does what the face asks of the windows
 # (desktop/overlay/dockstrip.tsx). Everything you see (the shelf, the tiles, the magnification, the bounce, the menus) is the CSS and the script below: edit them from inside tmk and the Dock changes at the next frame.
 # The face reads the state (the settings and `tiles`), the apps (the data `apps`) and, from the page, `desk`: {apps: {id: {t: title, s: glyph svg, v: viewBox, c: [colour, colour]}}, wins: [{id, a: app id, t, m: minimized, f: focused, s: status}], max: a maximized window is shown, compact, launcher}.
-# It tells the page where it is (`dock`: the room the workspace leaves, the part that takes the pointer, the tiles; `bar`: the shelf, for the blur under it) and, after a click, what to do with a window (`act`: open, show, min, launcher).
+# It tells the page where it is (`dock`: the room the workspace leaves, the part that takes the pointer, the tiles; `bar`: the shelf, for the blur under it) and, after a click, what to do with a window (`act`: open, show, min, close, undo, remove, launcher).
 # It changes the list only through the handlers pin, unpin and move, and keeps `recent` with tmk.set.
 panel = "dock"
 face = '''
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:transparent!important;font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;-webkit-user-select:none}
-:root{--tint:rgb(255 255 255/.22);--edge:rgb(255 255 255/.5);--hi:rgb(255 255 255/.55);--shadow:rgb(0 0 0/.22);--dot:rgb(40 40 46/.8);--line:rgb(0 0 0/.22);--menu:rgb(246 246 248/.93);--menu-fg:#1d1d1f;--menu-line:rgb(0 0 0/.12)}
+:root{--tint:rgb(255 255 255/.74);--edge:rgb(255 255 255/.88);--hi:rgb(255 255 255/.96);--shadow:rgb(0 0 0/.16);--dot:rgb(40 40 46/.8);--line:rgb(0 0 0/.22);--menu:rgb(246 246 248/.93);--menu-fg:#1d1d1f;--menu-line:rgb(0 0 0/.12)}
 :root[data-look=dark]{--tint:rgb(34 36 46/.42);--edge:rgb(255 255 255/.2);--hi:rgb(255 255 255/.22);--shadow:rgb(0 0 0/.45);--dot:rgb(255 255 255/.85);--line:rgb(255 255 255/.28);--menu:rgb(44 44 50/.94);--menu-fg:#f2f2f4;--menu-line:rgb(255 255 255/.14)}
 #all{position:absolute;inset:0;transition:transform .22s cubic-bezier(.2,.8,.2,1),opacity .22s}
 #all.hid{opacity:0}
 :root[data-pos=bottom] #all.hid{transform:translateY(120px)}:root[data-pos=left] #all.hid{transform:translateX(-120px)}:root[data-pos=right] #all.hid{transform:translateX(120px)}
 #bar{position:absolute;left:0;top:0;box-sizing:border-box;border:1px solid var(--edge);background:var(--tint);box-shadow:inset 0 1px 0 var(--hi),0 6px 22px var(--shadow)}
+:root:not([data-look=dark]) #bar{box-shadow:inset 0 1px 0 var(--hi),0 0 0 .5px rgb(0 0 0/.14),0 6px 22px var(--shadow)}
 .tile{position:absolute;left:0;top:0;margin:0;padding:0;border:0;background:none;outline:0;cursor:default;will-change:transform;touch-action:none}
 .tile .bn,.tile .sh,.tile .ic{display:block;width:100%;height:100%}
 .tile .sh{filter:drop-shadow(0 2px 2.5px rgb(0 0 0/.35))}
@@ -23,7 +24,9 @@ html,body{margin:0;height:100%;overflow:hidden;background:transparent!important;
 .tile i.dot{position:absolute;width:4px;height:4px;border-radius:50%;background:var(--dot);pointer-events:none}
 :root[data-pos=bottom] .tile i.dot{left:calc(50% - 2px);bottom:-7px}:root[data-pos=left] .tile i.dot{top:calc(50% - 2px);left:-7px}:root[data-pos=right] .tile i.dot{top:calc(50% - 2px);right:-7px}
 .tile i.dot.e{background:#ff5a52}.tile i.dot.d{opacity:.45}
-.tile.go .bn{animation:bounce .62s cubic-bezier(.3,.7,.4,1) 6}
+@media (prefers-reduced-motion:no-preference){.tile i.dot.b{animation:busy 1.2s ease-in-out infinite}}
+@keyframes busy{0%,100%{opacity:.35}50%{opacity:1}}
+.tile.go .bn{animation:bounce .62s cubic-bezier(.3,.7,.4,1) infinite}
 .tile.poof{transition:opacity .22s;opacity:0}
 .tile.away{opacity:.55}
 @keyframes bounce{0%,100%{transform:translate(0,0)}40%{transform:translate(var(--bx,0),var(--by,-26px))}}
@@ -46,7 +49,7 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
 E.style.setProperty("--sq","polygon("+Array.from({length:72},(_,i)=>{const t=i/72*2*Math.PI,c=Math.cos(t),s=Math.sin(t);return(50+50*Math.sign(c)*Math.abs(c)**.4).toFixed(2)+"% "+(50+50*Math.sign(s)*Math.abs(s)**.4).toFixed(2)+"%"}).join(",")+")");
 const GRID='<path d="M2.5 2.5h4.5v4.5H2.5z M9 2.5h4.5v4.5H9z M2.5 9h4.5v4.5H2.5z M9 9h4.5v4.5H9z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>';
 const GAP=6,SEP=12,EDGE=8,PADIN=6,PADOUT=10;      // between tiles, a separator's room, the shelf's distance from the screen edge, its padding on the tile's inner and edge sides (the dot lives in the second)
-let st={},cf={},items=[],els=new Map(),slots=[],cur=[],pending=null,pendAt=0,p=null,shift=0,raf=0,hover=null,W=innerWidth,H=innerHeight,opened=false,revealed=false,hideT=0,drag=null,menuOf=null,lastReport="",bounced=new Map(),seenWins=new Set(),lastBar="";
+let st={},cf={},items=[],els=new Map(),slots=[],cur=[],pending=null,pendAt=0,p=null,shift=0,raf=0,hover=null,W=innerWidth,H=innerHeight,opened=false,revealed=false,hideT=0,drag=null,menuOf=null,lastReport="",bounced=new Map(),arrived=new Set(),seenWins=new Set(),wasOpen=new Map(),lastBar="";
 function conf(s){const d=s.desk||{},compact=!!d.compact,size=num(s.size,56,16,128),mg=num(s.magnify,0,0,160),pos=compact?"bottom":s.position==="left"||s.position==="right"?s.position:"bottom",S=compact?Math.min(size,40):size;
   return{S,k:!compact&&mg>=S?mg/S:1,pos,vert:pos!=="bottom",auto:s.autohide===true,max:!!d.max,bounce:s.bounce!==false,recents:s.recents!==false,dots:s.indicators!==false,compact,T:S+PADIN+PADOUT,R:S*2.6}}
 function build(s){
@@ -68,7 +71,8 @@ function layout(order,gapAt){      // rest slots along the axis, centred on the 
 function boxOf(a,w){const b=EDGE+PADOUT,S=cf.S;return cf.pos==="bottom"?{x:a,y:H-b-S,w,h:S}:cf.pos==="left"?{x:b,y:a,w:S,h:w}:{x:W-b-S,y:a,w:S,h:w}}
 const stamp=it=>JSON.stringify([it.id,it.t,it.a&&it.a.s,it.a&&it.a.c,it.w&&[it.w.m,it.w.s],cf.S,cf.dots,cf.pos]);
 const bouncing=id=>{const t=bounced.get(id);return cf.bounce&&t&&performance.now()-t<6000};
-function startBounce(id){if(!cf.bounce)return;bounced.set(id,performance.now());const el=els.get(id);if(el){el.classList.remove("go");void el.offsetWidth;el.classList.add("go")}setTimeout(()=>{const e=els.get(id);if(e&&!bouncing(id))e.classList.remove("go")},6100)}
+function startBounce(id){if(!cf.bounce)return;bounced.set(id,performance.now());arrived.delete(id);const el=els.get(id);if(el){const bn=el.querySelector(".bn");if(bn)bn.style.animationDelay="";el.classList.remove("go");void el.offsetWidth;el.classList.add("go")}queueMicrotask(report);setTimeout(()=>{const e=els.get(id);if(e&&!bouncing(id))e.classList.remove("go");report()},6100)}
+document.addEventListener("animationiteration",e=>{if(e.animationName!=="bounce")return;const el=e.target.closest(".tile");if(!el)return;const id=el.dataset.id,done=arrived.has(id)&&e.elapsedTime>1.2;if(done){arrived.delete(id);bounced.delete(id)}if(done||!bouncing(id)){el.classList.remove("go");report()}});
 function render(){
   items=build(st);slots=layout(items);const keep=new Set();
   E.dataset.pos=cf.pos;all.classList.toggle("hid",hidden()&&!revealed&&!menuOf);
@@ -81,8 +85,8 @@ function render(){
       const k=stamp(it);
       if(el._k!==k){el._k=k;const A=it.a||{},c=A.c||["#8d93a6","#565b6c"],g=it.kind==="launcher";
         el.style.setProperty("--c1",c[0]);el.style.setProperty("--c2",c[1]);el.setAttribute("aria-label",it.t||it.id);
-        el.innerHTML='<span class=bn><span class=sh><span class=ic><svg viewBox="'+esc(g?"0 0 16 16":A.v||"0 0 16 16")+'">'+(g?GRID:A.s||"")+'</svg></span></span></span>'+(cf.dots&&it.w?'<i class="dot'+(it.w.s==="error"?" e":it.w.m?" d":"")+'"></i>':"")}
-      el.style.width=el.style.height=cf.S+"px";el.classList.toggle("go",!!bouncing(it.id))}
+        el.innerHTML='<span class=bn><span class=sh><span class=ic><svg viewBox="'+esc(g?"0 0 16 16":A.v||"0 0 16 16")+'">'+(g?GRID:A.s||"")+'</svg></span></span></span>'+(cf.dots&&it.w?'<i class="dot'+(it.w.s==="error"?" e":it.w.m?" d":"")+(it.w.s==="busy"?" b":"")+'"></i>':"")}
+      el.style.width=el.style.height=cf.S+"px";el.classList.toggle("go",!!bouncing(it.id));const bn=el.querySelector(".bn");if(bn&&bouncing(it.id))bn.style.animationDelay=bounced.get(it.id)-performance.now()+"ms"}
     if(!drag||drag.id!==it.id){const b=boxOf(a,w);el.style.left=b.x+"px";el.style.top=b.y+"px";if(!drag)el.style.transform=""}
     el.dataset.slot=i});
   for(const[id,el]of els)if(!keep.has(id)&&!(drag&&drag.id===id)){el.remove();els.delete(id)}
@@ -101,7 +105,7 @@ function tick(){raf=0;
   let acc=n?slots[0].a:0;const news=[];
   for(let i=0;i<n;i++){news.push(acc);acc+=ws[i]+GAP}
   let sh=0;
-  if(want&&n){let j=slots.findIndex(s=>pa<s.a+s.w+GAP/2);if(j<0)j=n-1;const s=slots[j],f=clamp((pa-s.a)/s.w,0,1);sh=pa-(news[j]+f*ws[j])}
+  if(want&&n){let j=slots.findIndex(s=>pa<s.a+s.w+GAP/2);if(j<0)j=n-1;const s=slots[j],f=clamp((pa-s.a)/s.w,0,1);sh=clamp(pa,slots[0].a,slots[n-1].a+slots[n-1].w)-(news[j]+f*ws[j])}
   shift+=(sh-shift)*.6;if(Math.abs(shift-sh)<.05)shift=sh;else moving=true;
   for(let i=0;i<n;i++){const s=slots[i],el=els.get(s.it.id);if(!el||(drag&&drag.id===s.it.id))continue;
     const dc=news[i]+shift+ws[i]/2-(s.a+s.w/2),sc=s.it.kind==="sep"?1:cur[i];
@@ -109,7 +113,8 @@ function tick(){raf=0;
   setBar(n?news[0]+shift-10:0,n?news[n-1]+ws[n-1]+shift+10:0);hoverLabel();
   if(moving||want)raf=requestAnimationFrame(tick)}
 const kick=()=>{if(!raf)raf=requestAnimationFrame(tick)};
-function setBar(a0,a1){      // the shelf along the axis; across, the tile's size and the paddings
+var ends;
+function setBar(a0,a1){ends=[a0,a1];      // the shelf along the axis; across, the tile's size and the paddings
   const T=cf.T;let x,y,w,h;
   if(cf.pos==="bottom"){x=a0;w=a1-a0;h=T;y=H-EDGE-T}else{y=a0;h=a1-a0;w=T;x=cf.pos==="left"?EDGE:W-EDGE-T}
   const r=Math.min(22,T*.3);
@@ -123,16 +128,18 @@ function report(){
   let hit;
   if(drag||menuOf)hit=[0,0,W,H];
   else if(hid)hit=A==="bottom"?[0,H-3,W,3]:A==="left"?[0,0,3,H]:[W-3,0,3,H];
-  else{const f=slots.length?slots[0].a-cf.R:0,l=slots.length?slots[slots.length-1].a+slots[slots.length-1].w+cf.R:0,depth=EDGE+T+(hover?cf.S*cf.k+60:0),a0=clamp(f,0,span),a1=clamp(l,0,span);
+  else{const X=22+(p!=null?cf.S*(cf.k-1):0),f=slots.length?slots[0].a-X:0,l=slots.length?slots[slots.length-1].a+slots[slots.length-1].w+X:0,depth=EDGE+T+(hover?cf.S*cf.k+60:0)+([...bounced.keys()].some(bouncing)||[...els.values()].some(e=>e.classList.contains("go"))?cf.S*.5+8:0),a0=clamp(f,0,span),a1=clamp(l,0,span);
     hit=A==="bottom"?[a0,H-depth,a1-a0,depth]:A==="left"?[0,a0,depth,a1-a0]:[W-depth,a0,depth,a1-a0]}
   const tiles=slots.filter(s=>s.it.kind!=="sep").map(s=>{const b=boxOf(s.a,s.w);return[s.it.id,String(s.it.t||s.it.id).slice(0,80),Math.round(b.x),Math.round(b.y),Math.round(b.w),Math.round(b.h)]});
   const m={tmk:"dock",room:{l:A==="left"?room:0,r:A==="right"?room:0,b:A==="bottom"?room:0},hit:hit.map(Math.round),tiles},k=JSON.stringify(m);
   if(k!==lastReport){lastReport=k;post(m)}}
 // ---- the pointer
 const along=e=>cf.vert?e.clientY:e.clientX;
+const overShelf=e=>{if(!ends)return false;const v=along(e),c=cf.pos==="bottom"?H-e.clientY:cf.pos==="left"?e.clientX:W-e.clientX;return v>=ends[0]&&v<=ends[1]&&c<=cf.S*cf.k+PADOUT+EDGE+10};
 addEventListener("pointermove",e=>{
   if(drag&&drag.moved){dragMove(e);return}
   clearTimeout(hideT);if(hidden()&&!revealed){revealed=true;render()}
+  if(!drag&&!overShelf(e)){leave();return}
   const t=e.target.closest&&e.target.closest(".tile"),was=hover!==null;hover=t?t.dataset.id:null;p=along(e);
   if(!was)report();kick();hoverLabel()});
 document.addEventListener("mouseleave",leave);document.addEventListener("pointerleave",leave);
@@ -185,14 +192,16 @@ addEventListener("pointercancel",()=>{if(drag){drag=null;render();report()}});
 // ---- a tile's menu
 function openMenu(el){const it=el._it,w=it.w,rows=['<div class=hd>'+esc(it.t||it.id)+'</div>'];menuOf=it.id;p=null;kick();label.classList.remove("on");
   if(it.kind==="launcher")rows.push(["Open Apps","launcher"]);
-  else{rows.push([w?"Show":"Open",w?"show":"open"]);if(w&&!w.m)rows.push(["Hide","min"]);rows.push("-");rows.push(it.pin?["Remove from Dock","unpin"]:["Keep in Dock","pin"])}
+  else{rows.push([w?"Show":"Open",w?"show":"open"]);if(w&&!w.m)rows.push(["Hide","min"]);if(w)rows.push(["Quit","quit"]);rows.push("-");rows.push(it.pin?["Remove from Dock","unpin"]:["Keep in Dock","pin"]);rows.push("-");if((st.apps||[]).some(a=>"tmk-"+a.name===it.id&&a.installed))rows.push(["Remove "+(it.t||it.id),"remove"])}if(it.kind==="launcher")rows.push("-");rows.push(["Undo last change","undo"]);
   menu.innerHTML=rows.map(r=>typeof r==="string"?(r==="-"?"<hr>":r):'<button data-op="'+r[1]+'">'+esc(r[0])+'</button>').join("");menu.hidden=false;
   const r=rectOf(el),mw=menu.offsetWidth,mh=menu.offsetHeight;let x,y;
   if(cf.pos==="bottom"){x=r[0]+r[2]/2-mw/2;y=r[1]-mh-12}else if(cf.pos==="left"){x=r[0]+r[2]+12;y=r[1]}else{x=r[0]-mw-12;y=r[1]}
   menu.style.transform="translate("+Math.round(clamp(x,4,W-mw-4))+"px,"+Math.round(clamp(y,4,H-mh-4))+"px)";report();
   menu.onclick=ev=>{const b=ev.target.closest("button");if(!b)return;const op=b.dataset.op;closeMenu();
     if(op==="unpin"||op==="pin")tmk.call(op,op==="pin"?{id:it.id,at:-1}:{id:it.id});
-    else if(op==="launcher")post({tmk:"act",op});
+    else if(op==="launcher"||op==="undo")post({tmk:"act",op});
+    else if(op==="quit")((st.desk||{}).wins||[]).forEach(x=>{if(x.a===it.id)post({tmk:"act",op:"close",id:x.id})});
+    else if(op==="remove")post({tmk:"act",op,id:it.id});
     else{post({tmk:"act",op,id:op==="open"?it.id:w&&w.id,app:it.id,rect:rectOf(el)});if(op==="open")startBounce(it.id)}}}
 function closeMenu(){if(!menuOf)return;menuOf=null;menu.hidden=true;report()}
 addEventListener("pointerdown",e=>{if(menuOf&&!e.target.closest("#menu"))closeMenu()},true);
@@ -203,8 +212,8 @@ tmk.on(s=>{
   st=s;cf=conf(s);const d=s.desk||{},wins=d.wins||[],A=d.apps||{};
   if(pending&&(JSON.stringify(s.tiles)!==JSON.stringify(pending)||performance.now()-pendAt>2500))pending=null;
   // an app with a window stops bouncing; one that the OS says is open and has no window yet bounces (opened from the launcher or by a brain)
-  const live=new Set(wins.map(w=>w.a));for(const a of live)bounced.delete(a);
-  for(const a of s.apps||[])if(a&&a.open&&A["tmk-"+a.name]&&!live.has("tmk-"+a.name)&&!bounced.has("tmk-"+a.name)&&opened)startBounce("tmk-"+a.name);
+  const live=new Set(wins.map(w=>w.a));for(const a of live)if(bouncing(a))arrived.add(a);else bounced.delete(a);
+  for(const a of s.apps||[])if(a&&a.name){const id="tmk-"+a.name,was=wasOpen.get(id);wasOpen.set(id,!!a.open);if(a.open&&!was&&A[id]&&!live.has(id)&&!bouncing(id)&&opened)startBounce(id)}
   opened=true;
   // recents: apps that ran and are not kept, newest first (the face keeps them in the state, so a reload has them)
   const kept=s.tiles||[];let rec=(s.recent||[]).filter(x=>typeof x==="string"),ch=false;
