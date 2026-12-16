@@ -3878,7 +3878,7 @@ class Cockpit:
             shown = [(b, b.model_shown() if hasattr(b, "model_shown") else "") for b in sorted(self.router.brains, key=lambda b: b.name)]
             with self._lock:
                 talks = sorted(self._talks.items())
-            return ({"scores": rows, "settings": [{"brain": b.name, "model": model or "default", "effort": getattr(b, "effort", None) or "default"} for b, model in shown],
+            return ({"scores": rows, "settings": [{"brain": b.name, "model": model or "default", "effort": b.effort_shown() if hasattr(b, "effort_shown") else "default"} for b, model in shown],
                      "talks": [{"brain": n, "questions": t.count, "tokens": t.tokens(), "limit": t.brain.context, "web": t.low < Trust.MODEL, "summary": bool(t.recap)} for n, t in talks]},
                     Trust.WEB if any(r.get("why") for r in rows) else None)      # (a row's `why` can quote a server's Content-Type or a page's words)
 

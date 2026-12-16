@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39651
+lines = 39697
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -312,3 +312,10 @@ pr = 183
 by = 11
 service = "engine"
 why = "a shipped tool the repo has changed since a world built it is built again at the start (Cockpit.ship_packs), in the same unrecorded swap, only while it still carries {pack, shipped}: the person's own build, a removed pack and a web tool stay as they are; OS route considered: the build is a splice into the world's engine, which only the host can do, and a layer cannot compare a built source with the repo's"
+
+[[raise]]
+date = "2026-12-16"
+pr = 185
+by = 46
+service = "brain"
+why = "a call chooses its model and effort (Gate.ask model=, effort=): the choice is a flag, a body field or an argv word of the transport, which only the host builds; one scale (none..max) is mapped per kind and /etc/model gets an optional effort word; OS route considered: /etc/model is already the OS file and stays the person's switch, the call itself is transport"

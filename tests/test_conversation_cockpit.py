@@ -764,7 +764,7 @@ def test_a_model_of_the_brains_file_wins_over_etc_model(make, fake):
     ck.close()
 
 
-@pytest.mark.parametrize("line", ["--dangerously-skip-permissions", "-x", "opus --foo", "o p", "../opus", "a" * 65, "$(id)"])
+@pytest.mark.parametrize("line", ["--dangerously-skip-permissions", "-x", "../opus", "a" * 65, "$(id)"])
 def test_a_line_that_is_not_a_model_name_never_reaches_the_command_and_is_noted_once(make, fake, line):
     ck, rt = make(fake.brain())
     rt.data["/etc/model"] = line.encode() + b"\n"
@@ -774,6 +774,48 @@ def test_a_line_that_is_not_a_model_name_never_reaches_the_command_and_is_noted_
     assert models(fake) == ["sonnet", "sonnet"] and all(line not in e["argv"] for e in fake.starts())
     notes = statuses(ck, "/etc/model")
     assert len(notes) == 1 and "sonnet" in notes[0] and line not in notes[0]
+    ck.close()
+
+
+def efforts(fake):
+    """The `--effort` of each process the fake claude started ("" when it had none), in order."""
+    return [e["argv"][e["argv"].index("--effort") + 1] if "--effort" in e["argv"] else "" for e in fake.starts()]
+
+
+def test_etc_model_with_an_effort_sets_both_and_a_change_of_effort_alone_restarts_the_process(make, fake):
+    ck, rt = make(fake.brain())
+    rt.data["/etc/model"] = b"opus high\n"
+    ck.submit("one")
+    ck.submit("two")
+    assert (models(fake), efforts(fake)) == (["opus"], ["high"]) and len({e["pid"] for e in fake.lines()}) == 1
+    rt.data["/etc/model"] = b"opus max\n"                                       # same model, another effort: a new process, from the record
+    ck.submit("three")
+    assert (models(fake), efforts(fake)) == (["opus", "opus"], ["high", "max"])
+    assert "one" in fake.lines()[-1]["text"] and fake.lines()[-1]["pid"] != fake.lines()[0]["pid"]
+    rt.data["/etc/model"] = b"opus\n"                                           # "opus" alone: the CLI's own effort
+    ck.submit("four")
+    assert efforts(fake) == ["high", "max", ""]
+    assert scores(ck)["settings"][0]["effort"] == "default"
+    ck.close()
+
+
+def test_a_bad_effort_word_in_etc_model_keeps_the_model_and_is_noted_once(make, fake):
+    ck, rt = make(fake.brain())
+    rt.data["/etc/model"] = b"opus extreme\n"
+    ck.submit("one")
+    ck.submit(":clear")
+    ck.submit("two")
+    assert (models(fake), efforts(fake)) == (["opus", "opus"], ["", ""])
+    notes = statuses(ck, "/etc/model")
+    assert len(notes) == 1 and "effort" in notes[0] and "extreme" not in notes[0]
+    ck.close()
+
+
+def test_an_effort_of_the_entry_wins_over_etc_model_and_scores_shows_the_file_effort(make, fake):
+    ck, rt = make(fake.brain(), fake.brain("pinned", effort="low"))
+    rt.data["/etc/model"] = b"opus high\n"
+    ck.submit("one")
+    assert [s["effort"] for s in scores(ck)["settings"]] == ["high (/etc/model)", "low"]
     ck.close()
 
 
