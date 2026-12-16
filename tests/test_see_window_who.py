@@ -93,7 +93,7 @@ def test_an_app_that_web_text_shaped_does_not_read_the_state_of_the_apps_as_it_d
         quiet = w.ck.peek(line, Trust.WEB)
         assert quiet.text is None and quiet.problem.startswith("denied") and "/apps" in quiet.problem, line
     assert w.ck.peek("cat /apps/notes/state/items", Trust.MODEL).problem == ""      # (control: the user's own app reads it as the person's terminal does)
-    w.rt.read_file = lambda path, limit: b"milk\n"
+    w.rt.read_file = lambda path, limit, wait=True: b"milk\n"
     [web] = w.ck._read_attached(["/apps/notes/state/items"], Trust.WEB, threading.Event())
     assert web.data is None and web.problem.startswith("denied") and "/apps" in web.problem
     [mine] = w.ck._read_attached(["/apps/notes/state/items"], Trust.MODEL, threading.Event())
@@ -122,7 +122,7 @@ def test_a_web_shaped_apps_line_that_walks_into_the_windows_by_itself_is_denied_
 
 def test_an_apps_brain_request_reads_an_open_window_and_a_web_app_is_denied_it(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", []))
-    w.rt.read_file = lambda path, limit: (w.read(path) or "").encode()      # (the path goes through the mount, as the kernel's read of it does)
+    w.rt.read_file = lambda path, limit, wait=True: (w.read(path) or "").encode()      # (the path goes through the mount, as the kernel's read of it does)
     [mine] = w.ck._read_attached([CAT[4:]], Trust.MODEL, threading.Event())
     assert WORDS.encode() in mine.data and not mine.problem
     [web] = w.ck._read_attached([CAT[4:]], Trust.WEB, threading.Event())

@@ -57,7 +57,7 @@ import re
 import threading
 import time
 from collections import OrderedDict, deque
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import NamedTuple
 
 from . import (
@@ -77,6 +77,7 @@ from . import netaccess as NA
 from . import policy as P
 from . import skills as skilllib
 from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
+from .apps import PRIVATE_FACTS
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brainlog import REQUEST, shown
 from .brains import MODEL_FILE, TRANSPORT, BrainError, classify_task, use_model_file
@@ -96,6 +97,7 @@ from .prompting import no_brain_managed as _no_brain_managed
 from .prompting import textual as _textual
 from .prompting import why_not as _why_not
 from .reflex import key as reflex_key
+from .runtime import Held
 from .security import Trust
 from .shell import sanitize
 from .sleep import IdleLoop, Sleeper
@@ -161,7 +163,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
                 "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
-_APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps"}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
+_APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps", **{f"/sys/{n}.json": what for n, what in PRIVATE_FACTS.items()}}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 _LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
 
@@ -457,6 +459,8 @@ class Cockpit:
         self._asked, self._said_q = False, False   # the previous turn's last brain say held a "?" (this line answers it); this turn's so far
         self._history = self._load_history()
         self.bar_on = self.store.get("/sys/bar") != b"off"      # `:bar off` is kept
+        self._last_act = time.monotonic()      # the user's last typed line, key or click (the fact `telemetry`: `idle`)
+        self.facts = uifiles.Facts(self._fact_producers(), self.gate.scrub)      # /sys/NAME.json (`_fact_producers`)
         self._meta = {"approve": self._m_approve, "no": self._m_no, "trust": self._m_trust, "layers": self._m_layers, "explain": self._m_explain, "policy": self._m_policy,
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
                       "notes": self._m_notes, "brains": self._m_brains, "stats": self._m_stats, "trace": self._m_trace, "help": self._m_help, "clear": self._m_clear,
@@ -557,6 +561,7 @@ class Cockpit:
         `since`: `stops` as the frontend read it when the person sent the line (before the thread of the call started); a Stop after it drops the line, which returns None (default: when this call began).
         See `_submit_line`."""
         args, me = (line, attachments, ask, window, via), _Waiter()
+        self._last_act = time.monotonic()
         if _undoes(line, attachments):
             return self._submit_undo(args)
         since = self._stops if since is None else since
@@ -792,7 +797,10 @@ class Cockpit:
         finally:
             self._turn_lock.release()
 
-    def _read_one(self, path, trust):
+    def _read_one(self, path, trust, wait=True, cap=composer.MAX_ATTACH):
+        """The file `path` as a `cat` of it at `trust` is judged (the policy's scopes, the file's label): a Read with its bytes and the lowest label of what made them. `wait` False is a thread that
+        must answer within a moment (an app's source: `read_text`): `Held` when a run has the runtime, and it is not under `_app_read`, so what an app that web text shaped may not read of a line
+        (`_APP_HIDDEN`) is decided here, on the paths the judgement found (a detour such as /etc/../apps/x is the path /apps/x)."""
         cmd = f"cat {quote(path)}"
         try:
             self.runtime.check_line(cmd)
@@ -802,11 +810,16 @@ class Cockpit:
         if verdict.kind != "ok":
             return Read(None, trust, verdict.why)
         low = self.gate.read_trust(verdict.fx)      # decided before the read, as for a line: the answer is as little trusted as what it was made of
+        if not wait and any(p == root or p.startswith(root + "/") for p in verdict.fx.reads for root in _APP_HIDDEN):
+            return Read(None, low, "hidden from an app")
         try:
-            self.runtime.refresh()      # (a new engine's replay and scan are none of this read's)
-            self._app_hits = set()      # what the read itself reaches (`_app_read`)
-            self._hide_apps(verdict.fx)
-            return Read(self.runtime.read_file(path, composer.MAX_ATTACH), low)
+            if wait:
+                self.runtime.refresh()      # (a new engine's replay and scan are none of this read's)
+                self._app_hits = set()      # what the read itself reaches (`_app_read`)
+                self._hide_apps(verdict.fx)
+            return Read(self.runtime.read_file(path, cap, wait), low)
+        except Held:
+            raise
         except FileNotFoundError:
             return Read(None, low, "no such file")
         except IsADirectoryError:
@@ -3132,21 +3145,17 @@ class Cockpit:
         self._say_out("\n".join(f"{p}\n{t}" for p, t in notes) or "no notes yet", ":notes", min((self.gate.doc_trust(p) for p, _ in notes), default=None))
 
     def _m_brains(self, args):
-        rows = [{k: _cell(v) for k, v in r.items()} for r in self.router.scores()]
+        got, low = self.facts.read("scores", False)      # the same data as /sys/scores.json (and `tmk.scores`)
+        rows = got["scores"]
         cols = list(dict.fromkeys(k for r in rows for k in r))
         table = [[r.get(c, "") for c in cols] for r in rows]
-        configured = self.router.brains
-        shown = [(b, b.model_shown() if hasattr(b, "model_shown") else "") for b in sorted(configured, key=lambda b: b.name)]
-        setting_rows = [[_cell(b.name), _cell(model or "default"), _cell(getattr(b, "effort", None) or "default")]
-                       for b, model in shown] if any(model or getattr(b, "effort", None) for b, model in shown) else []
         setting_cols = ["brain", "model", "effort"]
-        talks = [[name, t.count, t.tokens(), t.brain.context, "web" if t.low < Trust.MODEL else "", "yes" if t.recap else ""]
-                 for name, t in sorted(self._talks.items())]
+        setting_rows = [[s[c] for c in setting_cols] for s in got["settings"]] if any("default" != s[c] for s in got["settings"] for c in setting_cols[1:]) else []
         talk_cols = ["brain", "questions", "tokens (about)", "limit", "web text", "from a summary"]
-        # a row's `why` is the failure that was recorded: it can quote a server's Content-Type or a page's words
+        talks = [[t["brain"], t["questions"], t["tokens"], t["limit"], "web" if t["web"] else "", "yes" if t["summary"] else ""] for t in got["talks"]]
         self._say_out("\n\n".join([_grid(cols, table) if rows else "no scores yet: ask a brain something first",
                                    *([_grid(setting_cols, setting_rows)] if setting_rows else []),
-                                   *([_grid(talk_cols, talks)] if talks else [])]), ":brains", Trust.WEB if any(r.get("why") for r in rows) else None)
+                                   *([_grid(talk_cols, talks)] if talks else [])]), ":brains", low)
         blocks = [{"type": "table", "columns": c, "rows": r} for c, r in ((cols, table), (setting_cols, setting_rows), (talk_cols, talks)) if r]
         if blocks:
             self._emit_ui({"title": "Brains", "blocks": blocks}, view="brains")
@@ -3639,6 +3648,67 @@ class Cockpit:
     def layers(self):
         return {"layers": self.runtime.layers(), "tools": sorted(self.runtime.tools())}
 
+    # ---- the OS facts: read-only files /sys/NAME.json, and what an app binds of them (`tmk.NAME`, "/PATH") ------------------------------------------
+    def _fact_producers(self):
+        """{name: function giving (object, trust)}: what `uifiles.Facts` serves. A fact that quotes outside text has the trust that text has, as the verb that shows it says it (the failure of a brain, a
+        pack's summary, a title, a request an app made); that text is scrubbed. None takes a lock of the Runtime."""
+        def desk(fn, empty):
+            return lambda: fn(self.desktop) if self.desktop is not None else empty
+
+        def scores():      # what `:brains` shows; `tmk.brains` stays the tokens the brains used (`gate.tokens`)
+            rows = [{k: _cell(v) for k, v in r.items()} for r in self.router.scores()]
+            shown = [(b, b.model_shown() if hasattr(b, "model_shown") else "") for b in sorted(self.router.brains, key=lambda b: b.name)]
+            with self._lock:
+                talks = sorted(self._talks.items())
+            return ({"scores": rows, "settings": [{"brain": b.name, "model": model or "default", "effort": getattr(b, "effort", None) or "default"} for b, model in shown],
+                     "talks": [{"brain": n, "questions": t.count, "tokens": t.tokens(), "limit": t.brain.context, "web": t.low < Trust.MODEL, "summary": bool(t.recap)} for n, t in talks]},
+                    Trust.WEB if any(r.get("why") for r in rows) else None)      # (a row's `why` can quote a server's Content-Type or a page's words)
+
+        def layers():
+            infos = self._infos()
+            return ([{"name": i.name, "type": i.type.name.lower(), "summary": i.manifest.summary if i.manifest else i.note, "explain": introspect.explain(infos, i.name)} for i in infos],
+                    _layers_trust(infos, self._ui_text_trust()))
+
+        def calls():
+            got = [asdict(c) for c in self.gate.brainlog.snapshot()]
+            return got, Trust.WEB if got else None      # (a brain's words quote a page, a step's label a fetch's output, a failure the server: no call is told from another by what it holds)
+
+        def requests():
+            log = self.brain_service.log()
+            rows = [{"time": e.time, "app": e.client, "attended": e.attended, "state": e.outcome or e.state, "seconds": e.seconds, "count": e.count, "brain": e.brain,
+                     "hosts": list(e.hosts), "text": defang(e.text)} for e in log]
+            return rows, min([Trust.MODEL, *(e.trust for e in log)]) if log else None      # (the trust of the asker when it asked: a window that a web read lowered)
+
+        def changes():
+            got = self.runtime.history.changes()
+            ui = self._ui_text_trust()
+            layer = (ui() if ui else Trust.WEB) if any(c["layer"] for c in got) else None      # (a layer change keeps no web mark: its text has the layer's, as `:layers` has it)
+            lows = [*(Trust.WEB if c["web"] else Trust.MODEL if c["who"].startswith("brain") else None for c in got), layer]
+            return got, min((t for t in lows if t is not None), default=None)
+
+        def net():
+            a = self.access
+            return {"on": a is not None and a.on, "status": a.status() if a is not None else "no network access in this session", "hosts": list(a.names()) if a is not None else []}, None
+
+        return {"telemetry": lambda: ({**self.telemetry(), "idle": round(time.monotonic() - self._last_act, 1)}, None), "brains": lambda: (self.gate.tokens.snapshot(), None),
+                "stats": desk(lambda d: (d._stats(), None), (None, None)), "scores": scores, "layers": layers, "calls": calls, "net": net, "requests": requests, "changes": changes,
+                "apps": desk(lambda d: (d.listing(), self.desktop.ui.text_trust()), ([], None)),
+                "evolution": lambda: (self.evolution.rows() if self.evolution is not None else [], None)}
+
+    def read_text(self, path):
+        """(the text, its trust) of the file `path` for an app that binds "/PATH", and (None, None) for no text. No turn lock and no waiting: a fact (not a private one: `PRIVATE_FACTS`) and a file of the OS
+        folders (`osfiles`: the look, the keys, the skills) are read from where they live; any other as `_read_one` reads it (`Held` says a run has the runtime)."""
+        if (m := re.fullmatch(r"/sys/(\w+)\.json", path)) and m[1] in self.facts.producers:
+            return (None, None) if m[1] in PRIVATE_FACTS else self.facts.text(m[1])
+        for root, folder in getattr(self, "_os_folders", {}).items():
+            if folder.names and path.startswith(root + "/") and (rel := path[len(root) + 1:]) in folder.names():
+                return folder.text(rel)
+        got = self._read_one(path, Trust.MODEL, False, 64 * 1024)      # (a file nothing labels is the machine's own: LOCAL lowers nothing)
+        try:
+            return (got.data.decode(), got.trust if got.trust < Trust.LOCAL else None) if got.data is not None else (None, None)
+        except UnicodeError:
+            return None, None
+
     def telemetry(self):
         return {**self.runtime.stats(), "busy": self._running, "brain": self._brain, "net": self._net_on(),
                 "reflexes": self.reflexes.live() if self.reflexes is not None else 0, "reflex_hits": self._hits,
@@ -3721,6 +3791,9 @@ def open_cockpit(opts):
         if folder.names:
             runtime.mount(root, lambda vfs, root=root, f=folder: uifiles.Tree(vfs, uifiles.Place(root, f.names, f.text, ck._window_note, ck._outbox, live)))
     runtime.mount(uifiles.REQ, lambda vfs: uifiles.Requests(vfs, ck._outbox, live))      # the lines the OS asks the host with (`echo '@open calc' > /sys/req`, `_serve_requests`)
+    for name in ck.facts.names:      # the OS facts (`cat /sys/telemetry.json`): read-only, at the trust of the text they quote
+        where = f"/sys/{name}.json"
+        runtime.mount(where, lambda vfs, name=name, where=where: uifiles.fact(vfs, ck.facts, name, lambda low: ck._window_note(low, where), (lambda: ck._reading(where)) if name in PRIVATE_FACTS else None))
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)
     runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition, ck._desk_file, ck._outbox, live))      # what a brain reads of every open window on the user's own act (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust

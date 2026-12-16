@@ -52,7 +52,7 @@ class Sources:
     def __init__(self):
         self.values, self.asked = {}, []
 
-    def read(self, names):
+    def read(self, names, lows=None):
         names = list(dict.fromkeys(names))
         self.asked.append(names)
         return {n: self.values.get(n) for n in names}

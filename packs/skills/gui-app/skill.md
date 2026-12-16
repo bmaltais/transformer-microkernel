@@ -68,8 +68,9 @@ host.net {up,down,sent,received}
 host.procs [[num,text,num,num]] (a row is pid,name,cpu,rss)
 host.gpu {name:text,percent,mem_used,mem_total,temp,power}
 host.info {name:text,system:text,uptime}
-tmk.telemetry {tok_s,instructions,tools,weights_mb,post,refreshes,context_tokens,busy:bool,notes[],engine_mb,brain:text,net:bool,reflexes,reflex_hits,brain_calls,memories,sleep:text} (the kernel and the cockpit now)
+tmk.telemetry {tok_s,instructions,tools,weights_mb,post,refreshes,context_tokens,busy:bool,notes[],engine_mb,brain:text,net:bool,reflexes,reflex_hits,brain_calls,memories,sleep:text,idle} (the kernel and the cockpit now)
 tmk.stats {turns{local,brain,other,local_pct},series[{t,turn,label:text,tokens,seconds,kind:text,ok:bool,cancelled:bool}],tokens,speed[{t,tok_s}],latency[],brain_seconds} (tokens and speed are the KERNEL's, not a brain's: bind tmk.brains for those)
 tmk.brains {calls,input,output,cost,brains[{brain:text,calls,input,output,cost}],recent[{t,brain:text,input,output,cost}]} (tokens and cost the BRAINS used since tmk started: input and output per call and in total, `recent` up to 300 calls, cost null when a brain does not say)
+tmk.NAME (apps calls changes evolution layers net requests scores): /sys/NAME.json (a web-shaped app gets no calls, net, requests). "/PATH": the file text.
 A host.* app can neither ask nor run a visible line. Example (valid):
 {"title":"Tally","state":{"n":0,"note":""},"tick":1000,"keys":{"+":["inc",1]},"on":{"inc":{"args":["by"],"do":[{"set":{"n":"=n + by"}}]},"tick":{"do":[{"run":"wc notes","into":"note"}]}},"view":[{"type":"display","text":"=str(n)","sub":"=note"},{"type":"buttons","items":[{"label":"+1","on_click":{"on":"inc","with":[1]}}]}]}

@@ -23,7 +23,7 @@ import time
 
 import psutil
 
-from .apps import SOURCES
+from .runtime import Held
 
 FRESH = 0.25          # seconds a reading is shared by apps that tick together
 GPU_EVERY, GPU_IDLE = 2.0, 10.0
@@ -106,10 +106,11 @@ class _Gpu:
 
 
 class Sources:
-    """`tmk`: {"tmk.telemetry": fn, "tmk.stats": fn}, the cockpit's own readings; `clock` is monotonic seconds; `gpu` gives one host.gpu reading."""
+    """`facts` (`uifiles.Facts`): every `tmk.NAME` is the fact /sys/NAME.json as it is, with the trust it carries (`read` gives it); `file(path)` gives (text, trust) of a file for a source named "/PATH"
+    (None for no text; `Held`: the last text stays). `clock` is monotonic seconds; `gpu` gives one host.gpu reading."""
 
-    def __init__(self, tmk=None, clock=time.monotonic, gpu=_gpu_reading):
-        self._tmk, self._clock = dict(tmk or {}), clock
+    def __init__(self, clock=time.monotonic, gpu=_gpu_reading, facts=None, file=None):
+        self._clock, self._file, self._low = clock, file, {}
         self._lock = threading.Lock()
         self._seen = {}            # name -> (time, value)
         self._prev = {}            # what a rate needs: name -> (time, counters)
@@ -117,23 +118,25 @@ class Sources:
         self._static = {}          # host name, CPU name: they do not change
         self._gpu = _Gpu(gpu, clock)
         self._readers = {"host.cpu": self._cpu, "host.mem": self._mem, "host.disk": self._disk, "host.net": self._net, "host.procs": self._procs,
-                         "host.gpu": lambda now: self._gpu.value(), "host.info": self._info, **{n: self._outer(n) for n in self._tmk}}
+                         "host.gpu": lambda now: self._gpu.value(), "host.info": self._info,
+                         **{f"tmk.{n}": self._fact(facts, n) for n in (facts.names if facts else ())}}
 
     def close(self):
         self._gpu.close()
 
     def drop(self, *names):
-        """Forget the readings kept of these sources: the next read asks the reader again (`:forget`: a reading may hold the text that was forgotten)."""
+        """Forget the readings kept of these sources (none named: of every one that is not the machine's): the next read asks the reader again (`:forget`: a reading may hold the text that was forgotten)."""
         with self._lock:
-            for n in names:
+            for n in names or [n for n in self._seen if not n.startswith("host.")]:
                 self._seen.pop(n, None)
 
-    def read(self, names):
-        """{name: value} of each source in `names`. One reader runs at a time (they keep what a rate needs), and none touches a cockpit lock."""
+    def read(self, names, lows=None):
+        """{name: value} of each source in `names`. One reader runs at a time (they keep what a rate needs), and none touches a cockpit lock. `lows` (a dict) is given, for each name, the trust
+        its reading was labelled with (None: none): what an app that bound it is no more trusted than, taken with the reading and not after it."""
         out = {}
         with self._lock:
             for n in dict.fromkeys(names):
-                reader = self._readers.get(n)
+                reader = self._readers.get(n) or (self._text(n) if n.startswith("/") and self._file else None)
                 now = self._clock()
                 seen = self._seen.get(n)
                 if reader is None:
@@ -151,6 +154,8 @@ class Sources:
                 self._cost[n] = time.perf_counter() - t0
                 self._seen[n] = (now, value)
                 out[n] = value
+            if lows is not None:
+                lows.update({n: self._low.get(n) for n in out})
         return out
 
     # ---- the machine ------------------------------------------------------------------------------------------------------------
@@ -226,9 +231,18 @@ class Sources:
         return {"name": self._static["host"][0], "system": self._static["host"][1], "uptime": max(0, int(time.time() - boot)) if boot else None}
 
     # ---- the cockpit ------------------------------------------------------------------------------------------------------------
-    def _outer(self, name):
-        """The reader of a tmk.* source: the callable's dict cut to the keys of the source's shape (no key it does not name leaves)."""
+    def _fact(self, facts, name):
         def read(now):
-            got = self._tmk[name]()
-            return {k: got.get(k) for k in SOURCES[name]} if isinstance(got, dict) else None
+            obj, self._low[f"tmk.{name}"] = facts.read(name, False)
+            return obj
+        return read
+
+    def _text(self, path):
+        """The reader of a source "/PATH": the file's text without its last line end; a run that holds the runtime keeps what was read before."""
+        def read(now):
+            try:
+                text, self._low[path] = self._file(path)
+            except Held:
+                return self._seen.get(path, (0, None))[1]
+            return text.removesuffix("\n") if text is not None else None      # (one line end goes, as for a state file)
         return read

@@ -189,7 +189,7 @@ SOURCES = {
     "host.info": {"name": "sample-host", "system": "Linux", "uptime": 93784},
     "tmk.telemetry": {"tok_s": 9500, "instructions": 3000, "tools": 12, "weights_mb": 410.0, "post": None, "refreshes": 1, "context_tokens": 4_200_000,
                       "busy": False, "notes": [], "engine_mb": 1900.0, "brain": "sample", "net": False, "reflexes": 3, "reflex_hits": 5,
-                      "brain_calls": 7, "memories": 2, "sleep": "waiting"},
+                      "brain_calls": 7, "memories": 2, "sleep": "waiting", "idle": 12.5},
     "tmk.stats": {"turns": {"local": 12, "brain": 4, "other": 1, "local_pct": 75},
                   "series": [{"t": _SAMPLE_NOW - 60 * (5 - k), "turn": k, "label": "ls", "tokens": 1000 * (k + 1), "seconds": 0.5, "kind": "local",
                               "ok": True, "cancelled": False} for k in range(5)],
@@ -200,6 +200,12 @@ SOURCES = {
                    "brains": [{"brain": "sample", "calls": 5, "input": 21_000, "output": 2_400, "cost": 0.12}],
                    "recent": [{"t": _SAMPLE_NOW - 60 * (5 - k), "brain": "sample", "input": 4000 + 100 * k, "output": 400 + 20 * k, "cost": 0.024} for k in range(5)]},
 }
+
+
+# The OS facts (tmk/cockpit.py `_fact_producers`, a test holds the two together): `tmk.NAME` reads the file /sys/NAME.json, as a line does. `"/PATH"` is the text of any file.
+FACT_SOURCES = tuple(f"tmk.{n}" for n in ("apps", "brains", "calls", "changes", "evolution", "layers", "net", "requests", "scores", "stats", "telemetry"))
+PRIVATE_FACTS = {"calls": "the brain trace", "net": "the hosts the user allowed", "requests": "what the apps asked the brains"}      # an app that web text shaped is given none, a line only on the user's own act
+PATH_SOURCE = re.compile(r"/[^\x00-\x1f\x7f]{1,199}")
 
 
 def _located(e, where, expr=None):
@@ -649,8 +655,8 @@ def validate_app(defn) -> dict:
         _var(n, "data")
         if n in defn.get("state", {}):
             _fail("data", f"{n!r} is also a state variable")
-        if not isinstance(src, str) or src not in SOURCES:
-            _fail("data", f"{n!r}: unknown source {src!r}; the sources are {', '.join(SOURCES)}")
+        if not isinstance(src, str) or not (src in SOURCES or src in FACT_SOURCES or PATH_SOURCE.fullmatch(src)):
+            _fail("data", f"{n!r}: unknown source {src!r}; the sources are {', '.join([*SOURCES, *FACT_SOURCES])}, or the path of a file such as \"/etc/style/theme\"")
     if "tick" in defn and not (isinstance(defn["tick"], int) and not isinstance(defn["tick"], bool) and 250 <= defn["tick"] <= 3_600_000):
         _fail("tick", "must be a number of milliseconds from 250 to 3600000")
     if "line" in defn:
@@ -849,6 +855,11 @@ class Instance:
         """(epoch, bindings): the host asks the sources for these names and hands the readings back with the epoch."""
         with self._lock:
             return self.epoch, bindings(self.defn)
+
+    @property
+    def shaped(self) -> bool:
+        """Web text shaped the definition (its entry's trust, not what the state has touched)."""
+        return self._entry < Trust.MODEL
 
     def live(self, epoch=None) -> bool:
         """False when the instance was replaced, reset or closed since `epoch`: what was made or asked for then is not for this instance."""
@@ -1727,7 +1738,7 @@ def trial(defn) -> list:
     problems, end = [], time.thread_time() + TRIAL_SECONDS
     wall = time.monotonic() + TRIAL_WALL if kernel_engine() or needs_kernel(defn) else float("inf")
     try:
-        for label, data in (("with sample data", {n: SOURCES[s] for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
+        for label, data in (("with sample data", {n: SOURCES.get(s) for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
             found = _try(defn, data, end, wall)
             problems += [f"{label}: {p}" for p in found if f"{label}: {p}" not in problems]
     except _TooLong:
@@ -1859,6 +1870,9 @@ _SOURCE_NOTES = {
 }
 
 
+_FACTS_NOTE = f'tmk.NAME ({" ".join(s[4:] for s in FACT_SOURCES if s not in SOURCES)}): /sys/NAME.json (a web-shaped app gets no {", ".join(PRIVATE_FACTS)}). "/PATH": the file text.'
+
+
 def _shape(v) -> str:
     """The shape of a sample value: `{a,b:text,c:bool,d[num],e[{x,y}]}` (a bare field is a number; a list shows its first item, a row of cells as `[num,text]`)."""
     if isinstance(v, dict):
@@ -1877,7 +1891,7 @@ def _after(v) -> str:
 
 def source_guide() -> str:
     """The sources an app may bind, one line each from SOURCES: name, fields and their types, and what the sample cannot say (`_SOURCE_NOTES`). The skill gui-app lists them (a test holds the two together)."""
-    return "\n".join(f"{name} {_shape(sample)}" + (f" ({_SOURCE_NOTES[name]})" if name in _SOURCE_NOTES else "") for name, sample in SOURCES.items())
+    return "\n".join([*(f"{name} {_shape(sample)}" + (f" ({_SOURCE_NOTES[name]})" if name in _SOURCE_NOTES else "") for name, sample in SOURCES.items()), _FACTS_NOTE])
 
 
 EXAMPLE = {"title": "Tally", "state": {"n": 0, "note": ""}, "tick": 1000, "keys": {"+": ["inc", 1]},

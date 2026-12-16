@@ -634,9 +634,9 @@ def test_what_sources_reads_is_cleaned_at_its_own_door_too():
 
 # ---- the prompt, the actions, the typed lines ----------------------------------------------------------------------------------------------
 def test_the_reference_is_short_and_its_example_builds_and_the_prompt_names_the_apps(world):
-    # the guide is the second half of the skill gui-app (what a request for an app carries), no longer in every system prompt; 6250: a request's {var} takes no list (trial 9a-2), and it is sent once per conversation
+    # the guide is the second half of the skill gui-app (what a request for an app carries), no longer in every system prompt; 6380: a request's {var} takes no list (trial 9a-2), it is sent once per conversation, and the facts line of 9b took 130 (the web-shaped app's three)
     guide = PT.app_reference()
-    assert len(guide) <= 6250 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
+    assert len(guide) <= 6380 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
     assert "passed as one quoted word" in guide and '"line"?' in guide and "attach: at most 4 paths" in guide      # a run quotes a value with shell characters, an app has a line bar, and files are few
     assert json.dumps(A.EXAMPLE, separators=(",", ":")) in guide and A.source_guide() in guide      # the example and the sources it lists are the code's
     w = world()
@@ -795,8 +795,9 @@ def test_b4_an_app_never_reads_the_words_of_a_turn_that_web_text_chose(world):
 
 def test_b7_forget_leaves_no_text_in_a_window_on_tmk_stats_and_sends_the_new_frame(world):
     from tmk.sources import Sources as RealSources
+    from tmk.uifiles import Facts
     w = world()
-    w.desk.sources = RealSources({"tmk.stats": w.desk._stats}, w.clock)
+    w.desk.sources = RealSources(w.clock, facts=Facts({"stats": lambda: (w.desk._stats(), None)}))
     w.ui.put_app("s", {"title": "S", "data": {"s": "tmk.stats"}, "state": {"last": ""}, "tick": 250, "on": {"tick": {"do": [{"set": {"last": "=s.series[0].label"}}]}},
                        "view": [{"type": "text", "text": "=last"}]}, "user")
     wid = w.desk.open("s")

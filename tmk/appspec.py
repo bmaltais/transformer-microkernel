@@ -252,7 +252,7 @@ def run_tests(defn, text) -> tuple:
 
 
 def _test(defn, given, expected, end) -> str:
-    data = {name: A.SOURCES[source] for name, source in A.bindings(defn).items()}
+    data = {name: A.SOURCES.get(source) for name, source in A.bindings(defn).items()}
     now = [A._SAMPLE_NOW]
     app = A.make_instance("test", defn, clock=lambda: now[0], checked=True, cap=end)
     effects, why = _play(app, given, app.start(data) + app.opened(), lambda seconds: _later(app, data, now, seconds), data, end)

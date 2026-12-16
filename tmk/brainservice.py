@@ -116,6 +116,7 @@ class Entry:
     outcome: str = ""
     kind: str = ""                      # why it was refused, for the entries that are ("waiting", "budget", "budget-all")
     count: int = 1                      # refusals of this client for this reason with none of its other requests between: one entry, the time of the last one
+    trust: int = Trust.LOCAL            # the client's trust when it asked (the label of the fact `requests`)
 
 
 class Ticket:
@@ -225,7 +226,7 @@ class BrainService:
     def submit(self, request, done) -> Ticket:
         """Take a request. At once: it is queued (or, past a limit, answered with a sentence), and `done(Reply)` is called once on a worker thread."""
         message = request.text
-        entry = Entry(self._wall(), request.client, request.attended, " ".join(defang(self.gate.scrub(message)).split())[:LOG_TEXT])      # the log keeps no secret: hidden before it is cut
+        entry = Entry(self._wall(), request.client, request.attended, " ".join(defang(self.gate.scrub(message)).split())[:LOG_TEXT], trust=request.trust)      # the log keeps no secret: hidden before it is cut
         job = _Job(request, done, message, entry, self._clock)
         with self._lock:
             if self._closed:
