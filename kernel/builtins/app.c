@@ -346,28 +346,40 @@ static int ap_pnumx(const char *p, int n, int lit) {
     if (up && !ap_incp(dg)) return 0;
     return ap_pack(neg, dg);
 }
-/* the common case, [sign] digits [. digits] with at most 18 whole digits, read straight into the three limbs; anything else (an exponent, a long whole part) is ap_pnumx's */
-static int ap_pnum(const char *p, int n, int lit) {
-    int i = 0, st, s, fs, c, neg = 0, nf = 0, k, h = 0, l = 0, f = 0, d;
-    if (n > 0 && (p[0] == '-' || p[0] == '+')) { neg = p[0] == '-'; i = 1; }
-    st = i;
-    while (i < n && (c = byte_at(p + i)) >= '0' && c <= '9') i++;
-    s = i;
-    if (i < n && byte_at(p + i) == '.') { i++; fs = i; while (i < n && (c = byte_at(p + i)) >= '0' && c <= '9') i++; nf = i - fs; }
-    else fs = i;
-    if (s == st && !nf) return 0;
-    if (i != n) { c = byte_at(p + i); AP_B(c); return c == 'e' || c == 'E' ? ap_pnumx(p, n, lit) : 0; }
-    while (st < s && byte_at(p + st) == '0') st++;
-    if (s - st > AP_IP) return ap_pnumx(p, n, lit);
-    k = s - st > 9 ? s - st - 9 : 0;
-    for (; k > 0; k--) { h = (h << 3) + (h << 1) + byte_at(p + st) - '0'; st++; }
-    for (; st < s; st++) l = (l << 3) + (l << 1) + byte_at(p + st) - '0';
-    for (k = 0; k < 9; k++) { d = k < nf ? byte_at(p + fs + k) - '0' : 0; f = (f << 3) + (f << 1) + d; }
-    if (nf > 9 && byte_at(p + fs + 9) >= '5') {                  /* more than nine fraction digits: rounded half up (python writes 0.30000000000000004, open-meteo 0.0209808349609375) */
+/* the common case, [sign] digits [. digits] with at most 18 whole digits, read straight into the three limbs: the number, with *e where it ends; -1 when it is not that (no digit, an exponent, a long whole part:
+ * ap_pnumx reads those). A failure (the rounding overflows) is 0 with ap_bad set. */
+static int ap_pnumf(const char *p, const char **e) {
+    int c = byte_at(p), neg = 0, nf = 0, k, h = 0, l = 0, f = 0, i;
+    const char *st, *s, *fs;
+    if (c == '-') { neg = 1; p++; }
+    else { AP_B(c); if (c == '+') p++; }
+    st = p;
+    while ((c = byte_at(p)) >= '0' && c <= '9') p++;
+    s = p; fs = p;
+    if (c == '.') { p++; fs = p; while ((c = byte_at(p)) >= '0' && c <= '9') p++; nf = p - fs; }
+    *e = p;
+    if (s == st && !nf) return -1;
+    AP_B(c);
+    if (c == 'e' || c == 'E') return -1;
+    while (st < s && byte_at(st) == '0') st++;
+    if (s - st > AP_IP) return -1;
+    i = s - st;
+    for (k = i > 9 ? i - 9 : 0; k > 0; k--) { h = (h << 3) + (h << 1) + byte_at(st) - '0'; st++; }
+    for (; st < s; st++) l = (l << 3) + (l << 1) + byte_at(st) - '0';
+    if (nf) {
+        for (k = 0; k < nf && k < 9; k++) f = (f << 3) + (f << 1) + byte_at(fs + k) - '0';
+        for (; k < 9; k++) f = (f << 3) + (f << 1);
+    }
+    if (nf > 9 && byte_at(fs + 9) >= '5') {                  /* more than nine fraction digits: rounded half up (python writes 0.30000000000000004, open-meteo 0.0209808349609375) */
         f++;
         if (f == 1000000000) { f = 0; l++; if (l == 1000000000) { l = 0; h++; if (h == 1000000000) { ap_big(); return 0; } } }
     }
     return ap_cnew(neg, h, l, f);
+}
+static int ap_pnum(const char *p, int n, int lit) {
+    const char *e;
+    int v = ap_pnumf(p, &e);
+    return v < 0 || e != p + n ? ap_pnumx(p, n, lit) : v;
 }
 
 /* ---- JSON into values (the text was checked by js_check; ap_jp steps over what it reads) */
@@ -403,6 +415,13 @@ static void ap_dedupe(int base, int *n) {             /* an object read from JSO
     *n = o + o;
 }
 static int ap_close(int c) { if (c == ']') return 1; AP_B(c); return c == '}'; }
+static int ap_jnum(void) {                           /* the number at ap_jp: read in one pass when it is a plain one that ends where a value does, else its extent is found first */
+    const char *e, *q = ap_jp;
+    int v = ap_pnumf(q, &e), c = byte_at(e);
+    if (v >= 0 && (c <= ' ' || c == ',' || ap_close(c))) { ap_jp = e; return v; }
+    while (byte_at(ap_jp) > ' ' && byte_at(ap_jp) != ',' && !ap_close(byte_at(ap_jp))) ap_jp++;
+    return ap_pnum(q, ap_jp - q, 0);
+}
 static int ap_load(int depth) {
     int c, v, base, n, i, isarr, isobj;
     const char *q;
@@ -436,6 +455,8 @@ static int ap_load(int depth) {
         return v;
     }
     AP_B(c);
+    if (c >= '-' && c <= '9') return ap_jnum();
+    AP_B(c);
     if (c == 't') { ap_jp = ap_jp + 4; return 2; }
     AP_B(c);
     if (c == 'f') { ap_jp = ap_jp + 5; return 1; }
@@ -466,9 +487,7 @@ static int ap_load(int depth) {
         ap_hp = base;
         return ap_seal(v, n);
     }
-    q = ap_jp;                                          /* a number */
-    while (byte_at(ap_jp) > ' ' && byte_at(ap_jp) != ',' && !ap_close(byte_at(ap_jp))) ap_jp++;
-    return ap_pnum(q, ap_jp - q, 0);
+    return ap_jnum();
 }
 /* a JSON text of the host's `/app` tree, read as it is: the host wrote it (json.dumps), so it is not checked first (the text of a `json()` is: ap_json_fn). A text that ends early or is not JSON reads as something, or as a failure
  * (a value too big, nested too deeply), never as a loop. */
@@ -481,7 +500,12 @@ static int ap_json(const char *s) {
 static char *ap_o, *ap_oe;
 static const char *ap_ofm = "a value is too big";                /* what fails when the output reaches ap_oe */
 static void ap_oc(int c) { if (ap_o < ap_oe) { *ap_o = c; ap_o++; } else ap_fail(ap_ofm); }
-static void ap_os(const char *s, int n) { int i; for (i = 0; i < n; i++) ap_oc(byte_at(s + i)); }
+static void ap_os(const char *s, int n) {
+    int i;
+    if (ap_o + n > ap_oe) { ap_fail(ap_ofm); return; }
+    for (i = 0; i < n; i++) ap_o[i] = byte_at(s + i);
+    ap_o = ap_o + n;
+}
 static int ap_ec(int c) {                                     /* the letter of the short escape of a control byte (n, t, r), 0 when it has none */
     if (c == 10) return 'n';
     AP_B(c);
@@ -491,13 +515,18 @@ static int ap_ec(int c) {                                     /* the letter of t
 }
 static void ap_hex2(int c) { ap_oc('0' + (c >> 4)); c = c & 15; ap_oc(c < 10 ? '0' + c : 87 + c); }
 static void ap_ojs(const char *s, int n, int q) {             /* a text, escaped when q (\n, \t, \r, else \u00XX), and quoted when q is 1 */
-    int i, c, e;
+    int i = 0, j, c, e;
     if (q == 1) ap_oc('"');
-    for (i = 0; i < n; i++) {
-        c = byte_at(s + i);
-        if (q && (c == '"' || c == '\\')) { ap_oc('\\'); ap_oc(c); }
-        else if (q && c < ' ') { ap_oc('\\'); e = ap_ec(c); if (e) ap_oc(e); else { ap_os("u00", 3); ap_hex2(c); } }
-        else ap_oc(c);
+    if (!q) { ap_os(s, n); return; }
+    while (i < n) {
+        for (j = i; j < n && (c = byte_at(s + j)) >= ' ' && c != '"' && c != '\\'; j++) ;      /* a run that needs no escape goes out whole */
+        ap_os(s + i, j - i);
+        if (j == n) break;
+        c = byte_at(s + j);
+        ap_oc('\\');
+        if (c == '"' || c == '\\') ap_oc(c);
+        else { e = ap_ec(c); if (e) ap_oc(e); else { ap_os("u00", 3); ap_hex2(c); } }
+        i = j + 1;
     }
     if (q == 1) ap_oc('"');
 }
@@ -1122,15 +1151,15 @@ static int ap_off(int s, int k) {                            /* the byte where c
 }
 static int ap_substr(int s, int from, int to) { return ap_str(AP_S(s) + from, to - from); }
 static int ap_list_of(int v, const char *fn) { if (v == 0) return ap_list(0); if (ap_ty(v) == AP_LIST) return v; ap_need(fn, "a list", v); return ap_list(0); }
-static int ap_cell(int row, int i) {                         /* column i of a row: a list takes a whole number, an object a key */
+static int ap_cellx(int row, int i, int ci) {                /* column i of a row: a list takes a whole number (ci, which the caller read once), an object a key */
     int t = ap_ty(row), n;
     if (t == AP_OBJ) return ap_ty(i) == AP_STR ? ap_member(row, AP_S(i), AP_N(i)) : 0;
     if (t != AP_LIST || ap_ty(i) == AP_STR) return 0;
     n = AP_N(row);
-    i = ap_int(i, "a column");
-    if (i < 0) i = i + n;
-    return i < 0 || i >= n ? 0 : AP_L(row)[i];
+    if (ci < 0) ci = ci + n;
+    return ci < 0 || ci >= n ? 0 : AP_L(row)[ci];
 }
+static int ap_cell(int row, int i) { return ap_cellx(row, i, ap_ty(row) == AP_LIST && ap_ty(i) != AP_STR ? ap_int(i, "a column") : 0); }
 static int ap_col(int i, const char *fn) { if (ap_ty(i) == AP_STR) return i; ap_int(i, fn); return i; }   /* a key, or a whole number (checked) */
 static int ap_mklist(int base, int n) {                      /* the n handles on the handle stack from base, as a list */
     int r = ap_list(n), i;
@@ -1140,7 +1169,7 @@ static int ap_mklist(int base, int n) {                      /* the n handles on
     return ap_seal(r, n);
 }
 /* ---- a stable merge sort of the n handles at ap_hs[base]: ap_sm 0 sorts rows by column ap_sc (ascending, or descending when ap_sd), 1 sorts texts */
-static int ap_sm, ap_sc, ap_sd;
+static int ap_sm, ap_sc, ap_sci, ap_sd;                    /* ap_sci: the column as a whole number, read once when it is not a key */
 static int ap_kc(int x, int y) {                              /* the order of two sort keys: numbers first, then texts (anything else is the empty text) */
     int nx = ap_bnum(x), ny = ap_bnum(y), i, a, b;
     if (nx != ny) return nx ? -1 : 1;
@@ -1152,7 +1181,7 @@ static int ap_kc(int x, int y) {                              /* the order of tw
     }
 }
 static int ap_before(int y, int x) {                          /* y goes strictly before x */
-    int c = ap_sm ? ap_kc(y, x) : ap_kc(ap_cell(y, ap_sc), ap_cell(x, ap_sc));
+    int c = ap_sm ? ap_kc(y, x) : ap_kc(ap_cellx(y, ap_sc, ap_sci), ap_cellx(x, ap_sc, ap_sci));
     return ap_sd ? c > 0 : c < 0;
 }
 static void ap_msort(int base, int n) {
@@ -1436,12 +1465,13 @@ __attribute__((noinline)) static int ap_fcall(int id, int na, int *a) {
     }
     FN(29) {
         x = ap_list_of(x, "sort"); y = ap_col(y, "sort");
-        for (i = 0; i < AP_N(x); i++) if (ap_cell(AP_L(x)[i], y)) { ap_ph(AP_L(x)[i]); }
+        ap_sci = ap_ty(y) == AP_STR ? 0 : ap_int(y, "a column");
+        for (i = 0; i < AP_N(x); i++) if (ap_cellx(AP_L(x)[i], y, ap_sci)) { ap_ph(AP_L(x)[i]); }
         n = ap_hp - base;
         ap_sm = 0; ap_sc = y; ap_sd = na > 2 && ap_truth(z);
         ap_msort(base, n);
         ap_hp = base + n;
-        for (i = 0; i < AP_N(x); i++) if (!ap_cell(AP_L(x)[i], y)) { ap_ph(AP_L(x)[i]); }
+        for (i = 0; i < AP_N(x); i++) if (!ap_cellx(AP_L(x)[i], y, ap_sci)) { ap_ph(AP_L(x)[i]); }
         return ap_mklist(base, AP_N(x));
     }
     FN(30) {
