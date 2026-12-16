@@ -47,6 +47,29 @@ def test_echo_keeps_every_word_alone_redirected_and_in_a_pipe():
     assert got[7] == " " * 252 + "\n"                                         # 253 empty words
 
 
+def test_single_quotes_make_one_literal_word_as_in_sh():
+    """`'...'` is one word whose every byte is literal: no escape (`\n` stays a backslash and an n), no `"` special, and no `;` `|` `&&` `<` `>` `#` inside it
+    splits or redirects. It opens at the start of a word, and a quote that never closes holds the rest of the line (as `"` does)."""
+    cases = [
+        (r"echo 'a b'", "a b\n"),
+        (r"echo 'x%sy\n' 1", "x%sy\\n 1\n"),
+        (r"echo 'q r' s", "q r s\n"),
+        (r"""echo 'a\\b' '\"' 'it"s'""", 'a\\\\b \\" it"s\n'),
+        (r"echo ';|&&<>#' x", ";|&&<># x\n"),
+        (r"echo 'b\na\nb\n' | cat", "b\\na\\nb\\n\n"),
+        (r"echo 'a b' > /tmp/s", ""),
+        (r"cat /tmp/s", "a b\n"),
+        (r"echo ''", "\n"),
+        (r"echo ' x ' y", " x  y\n"),
+        (r"echo don't", "don't\n"),
+        (r"""echo "it's" 'say "hi"'""", 'it\'s say "hi"\n'),
+        (r"echo 'open ; echo no", "open ; echo no\n"),
+    ]
+    got = live([line for line, _ in cases])
+    assert got == [want for _, want in cases]
+    assert live(["echo 'one'; echo 'two;'"]) == ["one\n", "two;\n"]        # a `;` outside the quotes still ends the statement (one record each)
+
+
 def test_the_worst_line_for_the_word_buffer_fits_exactly():
     """echo&a&a&...&bb: 511 bytes, 254 words ('&' ends a word and is a blank), the 512 bytes of text of the kernel are full to the last NUL."""
     line = "echo" + "&a" * 252 + "&bb"
@@ -102,7 +125,7 @@ def line_words(line):
 
 
 def random_line(r):
-    pieces = ["a", "bb", "x1", '""', '"c d"', '"e|f"', "g\\h", '"\\""', '"i\\\\j"', "k#l", "m&n", "'", "$"]
+    pieces = ["a", "bb", "x1", '""', '"c d"', '"e|f"', "g\\h", '"\\""', '"i\\\\j"', "k#l", "m&n", "p'q", "$", "'j k'", "'l|m'", "'n\\o'", "''", "'p\"q'", "'r;s'", "p'q r's"]
     redirects = ["> /tmp/t", ">> /tmp/t", "< /tmp/u", ">", "<", ">>", "> > /tmp/t", "> # c"]
     def stage():
         words = [r.choice(pieces) for _ in range(r.choice([0, 1, 2, 5, 14, 15, 16, 40, 120]))]

@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 41159
+lines = 41162
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -468,3 +468,10 @@ pr = 213
 by = 2
 service = "brain"
 why = "a near-same ask put to another brain (an @NAME prefix or a role that pins one) is a comparison, not a retry: the cockpit keeps which brain answered the last ask and compares it with the pin of this turn, so the `corrected` marks that feed pick are not false; only the host knows the pin and the last answering brain"
+
+[[raise]]
+date = "2026-12-16"
+pr = 214
+by = 3
+service = "gate"
+why = "the host's four readers of a kernel line (kernel.segment_spans, policy._parse, dialect._word, ui_schema._slot_place) must read a single-quoted word as the kernel now does, or the gate would judge a line the kernel reads differently"

@@ -1,16 +1,16 @@
 {
  "clang": "23.1.5",
  "tokens": {
-  "shell": 917897,
-  "compile": 622133,
-  "tools": 1255866,
-  "short": 71014,
-  "click_calc_digit": 1394467,
-  "click_calc_equals": 2532854,
-  "click_todo_add": 829078,
-  "reply_weather": 2682912,
-  "frame_calc": 1197377,
-  "frame_todo": 390970,
-  "frame_sysmon": 6092355
+  "shell": 922641,
+  "compile": 625474,
+  "tools": 1259974,
+  "short": 71227,
+  "click_calc_digit": 1394539,
+  "click_calc_equals": 2532926,
+  "click_todo_add": 829150,
+  "reply_weather": 2682984,
+  "frame_calc": 1197449,
+  "frame_todo": 391042,
+  "frame_sysmon": 6092427
  }
 }

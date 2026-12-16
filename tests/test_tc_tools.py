@@ -311,6 +311,16 @@ def test_a_tool_gets_every_word_of_its_line_in_each_stage_of_a_pipe(rt):
     assert len("lastw " + long) == 511 and out(rt, "lastw " + long) == "254 a\n"
 
 
+def test_a_tool_gets_a_single_quoted_word_as_sh_gives_it(rt):
+    """The shell read `'a b'` as two words with the quotes kept. In sh it is one word of its own bytes: a backslash and an n stay as they are, for the tool (`printf`) to read."""
+    built(rt, "args", source("args"))
+    assert out(rt, r"args 'a b'") == "1\n<a b>\n"
+    assert out(rt, r"args 'x%sy\n' 1") == "2\n<x%sy\\n>\n<1>\n"
+    assert out(rt, r"args '%s|' 'q r' s") == "3\n<%s|>\n<q r>\n<s>\n"
+    assert out(rt, r"args 'b\na\nb\n' | cat") == "1\n<b\\na\\nb\\n>\n"
+    assert out(rt, r"""echo 'a;b' | args 'it"s' ''""") == "2\n<it\"s>\n<>\n"
+
+
 def test_the_dry_run_starts_a_tool_with_no_arguments_and_refuses_one_that_never_ends(rt):
     twice = """int twice(int argc, char **argv) {
   if (argc != 2) { puts("usage: twice WORD"); return 1; }

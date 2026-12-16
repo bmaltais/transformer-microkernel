@@ -25,7 +25,7 @@ MARK = "UI1 "
 _SLOT = re.compile(r"\{([A-Za-z0-9_ -]{1,40})\}")
 _IMG = re.compile(r"^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$")
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
-_PLAIN = re.compile(r"^[^;|<>&\"\\#]*$")      # value characters that cannot change the shape of a kernel shell line: such a value goes in as it is
+_PLAIN = re.compile(r"^[^;|<>&\"'\\#]*$")      # value characters that cannot change the shape of a kernel shell line: such a value goes in as it is
 _BREAK = " \t|><&"                              # the characters that end a word in the kernel's shell (kernel/microkernel.c `ends_word`); `;` and a newline end the segment
 
 
@@ -254,7 +254,7 @@ def slots(template):
 
 
 def resolve_callback(cb, values) -> tuple[str, str]:
-    """(kind, text) with {slots} filled. In a 'run' template a value with a space or a shell character (`; | < > & " \\ #`) is passed as one quoted word, as the
+    """(kind, text) with {slots} filled. In a 'run' template a value with a space or a shell character (`; | < > & " ' \\ #`) is passed as one quoted word, as the
     kernel reads one, so form input ("pay #5 bill", "a b") works and can never add a second command or a redirection. That needs the slot to be a word of its own
     (or inside quotes already): glued to other text (`--to={x}`) such a value is refused, since a quote opens only at the start of a word."""
     kind, tpl = next(iter(cb.items()))
@@ -275,7 +275,10 @@ def resolve_callback(cb, values) -> tuple[str, str]:
             return v
         quoted = v.replace("\\", "\\\\").replace('"', '\\"')
         inside, alone, starts = _slot_place(tpl, m.start(), m.end())
-        if inside:
+        if inside == "'":      # nothing escapes in single quotes: any byte is literal but the quote that ends them
+            if "'" not in v:
+                return v
+        elif inside:
             return quoted
         if not v and not starts:
             return v      # an empty value after a word's first character takes nothing away from the word the template wrote
@@ -287,27 +290,27 @@ def resolve_callback(cb, values) -> tuple[str, str]:
 
 
 def _slot_place(tpl, start, end):
-    """(inside quotes, a word of its own, at the start of a word) for the slot at tpl[start:end], read as the kernel reads a line: a `"` opens a quote only at the start of a word,
-    inside quotes `\\"` and `\\\\` are escapes, and `;` ends a segment only outside them. A slot inside quotes right after a backslash of the
+    """(the quote the slot is inside, a word of its own, at the start of a word) for the slot at tpl[start:end], read as the kernel reads a line: a `"` or a `'` opens a quote only at the start of a word,
+    inside `"` quotes `\\"` and `\\\\` are escapes (inside `'` nothing is), and `;` ends a segment only outside them. A slot inside `"` right after a backslash of the
     template that escapes nothing is no safe place: that backslash and the one quoting puts first would read as one escaped backslash, and the quote
     would close."""
-    quote, word, i, loose = False, True, 0, False
+    quote, word, i, loose = "", True, 0, False
     while i < start:
         c = tpl[i]
         loose = False
         if quote:
-            if c == "\\":
+            if c == "\\" and quote == '"':
                 if tpl[i + 1:i + 2] in ('"', "\\"):
                     i += 1
                 else:
                     loose = True
-            elif c == '"':
-                quote, word = False, True
-        elif c == '"' and word:
-            quote = True
+            elif c == quote:
+                quote, word = "", True
+        elif c in "\"'" and word:
+            quote = c
         else:
             word = c in _BREAK or c in ";\n"
         i += 1
     if quote:
-        return not loose, False, False
-    return False, word and (end >= len(tpl) or tpl[end] in _BREAK or tpl[end] in ";\n"), word
+        return "" if loose else quote, False, False
+    return "", word and (end >= len(tpl) or tpl[end] in _BREAK or tpl[end] in ";\n"), word

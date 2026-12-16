@@ -216,7 +216,7 @@ def test_resolve_callback_fills_slots_and_passes_a_value_with_shell_characters_a
 
 
 def _plain_value(value):
-    return not any(c in value for c in ';|<>&"\\#') and bool(value) and " " not in value      # one word that no quote has to protect
+    return not any(c in value for c in ';|<>&"\\#\'') and bool(value) and " " not in value      # one word that no quote has to protect
 
 
 def test_a_plain_value_is_checked_for_its_place_too_so_a_glued_slot_cannot_open_a_quote():
@@ -233,11 +233,23 @@ def test_a_plain_value_is_checked_for_its_place_too_so_a_glued_slot_cannot_open_
         resolve_callback({"run": "echo --name={x}"}, {"x": "a b"})      # glued: splitting it would change the arguments
 
 
-EVIL = ["a b", " ", "a ", " a", "a  b", "a;b", "x; rm a", "x | cat", "x > f", "x < f", "a&b", 'a"b', "a\\b", "a#b", '"; rm a; "', '\\"; rm a', 'x" > f "', "x\\", "\\\\\\\"", "#", ";", "|", "> f", "a\\; rm b"]
+EVIL = ["a b", " ", "a ", " a", "a  b", "a;b", "x; rm a", "x | cat", "x > f", "x < f", "a&b", 'a"b', "a\\b", "a#b", '"; rm a; "', '\\"; rm a', 'x" > f "', "x\\", "\\\\\\\"", "#", ";", "|", "> f", "a\\; rm b",
+        "'", "a'b", "'; rm a; '", "x' > f '", "it's"]
 
 
 GLUED_QUOTE = ['say {x}" ";rm a;"', 'echo {x}"']      # a slot at the start of a word, with a quote right after it
+SINGLE = ["echo '{x}'", "echo 'a; {x}' b", "echo \"it's\" '{x}' | wc"]      # a slot inside single quotes: nothing escapes there, so a value with a `'` cannot be carried
 ODD_BACKSLASH = ['echo "C:\\{x}"', 'echo "a\\\\\\{x}"', 'echo "\\{x}" done', 'echo "a\\{x}b" | wc']      # an odd run of backslashes right before the slot, inside quotes
+
+
+def test_a_slot_in_single_quotes_takes_any_value_but_one_with_a_quote():
+    """The kernel reads `'...'` as literal bytes to the next `'`: a `;` or a space in a value stays in the word, but a `'` would close it."""
+    for value in ("a b", "x; rm a", 'say "hi" \\ #', "plain"):
+        assert resolve_callback({"run": "echo '{x}'"}, {"x": value})[1] == f"echo '{value}'"
+    with pytest.raises(UIError, match="not allowed in a command"):
+        resolve_callback({"run": "echo '{x}'"}, {"x": "a'; rm b; echo '"})
+    assert resolve_callback({"run": "echo {x}"}, {"x": "it's"})[1] == 'echo "it\'s"'      # a quote in a value is quoted like any shell character: it must not open one
+    assert resolve_callback({"run": 'echo "a {x}"'}, {"x": "it's"})[1] == 'echo "a it\'s"'
 
 
 def test_a_slot_after_an_odd_run_of_backslashes_in_quotes_refuses_a_value_that_needs_a_quote():
@@ -250,7 +262,7 @@ def test_a_slot_after_an_odd_run_of_backslashes_in_quotes_refuses_a_value_that_n
 
 
 @pytest.mark.parametrize("tpl", ["echo {x}", "echo {x} done", 'echo "{x}"', "cat f | wc {x}", "echo a; echo {x}", "echo {x} | wc",
-                                 'echo "a\\\\{x}"', 'echo "\\"{x}', 'echo "\\\\" {x}', 'echo "a" "{x}" b', *ODD_BACKSLASH, 'say {x}" ";rm a;"', 'echo {x}"'])
+                                 'echo "a\\\\{x}"', 'echo "\\"{x}', 'echo "\\\\" {x}', 'echo "a" "{x}" b', *ODD_BACKSLASH, *SINGLE, 'say {x}" ";rm a;"', 'echo {x}"'])
 @pytest.mark.parametrize("value", EVIL)
 def test_a_form_value_can_never_become_a_second_command_a_redirect_or_a_comment(tpl, value):
     """L9: whatever the value holds, the kernel (policy's port of its parser) reads the line with the stages and redirects of the template alone
@@ -260,7 +272,7 @@ def test_a_form_value_can_never_become_a_second_command_a_redirect_or_a_comment(
     try:
         _, line = resolve_callback({"run": tpl}, {"x": value})
     except UIError:
-        assert (tpl in ODD_BACKSLASH or tpl in GLUED_QUOTE) and not _plain_value(value)      # only a value that needs a quote, in a slot a quote cannot protect
+        assert (tpl in ODD_BACKSLASH or tpl in GLUED_QUOTE or tpl in SINGLE and "'" in value) and not _plain_value(value)      # only a value that needs a quote, in a slot a quote cannot protect
         return
     want = shell_segments(tpl.replace("{x}", "VALUE"))
     got = shell_segments(line)
