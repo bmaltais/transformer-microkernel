@@ -1392,7 +1392,7 @@ class Desktop:
         if done["ok"] and not done["held"] and not done["exit"]:      # only a line that gave 0 lets the steps behind it run (the kernel's `&&`)
             effects = w.inst.resume(fx.then, fx.epoch)
         else:
-            mine = not (self.cockpit._held and not any(a.kind == "run" and a.args["cmd"].strip() == fx.text.strip() for a, _, _ in self.cockpit._held))      # (else the line ran and only its request lines wait: nothing ties an approval to its steps)
+            mine = not (self.cockpit._held and not any(a.kind == "run" and a.args["cmd"].strip() == fx.text.strip() for a, *_ in self.cockpit._held))      # (else the line ran and only its request lines wait: nothing ties an approval to its steps)
             if done["held"] and mine:
                 with self._rlock:
                     w.held = [(fx, self.cockpit._held)]      # the cockpit holds one list: the newest held line is the one `:approve` can run, and only an approval of that very list

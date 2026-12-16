@@ -646,7 +646,7 @@ def test_a_web_file_piped_into_requests_makes_web_requests_that_are_held_alone_a
     web = fake_web(ck)
     web_file(ck, "@run echo one > /home/one", "@run echo two > /home/two")
     _, done = line(ck, "cat /home/page.txt > /sys/req")
-    assert done["held"] and [a.args["cmd"] for a, _, _ in ck._held] == ["echo one > /home/one", "echo two > /home/two"]
+    assert done["held"] and [a.args["cmd"] for a, *_ in ck._held] == ["echo one > /home/one", "echo two > /home/two"]
     assert web.calls == [] and ck.runtime.absent(["/home/one"])      # (nothing ran: a person reads the requests and approves them)
     assert ck.submit(":approve")["ok"] and ck._held == [] and say(ck, "cat /home/one /home/two").split("\n") == ["one", "two"]      # the line did not run again: it would hold again
     assert ck.gate.labels.of("/home/one") == Trust.WEB
@@ -665,7 +665,7 @@ def test_the_trust_of_a_request_is_the_trust_of_its_line_not_of_the_file_it_come
     web_file(ck, "@run echo b > /home/b")
     assert ck.submit('echo "@open sysmon" > /sys/req')["ok"] and ck.desktop.names() == {"sysmon"} and not ck._held      # a line that read nothing from the web
     ck.submit("cat /home/page.txt > /sys/req")
-    assert [a.kind for a, _, _ in ck._held] == ["run"] and say(ck, "ls /home") == "page.txt"
+    assert [a.kind for a, *_ in ck._held] == ["run"] and say(ck, "ls /home") == "page.txt"
 
 
 def test_requests_nest_two_deep_and_no_deeper(ck):
@@ -690,7 +690,7 @@ def test_a_web_shaped_fetch_with_out_never_overwrites_a_file_even_from_a_listed_
     ck.submit('echo "my notes" > /home/notes.md')
     web_file(ck, "@fetch https://wx.example.org/a /home/notes.md")
     ck.submit("cat /home/page.txt > /sys/req")
-    assert [a.kind for a, _, _ in ck._held] == ["fetch"] and web.calls == [] and say(ck, "cat /home/notes.md") == "my notes"
+    assert [a.kind for a, *_ in ck._held] == ["fetch"] and web.calls == [] and say(ck, "cat /home/notes.md") == "my notes"
     ck.submit("cat /home/page.txt > /sys/req")
     assert ck.submit(":approve")["ok"] and say(ck, "cat /home/notes.md") == WX.decode()
 
@@ -713,7 +713,7 @@ def test_two_held_requests_of_two_actions_of_a_brain_wait_together_and_approve_r
     brain = FakeBrain("b", [reply(run("cat /home/page.txt > /sys/req"), run("cat /home/page2.txt > /sys/req"), say="queued")])
     ck.pool = FakePool([brain])
     ck.submit("queue them")
-    assert [a.args["cmd"] for a, _, _ in ck._held] == ["echo one > /home/one", "echo two > /home/two"]      # the second hold did not replace the first
+    assert [a.args["cmd"] for a, *_ in ck._held] == ["echo one > /home/one", "echo two > /home/two"]      # the second hold did not replace the first
     assert ck.submit(":approve")["ok"] and say(ck, "cat /home/one /home/two").split("\n") == ["one", "two"]
 
 

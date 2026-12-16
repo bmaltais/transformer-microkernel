@@ -18,7 +18,7 @@ from test_webui import SSE, home, post  # noqa: F401 - `home` is an autouse fixt
 from tmk import apps as A
 from tmk import webui
 from tmk.brains import BrainError
-from tmk.cockpit import Cockpit
+from tmk.cockpit import Cockpit, _Origin
 from tmk.security import Trust
 from tmk.uilayer import UILayerError
 
@@ -365,7 +365,7 @@ def test_notes_the_terminal_makes_while_a_bar_turn_waits_for_a_brain_are_the_ter
 
 def test_the_list_a_terminal_turn_held_is_dropped_there_when_a_bar_line_comes(desk):
     w, ui, win = desk()
-    w.ck._held = [({"kind": "run", "cmd": "rm x"}, Trust.KEYBOARD, None)]
+    w.ck._held = [({"kind": "run", "cmd": "rm x"}, Trust.KEYBOARD, None, _Origin(None, None, False, False, False))]
     typed(w, ui, win, "ls")
     until(turn_done(w), "the turn")
     until(lambda: "ran ls" in state(w, win)["out"] and not w.ck._running, "the line in the app")

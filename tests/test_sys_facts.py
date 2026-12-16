@@ -134,6 +134,20 @@ def test_a_producer_runs_once_for_readers_that_ask_together():
     assert facts.text("x")[0] == '{"n": 2}\n' and facts.read("x", False)[0] == {"n": 3}
 
 
+def test_the_scores_fact_shows_the_model_of_etc_model_as_soon_as_it_is_written_not_at_the_next_brain_call(ck):
+    from test_cockpit import FakePool
+
+    from tmk.brains import ClaudeBrain
+    ck.pool = FakePool([ClaudeBrain("claude")])
+    shown = lambda: next(r for r in ck.facts.read("scores", False)[0]["settings"] if r["brain"] == "claude")
+    assert ck.submit("echo opus high > /etc/model")["ok"]
+    assert (shown()["model"], shown()["effort"]) == ("opus (/etc/model)", "high (/etc/model)")
+    assert ck.submit("echo sonnet > /etc/model")["ok"]
+    assert (shown()["model"], shown()["effort"]) == ("sonnet (/etc/model)", "default")
+    assert ck.submit("cp /etc/model /home/m; echo haiku low > /etc/model")["ok"]
+    assert shown()["model"] == "haiku (/etc/model)"
+
+
 def test_a_fact_that_quotes_outside_text_is_scrubbed_and_labelled(ck):
     ck.outcomes.record("slow", "chat", "command", "fail", 0.1)
     obj, low = ck.facts.read("scores")
