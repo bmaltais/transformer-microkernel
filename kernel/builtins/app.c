@@ -1176,10 +1176,13 @@ static int ap_mklist(int base, int n) {                      /* the n handles on
     ap_hp = base;
     return ap_seal(r, n);
 }
-/* ---- a stable merge sort of the n handles at ap_hs[base]: ap_sm 0 sorts rows by column ap_sc (ascending, or descending when ap_sd), 1 sorts texts */
-static int ap_sm, ap_sc, ap_sci, ap_sd;                    /* ap_sci: the column as a whole number, read once when it is not a key */
+/* ---- a stable merge sort of the n handles at ap_hs[base]: ap_sm 0 sorts rows, given as their places in the list of keys ap_kp (the sort key of each row, read once: 0 for a row that has none), ascending or descending when ap_sd; 1 sorts texts */
+static int ap_sm, ap_sci, ap_sd;                    /* ap_sci: the column as a whole number, read once when it is not a key */
+static int *ap_kp;
 static int ap_kc(int x, int y) {                              /* the order of two sort keys: numbers first, then texts (anything else is the empty text) */
-    int nx = ap_bnum(x), ny = ap_bnum(y), i, a, b;
+    int nx, ny, i, a, b;
+    if (x > 2 && y > 2 && AP_W(x, 0) == AP_NUM && AP_W(y, 0) == AP_NUM && AP_W(x, 2) == 1 && AP_W(y, 2) == 1) return ap_ccmp(x, y);       /* (two compact numbers: most keys) */
+    nx = ap_bnum(x); ny = ap_bnum(y);
     if (nx != ny) return nx ? -1 : 1;
     if (nx) return ap_cmpn(x, y);
     for (i = 0; ; i++) {
@@ -1189,13 +1192,15 @@ static int ap_kc(int x, int y) {                              /* the order of tw
     }
 }
 static int ap_before(int y, int x) {                          /* y goes strictly before x */
-    int c = ap_sm ? ap_kc(y, x) : ap_kc(ap_cellx(y, ap_sc, ap_sci), ap_cellx(x, ap_sc, ap_sci));
+    int c = ap_sm ? ap_kc(y, x) : ap_kc(ap_kp[y], ap_kp[x]);
     return ap_sd ? c > 0 : c < 0;
 }
 static void ap_msort(int base, int n) {
     int w, lo, mid, hi_, i, j, k;
     int *a = ap_hs + base, *t = ap_hs + base + n;
     if (base + 2 * n > AP_HS) { ap_fail("a value is too big"); return; }
+    for (i = 1; i < n && !ap_before(a[i], a[i - 1]); i++) ;      /* (already in order, which a stable sort leaves as it is: the host sends the processes sorted by cpu) */
+    if (i >= n) return;
     for (w = 1; w < n; w = w + w) {
         for (lo = 0; lo < n; lo = lo + w + w) {
             mid = lo + w < n ? lo + w : n; hi_ = mid + w < n ? mid + w : n;
@@ -1507,13 +1512,19 @@ __attribute__((noinline)) static int ap_fcall(int id, int na, int *a) {
     FN(29) {
         x = ap_list_of(x, "sort"); y = ap_col(y, "sort");
         ap_sci = ap_ty(y) == AP_STR ? 0 : ap_int(y, "a column");
-        for (i = 0; i < AP_N(x); i++) if (ap_cellx(AP_L(x)[i], y, ap_sci)) { ap_ph(AP_L(x)[i]); }
-        n = ap_hp - base;
-        ap_sm = 0; ap_sc = y; ap_sd = na > 2 && ap_truth(z);
-        ap_msort(base, n);
-        ap_hp = base + n;
-        for (i = 0; i < AP_N(x); i++) if (!ap_cellx(AP_L(x)[i], y, ap_sci)) { ap_ph(AP_L(x)[i]); }
-        return ap_mklist(base, AP_N(x));
+        n = AP_N(x);
+        c = ap_new(AP_LIST, n, 4 * n);                 /* the key of each row, read once (0: the row has none) */
+        ap_kp = AP_L(c);
+        for (i = 0, k = 0; i < n; i++) {
+            ap_kp[i] = ap_cellx(AP_L(x)[i], y, ap_sci);
+            if (ap_kp[i]) { if (base + k >= AP_HS) { ap_fail("a value is too big"); return 0; } ap_hs[base + k] = i; k++; }
+        }
+        ap_sm = 0; ap_sd = na > 2 && ap_truth(z);
+        ap_msort(base, k);
+        for (i = 0; i < k; i++) ap_hs[base + i] = AP_L(x)[ap_hs[base + i]];
+        ap_hp = base + k;
+        for (i = 0; i < n; i++) if (!ap_kp[i]) { ap_ph(AP_L(x)[i]); }
+        return ap_mklist(base, n);
     }
     FN(30) {
         x = ap_list_of(x, "filter"); y = ap_col(y, "filter"); z = ap_txt(z, "filter");
