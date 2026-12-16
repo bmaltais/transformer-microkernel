@@ -415,7 +415,7 @@ why = "/var/brains is the host's read-only mount: a state from before it holds a
 
 [[raise]]
 date = "2026-12-16"
-pr = 205
+pr = 204
 by = 54
 service = "gate"
 why = "appspec.needed is the one reading of an app's run lines that both the load check (_permitted) and tmk-export use to say what [permissions] needs: it sits beside _line_problem, whose line expansion and cwd rule it shares, so export never holds a second copy of the rule"
