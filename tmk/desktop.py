@@ -882,10 +882,10 @@ class Desktop:
         gate, KEYBOARD trust, actions and brain questions, the busy rules (`Busy` says so), recorded once; every event of the turn says `via` the app, and the turn belongs to the window:
         the line, each round's words, each action's result, each error and a status that says why nothing ran are appended, as they come, to the app's `into` variable
         (`Instance.line_out`), and the main terminal's frontends print none of them (`Cockpit.in_window`; a question and a held list stay there, the bar shows none). The page asks nothing
-        but this: a face never causes one (it cannot call a route), and `ask` is 0, so the line decides no question. Each piece lowers the window's trust by its own (a brain's words are no
-        more than MODEL), and the turn's (`done["low"]`) is added at its end, each in one step with the epoch check: an app replaced or reset meanwhile gets nothing (the cockpit's event
+        but this: a face never causes one (it cannot call a route), and `ask` is 0, so the line decides no question. Each piece lowers the window's trust by what the turn had run and been shown when it was said, and by its own (a brain's words are no
+        more than MODEL: the event's `turn_low`), and the turn's (`done["low"]`) is added at its end, each in one step with the epoch check: an app replaced or reset meanwhile gets nothing (the cockpit's event
         log still has it). This thread takes the turn lock as a frontend's does, waiting for it (no lock of this module is held)."""
-        me, mine, early, lows = threading.get_ident(), [], [], []
+        me, mine, early, lows, cause = threading.get_ident(), [], [], [], []
 
         def put(text, low):      # a piece of the turn, in the window as it comes (the Terminal does not print it)
             lows.append(low)
@@ -906,11 +906,14 @@ class Desktop:
                 begin(ev["text"])
             elif ev["type"] == "status" and not mine:      # said before the line began (it decided a question that is not shown here)
                 early.append((str(ev["text"]), Trust.KEYBOARD))
-            elif mine and ev["turn"] == mine[0]:
+            elif mine and ev["turn"] == mine[0] and ev.get("via") == w.name:      # (a note that says no `via` is the Terminal's: the list that was held there)
+                low = Trust(ev.get("turn_low", Trust.KEYBOARD))      # what the turn has run and been shown so far, and this piece: the window is lowered in the step that brings the text
                 if ev["type"] in ("output", "error", "status") and not ev.get("q") and not ev.get("working"):      # a refusal or a cancel is a status: the person asked, so they are told
-                    put(str(ev["text"]), ev.get("low", Trust.KEYBOARD))      # an output says whose choice it shows
+                    put(str(ev["text"]), min(low, ev.get("low", Trust.KEYBOARD)))      # an output says whose choice it shows
+                    if ev["type"] != "output":
+                        cause[:] = [str(ev["text"])]
                 elif ev["type"] == "say":
-                    put(f"{ev.get('brain') or 'brain'}: {ev['text']}", Trust.MODEL)
+                    put(f"{ev.get('brain') or 'brain'}: {ev['text']}", min(low, Trust.MODEL))
                 elif ev["type"] == "ask" and ev.get("q"):      # `ask q=0` closes a question: nothing to tell
                     put("(a question waits in the Terminal)", Trust.KEYBOARD)
         unsubscribe = self.cockpit.subscribe(hear)
@@ -920,6 +923,8 @@ class Desktop:
             unsubscribe()
         if not mine:
             begin(text)
+        if done is not None and done.get("ok") is False and not done.get("cancelled"):      # the Terminal does not tell it (`Cockpit.for_terminal`): the turn is the window's
+            put("the turn did not finish cleanly" + (f": {cause[0][:200].rstrip('. ')}" if cause else "") + ".", Trust.KEYBOARD)
         w.inst.line_out("", epoch, min([Trust.KEYBOARD if done is None else Trust(done["low"]), *map(Trust, lows)]))      # no text: the trust the whole turn earned
         w.touched = time.monotonic_ns()
         self._after(w, [], hand=True)

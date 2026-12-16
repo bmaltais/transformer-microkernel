@@ -642,7 +642,7 @@ class _Handler(BaseHTTPRequestHandler):
     api_events.method = "GET"
 
     def _sse(self, ev):
-        if Cockpit.in_window(ev):      # a turn of an app's bar speaks in that window
+        if (ev := Cockpit.for_terminal(ev)) is None:      # a turn of an app's bar speaks in that window
             return
         self.wfile.write(f"id: {ev['id']}\ndata: {json.dumps(ev, default=str)}\n\n".encode())
 

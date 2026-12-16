@@ -519,9 +519,10 @@ class Tui(App):
         self.add(Static(Content(clip(clean(text))), markup=False, classes=kind))
 
     def show(self, ev: dict):
-        kind, text = ev.get("type"), ev.get("text", "")
-        if Cockpit.in_window(ev) or kind == "input" and ev.get("via"):      # a turn of an app's bar speaks in that window (`follow` still sees its brackets)
+        ev = Cockpit.for_terminal(ev)      # a turn of an app's bar speaks in that window (`follow` still sees its brackets)
+        if ev is None or ev["type"] == "input" and ev.get("via"):
             return
+        kind, text = ev.get("type"), ev.get("text", "")
         if kind == "input":
             names = ev.get("attachments") or []
             self.note("> " + tui_prompt.fold_input(text) + (f"   (attached: {', '.join(map(str, names))})" if names else ""), "me")

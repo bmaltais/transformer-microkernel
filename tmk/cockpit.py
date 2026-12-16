@@ -498,6 +498,14 @@ class Cockpit:
         What they still get: the `input` and `done` that bracket the turn, a "working" note, a question, a held list (`q`) and a card."""
         return bool(ev.get("via")) and (ev["type"] in ("say", "error") or ev["type"] == "output" and not ev.get("q") or ev["type"] == "status" and not ev.get("working"))
 
+    @classmethod
+    def for_terminal(cls, ev):
+        """What a terminal frontend shows of `ev`: None for what belongs to a window (`in_window`), and the end of a turn of a window's bar that failed told as neither a success nor a failure:
+        the window says it did not finish cleanly (`Desktop.line`), the main terminal does not report the failure of a turn that is not its own."""
+        if cls.in_window(ev):
+            return None
+        return {**ev, "ok": None} if ev.get("via") and ev["type"] == "done" and ev.get("ok") is False else ev
+
     def events(self, since=0):
         with self._lock:
             return [e for e in self._events if e["id"] > since]
@@ -515,7 +523,10 @@ class Cockpit:
         beside = mine and self._beside                         # a line beside the waiting turn: a frontend must not take its `input` and `done` for that turn's
         parked = self._parked
         turn = self._turn if mine or parked is None else parked["_turn"]      # any other thread speaks for the turn that waits (the asking thread among them), not for the line beside it
-        via = self._via if mine else parked.get("_via") if parked is not None else None      # (an idle pass or a service speaks for no window)
+        own = parked is not None and parked.get("_turn_thread") == threading.get_ident()      # the thread of the turn that waits: another thread (a line of the main terminal, `cancel`, a service) is not that window's
+        via = fields.pop("via") if "via" in fields else self._via if mine else parked.get("_via") if own else None      # (a note that is not the window's says `via=None`)
+        if via and mine:      # the window takes each piece as it comes (`Desktop.line`): the least trusted of everything the turn ran and was shown so far, and of this piece (an output's result, a brain's words: `trust`)
+            fields["turn_low"] = int(min(self._ran_low, self._turn_low, Trust.KEYBOARD if trust is None else trust))
         with self._lock:
             self._seq += 1
             ev = {"id": self._seq, "turn": turn, "type": type_, **({"beside": True} if beside else {}), **({"via": via} if via else {}), **fields}
@@ -913,9 +924,9 @@ class Cockpit:
             self._emit("input", trust=trust, text=label, attachments=names, record=not _NET_LINES.match(sanitize(label)),
                        **({"app": True} if app and not own else {}))      # (the user's own click is not what a mini-app said: the recent turns do not count it as web)
             if held:
-                self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved")
+                self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved", via=None)      # (the main terminal held that list, and its question)
             if asked is not None and self._answering is None and not asked.requested:      # (a request that waits asks again, `_need_host`)
-                self._status("dropped the question about allowing a host: it was not answered (the line that followed was no answer)")
+                self._status("dropped the question about allowing a host: it was not answered (the line that followed was no answer)", via=None)
             if remember is not None:
                 self._remember(remember)
             try:

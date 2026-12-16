@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_cockpit import BUILD, FakeBrain, reply
+from test_cockpit import BUILD, FakeBrain, reply, run
 from test_desktop import World, tiny, world  # noqa: F401 - the fixture
 from test_webui import SSE, home, post  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
@@ -294,19 +294,97 @@ def test_the_line_decides_no_question_it_says_it_shows_none(desk):
 
 
 # ---- where the output goes --------------------------------------------------------------------------------------------------------
+def watch_trust(w, inst):
+    """The window's trust when the turn's `done` is told: its subscribers run in the turn's own thread, after the window's, and before the turn returns (no race with the turn's end)."""
+    seen = []
+    w.ck.subscribe(lambda ev: seen.append(inst.trust) if ev["type"] == "done" else None)
+    return seen
+
+
 def test_the_output_lowers_the_window_by_what_the_line_read_and_carries_it(desk):
     w, ui, win = desk()
     inst = next(x for x in w.desk._wins.values() if x.name == "term").inst
     typed(w, ui, win, "ls")
-    until(lambda: "ran ls" in state(w, win)["out"], "a plain line")
-    assert inst.trust == Trust.LOCAL and w.win(win)["trust"] == ""      # nothing it read was lowered
+    until(turn_done(w), "a plain line")
+    until(lambda: not w.ck._running, "the end of the turn")
+    assert "ran ls" in state(w, win)["out"] and inst.trust == Trust.LOCAL and w.win(win)["trust"] == ""      # nothing it read was lowered
     w.ck.gate.labels.mark("/page.txt", Trust.WEB)
+    seen = watch_trust(w, inst)
     typed(w, ui, win, "wc /page.txt")
-    until(lambda: "wc /page.txt" in state(w, win)["out"], "a line that read a page")
+    until(turn_done(w, 2), "a line that read a page")
+    until(lambda: not w.ck._running, "the end of the turn")
+    assert seen == [Trust.WEB] and [e["turn_low"] for e in w.ck.events() if e["type"] == "output"][-1] == Trust.WEB      # lowered with its output, before the turn ended
     assert inst.trust == Trust.WEB and w.win(win)["trust"] == "web"      # the window is as little trusted as what it was filled with
     typed(w, ui, win, "ls")
-    until(lambda: state(w, win)["out"].count("$ ls") == 2, "a plain line after it")
+    until(lambda: state(w, win)["out"].count("$ ls") == 2 and state(w, win)["out"].endswith("ran ls\n\n"), "a plain line after it")
     assert inst.trust == Trust.WEB      # and it stays so while the state is the same
+
+
+def test_a_brains_turn_that_read_a_page_lowers_the_window_while_it_waits_for_the_next_answer(desk):
+    brain = FakeBrain("b", [more(run("cat /page.txt")), "BLOCK"])
+    w, ui, win = desk(brain)
+    inst = next(x for x in w.desk._wins.values() if x.name == "term").inst
+    w.ck.gate.labels.mark("/page.txt", Trust.WEB)
+    typed(w, ui, win, "?read the page")
+    until(lambda: len(brain.calls) == 2 and w.ck._parked is not None, "the turn to wait for the brain with the page read")
+    assert "ran cat /page.txt" in state(w, win)["out"] and inst.trust == Trust.WEB and w.win(win)["trust"] == "web"      # the turn is not over, the window is lowered
+    w.ck.cancel()
+    until(turn_done(w), "the turn to end")
+
+
+def test_a_brains_words_after_a_page_were_read_are_the_pages_trust_when_they_come(desk):
+    brain = FakeBrain("b", [more(run("cat /page.txt")), reply(say="it is a page")])
+    w, ui, win = desk(brain)
+    inst = next(x for x in w.desk._wins.values() if x.name == "term").inst
+    w.ck.gate.labels.mark("/page.txt", Trust.WEB)
+    seen = watch_trust(w, inst)
+    typed(w, ui, win, "?read the page")
+    until(turn_done(w), "the turn to end")
+    assert seen == [Trust.WEB] and "b: it is a page" in state(w, win)["out"]
+    assert [e["turn_low"] for e in w.ck.events() if e["type"] == "say"] == [Trust.WEB]      # the say itself says so, as the Terminal counts it
+
+
+# ---- what belongs to the terminal and what to the window ------------------------------------------------------------------------------
+def test_notes_the_terminal_makes_while_a_bar_turn_waits_for_a_brain_are_the_terminals_not_the_windows(desk):
+    brain = FakeBrain("b", ["BLOCK"])
+    w, ui, win = desk(brain)
+    typed(w, ui, win, "?think")
+    assert brain.asked.wait(5)
+    until(lambda: w.ck._parked is not None, "the turn to wait for the brain")
+    t = threading.Thread(target=w.ck.submit, args=("?from main",), daemon=True)
+    t.start()
+    until(lambda: len(w.ck._lines) == 1, "the line of the main terminal to wait")
+    w.ck.cancel()      # Stop drops it: another note
+    t.join(5)
+    until(turn_done(w), "the turn to end")
+    until(lambda: not w.ck._running, "the end of the turn")
+    notes = [e for e in w.ck.events() if e["type"] == "status" and not e.get("working") and ("waiting: ?from main" in e["text"] or "dropped 1 waiting line" in e["text"])]
+    assert len(notes) == 2 and all(not e.get("via") and not Cockpit.in_window(e) for e in notes)      # the terminal shows both
+    assert "waiting:" not in state(w, win)["out"] and "dropped" not in state(w, win)["out"]
+
+
+def test_the_list_a_terminal_turn_held_is_dropped_there_when_a_bar_line_comes(desk):
+    w, ui, win = desk()
+    w.ck._held = [({"kind": "run", "cmd": "rm x"}, Trust.KEYBOARD, None)]
+    typed(w, ui, win, "ls")
+    until(turn_done(w), "the turn")
+    until(lambda: "ran ls" in state(w, win)["out"] and not w.ck._running, "the line in the app")
+    dropped = [e for e in w.ck.events() if e["type"] == "status" and "dropped 1 held action" in e["text"]]
+    assert len(dropped) == 1 and not dropped[0].get("via") and not w.ck._held
+    assert "dropped" not in state(w, win)["out"]      # the window knows nothing of that list
+
+
+def test_a_bar_turn_that_did_not_finish_cleanly_says_so_in_the_window_and_not_in_the_terminal(desk):
+    brain = FakeBrain("b", [BrainError("the answer is not JSON")])
+    w, ui, win = desk(brain)
+    typed(w, ui, win, "?break")
+    until(turn_done(w), "the turn to end")
+    until(lambda: "did not finish cleanly" in state(w, win)["out"], "the window to say it")
+    done = next(e for e in w.ck.events() if e["type"] == "done")
+    assert done["ok"] is False and done["via"] == "term" and Cockpit.for_terminal(done)["ok"] is None      # the terminal's frontends do not report it as a failure
+    assert Cockpit.for_terminal({**done, "via": None})["ok"] is False and Cockpit.for_terminal({**done, "cancelled": True})["ok"] is None
+    out = state(w, win)["out"]
+    assert out.rstrip("\n").endswith(".") and "the turn did not finish cleanly: " in out
 
 
 def test_the_oldest_text_goes_past_the_cap_and_a_state_that_would_not_fit_loses_its_oldest_half():
