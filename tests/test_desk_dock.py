@@ -11,11 +11,15 @@ sys.path.insert(0, str(Path(__file__).parent))
 import web_fixtures as F
 from cdp_page import CHROMIUM, IN_PROCESS, Browser
 from dock_face import (
+    after_gap,
     choose,
     click_tile,
+    clock_ticks,
+    frames,
     in_dock,
     menu_of,
     move_to,
+    page_clock,
     tiles,
     until,
     wait_dock,
@@ -100,7 +104,7 @@ def test_the_dock_is_the_state_of_the_dock_app(site):
     choose(page, "Calculator", "Remove from Dock")
     waits(ck, "tiles", ["tmk-os-terminal"], page)
     ck.desktop.close("calc")      # (an app that is open keeps a tile of its own: the Dock shows what is not kept only while it runs, and then as a recent one)
-    page.pump(2)      # the clock walks the lists a few times: an offered app does not come back
+    clock_ticks(ck, page)      # the clock walks the lists a few times: an offered app does not come back
     assert read(ck, "tiles") == ["tmk-os-terminal"] and read(ck, "offered") == ["tmk-os-terminal", "tmk-calc"]
     assert [e for e in page.errors if e] == []
 
@@ -147,7 +151,7 @@ def test_the_page_draws_only_ids_it_knows(site):
     ck.runtime.put_files({"/apps/dock/state/tiles": json.dumps(ids).encode()})      # (what a page's text could have written)
     ck.desktop.reread({"dock"})
     wait_tile(page, "Calculator")
-    page.pump(1)
+    until(page, "the tiles the file names and no other", lambda: tiles(page) == ["Apps", "Calculator", "Terminal"])
     assert tiles(page) == ["Apps", "Calculator", "Terminal"]      # once each, in the file's order; the other ids are no tile
     assert in_dock(page, "document.querySelectorAll('img').length") == 0 and [e for e in page.errors if e] == []
 
@@ -168,7 +172,7 @@ def test_another_apps_face_cannot_speak_for_the_dock(live, page):
     f = page.rect(f"#win-tmk-{wid} iframe.face")
     page.click(f["x"] + 20, f["y"] + f["h"] - 20)      # (below the Terminal, which covers the top of the window)
     until(page, "the frame to have been pressed", lambda: in_dock(page, "window.sent", "evil"))
-    page.pump(0.5)
+    frames(page)      # (what the frame posted has been handled)
     assert "calc" not in w.desk.names() and page.eval(room) == before and page.eval("document.getElementById('dock-glass').style.width") != "500px"
     assert "Calc" not in tiles(page) and [e for e in page.errors if e] == []
 
@@ -308,10 +312,11 @@ def test_the_tile_menu_quits_removes_and_undoes_and_a_window_that_waits_for_a_br
         until(page, "its test window", lambda: page.eval(windows) == 2)
         choose(page, "Calculator", "Quit")      # the shipped face's Quit closes both windows of the app as one act
         until(page, "both windows to close", lambda: page.eval(windows) == 0)
-    page.pump(1.6)      # (the strip lets one destructive act through in a second and a half: a person does not Quit, Remove and Undo faster than that)
+    quit_at = page_clock(page)
+    after_gap(page, quit_at)      # (the strip lets one destructive act through in a second and a half: a person does not Quit, Remove and Undo faster than that)
     choose(page, "Calculator", "Remove Calculator")      # an installed app goes, and Undo last change brings it back
     until(page, "the app to go", lambda: "calc" not in ck.desktop.ui.apps())
-    page.pump(1.6)
+    after_gap(page, page_clock(page))
     choose(page, "Terminal", "Undo last change")
     until(page, "the app to come back", lambda: "calc" in ck.desktop.ui.apps())
 
@@ -338,7 +343,7 @@ def test_a_web_shaped_edit_of_the_dock_leaves_the_strip_alone_and_its_undo_bring
     f = page.rect(f"#win-tmk-{rec['win']} iframe.face")
     page.click(f["x"] + 20, f["y"] + f["h"] - 20)
     until(page, "the frame to have been pressed", lambda: in_dock(page, "window.sent", "evil"))
-    page.pump(0.5)
+    frames(page)      # (what the frame posted has been handled)
     assert page.eval(room) in ("", "0px") and page.eval("document.getElementById('dock-glass').style.width") != "500px" and page.eval(windows) == 2      # (no room, no shelf, no closed Terminal)
     assert not page.eval("document.querySelector('#dock-face iframe.face')") and "Calc" not in tiles(page) and "calc" not in ck.desktop.ui.apps()
     ck.submit(":undo")
@@ -357,15 +362,16 @@ def test_a_face_that_forges_its_gestures_gets_one_destructive_act_for_a_click(si
     windows = "document.querySelectorAll('[id^=win-tmk-w]').length"
     until(page, "both windows", lambda: page.eval(windows) == 2)
     ids = [w["win"] for w in ck.desktop.snapshot()["windows"] if w["name"] in ("calc", "sysmon")]
-    page.pump(1.6)
+    wait_tile(page, "Calculator")      # (the Dock's face knows the windows)
     menu_of(page, "Terminal")      # (a real click in the frame: the page has its activation and the frame has the focus)
     forged = 'parent.postMessage({tmk: "up", key: "Meta"}, "*")'      # (blocks.js `fromFace` turns it into a `keydown` of the page: it must not start the count anew)
     two = ";".join(f'{forged}; parent.postMessage({{tmk: "gesture"}}, "*"); parent.postMessage({{tmk: "act", op: "close", id: "tmk-{i}"}}, "*")' for i in ids)
     in_dock(page, f"{two}; true")
     until(page, "one window to close", lambda: page.eval(windows) == 1)
-    page.pump(0.7)
+    first = page_clock(page)
+    frames(page)
     assert page.eval(windows) == 1      # the second act of the same click was refused, forged Meta or not
-    page.pump(1.2)
+    after_gap(page, first)
     menu_of(page, "Terminal")      # (another click, after the gap)
     in_dock(page, f"{two}; true")
     until(page, "the other to close", lambda: page.eval(windows) == 0)
@@ -381,7 +387,7 @@ def test_quit_closes_every_window_of_the_app_as_one_act(site):
     until(page, "the Calculator", lambda: page.eval(windows) == 1)
     with ck.desktop.using("calc", Trust.KEYBOARD, lambda s: None):
         until(page, "its test window", lambda: page.eval(windows) == 2)
-        page.pump(1.6)
+        wait_tile(page, "Calculator")
         menu_of(page, "Terminal")
         in_dock(page, "parent.postMessage({tmk: 'gesture'}, '*'); parent.postMessage({tmk: 'act', op: 'quit', app: 'tmk-calc'}, '*'); true")
         until(page, "both windows to close", lambda: page.eval(windows) == 0)

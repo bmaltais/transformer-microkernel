@@ -112,14 +112,14 @@ def test_the_old_document_of_a_replaced_face_is_not_believed_while_the_new_one_l
     w.desk.drew = lambda win, rev, report: (log.append((rev, report)), drew(win, rev, report))[1]
     until(page, "the face's script", lambda: in_face(page, "document.getElementById('v1') !== null"))
     # the old document forges, as fast as it can, a measure for each frame that the new one may be (what a guess of the revision and a copy of its own id can make), and a `ready`
-    forge = ("(() => { const id = location.pathname.split('/').pop(); window.__states = 0; addEventListener('message', (e) => { if (e.data && e.data.tmk === 'state') window.__states++; });"
-             f"setInterval(() => {{ for (let r = {good['rev']}; r < {good['rev'] + 40}; r++) for (const doc of [undefined, id, '', null]) {{ const m = {{ tmk: 'seen', rev: r, w: innerWidth, h: innerHeight, sw: innerWidth, sh: innerHeight, text: 'FORGED', controls: [], errors: [] }};"
+    forge = ("(() => { const id = location.pathname.split('/').pop(); window.__states = 0; window.__rounds = 0; addEventListener('message', (e) => { if (e.data && e.data.tmk === 'state') window.__states++; });"
+             f"setInterval(() => {{ window.__rounds++; for (let r = {good['rev']}; r < {good['rev'] + 40}; r++) for (const doc of [undefined, id, '', null]) {{ const m = {{ tmk: 'seen', rev: r, w: innerWidth, h: innerHeight, sw: innerWidth, sh: innerHeight, text: 'FORGED', controls: [], errors: [] }};"
              "if (doc !== undefined) m.doc = doc; parent.postMessage(m, '*'); } parent.postMessage({ tmk: 'ready' }, '*'); parent.postMessage({ tmk: 'ready', doc: id }, '*'); }, 1); return 1; })()")
     assert in_face(page, forge) == 1
-    page.pump(0.3)
+    until(page, "the old document to be forging", lambda: in_face(page, "window.__rounds") > 20)
     put(w, "pad", "<h1 id=v2>two</h1><button id=go data-call=inc>Go</button>", replace=True)      # replaced: the page loads a new document, and the old one runs on until it has
     until(page, "the new document", lambda: in_face(page, "document.getElementById('v2') !== null"))
-    page.pump(1.0)
+    until(page, "the new document's own measure", lambda: any(rev > good["rev"] and "two" in json.dumps(r) for rev, r in log))
     mine = newer(w, "pad", good)
     forged = [(rev, r) for rev, r in log if rev > good["rev"] and "FORGED" in json.dumps(r)]      # (the old document may say what it likes of the frame that it is a document of: that one is `good["rev"]`)
     assert forged == [] and "FORGED" not in json.dumps(mine), forged[:1]      # none for the frame of the new document reached the server, none is stored
@@ -138,7 +138,9 @@ def test_a_ready_that_is_not_of_the_current_document_is_ignored(face_page, live)
     for doc in ("undefined", '""', "null", "'x'", "1"):
         in_face(page, f"parent.postMessage({{ tmk: 'ready', doc: {doc} }}, '*') || 1")
     in_face(page, "parent.postMessage({ tmk: 'ready' }, '*') || 1")
-    page.pump(0.5)
-    assert in_face(page, "window.__states") == 0      # a `ready` that the page believes is answered with the state
-    in_face(page, "parent.postMessage({ tmk: 'ready', doc: location.pathname.split('/').pop() }, '*') || 1")
-    until(page, "the state of a ready of its own", lambda: in_face(page, "window.__states") == 1)
+    own = "parent.postMessage({ tmk: 'ready', doc: location.pathname.split('/').pop() }, '*') || 1"
+    in_face(page, own)      # (messages are handled in the order they were sent: when the state of this one is in, the six before it have been handled)
+    until(page, "the state of a ready of its own", lambda: in_face(page, "window.__states") >= 1)
+    in_face(page, own)
+    until(page, "the state of a second ready of its own", lambda: in_face(page, "window.__states") >= 2)
+    assert in_face(page, "window.__states") == 2      # none of the six, that the page does not believe, was answered with the state
