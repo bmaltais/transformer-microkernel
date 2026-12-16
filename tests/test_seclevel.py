@@ -347,3 +347,24 @@ def test_an_app_with_a_face_that_web_text_shaped_is_made_at_open_and_low_held_fo
         assert "habits" not in ui.apps() and any("cannot have a face" in t for t in out(w.ck))
     elif made or held:
         assert ui.apps()["habits"].web
+
+
+# ---- item 4: an app web text shaped, at each level (gates 19 and 21 of the design) ----------------------------------------------------------------------------
+from test_app_line import TERM
+
+
+@pytest.mark.parametrize(("level", "lifted"), [("open", True), ("low", True), ("moderate", False), ("tight", False)])
+def test_a_web_shaped_app_gets_the_private_facts_and_an_input_line_where_the_level_lifts_web_text(world, level, lifted):
+    w = world(level=level)
+    w.ui.set_web_faces(True)      # (a bare layer refuses a face: the level sets it)
+    w.ui.put_app("webterm", TERM, "brain:x", web=True)
+    wid = w.desk.open("webterm")
+    win = w.desk._wins[wid]
+    epoch = w.desk.snapshot()["windows"][0]["frame"]["face"]["epoch"]
+    if lifted:
+        assert w.desk.line_window(wid, epoch) is win
+    else:
+        with pytest.raises(Exception, match="web text shaped cannot run a line"):
+            w.desk.line_window(wid, epoch)
+    win.inst.ticket = lambda: (1, {"c": "tmk.calls", "s": "tmk.stats"})      # an app that binds a private fact and a public one
+    assert set(w.desk._asked(win.inst)[1]) == ({"c", "s"} if lifted else {"s"})
