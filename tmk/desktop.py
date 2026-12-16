@@ -493,6 +493,7 @@ class Desktop:
         self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
         self._reopen = False                                              # a sync found a panel app with no window: `_finish` opens it
+        self._panelled = False                                            # `panels` has run: a panel app that has no window then is one a bad edit closed (before it, one that was never opened: a desktop that does not open them is left so)
         self._removed = {}                                                # app -> (definition, web) it had when `remove_app` took it out (an entry that comes back as it was, web tag included, keeps its state)
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
@@ -1813,7 +1814,7 @@ class Desktop:
                         self._reload(w, entries.get(w.name) or self._shipped_panels().get(w.name), todo)
                 self._cards()
                 self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows())})
-                self._reopen = self._reopen or (not self._closed and any(n not in entries for n in self._unopened_panels()))      # (a panel app that a bad edit closed comes back when the edit is gone, `:undo`: `_finish`; while the person's own entry stands it stays closed)
+                self._reopen = self._reopen or (self._panelled and not self._closed and any(n not in entries for n in self._unopened_panels()))      # (a panel app that a bad edit closed comes back when the edit is gone, `:undo`: `_finish`; while the person's own entry stands it stays closed)
             if gen == (self.ui.generation, self.style.generation, self.components.generation):
                 break
         return todo
@@ -1955,6 +1956,7 @@ class Desktop:
 
     def panels(self):
         """Open the panel apps (tmk/apps.py `PANELS`) from their shipped definition, or the person's own edit of one, first of all at start."""
+        self._panelled = True
         for name in self._unopened_panels():
             try:
                 self.open(name, install=False)
