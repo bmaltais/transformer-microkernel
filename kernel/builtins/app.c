@@ -31,6 +31,7 @@
 #define AP_LIST 3
 #define AP_OBJ 4
 #define AP_BOOL 5
+#define AP_RAW 6                            /* a list kept as the text it was read from (ap_rawset): the dump writes it back as it is, a read of its name parses it */
 #define ap_hs ((int *)hi(TC_OB_AT + 4096))          /* the handles of a list or an object being read (a stack) */
 #define AP_HS 18000
 #define ap_out hi(TAS_VAL_AT)                         /* the output of the event, built whole before anything is written (the lane never runs tas: its tables are free) */
@@ -499,11 +500,13 @@ static int ap_json(const char *s) {
 static char *ap_o, *ap_oe;
 static const char *ap_ofm = "a value is too big";                /* what fails when the output reaches ap_oe */
 static void ap_oc(int c) { if (ap_o < ap_oe) { *ap_o = c; ap_o++; } else ap_fail(ap_ofm); }
-static void ap_os(const char *s, int n) {
-    int i;
-    if (ap_o + n > ap_oe) { ap_fail(ap_ofm); return; }
-    for (i = 0; i < n; i++) ap_o[i] = byte_at(s + i);
-    ap_o = ap_o + n;
+static void ap_os(const char *s, int n) {             /* n bytes at s out; four at a time while there are four */
+    char *d = ap_o;
+    const char *e = s + n;
+    if (d + n > ap_oe) { ap_fail(ap_ofm); return; }
+    while (e - s >= 4) { *(int *)d = *(const int *)s; d = d + 4; s = s + 4; }
+    while (s < e) { *d = byte_at(s); d++; s++; }
+    ap_o = d;
 }
 static int ap_ec(int c) {                                     /* the letter of the short escape of a control byte (n, t, r), 0 when it has none */
     if (c == 10) return 'n';
@@ -536,6 +539,7 @@ static void ap_dump(int v) {
     else if (t == AP_BOOL) { if (v == 2) ap_os("true", 4); else ap_os("false", 5); }
     else if (t == AP_NUM) ap_onum(v);
     else if (t == AP_STR) ap_ojs(AP_S(v), AP_N(v), 1);
+    else if (t == AP_RAW) ap_os(AP_S(v), AP_N(v));
     else {
         n = AP_N(v);
         ap_oc(t == AP_LIST ? '[' : '{');
@@ -703,10 +707,15 @@ static int ap_okname(const char *s) {
     for (i = 0; (c = byte_at(s + i)); i++) if (!(c == '_' || (c >= 'a' && c <= 'z') || (i && c >= '0' && c <= '9'))) return 0;
     return i > 0 && i < 25;
 }
+static int ap_unraw(int n) {                          /* the value of node n, read from its text when it was kept as one (ap_rawset) */
+    int v = AP_W(n, 2);
+    if (v > 2 && AP_W(v, 0) == AP_RAW) { ap_jp = AP_S(v); v = ap_load(0); AP_W(n, 2) = v; }
+    return v;
+}
 static int ap_name(const char *name) {                /* the value of a name; ap_found says whether it exists */
     int n = ap_node(name), v;
     ap_found = 1;
-    if (n) return AP_W(n, 2);
+    if (n) return ap_unraw(n);
     if (!ap_okname(name)) { ap_found = 0; return 0; }
     v = ap_file("/app/data/", name);
     if (!ap_found) v = ap_file("/app/state/", name);
@@ -1586,6 +1595,161 @@ static int ap_evalv(int v) {                          /* an expression ("=...") 
     ap_bad = 0;
     return ap_run(AP_S(v) + 1);
 }
+/* ---- a list that is only passed on (`set X = NAME`, `set X = if_none(NAME, LITERAL)`, NAME a file of the window that the event has not read) is kept as its text: the dump copies it, a read of its name parses it.
+ * The text is scanned once, as it is copied: only a list that the dump would write back as it reads it is kept (items that are lists, texts with no escape, numbers of at most 18 whole and 9 fraction digits
+ * written in the shortest form, true, false, null; blanks are dropped, as is a fraction of zeros: the text of a canonical form), at most 12000 bytes and 1000 items to a list. Any other text is read as usual. */
+static const char *ap_sr;                          /* the text being scanned */
+static char *ap_sw;                                /* where its canonical form goes */
+static int ap_scl(int depth) {                     /* the items of a list, ap_sr just after its `[`, up to and with its `]`: 0 when the text is not one of those */
+    const char *s = ap_sr, *st;
+    char *w = ap_sw;
+    int c, items = 0, nd, nf, neg;
+    if (depth >= 8) return 0;
+    for (;;) {
+        while (byte_at(s) == ' ') s++;
+        c = byte_at(s);
+        if (c == ']' && !items) break;
+        items++;
+        if (items > 1000) return 0;
+        if (c == '"') {
+            *w = c; w++; s++;
+            for (;;) {
+                c = byte_at(s);
+                if (c > '\\') { if (c == 127) return 0; }
+                else if (c == '"') break;
+                else if (c < ' ' || c == '\\') return 0;
+                *w = c; w++; s++;
+            }
+            *w = c; w++; s++;
+        } else {
+            AP_B(c);
+            if (c == '[') {
+                *w = c; w++; s++;
+                ap_sr = s; ap_sw = w;
+                if (!ap_scl(depth + 1)) return 0;
+                s = ap_sr; w = ap_sw;
+            } else {
+                AP_B(c);
+                if (c == 't' || c == 'f' || c == 'n') {
+                    const char *lit = c == 't' ? "true" : c == 'f' ? "false" : "null";
+                    for (nd = 0; lit[nd]; nd++) { if (byte_at(s + nd) != byte_at(lit + nd)) return 0; *w = lit[nd]; w++; }
+                    s = s + nd;
+                } else {
+                    neg = 0;
+                    if (c == '-') { neg = 1; *w = c; w++; s++; c = byte_at(s); }
+                    st = s;
+                    if (c == '0') { *w = c; w++; s++; nd = 1; }
+                    else {
+                        while ((unsigned)(c - '0') < 10) { *w = c; w++; s++; c = byte_at(s); }
+                        nd = s - st;
+                        if (nd < 1 || nd > 18) return 0;
+                    }
+                    nf = 0;
+                    if (c == '.' || byte_at(s) == '.') {
+                        *w = '.'; w++; s++;
+                        st = s;
+                        while ((unsigned)((c = byte_at(s)) - '0') < 10) { *w = c; w++; s++; }
+                        nf = s - st;
+                        if (nf < 1 || nf > 9) return 0;
+                        while (w[-1] == '0') w--;
+                        if (w[-1] == '.') { w--; nf = 0; }
+                    }
+                    if (neg && nd == 1 && w[-1] == '0' && !nf) return 0;
+                }
+            }
+        }
+        while (byte_at(s) == ' ') s++;
+        c = byte_at(s);
+        if (c != ',') { if (c != ']') return 0; break; }
+        *w = c; w++; s++;
+    }
+    *w = ']'; w++; s++;
+    ap_sr = s; ap_sw = w;
+    return 1;
+}
+static int ap_wid(const char **pp, char *o) {          /* a name of a file (ap_okname's) at *pp into o, its length (0: there is none) */
+    const char *p = *pp;
+    int n = 0;
+    while (ap_isid(byte_at(p)) && n < 26) { o[n] = byte_at(p); n++; p++; }
+    o[n] = 0;
+    *pp = p;
+    return n && ap_okname(o) ? n : 0;
+}
+static int ap_litq(const char **pp) {                  /* a literal that cannot fail and costs no value: [], None, True, False, a whole number of nine digits at most, a text of 60 bytes at most with no escape. 0: it is not one */
+    const char *p = *pp;
+    int c = byte_at(p), n = 0, q;
+    if (c == '[') { if (byte_at(p + 1) != ']') return 0; p = p + 2; }
+    else if (c == '"' || c == '\'') {
+        q = c;
+        for (p++; byte_at(p) != q; p++) { n++; if (n > 60 || byte_at(p) < ' ' || byte_at(p) == '\\') return 0; }
+        p++;
+    } else if (c >= '0' && c <= '9') {
+        if (c == '0') p++;
+        else for (; byte_at(p) >= '0' && byte_at(p) <= '9'; p++) { n++; if (n > 9) return 0; }
+        if (ap_isid(byte_at(p)) || byte_at(p) == '.') return 0;
+    } else {
+        for (q = 0; q < 3; q++) {
+            const char *w = q == 0 ? "None" : q == 1 ? "True" : "False";
+            for (n = 0; w[n] && byte_at(p + n) == byte_at(w + n); n++) ;
+            if (!w[n]) break;
+        }
+        if (q == 3 || ap_isid(byte_at(p + n))) return 0;
+        p = p + n;
+    }
+    *pp = p;
+    return 1;
+}
+static int ap_rawset(int src) {                        /* the raw value for the expression src (`=NAME` or `=if_none(NAME, LITERAL)`), 0 when the expression is another one or the file is not such a list */
+    const char *p = AP_S(src) + 1;
+    char nm[28], path[48];
+    int n, v, k, sz;
+    if (AP_N(src) > 90) return 0;
+    p = js_ws(p);
+    n = ap_wid(&p, nm);
+    if (!n) return 0;
+    p = js_ws(p);
+    if (n == 7 && seq(nm, "if_none") && byte_at(p) == '(') {
+        p = js_ws(p + 1);
+        if (!ap_wid(&p, nm)) return 0;
+        p = js_ws(p);
+        if (byte_at(p) != ',') return 0;
+        p = js_ws(p + 1);
+        if (!ap_litq(&p)) return 0;
+        p = js_ws(p);
+        if (byte_at(p) != ')') return 0;
+        p = js_ws(p + 1);
+    }
+    if (byte_at(p)) return 0;
+    n = ap_node(nm);
+    if (n) { v = AP_W(n, 2); return v > 2 && AP_W(v, 0) == AP_RAW ? v : 0; }
+    for (k = 0; k < 2; k++) {
+        const char *dir = k ? "/app/state/" : "/app/data/";
+        int j = 0, i;
+        for (i = 0; dir[i]; i++) { path[j] = dir[i]; j++; }
+        for (i = 0; nm[i]; i++) { path[j] = nm[i]; j++; }
+        path[j] = 0;
+        sz = ap_rd(path);
+        if (sz >= 0) break;
+    }
+    if (sz < 0) return 0;                              /* (no such name: the expression says so) */
+    ap_sr = iobuf;
+    v = ap_top + 12;
+    ap_sw = ap_ar + v;
+    while (byte_at(ap_sr) == ' ') ap_sr++;
+    if (sz <= 12000 && ap_top + sz + 13 <= AP_SINK && byte_at(ap_sr) == '[' && (ap_sr++, *ap_sw = '[', ap_sw++, ap_scl(0))) {
+        while (byte_at(ap_sr) == ' ') ap_sr++;
+        if (!byte_at(ap_sr)) {
+            *ap_sw = 0;
+            sz = ap_sw - (ap_ar + v);
+            v = ap_new(AP_RAW, sz, sz + 1);            /* (the text is where the value will be: nothing moves) */
+            ap_envset(nm, v);
+            return v;
+        }
+    }
+    v = ap_json(iobuf);                                /* the file is read as a name reads it (the expression finds the node) */
+    if (!ap_bad) ap_envset(nm, v);
+    return 0;
+}
 /* ---- the request lines: `@verb {JSON}`, built in a region of tas (the lane never runs it), written to /sys/req after the event has succeeded */
 #define AP_RQ 190000
 #define AP_LINE 65536                              /* tmk/requests.py's MAX_LINE: a request line is at most that many bytes (without its end of line) */
@@ -1799,7 +1963,8 @@ static int ap_steps(int list, const char *at) {
             for (k = 0; k < AP_N(set); k++) {
                 int key = AP_L(set)[2 * k], v;
                 ap_at(num, "set", AP_S(key));
-                v = ap_evalv(AP_L(set)[2 * k + 1]);
+                v = ap_isx(AP_L(set)[2 * k + 1]) ? ap_rawset(AP_L(set)[2 * k + 1]) : 0;
+                if (!v) v = ap_evalv(AP_L(set)[2 * k + 1]);
                 if (ap_bad) { ap_locate(AP_L(set)[2 * k + 1]); return 1; }
                 ap_ph(v);
             }
