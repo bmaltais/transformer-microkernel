@@ -2382,6 +2382,7 @@ class Cockpit:
             res = {**res, "text": self._folder_hint(res["text"])}
             big = res.get("retried", 0) // 10**6      # a line that passed the usual limit ran once more with a build step's: its cost is said
             if res.get("aborted"):
+                self._exit = res["exit"]      # (an app's `done` says 124 or 130, not 0)
                 raise _Fail(f"`{cmd}` was aborted ({res['aborted']}{f', also with the larger limit of {big}M kernel tokens it was run again with' if big else ''}) and its state rolled back")
             if big:
                 self._status(f"`{_clip(cmd, 60)}` passed the usual limit of {HARD_TOKENS // 10**6}M kernel tokens, so it ran again with up to {big}M, and used {res['tokens'] // 10**6}M")

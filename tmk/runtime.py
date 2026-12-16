@@ -148,6 +148,13 @@ def check_text(path, text, cap=FILE_MAX):
     return lines
 
 
+def line_abort(reason):
+    """(the exit status, one short reason line) of a user line the engine aborted and rolled back: it never happened, so its status is not 0.
+    130 (128 + SIGINT) for a cancel, 124 (`timeout`'s) for the token or time limit."""
+    why = {"max_tokens": "it used more than the turn's token limit", "timeout": "it ran past the turn's time limit"}.get(reason, reason)
+    return (130 if reason == "cancelled" else 124), f"sh: line aborted: {why}; nothing was changed\n"
+
+
 def _abort_text(reason, stage, limit):
     """A stopped build step in plain words."""
     if reason == "max_tokens":
@@ -650,7 +657,7 @@ class Runtime:
 
     def run(self, cmd, tag=None, watch=None, before_retry=None):
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ..., "exit": the line's exit status}.
-        An aborted line was rolled back: it never happened. ValueError for a line the kernel would refuse (over LINE_MAX bytes).
+        An aborted line was rolled back: it never happened, and says so: its exit status is 124 (token or time limit) or 130 (cancelled), `text` one reason line. ValueError for a line the kernel would refuse (over LINE_MAX bytes).
         `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True}).
         `watch` (gate.Watch): its write(path) and move(old, new) are called by the VFS before a file changes; an exception refuses the change.
         `before_retry`: a line cut off at the usual limit that runs tc or a grown tool runs once more with a build step's budget, but only for a caller that gives this: it
@@ -688,8 +695,9 @@ class Runtime:
             # a frame the splicer refused (the program is full, a bad frame): the kernel printed it and cannot know
             refused = [f"{r.get('tool_name')}: not added to the weights: {_plain_reason(r.get('reason', 'rejected'))}\n"
                        for r in (*(step.get("persist") or ()), *([step["tas"]] if step.get("tas") else ())) if not r.get("pass")]
-            return {"text": strip_echo(step["stdout"]) + "".join(refused), "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
-                    **({"retried": retried} if retried else {}), "missing": miss, "aborted": step.get("aborted"), "exit": 0 if step.get("aborted") or self.shell.sh.halted is not None else dma.status(self.shell.sh)}   # a halted engine answers no peek
+            status, said = line_abort(step["aborted"]) if step.get("aborted") else (None, "")
+            return {"text": strip_echo(step["stdout"]) + "".join(refused) + said, "tokens": step["generated_tokens"], "seconds": round(step["wall_seconds"], 3),
+                    **({"retried": retried} if retried else {}), "missing": miss, "aborted": step.get("aborted"), "exit": status if status else 0 if self.shell.sh.halted is not None else dma.status(self.shell.sh)}   # a halted engine answers no peek
 
     def _rescan(self):
         """The completion cache after a line that ran and was recorded."""

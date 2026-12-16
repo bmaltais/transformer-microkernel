@@ -362,7 +362,7 @@ Neither is part of a turn. A frontend that does not use them loses its colours, 
 The live weights, on the state dir of Milestone 2.
 ```python
 Runtime(state_dir, threads=1, turn_max_tokens=35_000_000, turn_timeout_ms=0)
-.run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None}
+.run(cmd) -> dict                     # {"text", "tokens", "seconds", "missing": [names], "aborted": str | None, "exit": int}; an aborted line (rolled back) exits 124 (token or time limit) or 130 (cancelled), `text` is one reason line
 .details(path=".") -> list[dict]      # [{"name", "type": "dir"|"file", "size"}] from the kernel's own ls + stat
 .put_files({path: data}, parents=False, watch=None)  # bytes straight into the files (no kernel line, no tokens), all or none, under the session's scopes, write-ahead as `put` rows (one write and one fsync for the batch); ValueError over FILE_MAX (128 KiB), on a control byte, or when the policy refuses
 .build(name, source, usage="", by="user", tag=None) -> dict          # tc -> tas -> verifier -> dry run -> POST -> live splice: {"ok", "stage": "name"|"write"|"tc"|"tas"|"post"|"done", "error", "post", "aborted"}
