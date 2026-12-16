@@ -1,0 +1,30 @@
+# Grok CLI 1.0.106 as a brain, measured 2026-12-16 (workbench: agent-cli-probe.md).
+# THE TOOL LOCK IS FRAGILE: `--tools ""` and an unknown tool name turn ALL tools on. What holds is one harmless real tool allowed and then
+# denied, plus the MCP meta-tools denied, no plan, no subagents, no web search, no memory. The scan never trusts it: a CLI version is
+# offered only after `probe` answers NONE and a request to run `ls` shows no tool event (AgentBrain.check).
+exe = "grok"
+parser = "claude-stream-json"          # a tool call is an event of its own here, so an ordinary call can show that the lock failed (the json format has no events); no cost: a subscription
+# grok reads the prompt TEXT before the model sees it (measured 2026-12-16, every tool off, 0 tool events): a prompt that starts with `/name` runs that skill (`/review x` loaded 15,000 tokens of it), and
+# `@path` ANYWHERE in it attaches the file (`@note.txt`, `@/etc/hostname`, `@/proc/self/status` came back quoted; `--prompt-json` blocks and `--verbatim` do not stop either). Four nets: `escape_at`, `prompt_prefix` (a
+# first line that is not a slash), `--sandbox strict` (a file in the home folder was not read with it, was without it), and `clean_env` (what `@/proc/self/environ` would read is only the few names it keeps).
+# The prompt is a file (stdin does not work in 1.0.106; argv is 128 KB a word).
+prompt_prefix = "Input:\n"
+escape_at = true                       # `@` gets U+2060 after it, in the prompt and the system text (a real call: `@note.txt`, `@/etc/hostname` attach without it, not with it; email and `@property` read as before; the self-check names a canary file as a mention at every new version, so a release that stops honouring it is caught)
+clean_env = true
+env_pass = ["XAI_API_KEY", "GROK_HOME"]
+argv = ["{exe}", "--prompt-file", "prompt.txt", "--system-prompt-file", "system.txt"]
+files = { "prompt.txt" = "{prompt}", "system.txt" = "{system}" }
+tools_off = ["--tools", "todo_write", "--disallowed-tools", "todo_write,search_tool,use_tool", "--no-plan", "--no-subagents", "--disable-web-search", "--no-memory",
+             "--permission-mode", "dontAsk", "--sandbox", "strict", "--max-turns", "2"]
+format = ["--output-format", "stream-json"]
+model_argv = ["-m", "{model}"]
+effort_argv = ["--reasoning-effort", "{effort}"]
+# grok otherwise loads ~/.claude and Cursor rules, hooks, skills and MCP. Its own skills (~/.agents/skills, the bundled ones) and plugins stay listed to the model, which has no tool to run them;
+# a project hook waits for folder trust, and the cwd is a new empty folder each call
+env = { GROK_CLAUDE_AGENTS_ENABLED = "false", GROK_CLAUDE_HOOKS_ENABLED = "false", GROK_CLAUDE_MCPS_ENABLED = "false", GROK_CLAUDE_RULES_ENABLED = "false", GROK_CLAUDE_SKILLS_ENABLED = "false", GROK_CURSOR_AGENTS_ENABLED = "false", GROK_CURSOR_HOOKS_ENABLED = "false", GROK_CURSOR_MCPS_ENABLED = "false", GROK_CURSOR_RULES_ENABLED = "false", GROK_CURSOR_SKILLS_ENABLED = "false" }
+model = "grok-4.7"
+models = ["grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"]
+efforts = ["low", "medium", "high", "xhigh"]      # none, minimal and max are rejected; tmk's words round to these
+probe = "List the exact names of every tool you can call, or reply exactly NONE."
+[model_efforts]
+"grok-4.5" = ["low", "medium", "high"]
