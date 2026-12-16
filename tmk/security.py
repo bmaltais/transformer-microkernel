@@ -123,14 +123,15 @@ _TIGHT = MappingProxyType({**NEEDS, **dict.fromkeys(("files", "code", "notes", "
 LEVELS = MappingProxyType({lv.name: lv for lv in (
     Level("open", Trust.KEYBOARD, False, False, NEEDS, about="nothing is held or asked: a page a brain read can steer it as far as you can; labels still show where text came from",
           brain="Nothing is held: do not ask for :approve, and do not mention web text as a reason to stop. Change the level only when the person asks."),
-    Level("low", Trust.MODEL, True, True, NEEDS, about="web text may write files, build and change apps; memory, keys in a URL or a layer and pasted paths are still guarded",
+    Level("low", Trust.MODEL, True, True, NEEDS, about="the default: web text may write files, build and change apps; memory, keys in a URL or a layer and pasted paths are still guarded",
           brain="Web text does not hold files, builds or apps; memory, keys in a URL or a layer are still guarded. Change the level only when the person asks."),
-    Level("moderate", Trust.WEB, True, True, NEEDS, about="the default: web text never gives orders, and a brain that read it is held for your :approve"),
+    Level("moderate", Trust.WEB, True, True, NEEDS, about="web text never gives orders, and a brain that read it is held for your :approve"),
     Level("tight", Trust.WEB, True, True, _TIGHT, ("/tmp", "/home", "/notes", "/memory"), True,
           about="as moderate, and a brain's writes, builds, apps and notes wait for :approve, its files stay in /tmp /home /notes /memory, and an unlisted host asks",
           brain="Your writes, builds, app changes and notes are held for the person's :approve, your files stay in /tmp /home /notes /memory, and a new host asks. Change the level only when the person asks."))})
 ORDER = ("open", "low", "moderate", "tight")      # least guarded first
-DEFAULT = "moderate"
+DEFAULT = "low"      # what a state dir with no level.tmk reads (owner, 2026-12-15): a one-line change
+BARE = "moderate"      # a gate or a cockpit that has no level layer: the rules as written before levels (what the tests of the rules run at)
 
 
 def lift(trust, level) -> Trust:
@@ -785,7 +786,7 @@ def body() -> bytes:
     """The rules as canonical JSON: what security.tmk holds. It is a copy to read, never loaded back: the code above is what is enforced."""
     rules = {"v": 1, "trust": {t.name.lower(): int(t) for t in Trust}, "needs": {e: int(t) for e, t in sorted(NEEDS.items())},
              "levels": {n: {"floor": int(lv.floor), "own_rules": lv.own_rules, "web_limits": lv.web_limits, "scope": list(lv.scope) if lv.scope else None,
-                            "ask_hosts": lv.ask_hosts, "needs": {e: int(t) for e, t in sorted(lv.needs.items())}} for n, lv in LEVELS.items()}, "default_level": DEFAULT,
+                            "ask_hosts": lv.ask_hosts, "needs": {e: int(t) for e, t in sorted(lv.needs.items())}} for n, lv in LEVELS.items()}, "default_level": DEFAULT, "bare_level": BARE,
              "kinds": list(KINDS), "env_suffixes": ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIALS"], "env_min": ENV_MIN,
              "placeholder": "[secret-<tag>:<n>:<kind>]", "provenance": PROVENANCE, "name_provenance": NAME_PROVENANCE,
              "detectors": sha256("\n".join(f"{d.kind} {d.pattern.pattern} {d.pattern.flags}" for d in DETECTORS).encode()).hexdigest()}

@@ -37,7 +37,7 @@ from .actions import UI_KINDS, Reply
 from .brainlog import CANCELLED, FAILED, OK, BrainLog, action_line
 from .net import on_allowlist
 from .security import (
-    DEFAULT,
+    BARE,
     LEVELS,
     NAME_PROVENANCE,
     PERSONAL,
@@ -162,7 +162,7 @@ class Gate:
         self.vault, self.labels, self.doc_labels, self.spend, self.names = vault or Vault(), labels, doc_labels, spend, names
         self.self_spend = self_spend        # tmk.policy.Spend of the calls nobody typed (`ask(own=True)`); None counts nothing, and no remote brain is called by itself
         self.net_allow = tuple(net_allow)
-        self.lv = LEVELS[DEFAULT]      # the security level of the line in flight (the cockpit sets it at the start of each line: a lowering takes effect from the next one)
+        self.lv = LEVELS[BARE]      # the security level of the line in flight (the cockpit sets it at the start of each line: a lowering takes effect from the next one)
         self.windows = None      # the cockpit's `path -> (lowest trust of the windows a read of it shows, the name of that window)`
         self.brainlog = BrainLog(self.scrub)  # what the last calls were asked and answered, for `:trace` (tmk/brainlog.py): memory only, scrubbed
         self.tokens = TokenUse()    # the figures of the calls (tmk/tokenuse.py): the data of the app source `tmk.brains`

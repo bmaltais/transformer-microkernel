@@ -24,7 +24,7 @@ def layer(tmp_path):
 
 # ---- the table -----------------------------------------------------------------------------------------------------------------------
 def test_the_four_levels_run_from_open_to_tight_and_moderate_is_today():
-    assert S.ORDER == ("open", "low", "moderate", "tight") and S.DEFAULT == "moderate"
+    assert S.ORDER == ("open", "low", "moderate", "tight") and S.DEFAULT == "low" and S.BARE == "moderate"
     assert [S.LEVELS[n].floor for n in S.ORDER] == [Trust.KEYBOARD, Trust.MODEL, Trust.WEB, Trust.WEB]
     today = S.LEVELS["moderate"]
     assert today.needs == S.NEEDS and today.own_rules and today.web_limits and today.scope is None and not today.ask_hosts
@@ -47,8 +47,8 @@ def test_security_tmk_tells_the_levels():
 
 
 # ---- the layer -----------------------------------------------------------------------------------------------------------------------
-def test_no_file_is_moderate_and_a_change_is_kept_with_an_undo(layer, tmp_path):
-    assert layer.level == "moderate" and not layer.note
+def test_no_file_is_the_default_and_a_change_is_kept_with_an_undo(layer, tmp_path):
+    assert layer.level == "low" and not layer.note
     layer.set("open", "user")
     assert layer.level == "open" and SL.LevelLayer(U.StateDir(str(tmp_path / "s")), H).level == "open"
     layer.set("tight", "user")
@@ -97,7 +97,7 @@ def kinds(g, trust, *actions):
     return [g.judge(a, trust, "/", (), ()).kind for a in actions]
 
 
-def test_a_new_gate_is_moderate_and_a_web_author_is_held_there():
+def test_a_bare_gate_is_moderate_the_rules_as_written_and_a_web_author_is_held_there():
     g = Gate()
     assert g.lv is S.LEVELS["moderate"] and kinds(g, Trust.WEB, RM, BUILD, APP) == ["hold"] * 3
 
@@ -165,12 +165,12 @@ def test_a_typed_line_changes_the_level_from_the_next_line_and_undo_puts_it_back
     w = world()
     ck = w.ck
     ck.submit(":security open")
-    assert ck.levels.level == "open" and any("moderate -> open" in t for t in out(ck)) and ck.telemetry()["level"] == "moderate"      # (a lowering reaches the gate from the next line)
+    assert ck.levels.level == "open" and any("low -> open" in t for t in out(ck)) and ck.telemetry()["level"] == "low"      # (a lowering reaches the gate from the next line)
     ck.submit(":security")
     assert ck.telemetry()["level"] == "open" and any(t.startswith("security level: open") for t in out(ck))
     ck.levels.undo("user")      # (`:undo` of a real runtime goes through the same history rows: a LiveLayer)
     ck.submit(":security")
-    assert ck.levels.level == "moderate" and ck.telemetry()["level"] == "moderate"
+    assert ck.levels.level == "low" and ck.telemetry()["level"] == "low"
     ck.submit(":security off")
     ck.submit(":security tight")
     assert ck.levels.level == "tight" and ck.gate.lv.name == "tight"      # (a raise is at once)
@@ -178,14 +178,14 @@ def test_a_typed_line_changes_the_level_from_the_next_line_and_undo_puts_it_back
     assert ck.levels.level == "tight" and any("level is one of" in t for t in out(ck))
 
 
-def test_the_file_route_reads_writes_and_rm_is_moderate(world):
+def test_the_file_route_reads_writes_and_rm_is_the_default(world):
     w = world(level="low")
     ck = w.ck
     assert ck._level_file({"level": "tight"}, "user", False) is None and ck.levels.level == "tight"
     ck._refresh_level()
     ck._hand, ck._turn_thread = True, __import__("threading").get_ident()
-    ck._level_file({"level": None}, "user", False)      # rm: moderate (a lowering by a hand on a clean turn)
-    assert ck.levels.level == "moderate"
+    ck._level_file({"level": None}, "user", False)      # rm: the default (a lowering by a hand on a clean turn)
+    assert ck.levels.level == "low"
     with pytest.raises(ValueError, match="has the file level"):
         ck._level_file({"x": "open"}, "user", False)
 
@@ -199,4 +199,4 @@ def test_a_marker_and_the_fact_and_the_prompt_line_tell_the_level(world):
     assert "Security level: open." in prompt
     ck.levels.set("moderate", "user")
     ck._refresh_level()
-    assert "Security level" not in ck._compose("hi", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())[0]
+    assert "Security level: moderate" not in ck._compose("hi", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())[0]

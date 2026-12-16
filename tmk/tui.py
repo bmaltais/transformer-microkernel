@@ -46,6 +46,7 @@ from .bar import Bar
 from .cockpit import Busy, Cockpit
 from .metrics import Metrics
 from .panels import CANVAS_MAX, AppsPanel, Canvas, TextPanel, clean, fmt
+from .security import DEFAULT as DEFAULT_LEVEL
 from .style import Look
 from .theme import mix
 from .tui_ask import Ask
@@ -684,7 +685,7 @@ class Tui(App):
         info = "" if wide else f" | brain {fmt(t.get('brain'))} | {panels.short(t.get('tok_s'))} tok/s | net {net}"
         hint = "Ctrl+C cancels" if self.turn else "Ctrl+D leaves" if wide else ""   # F10 says it on a narrow bar, where the room is short
         bar = " | ".join(x for x in (self.state(), hint) if x) + info
-        if (level := t.get("level")) and level != "moderate":      # (the security level, when it is not the default)
+        if (level := t.get("level")) and level != DEFAULT_LEVEL:      # (the security level, when it is not the default)
             bar = f"[{level}] {bar}"
         if self.hint and cell_len(self.hint) < self.size.width - len(bar) - 4:      # the bar's hint, when it fits whole
             bar += " | " + self.hint

@@ -1,6 +1,6 @@
 """level.tmk: the security level of this state dir (tmk/security.py: open, low, moderate, tight), one word in a PACK layer of subtype `level`.
 
-No file means moderate, which is what tmk did before levels. A damaged file means tight, written at once so the next start reads it too: a rollback slot or the history never brings an older,
+No file means the default level (`security.DEFAULT`, low). A damaged file means tight, written at once so the next start reads it too: a rollback slot or the history never brings an older,
 looser level back. It is a LiveLayer, so a change has its history row and `:undo`. Who may lower it is the cockpit's rule (`Cockpit._lower_verdict`); this layer only keeps the word."""
 
 from __future__ import annotations

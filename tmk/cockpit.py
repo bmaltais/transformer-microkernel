@@ -106,7 +106,7 @@ from .prompting import textual as _textual
 from .prompting import why_not as _why_not
 from .reflex import key as reflex_key
 from .runtime import FILE_MAX, HARD_TOKENS, Held
-from .security import DEFAULT, LEVELS, ORDER, Trust
+from .security import BARE, DEFAULT, LEVELS, ORDER, Trust
 from .shell import sanitize
 from .sleep import IdleLoop, Sleeper
 from .store import check_path, open_store
@@ -171,7 +171,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_shots", "_shot_n", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
-                "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth", "_via")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
+                "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth", "_via", "_hand", "_level_touched", "_persisting")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
 _APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps", **{f"/sys/{n}.json": what for n, what in PRIVATE_FACTS.items()}}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 _LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
@@ -439,7 +439,7 @@ class Cockpit:
         self._req_depth = 0                    # how many request lines are being served around this one (`_serve_requests`)
         self._write_gate = (False, "user", False, False, False)     # may the line that runs write them (the user's own act, or approved: `_perform`), who is it (`by` of the layer's change), did web text shape it, was it approved
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
-        self.levels = None                     # the LevelLayer (level.tmk) of this state dir: `open_cockpit` makes it; none = moderate, and `:security` has nothing to write
+        self.levels = None                     # the LevelLayer (level.tmk) of this state dir: `open_cockpit` makes it; none = the bare level, and `:security` has nothing to write
         self._persisting = False               # a brain's `persist` is writing a file of the OS
         self._hand = False                     # a person's hand acted: a typed line, or a click, key or form of an app or window (whatever web text shaped it): what may lower the level (`_lower_verdict`)
         self._level_touched = False            # this turn changed the level: no reflex is learned from it
@@ -940,7 +940,7 @@ class Cockpit:
             if trust < Trust.MODEL:
                 self._cause("a mini-app asked" if app else "this button belongs to a UI that web text drew")
             self._emit("input", trust=trust, text=label, attachments=names, record=not _NET_LINES.match(sanitize(label)),
-                       **({"app": True} if app and not own else {}))      # (the user's own click is not what a mini-app said: the recent turns do not count it as web)
+                       **({"app": True} if app and not self._own else {}))      # (the user's own click is not what a mini-app said: the recent turns do not count it as web)
             if held:
                 self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved", via=None)      # (the main terminal held that list, and its question)
             if asked is not None and self._answering is None and not asked.requested:      # (a request that waits asks again, `_need_host`)
@@ -2152,7 +2152,7 @@ class Cockpit:
         elif prev is not None:
             parts.append("You asked to see the results: they are above. Answer with one JSON object holding what is left to do.")
         parts += [windows] * bool(windows)
-        if (lv := self.gate.lv).name != DEFAULT:      # (moderate is what a brain is told by its skill; the line says what changed)
+        if (lv := self.gate.lv).name != BARE:      # (moderate is what the brain's skill describes; the line says the level it is not)
             parts.append(f"Security level: {lv.name}. {lv.brain}")
         parts.append(REQUEST + text)
         return "\n\n".join(self._layer_lines() + self._skill_lines() + parts), low, causes
@@ -3459,7 +3459,7 @@ class Cockpit:
 
     # ---- the security level ------------------------------------------------------------------------------------------------------
     def _level_word(self):
-        return self.levels.level if self.levels is not None else DEFAULT
+        return self.levels.level if self.levels is not None else BARE
 
     @staticmethod
     def _security_word(word):
@@ -3514,7 +3514,7 @@ class Cockpit:
         return f"security -> {word}"
 
     def _level_file(self, writes, by, dry):
-        """/etc/security/level written by a line (osfiles.py): `echo LEVEL > /etc/security/level`, `rm` is moderate. A write that lowers it follows `_lower_verdict`, and a line that web text shaped
+        """/etc/security/level written by a line (osfiles.py): `echo LEVEL > /etc/security/level`, `rm` is the default level. A write that lowers it follows `_lower_verdict`, and a line that web text shaped
         cannot be held (it has run already), so it is refused."""
         if set(writes) != {"level"}:
             raise ValueError("/etc/security has the file level")

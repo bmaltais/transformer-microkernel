@@ -112,7 +112,7 @@ def _apps(desk) -> Folder:
 
 
 def _security(read, write) -> Folder:
-    """/etc/security/level: the security level (`read()` its word; `write(writes, by, dry, web)` changes it by the cockpit's rule of who may lower it). `rm` is moderate."""
+    """/etc/security/level: the security level (`read()` its word; `write(writes, by, dry, web)` changes it by the cockpit's rule of who may lower it). `rm` is the default level."""
     return Folder(lambda: ["level"], lambda name: (read() + "\n", None), write, free=True)
 
 
