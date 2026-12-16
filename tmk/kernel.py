@@ -25,7 +25,8 @@ INPORT = 0x200  # see getc_in() in kernel/microkernel.c
 def segment_spans(line):
     """(start, end) of each part of a shell line, exactly like the kernel's run_script and run_chain: a ';' or a newline ends a segment, and in it a `&&` or
     a `||` ends a part (the next runs on the status of this one: the host cannot know it, so a caller takes every part as one that may run). A ';' or an
-    operator inside a quoted word does not split; inside double quotes backslash escapes only '"' and '\\' (POSIX), inside single quotes nothing escapes. After a '#' that starts a word the kernel
+    operator inside a quoted part of a word does not split (a quote opens anywhere in a word, and a word goes on after its closing quote, as in sh); inside double quotes backslash
+    escapes only '"' and '\\' (POSIX), inside single quotes nothing escapes. After a '#' that starts a word the kernel
     reads no more of its segment, so an operator there splits nothing. The separator is in no part."""
     out, start, q, ws, cm, i = [], 0, "", True, False, 0      # q: the quote that is open, "" when none
     while i < len(line):
@@ -38,7 +39,7 @@ def segment_spans(line):
                 i += 2
                 continue
             if c == q:
-                q, ws = "", True
+                q = ""
             i += 1
             continue
         if c == ";":
@@ -47,8 +48,8 @@ def segment_spans(line):
         if c in "&|" and not cm and line[i + 1:i + 2] == c:
             out.append((start, i)); start = i + 2; ws = True; i += 2
             continue
-        if c in "\"'" and ws:
-            q = c
+        if c in "\"'":
+            q, ws = c, False
         else:
             cm = cm or (c == "#" and ws)
             ws = c in " \t|><&"

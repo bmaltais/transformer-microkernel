@@ -37,14 +37,14 @@ def test_echo_keeps_every_word_alone_redirected_and_in_a_pipe():
     full = " ".join(["a"] * 252 + ["bb"])               # echo + 253 words: 511 bytes, the longest line
     lines = [f"echo {numbers(15)}", f"echo {full}", f"echo {numbers(15)} > /tmp/f", "cat /tmp/f", f"echo {numbers(15)} | cat | cat | cat",
              f"echo x | echo {numbers(15)}", f"echo x | cat {numbers(14)} | cat",
-             "echo " + "" .join('""' for _ in range(253))]
+             "echo " + " ".join('""' for _ in range(168))]      # empty words apart (glued, `""""` is one)
     assert len(lines[1]) == 5 + len(full) == 511
     got = live(lines)
     assert got[0] == numbers(15) + "\n" and got[1] == full + "\n"
     assert got[2] == "" and got[3] == numbers(15) + "\n"                      # through '>'
     assert got[4] == numbers(15) + "\n" and got[5] == numbers(15) + "\n"      # in a pipe, first and last stage
     assert all(f"{i}: no such file" in got[6] for i in range(1, 15))           # the middle stage: cat names each of its 14 words
-    assert got[7] == " " * 252 + "\n"                                         # 253 empty words
+    assert got[7] == " " * 167 + "\n"                                         # 168 empty words
 
 
 def test_single_quotes_make_one_literal_word_as_in_sh():
@@ -61,13 +61,35 @@ def test_single_quotes_make_one_literal_word_as_in_sh():
         (r"cat /tmp/s", "a b\n"),
         (r"echo ''", "\n"),
         (r"echo ' x ' y", " x  y\n"),
-        (r"echo don't", "don't\n"),
+        (r"echo it's ok", "its ok\n"),      # a quote opens anywhere in a word, as in sh: this one never closes and holds the rest of the line
         (r"""echo "it's" 'say "hi"'""", 'it\'s say "hi"\n'),
         (r"echo 'open ; echo no", "open ; echo no\n"),
     ]
     got = live([line for line, _ in cases])
     assert got == [want for _, want in cases]
     assert live(["echo 'one'; echo 'two;'"]) == ["one\n", "two;\n"]        # a `;` outside the quotes still ends the statement (one record each)
+
+
+GLUED = [      # (what follows `echo `, the words the kernel makes of it): a word goes on across a quote, as in sh
+    ("'my file'.txt", ["my file.txt"]), ("'a'b", ["ab"]), ('"a"b', ["ab"]), ("a'b c'", ["ab c"]), ("'x'\"y\"", ["xy"]), ("\"a b\"'c d'e f", ["a bc de", "f"]),
+    ('--to="a b" x', ["--to=a b", "x"]), ("'a'#b", ["a#b"]), ("x'a;b'y", ["xa;by"]), ("'a'\"b|c\"'d>e'", ["ab|cd>e"]), ("''x''", ["x"]), ("''''", [""]),
+    ("a'b'c'd'e", ["abcde"]), ("it's ok", ["its ok"]), ('a"b', ["ab"]), (r"'a\'b", ["a\\b"]), (r'"a\"b"c', ['a"bc']),
+]
+
+
+def test_a_word_goes_on_across_quotes_as_in_sh_in_the_kernel_and_in_the_host_readers():
+    """`'my file'.txt` is one word, and so is `a'b c'` or `--to="a b"`: a quote opens anywhere in a word and a word goes on after its closing quote. The kernel
+    prints the words of `echo`, and the host's readers (kernel.segment_spans, policy._parse, dialect.kernel_parse) read them the same."""
+    got = live([f"echo {line}" for line, _ in GLUED])
+    for (line, words), out in zip(GLUED, got, strict=True):
+        assert out == " ".join(words) + "\n", line
+        assert P.shell_segments(f"echo {line}") == [f"echo {line}"], line
+        assert P._parse(f"echo {line}")[0] == [["echo", *words]], line
+        assert kernel_parse(f"echo {line}")[0] == [["echo", *words]], line
+    script = "echo 'a;b'c; echo d; echo x'y;z'w"
+    assert batch(script) == ["a;bc\n", "d\n", "xy;zw\n"]
+    assert P.shell_segments(script) == ["echo 'a;b'c", " echo d", " echo x'y;z'w"]
+    assert live(["echo 'a'|cat", "echo a'b c'&&echo d"]) == ["a\n", "ab c\nd\n"]      # an operator right after a closing quote ends the word
 
 
 def test_the_worst_line_for_the_word_buffer_fits_exactly():
@@ -125,11 +147,12 @@ def line_words(line):
 
 
 def random_line(r):
-    pieces = ["a", "bb", "x1", '""', '"c d"', '"e|f"', "g\\h", '"\\""', '"i\\\\j"', "k#l", "m&n", "p'q", "$", "'j k'", "'l|m'", "'n\\o'", "''", "'p\"q'", "'r;s'", "p'q r's"]
+    pieces = ["a", "bb", "x1", '""', '"c d"', '"e|f"', "g\\h", '"\\""', '"i\\\\j"', "k#l", "m&n", "$", "'j k'", "'l|m'", "'n\\o'", "''", "'p\"q'", "'r;s'", "p'q r's",
+              "'a'b", '"a"b', "a'b c'", "'x'\"y\"", "--t='u v'", "'w'#", '"\\"x"y', "'a;b'c'd;e'f"]
     redirects = ["> /tmp/t", ">> /tmp/t", "< /tmp/u", ">", "<", ">>", "> > /tmp/t", "> # c"]
     def stage():
         words = [r.choice(pieces) for _ in range(r.choice([0, 1, 2, 5, 14, 15, 16, 40, 120]))]
-        stage = "echo " + " ".join(words) if r.random() < 0.85 else r.choice(["", " ", "&"])      # sometimes an empty stage
+        stage = "echo " + "".join(w + r.choice([" ", " ", " ", ""]) for w in words) if r.random() < 0.85 else r.choice(["", " ", "&"])      # sometimes an empty stage
         return stage + (" " + r.choice(redirects) if r.random() < 0.2 else "")
     n = r.choice([1, 1, 1, 2, 3, 4, 4, 5])
     line = " | ".join([stage() for _ in range(n)])

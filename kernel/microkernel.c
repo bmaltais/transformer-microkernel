@@ -762,6 +762,16 @@ static int atoi_s(const char *p) {
     return n;
 }
 
+/* "-NUM", the obsolete form of "-n NUM" (head -3): NUM, or -1 for any other word. */
+static int dash_num(const char *p) {
+    const char *q = p + 1;
+    if (*p != '-') return -1;
+    if (*q == 0) return -1;
+    while (*q >= '0') { if (*q > '9') break; q++; }
+    if (*q) return -1;
+    return atoi_s(p + 1);
+}
+
 static void pwd_rec(int ino) {
     if (ino == 0) return;
     pwd_rec(itab[ino].parent);
@@ -1088,13 +1098,17 @@ static int run_line(const char *s, const char *e, int prev, int go) {
             s++; pending = 3; continue;
         }
         char *w = abuf + apos;
-        int quoted = 0;   /* the quote that opened the word: '"' (with \" and \\ escapes) or '\'' (every byte literal, as in sh) */
-        if (ch == '"') { quoted = ch; s++; }
-        if (ch == '\'') { quoted = ch; s++; }
+        int quoted = 0;   /* the quote that is open: '"' (with \" and \\ escapes) or '\'' (every byte literal, as in sh); a word goes on across a closing quote and opens another anywhere: 'my file'.txt is one word */
         while (s < e) {
             int d = byte_at(s);
-            if (quoted) { if (d == quoted) { s++; break; } if (d == '\\') { if (quoted == '"') { if (s + 1 < e) { if (s[1] == '"' || s[1] == '\\') { s++; d = *s; } } } } }
-            else if (ends_word(d)) break;
+            if (quoted) {
+                if (d == quoted) { quoted = 0; s++; continue; }
+                if (d == '\\') { if (quoted == '"') { if (s + 1 < e) { if (s[1] == '"' || s[1] == '\\') { s++; d = *s; } } } }
+            } else {
+                if (d == '"') { quoted = d; s++; continue; }
+                if (d == '\'') { quoted = d; s++; continue; }
+                if (ends_word(d)) break;
+            }
             abuf[apos] = d; apos++;
             s++;
         }
@@ -1215,36 +1229,30 @@ static void run_script(const char *input) {
     int status = 0;
     while (*s) {
         const char *e = s;
-        int ws = 1;   /* the last byte ended a word: a '"' now opens a quoted word, where ';' does not split and \" and \\ escape; a '\'' opens one with no escape at all (run_line) */
         for (;;) {
             int c = byte_at(e);
             if (c == 0) break;
             if (c == '\n') break;
             if (c == ';') break;
-            if (ws) {
-                if (c == '"') {   /* a loop of its own for each quote: a loop that compares with a variable costs 50% more tokens a byte than one that compares with a constant */
+            if (c == '"') {   /* a quote opens anywhere in a word, and ';' does not split inside it: \" and \\ escape in "...", nothing in '...' (run_line). A loop of its own for each quote: a loop that compares with a variable costs 50% more tokens a byte than one that compares with a constant */
+                e++;
+                while (*e) {
+                    if (*e == '\n') break;
+                    if (*e == '"') break;
+                    if (*e == '\\') { if (e[1] == '"' || e[1] == '\\') e++; }
                     e++;
-                    while (*e) {
-                        if (*e == '\n') break;
-                        if (*e == '"') break;
-                        if (*e == '\\') { if (e[1] == '"' || e[1] == '\\') e++; }
-                        e++;
-                    }
-                    if (*e != '"') break;
-                    ws = 1; e++; continue;
                 }
-                if (c == '\'') {
-                    e++;
-                    while (*e) {
-                        if (*e == '\n') break;
-                        if (*e == '\'') break;
-                        e++;
-                    }
-                    if (*e != '\'') break;
-                    ws = 1; e++; continue;
-                }
+                if (*e != '"') break;
             }
-            ws = ends_word(c);
+            if (c == '\'') {
+                e++;
+                while (*e) {
+                    if (*e == '\n') break;
+                    if (*e == '\'') break;
+                    e++;
+                }
+                if (*e != '\'') break;
+            }
             e++;
         }
         const char *t = s;

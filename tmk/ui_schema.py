@@ -255,8 +255,9 @@ def slots(template):
 
 def resolve_callback(cb, values) -> tuple[str, str]:
     """(kind, text) with {slots} filled. In a 'run' template a value with a space or a shell character (`; | < > & " ' \\ #`) is passed as one quoted word, as the
-    kernel reads one, so form input ("pay #5 bill", "a b") works and can never add a second command or a redirection. That needs the slot to be a word of its own
-    (or inside quotes already): glued to other text (`--to={x}`) such a value is refused, since a quote opens only at the start of a word."""
+    kernel reads one, so form input ("pay #5 bill", "a b") works and can never add a second command or a redirection. The kernel's word goes on across quotes, so
+    the slot may be glued to other text too (`--to={x}` gives `--to="a b"`): the line has the same words and operators whatever the value is. A value that
+    cannot be carried is refused: one with a `'` inside single quotes, one that needs quoting right after a backslash of the template inside double quotes."""
     kind, tpl = next(iter(cb.items()))
 
     def sub(m):
@@ -270,31 +271,29 @@ def resolve_callback(cb, values) -> tuple[str, str]:
             raise UIError(f"value of {{{m.group(1)}}} has control characters that are not allowed in a command")
         if len(v) > 400:      # (never cut: `rm {path}` would remove a shorter path, and `cat {path}` open another file)
             raise UIError(f"value of {{{m.group(1)}}} is over 400 characters, too long for a command: nothing was run")
-        plain = _PLAIN.match(v) is not None
-        if plain and v and " " not in v:      # nothing to protect: one word, and no shell character
+        if _PLAIN.match(v) and v and " " not in v:      # nothing to protect: one word, and no shell character
             return v
-        quoted = v.replace("\\", "\\\\").replace('"', '\\"')
-        inside, alone, starts = _slot_place(tpl, m.start(), m.end())
-        if inside == "'":      # nothing escapes in single quotes: any byte is literal but the quote that ends them
-            if "'" not in v:
-                return v
-        elif inside:
-            return quoted
-        if not v and not starts:
-            return v      # an empty value after a word's first character takes nothing away from the word the template wrote
-        if alone:
-            return f'"{quoted}"' if v else v      # an empty value is no word (an absent argument), as it always was
-        raise UIError(f"value of {{{m.group(1)}}} has characters that are not allowed in a command here: the slot must be a word of its own, or inside quotes and not right after a backslash, "
-                      "for a value with a space or ; | < > & \" \\ or # (or an empty one) to be passed")
+        quote, loose, vanish = _slot_place(tpl, m.start(), m.end())
+        escaped = v.replace("\\", "\\\\").replace('"', '\\"')
+        if not quote:
+            return v if not v and vanish else f'"{escaped}"'      # an empty value is no word where that changes nothing, else an explicit empty one
+        if quote == "'" and "'" not in v:      # nothing escapes in single quotes: any byte is literal but the quote that ends them
+            return v
+        if quote == '"' and not loose:
+            return escaped
+        raise UIError(f"value of {{{m.group(1)}}} has characters that are not allowed in a command here: inside single quotes it cannot hold a ', and inside double quotes, right after a backslash "
+                      "of the template, it cannot be empty or hold a space or ; | < > & \" \\ ' or #")
     return kind, _SLOT.sub(sub, tpl)
 
 
 def _slot_place(tpl, start, end):
-    """(the quote the slot is inside, a word of its own, at the start of a word) for the slot at tpl[start:end], read as the kernel reads a line: a `"` or a `'` opens a quote only at the start of a word,
-    inside `"` quotes `\\"` and `\\\\` are escapes (inside `'` nothing is), and `;` ends a segment only outside them. A slot inside `"` right after a backslash of the
-    template that escapes nothing is no safe place: that backslash and the one quoting puts first would read as one escaped backslash, and the quote
-    would close."""
-    quote, word, i, loose = "", True, 0, False
+    """(the quote the slot is inside, a backslash of the template right before it, whether an empty value may vanish) for the slot at tpl[start:end], read as the kernel
+    reads a line: a `"` or a `'` opens a quote anywhere in a word and the word goes on after the closing one, inside `"` quotes `\\"` and `\\\\` are escapes (inside `'` nothing is), and
+    `;` ends a segment only outside them. A slot inside `"` right after a backslash of the template that escapes nothing is no safe place for a value that needs quoting: that backslash and the
+    one quoting puts first would read as one escaped backslash, and the quote would close; nor for an empty one, which would leave the backslash to escape the template's next quote.
+    An empty value vanishes (as an absent argument always did) only where that moves nothing: after a character of a word, or as a word of its own that is no redirect's file name; right after an
+    operator it would join the operator with the next (`&&`, `>>`), or leave the next word as the file name, so it is `""` there."""
+    quote, i, loose, redir = "", 0, False, False
     while i < start:
         c = tpl[i]
         loose = False
@@ -305,12 +304,17 @@ def _slot_place(tpl, start, end):
                 else:
                     loose = True
             elif c == quote:
-                quote, word = "", True
-        elif c in "\"'" and word:
-            quote = c
-        else:
-            word = c in _BREAK or c in ";\n"
+                quote = ""
+        elif c in "\"'":
+            quote, redir = c, False
+        elif c in "<>":
+            redir = True
+        elif c not in " \t&":      # '&' is a blank to the kernel when alone: a redirect still waits for its file name
+            redir = False
         i += 1
     if quote:
-        return "" if loose else quote, False, False
-    return "", word and (end >= len(tpl) or tpl[end] in _BREAK or tpl[end] in ";\n"), word
+        return quote, loose, False
+    prev = tpl[start - 1:start]
+    if prev in ("", " ", "\t", ";", "\n"):      # a word of its own, when what follows ends it
+        return "", False, not redir and (end >= len(tpl) or tpl[end] in _BREAK or tpl[end] in ";\n")
+    return "", False, prev not in "|><&"

@@ -10,7 +10,7 @@ may grow tools, and what a turn and a day may cost. policy.tmk (layer POLICY, wr
 
 The check is static and runs before the kernel sees the line, so the parser below is a port of the kernel's, not of bash: run_script
 splits at ';' and newline and run_chain at `&&` and `||` (the host cannot know a status: every part is judged as if it ran, and the one after an operator
-may not, so the shell may still be where the part before it left it), run_line makes words (a '"' opens a quote only at a word start, '#' starts a comment
+may not, so the shell may still be where the part before it left it), run_line makes words (a `"` or `'` opens a quote anywhere in a word and the word goes on after its closing quote, as in sh: `'my file'.txt` is one word; '#' starts a comment
 only at a word start and hides an operator after it, a single '&' is a blank), '>' '>>' '<' take the next word, every word reaches its command (a line is at most LINE_MAX bytes, and that is the only bound on its stages: the kernel has room for as many as a line holds),
 stages run one after another so a `cd` in stage 1 moves stage 2. A part of a segment (between `&&` and `||`) that the kernel cannot hold (more than
 LINE_MAX bytes) or cannot carry out as written (an empty stage, a redirect with no file name, or a second `>` or `<`) it refuses when its turn comes,
@@ -426,17 +426,21 @@ def _parse(seg):
             if ch == ">" and s < e and seg[s] == ">":
                 s, pending = s + 1, 2
         else:
-            w, quoted = [], ch if ch in "\"'" else ""      # the quote that opened the word: '"' has \" and \\ escapes, "'" has none
-            s += bool(quoted)
+            w, quoted = [], ""      # the quote that is open: '"' has \" and \\ escapes, "'" has none; a quote opens anywhere in a word and the word goes on after its closing quote
             while s < e:
                 d = seg[s]
                 if quoted:
                     if d == quoted:
+                        quoted = ""
                         s += 1
-                        break
+                        continue
                     if d == "\\" and quoted == '"' and s + 1 < e and seg[s + 1] in '"\\':
                         s += 1
                         d = seg[s]
+                elif d in "\"'":
+                    quoted = d
+                    s += 1
+                    continue
                 elif d in " |><&\t":
                     break
                 w.append(d)
@@ -498,6 +502,7 @@ def grep_flags(a):
     return n
 
 
+_DASH_NUM = re.compile(r"-[0-9]+")      # head and tail: the obsolete `-3` for `-n 3` (kernel `dash_num`)
 _NONE = ((), ())
 _LISTS = {"ls": lambda a: a or ["."], "stat": lambda a: a}    # builtin -> operands -> the paths it only looks at: names, kinds and sizes, no content
 _OPS = {   # builtin -> operands (argv[1:]) -> (files read, files written): what the C of each builtin opens
@@ -505,7 +510,7 @@ _OPS = {   # builtin -> operands (argv[1:]) -> (files read, files written): what
     "cat": lambda a: (a, ()), "persist": lambda a: (a, ()),
     "wc": lambda a: (a[1:2] if a[:1] in (["-l"], ["-w"], ["-c"]) else a[:1], ()), "grep": lambda a: (a[grep_flags(a) + 1:grep_flags(a) + 2], ()),
     "tr": lambda a: (a[2:3], ()), "tas": lambda a: (a[:1], ()),
-    "head": lambda a: (a[2:3] if len(a) > 1 and a[0] in ("-n", "-c") else a[:1], ()),
+    "head": lambda a: (a[2:3] if len(a) > 1 and a[0] in ("-n", "-c") else a[1:2] if a[:1] and _DASH_NUM.fullmatch(a[0]) else a[:1], ()),      # `-n N f`, `-c N f`, `-N f`
     "tail": lambda a: _OPS["head"](a),
     "json": lambda a: ([p for p in a[:1] if p != "-"], ()),      # (`-` is its standard input)
     "mkdir": lambda a: ((), a), "rm": _rm, "touch": lambda a: ((), a), "tc": _tc, "write": _write,

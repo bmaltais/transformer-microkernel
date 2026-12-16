@@ -52,12 +52,12 @@ def test_typed_line_as_the_live_shell_keeps_it():
 @pytest.mark.parametrize("line,want", [
     ('touch a "b c" "d;e"', [["touch", "a", "b c", "d;e"]]),
     ("touch a;touch b", [["touch", "a;touch", "b"]]),                         # ';' is a word character here: run_script splits first
-    ('echo a"b c"', [["echo", 'a"b', 'c"']]),                                 # a quote opens only at a word start
-    ('echo "a"b', [["echo", "a", "b"]]),                                      # and a closing quote ends the word
+    ('echo a"b c"', [["echo", "ab c"]]),                                      # a quote opens anywhere in a word
+    ('echo "a"b', [["echo", "ab"]]),                                          # and the word goes on after a closing quote
     ('echo "a \\" \\\\ \\n"', [["echo", 'a " \\ \\n']]),
     ("echo 'a b' c", [["echo", "a b", "c"]]),                                 # single quotes: one word, every byte literal until the next one
     ("echo 'a\\n \\\\ \" ;|&<>#' x", [["echo", 'a\\n \\\\ " ;|&<>#', "x"]]),
-    ("echo a'b c' ''", [["echo", "a'b", "c'", ""]]),                           # opens only at a word start, as `"` does; an empty pair is an empty word
+    ("echo a'b c' ''", [["echo", "ab c", ""]]),                                # as `"` does; an empty pair is an empty word
     ("echo 'a' | cat 'b | c'", [["echo", "a"], ["cat", "b | c"]]),
     ("echo 'open > f", [["echo", "open > f"]]),
     ('echo "it\'s" \'say "hi"\'', [["echo", "it's", 'say "hi"']]),
@@ -140,7 +140,7 @@ def test_the_most_words_a_line_holds_is_what_the_kernel_has_room_for():
         assert sum(len(w) + 1 for st in stages for w in st) <= P.ARGCAP
     assert most <= P.ARGCAP // 2 and kept > 500     # the operators are frequent in these lines, and a line that misuses one is refused
     assert len(P._parse(" ".join("a" * 256))[0][0]) == 256 and P._parse(" ".join("a" * 256))[3] == ""    # 511 bytes: 256 words
-    assert len(P._parse('""' * 255)[0][0]) == 255
+    assert len(P._parse(" ".join(['""'] * 168))[0][0]) == 168 and len(P._parse('""' * 255)[0][0]) == 1      # glued, empty pairs are one word
 
 
 def test_the_kernels_own_limits_are_read_from_its_source():

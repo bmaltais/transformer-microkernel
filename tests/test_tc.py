@@ -200,8 +200,9 @@ def test_shell_quotes_protect_semicolons():
     assert shell_segments('echo "x\\"; y" ; z') == ['echo "x\\"; y" ', " z"]
     assert shell_segments("a;b\nc") == ["a", "b", "c"]
     assert shell_segments("echo 'a; b || c' > f; ls") == ["echo 'a; b || c' > f", " ls"]       # single quotes protect too, and nothing escapes inside them
-    assert shell_segments("echo 'x\\'; y' ; z") == ["echo 'x\\'", " y' ", " z"]
-    assert shell_segments("echo \"it's\"; echo a'b; c") == ["echo \"it's\"", " echo a'b", " c"]      # a `'` inside `"` or in the middle of a word opens nothing
+    assert shell_segments("echo 'x\\'; y' ; z") == ["echo 'x\\'", " y' ; z"]      # the `'` after the `y` opens a quote (anywhere in a word, as in sh) that holds the rest
+    assert shell_segments("echo 'a'b'; c'd; e") == ["echo 'a'b'; c'd", " e"]      # a word goes on across quotes
+    assert shell_segments("echo \"it's\"; echo a'b; c") == ["echo \"it's\"", " echo a'b; c"]      # a `'` inside `"` opens nothing; in the middle of a word it opens a quote that never closes
     assert shell_segments("echo 'open; ls") == ["echo 'open; ls"]
 
 
