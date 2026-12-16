@@ -1,0 +1,20 @@
+[on.pause]
+do = [
+  { set = { paused = "=not paused" } },
+  { if = "=not paused", then = [ { into = "eng", run = "cat /sys/engines.json" }, { if = "=tab == 'work'", then = [ { into = "br", run = "cat /sys/brains.json" } ] } ] },
+]
+
+[on.show]
+args = [ "t" ]
+do = [
+  { set = { tab = "=t" } },
+  { if = "=not paused", then = [ { into = "eng", run = "cat /sys/engines.json" }, { if = "=t == 'work'", then = [ { into = "br", run = "cat /sys/brains.json" } ] } ] },
+]
+
+[on.start]
+do = [
+  { if = "=not paused", then = [ { into = "eng", run = "cat /sys/engines.json" }, { if = "=tab == 'work'", then = [ { into = "br", run = "cat /sys/brains.json" } ] } ] },
+]
+
+[on.tick]
+do = [ { if = "=not paused", then = [ { into = "eng", run = "cat /sys/engines.json" } ] } ]

@@ -1,0 +1,12 @@
+# Under the hood: made inside tmk and exported by tools/tmk-export. Comment what is not plain.
+
+[app]
+name = "hood"
+version = "1.0.0"
+summary = "A top for tmk's weights side"
+title = "Under the hood"
+
+[permissions]
+host = true
+ask = false
+read = [ "/sys/brains.json", "/sys/engines.json" ]
