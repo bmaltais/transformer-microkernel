@@ -45,7 +45,8 @@ class Page:
 
     def report(self, win=None, after=""):
         win = win or self.win
-        body = {"win": win, "rev": self.w.win(win)["frame"]["rev"], "page": self.pid, "after": after, "cols": 40, "rows": 12, "w": 320, "h": 200, "sw": 320, "sh": 200, "text": "Shop", "controls": self.controls, "errors": []}
+        body = {"win": win, "rev": self.w.win(win)["frame"]["rev"], "page": self.pid, "after": after, "cols": 40, "rows": 12, "w": 320, "h": 200, "sw": 320, "sh": 200, "text": "Shop", "controls": self.controls, "errors": [],
+                "look": {"r": 18, "ctl": 11, "ff": "Geist", "fs": 14, "ac": "#9b8cff", "bg": "transparent", "fg": "#f6f6f9", "gap": 12}}
         assert post(self.ui, "desk_seen", body)[0] == 200
 
     def hear(self, msg):

@@ -2,6 +2,7 @@
 window frame, the title bar, the blocks and the wallpaper of /desk/ and, where the key has a counterpart there, of an app's face, within a tick; `default` puts it back.
 The audit behind it: radius, shadow, opacity, buttons, wallpaper and density were saved and drew nothing (the first desktop's tokens had no CSS in this one), the fonts and the
 accent stopped at the page's frame, and `gap` has no counterpart (it is no setting any more). Skipped without chromium or a build."""
+import re
 import sys
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from test_desktop_cockpit import files_world
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 from web_fixtures import counter, desk_page, opened
 
-from tmk import webui
+from tmk import uifiles, webui
 
 world, browser, page, live, face_page = F.world, F.browser, F.page, F.live, P.face_page      # the fixtures: a name bound here is found by pytest
 
@@ -115,3 +116,65 @@ def test_the_radius_the_fonts_the_density_and_the_accent_reach_a_face_and_a_face
     w.desk.open("own")
     own = until(page, "the face that has its own radius", lambda: in_face(page, FACE, "own"))
     assert own["r"] == own["card"] == "3px" and in_face(page, FACE, "faced")["card"] == "6px"      # (the radius reaches the other face, not this one)
+
+
+def window_look(w, name="counter"):
+    """The look line that /sys/ui/desktop has under the window of the app `name` (as the page last said it), or ''."""
+    text = uifiles.desktop(w.desk.scene_view())[0].splitlines()
+    i = next((i for i, x in enumerate(text) if x.startswith(name + " ")), None)
+    return text[i + 1].strip() if i is not None and text[i + 1].startswith("  look: ") else ""
+
+
+def desk_look(w):
+    return next((x for x in uifiles.desktop(w.desk.scene_view())[0].splitlines() if x.startswith("look: ")), "")
+
+
+def style_shows(page, w, key, value, what, read):
+    """Write the setting as a line does and wait until `read()` says it is in the file; its text."""
+    send_line(page, f"echo {value} > /etc/style/{key}")
+    return until(page, what, lambda: (now := read()) and what in now, 8) and read()
+
+
+def test_a_brain_reads_each_style_key_in_the_desktop_file_as_the_page_drew_it(live, page):
+    w, ui = live
+    files_world(w)
+    w.ui.put_app("counter", counter(), "user")
+    opened(page, w, ui, "counter")
+    until(page, "the first look", lambda: window_look(w) and desk_look(w))
+    start, desk = window_look(w), desk_look(w)
+    assert re.fullmatch(r'look: corners 18px, title bar 34px, shadow medium, glass \d+ %, font "[^"]+" \d+px, buttons right', start), start
+    assert re.fullmatch(r"look: wallpaper gradient, accent #[0-9a-f]{6}, theme (dark|light)", desk), desk
+    glass = round(int(re.search(r"glass (\d+)", start)[1]) * 0.6)      # (the opacity setting is a share of the theme's own glass)
+    for key, value, what in (("radius", 6, "corners 6px"), ("title", 46, "title bar 46px"), ("shadow", 0, "shadow none"), ("shadow", 3, "shadow large"), ("shadow", 1, "shadow small"), ("opacity", 0.6, f"glass {glass} %"),
+                             ("buttons", "left", "buttons left"), ("font-sans", "Georgia", 'font "Georgia"')):
+        style_shows(page, w, key, value, what, lambda: window_look(w))
+    assert desk == desk_look(w)      # (a window's key moved nothing of the desk's)
+    for key, value, what in (("wallpaper", "dots", "wallpaper dots"), ("wallpaper", "plain", "wallpaper plain"), ("theme", "dark" if desk.endswith("light") else "paper", "theme light" if desk.endswith("dark") else "theme dark")):
+        style_shows(page, w, key, value, what, lambda: desk_look(w))
+    accent = desk_look(w)
+    style_shows(page, w, "accent", 20, "accent #", lambda: desk_look(w) if desk_look(w) != accent else "")      # (a hue of 20 is another colour than the shipped one)
+    for key in ("radius", "title", "shadow", "opacity", "buttons", "font-sans", "wallpaper", "theme", "accent"):
+        send_line(page, f"echo default > /etc/style/{key}")
+    until(page, "the shipped look again", lambda: window_look(w) == start and desk_look(w) == desk, 8)
+
+
+def test_a_brain_reads_a_faces_own_look_in_its_layout_and_the_style_keys_follow(live, face_page):
+    page = face_page
+    w, ui = live
+    files_world(w)
+    w.ui.put_app("faced", FACE_APP, "user")
+    desk_page(page, ui)
+    w.desk.open("faced")
+
+    def look():
+        got = w.desk.seen("faced")
+        return next((x for x in uifiles.layout(got[0], got[1]).splitlines() if x.startswith("look: ")), "") if got[0] and got[0].get("face") else ""
+    until(page, "the face's look", look)
+    start = look()
+    assert start.startswith("look: corners 18px") and "gap 12px" in start and " on transparent, accent #" in start and start.count("(") <= 1
+    for key, value, what in (("radius", 6, "corners 6px"), ("font-sans", "Georgia", 'font "Georgia"'), ("density", "roomy", "gap 16px")):
+        style_shows(page, w, key, value, what, look)
+    assert look().split("accent ")[1] == start.split("accent ")[1].replace("gap 12px", "gap 16px")      # (the accent did not move)
+    before = look()
+    send_line(page, "echo 20 > /etc/style/accent")
+    until(page, "the accent", lambda: look().split("accent ")[1] != before.split("accent ")[1])

@@ -142,6 +142,17 @@ function check(x,r,W,H,k){const p=[],cl=clips(x),sx=vscroll("X"),sy=vscroll("Y")
     if(!dotsX&&/^(hidden|clip)$/.test(s.overflowX)&&y.scrollWidth>y.clientWidth+1&&y.clientWidth){p.push(["text","needs "+y.scrollWidth+" px, has "+y.clientWidth]);break}
     if(!clamp&&/^(hidden|clip)$/.test(s.overflowY)&&y.scrollHeight>y.clientHeight+1&&y.clientHeight){p.push(["text","needs "+y.scrollHeight+" px, has "+y.clientHeight]);break}}
   return p.slice(0,4).map(([c,d])=>[c,clip(d,60)])}      // (the page and the server drop a whole report that holds a longer detail)
+// How the face looks to itself, measured as drawn (a brain reads it in `layout`, to see that a change of /etc/style took): the corners that its `--r` gives and those of its first control, the body's
+// font and colours, the accent and the gap. A probe element (off the body, so no face script that watches it sees it) resolves what the tokens come to; the canvas turns any colour into sRGB.
+const cv=document.createElement("canvas").getContext("2d",{willReadFrequently:true});
+const hex=c=>{cv.clearRect(0,0,1,1);cv.fillStyle="#000";cv.fillStyle=c;cv.fillRect(0,0,1,1);const[r,g,b,a]=cv.getImageData(0,0,1,1).data;return a===0?"transparent":"#"+[r,g,b,...(a<255?[a]:[])].map(n=>n.toString(16).padStart(2,"0")).join("")};
+const px=v=>Math.max(0,Math.round(parseFloat(v)||0));
+function looks(kept){
+  const p=document.createElement("i");for(const[k,v]of[["position","absolute"],["visibility","hidden"],["border-radius","var(--r)"],["padding-top","var(--gap)"],["color","var(--accent)"]])p.style.setProperty(k,v);
+  document.documentElement.append(p);const c=getComputedStyle(p),o={r:px(c.borderTopLeftRadius),gap:px(c.paddingTop),ac:hex(c.color)};p.remove();
+  const b=getComputedStyle(document.body),h=getComputedStyle(document.documentElement),ctl=kept.find(x=>/^(button|field|select)$/.test(x.k)),cr=ctl&&getComputedStyle(ctl.el).borderTopLeftRadius;
+  return{r:o.r,ctl:ctl?/%/.test(cr)?Math.round(px(cr)*Math.min(ctl.w,ctl.h)/100):px(cr):null,ff:clip(b.fontFamily.split(",")[0].trim().replace(/^["']|["']$/g,""),60),fs:px(b.fontSize),ac:o.ac,
+    bg:hex(b.backgroundColor==="rgba(0, 0, 0, 0)"?h.backgroundColor:b.backgroundColor),fg:hex(b.color),gap:o.gap}}
 const measure=()=>{const d=document.documentElement,b=document.body,W=innerWidth,H=innerHeight,all=[...b.querySelectorAll("*")].slice(0,4000),own=[],list=[];
   for(const x of all){const k=kindOf(x)||(x.children.length===0&&x.textContent.trim()&&!x.closest("button,a,select,textarea")?"text":"");
     if(!k||own.some(o=>o.contains(x))||!SHOWN(x))continue;
@@ -152,7 +163,7 @@ const measure=()=>{const d=document.documentElement,b=document.body,W=innerWidth
   const kept=list.length>200?[...list.filter(c=>c.p.length),...list.filter(c=>!c.p.length)].slice(0,200).sort((a,b)=>a.i-b.i):list;
   lastEls=kept.map(c=>c.el);      // the control N of the report is the element N here: a press names its control by that number (`pressNow`)
   return{w:W,h:H,sw:Math.max(d.scrollWidth,b.scrollWidth),sh:Math.max(d.scrollHeight,b.scrollHeight),text:clip(b.innerText,6000),
-    controls:kept.map(({i,el,...c})=>c),errors:[...errs]}};
+    controls:kept.map(({i,el,...c})=>c),errors:[...errs],look:looks(kept)}};
 let rev=0,last="",lastEls=[];
 const report=()=>{t=0;if(!document.body)return;const m=measure(),s=JSON.stringify([rev,m]);if(s===last)return;last=s;post({tmk:"seen",doc,rev,...m})};
 const seen=()=>{clearTimeout(t);t=setTimeout(report,100)};

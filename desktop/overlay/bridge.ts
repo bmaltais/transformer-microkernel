@@ -321,6 +321,7 @@ export function windowActions(id: string): MenuEntry[] {
 // The server makes the sheet (tmk/theme.py `desk_css`) from the Omarchy theme and /etc/style. It is a <link> at the end of the head (the content policy allows no inline style, and a rule of the
 // same weight as theirs wins by coming after it), asked for again with the server's stamp when the look changes. The page's scheme follows the theme's (light or dark), else the system's.
 const sheet = document.createElement("link");
+sheet.addEventListener("load", () => { tellScene(); setTimeout(() => tellScene(), 400); });      // (a new look is news for tmk's scene: how the windows are drawn; again when the glass and the colours have moved, 0.18 s)
 let seenStamp: string | null = null;
 function look(l: { stamp?: unknown; dark?: unknown } | undefined) {
 	if (!l || typeof l.stamp !== "string" || l.stamp === seenStamp) return;
@@ -475,7 +476,7 @@ function output(ev: any) {
 let cause = "";      // the last error or status the turn said: what "did not finish cleanly" can name
 function onEvent(ev: any) {
 	switch (ev.type) {
-		case "input": { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest, ev.attachments?.length ? h("span", { class: "tmk-att", text: `  [${ev.attachments.join(", ")}]` }) : null); } if (!ev.beside) { setBusy(true); cause = ""; } break;
+		case "input": { if (!ev.via) { const [first, ...rest] = folded(String(ev.text)); say("in", `${TERMINAL.prompt} ${first}`, ...rest, ev.attachments?.length ? h("span", { class: "tmk-att", text: `  [${ev.attachments.join(", ")}]` }) : null); } } if (!ev.beside) { setBusy(true); cause = ""; } break;      // (a line typed in an app's bar belongs to that window: the Terminal does not echo it, as the TUI does not)
 		case "output": if (!ev.q) output(ev); break;      // (the question window has the rest of a held answer's text; the log keeps its `ask`)
 		case "say": say("say", `${ev.brain || "brain"}: ${ev.text}`); break;
 		case "ui": if (ready) void card(ev); break;      // (not the replay of what was drawn before this page came)

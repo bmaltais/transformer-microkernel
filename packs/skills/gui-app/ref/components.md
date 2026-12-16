@@ -34,4 +34,4 @@ buttons (right, left)           side of the title bar buttons             -     
 wallpaper (gradient, plain, dots)   the desktop background                -                                          -
 density (compact, normal, roomy)    spacing and line height of blocks     the gap between things                     the padding
 A value out of range or unknown is refused with the range, so a saved value always shows. A "-" is a setting with nothing to change there.
-To see a change: the page applies it within a second; look at it with the use action of an app, or ask the person.
+To see that a change took: the page applies it within a second; then `cat /sys/ui/desktop` (the `look:` under each window and the desk's) or `cat /sys/ui/NAME/layout` (a face's `look:`) says what is drawn now.

@@ -83,6 +83,9 @@ def test_a_face_that_is_not_drawn_has_no_layout_and_one_that_fits_says_so(live, 
     assert (right, of, wrong) == (1, 1, [])
 
 
+LOOK = {"r": 18, "ctl": None, "ff": "Geist", "fs": 14, "ac": "#9b8cff", "bg": "transparent", "fg": "#f6f6f9", "gap": 12}
+
+
 def test_what_a_face_says_that_is_not_a_measure_is_dropped_and_no_brain_hears_of_it(face_page, live):
     page = face_page
     w, ui = live
@@ -100,7 +103,10 @@ def test_what_a_face_says_that_is_not_a_measure_is_dropped_and_no_brain_hears_of
                 {"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": wide[0], "controls": [], "errors": []},
                 {"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": "t", "controls": wide[1], "errors": []},
                 {"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": "t", "controls": [{"k": "button", "l": "y", "x": 0, "y": 0, "w": 1, "h": 1, "p": [["bogus", "z"]]}], "errors": []},
-                {"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": "t", "controls": [], "errors": [], "extra": 1}):
+                {"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": "t", "controls": [], "errors": [], "extra": 1},
+                # everything right but the look (what a face says of its own looks is data too, and not trusted to be small or well made)
+                *({"tmk": "seen", "rev": 1, "w": 5, "h": 5, "sw": 5, "sh": 5, "text": "t", "controls": [], "errors": [], **({"look": {**LOOK, **bad}} if bad is not None else {})}
+                  for bad in (None, {"extra": 1}, {"ff": "f" * 61}, {"ac": "red"}, {"bg": "url(x)"}, {"r": -1}, {"r": 1.5}, {"ctl": "11"}, {"gap": 10**5}))):
         assert forge(msg) == 1
     page.pump(0.5)
     assert page.eval("window.__posts") == 0 and w.desk.seen("pad")[0] is good      # none of them reached the server

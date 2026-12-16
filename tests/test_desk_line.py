@@ -1,5 +1,5 @@
 """The input bar of an app's window on the real page (/desk/, headless chromium): a definition's `line` gives its window a bar of the page's own, below the face's frame, that
-runs what a person types as a line of the main prompt; the output is in the app and in the Terminal's log; and nothing a face sends can make a line. Server side:
+runs what a person types as a line of the main prompt; the output is in the app, and neither it nor the line is in the Terminal's log; and nothing a face sends can make a line. Server side:
 tests/test_app_line.py. Skipped without chromium or a build."""
 # ruff: noqa: F811 - a fixture imported from another test file is named again as the argument that asks for it
 import sys
@@ -59,8 +59,9 @@ def test_the_bar_sits_below_the_frame_outside_it_and_a_typed_line_runs_into_the_
     until(page, "the output in the app's state", lambda: "ran ls" in out_of(w, wid))
     assert out_of(w, wid) == "$ ls\nran ls\n\n" and w.rt.calls == ["ls"] and w.ck.history == ["ls"]
     until(page, "the output in the face", lambda: in_face(page, "document.getElementById('o').textContent") == "$ ls\nran ls\n\n")      # the face redrew with it
-    until(page, "the turn's end in the Terminal", lambda: "tmk> ls" in "".join(page.eval("[...document.querySelectorAll('.tmk-log .tmk-l.in')].map((e) => e.textContent)")) and "⏳" not in page.eval("document.title"))
-    assert not any("ran ls" in t for t in page.eval("[...document.querySelectorAll('.tmk-log .tmk-l')].map((e) => e.textContent)"))      # the turn belongs to the window: its output is not printed in the main terminal (its line, and the busy mark between `input` and `done`, are)
+    until(page, "the turn's end", lambda: "ran ls" in out_of(w, wid) and "⏳" not in page.eval("document.title"))
+    log = page.eval("[...document.querySelectorAll('.tmk-log .tmk-l')].map((e) => e.textContent)")
+    assert not any("ran ls" in t or "tmk> ls" in t for t in log), log      # the turn belongs to the window: neither its output nor the line it came from is printed in the main terminal (the TUI prints neither)
     assert page.eval(f"document.querySelector({bar(wid)!r}).value") == ""      # what was sent is gone from the bar
 
 

@@ -104,6 +104,7 @@ def face_control(face, what, label):
     return (n, c), ""
 
 
+LOOK_FONT = 60      # the longest font family a look says (tmk/webui.py `_win_look`, `_face_look`; settings.ts SCENE_MAX.font and the bridge's `look` are the page's side)
 DESK_WINDOWS, DESK_DOCK, DESK_ERRORS, DESK_TEXT, DESK_TITLE, DESK_TILE = 40, 40, 5, 200, 120, 80      # the most that a page's account of its desktop holds (tmk/webui.py `_scene` checks them again; settings.ts SCENE_MAX is the page's side)
 DESKTOP = "desktop"      # /sys/ui/desktop: no app has this name in /sys/ui
 WEB_LABEL = "[web]"      # said first in the title of what web text shaped (desktop/overlay/settings.ts WEB_LABEL: the page shows it so)
@@ -187,16 +188,27 @@ def desktop(view):
                 notes.append("covered by " + ", ".join(f"{a} ({_pct(p)} %)" for a, p in by) + (f"; {_pct(_share(rect, [r for _, r in above]))} % hidden in all" if len(by) > 1 else ""))
             if page[0] and page[1] and rect[2] * rect[3] and (out := 1 - _share_in(rect, page)) >= 0.005:
                 notes.append(f"{_pct(out)} % off the page")
-        lines.append(f"{name} {_quoted(title)}{after} at {w['x']},{w['y']} {w['w']}x{w['h']}" + "".join(f"; {x}" for x in notes))
+        lines.append(f"{name} {_quoted(title)}{after} at {w['x']},{w['y']} {w['w']}x{w['h']}" + "".join(f"; {x}" for x in notes) + (f"\n  {_win_look(w['look'])}" if w.get("look") else ""))
     head = f"windows, top first (the desktop as page {view['page']} said it {int(view['age'])} s ago" + (f", the newest of {view['pages']} pages" if view["pages"] > 1 else "") + "):"
     # (the page's errors lower no trust: KW.errors holds only the desk page's own errors, from early.js's `error` and `unhandledrejection`; faces and html blocks are sandboxed. An exception message of the
     # page must never carry frame or state data, for nothing here labels it.)
     tail = [*["focus: no window"] * (not view["focused"]), f"page {page[0]}x{page[1]} px" + ("; narrow: one window shows at a time" if view["compact"] else ""),
+            *([f"look: wallpaper {k['wall']}, accent {k['accent']}, theme {k['scheme']}"] if (k := view.get("look")) else []),
             "dock: " + (", ".join(_quoted(t) for t in view["dock"]) or "empty"), *([f"page error: {_quoted(e)}" for e in view["errors"]] or ["page errors: none"])]
     body, foot = "\n".join(lines or ["(no window)"]), "\n".join(tail)
     if len(body) > (room := SCREEN_MAX - len(head) - len(foot) - 100):      # (the page, the Dock and the errors are the part that a long list of windows must not cut)
         body = body[:max(room, 0)] + f"\n(cut: the list of {len(lines)} windows is longer than a file holds)"
     return _cut(f"{head}\n{body}\n{foot}") + "\n", low, app
+
+
+def _win_look(k):
+    """How the page drew a window's frame, as it measured it (`desktop/overlay/scene.ts` `frameLook`): one short line, in the words of /etc/style (radius, title, shadow, opacity, buttons)."""
+    return f"look: corners {k['r']}px, title bar {k['tb']}px, shadow {k['sh']}, glass {k['glass']} %, font {_quoted(k['ff'])} {k['fs']}px, buttons {k['btn']}"
+
+
+def _face_look(k):
+    """How a face's page looks to itself, as its bridge measured it: the corners the face's `--r` gives and a control's, the text, the colours and the gap. Data at the app's trust (a face may say what it likes)."""
+    return (f"look: corners {k['r']}px" + (f" (controls {k['ctl']}px)" if k["ctl"] is not None else "") + f", font {_quoted(k['ff'])} {k['fs']}px, text {k['fg']} on {k['bg']}, accent {k['ac']}, gap {k['gap']}px")
 
 
 def _covering(rect, above):
@@ -266,7 +278,7 @@ def layout(report, frame):
     """The text of the layout file."""
     if (report or {}).get("face"):
         head, lines, errors = _face(report)
-        return _cut("\n".join([head, *(line + "".join(f"; {w}" for w in ws) for line, ws in lines), *([f"error: {frame['error']}"] if frame.get("error") else []), *errors])) + "\n"      # (200 controls are more than a file holds: cut as `screen` is)
+        return _cut("\n".join([head, *([_face_look(k)] if (k := report["face"].get("look")) else []), *(line + "".join(f"; {w}" for w in ws) for line, ws in lines), *([f"error: {frame['error']}"] if frame.get("error") else []), *errors])) + "\n"      # (200 controls are more than a file holds: cut as `screen` is)
     errors, wrong = _said(report, frame.get("error"))
     if report is None or frame.get("face") and not frame["face"]["view"]:      # (a face and no view: the one line that the terminal draws is no drawing of it)
         return "\n".join([NOT_DRAWN.strip(), *errors]) + "\n"

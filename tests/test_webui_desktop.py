@@ -164,10 +164,11 @@ def test_a_report_of_the_page_is_numbers_and_the_ids_of_the_frame_and_its_types_
 # ---- how the page measured a face (roadmap 3a): strict keys, limits, only for the frame that is shown ------------------------------------------
 FACED = {"title": "Faced", "state": {"n": 0}, "on": {"inc": {"do": [{"set": {"n": "=n + 1"}}]}}, "face": "<button data-call=inc>Add</button>"}
 CONTROL = {"k": "button", "l": "Add", "x": 10, "y": 20, "w": 80, "h": 30, "p": [["cut", "5 px past the right"]]}
+FACE_LOOK = {"r": 18, "ctl": 11, "ff": "Geist Variable", "fs": 14, "ac": "#9b8cff", "bg": "transparent", "fg": "#f6f6f9", "gap": 12}      # how the face's root looks to itself (the bridge's `look`)
 
 
 def seen_body(w, wid, **kw):
-    return {"win": wid, "rev": w.win(wid)["frame"]["rev"], "page": "page-of-a-tab", "after": "", "cols": 40, "rows": 12, "w": 320, "h": 200, "sw": 320, "sh": 200, "text": "Add", "controls": [CONTROL], "errors": ["boom"], **kw}
+    return {"win": wid, "rev": w.win(wid)["frame"]["rev"], "page": "page-of-a-tab", "after": "", "cols": 40, "rows": 12, "w": 320, "h": 200, "sw": 320, "sh": 200, "text": "Add", "controls": [CONTROL], "errors": ["boom"], "look": FACE_LOOK, **kw}
 
 
 def test_a_measure_of_a_face_is_kept_as_the_layout_and_one_that_is_not_as_it_should_be_is_refused_and_leaves_the_last_as_it_was(site):
@@ -178,6 +179,7 @@ def test_a_measure_of_a_face_is_kept_as_the_layout_and_one_that_is_not_as_it_sho
     assert post(ui, "desk_seen", body)[0] == 200
     report, frame, _ = w.desk.seen("faced")
     assert (report["cols"], report["rows"], report["face"]["controls"]) == (40, 12, [CONTROL]) and "face.1 button \"Add\" at 10,20 80x30; cut by the window edge (5 px past the right)" in uifiles.layout(report, frame)
+    assert 'look: corners 18px (controls 11px), font "Geist Variable" 14px, text #f6f6f9 on transparent, accent #9b8cff, gap 12px' in uifiles.layout(report, frame).splitlines()[1:2]      # (one line, under the head)
     long = {**CONTROL, "l": "x" * 81}
     bad = [{**body, "x": 1}, {k: v for k, v in body.items() if k != "text"}, {**body, "rev": True}, {**body, "cols": 0}, {**body, "rows": 1001}, {**body, "w": 0}, {**body, "sw": -1}, {**body, "sh": 1.5},
            {**body, "text": "x" * 6001}, {**body, "text": 5}, {**body, "errors": ["e"] * 6}, {**body, "errors": ["e" * 201]}, {**body, "errors": "boom"}, {**body, "win": "w1;"},
@@ -185,11 +187,15 @@ def test_a_measure_of_a_face_is_kept_as_the_layout_and_one_that_is_not_as_it_sho
            {**body, "controls": [{**CONTROL, "k": "script"}]}, {**body, "controls": [{**CONTROL, "k": "tmk-" + "a" * 31}]}, {**body, "controls": [{**CONTROL, "x": 10**7}]},
            {**body, "controls": [{**CONTROL, "w": -1}]}, {**body, "controls": [{**CONTROL, "p": [["bogus", "z"]]}]}, {**body, "controls": [{**CONTROL, "p": [["cut", "z" * 61]]}]},
            {**body, "controls": [{**CONTROL, "p": [["cut", "a"]] * 5}]}, {**body, "controls": [{**CONTROL, "p": [["cut"]]}]}, {**body, "controls": [{**CONTROL, "x": True}]},
-           {**body, "page": "short"}, {**body, "page": "p" * 65}, {**body, "page": "a page; of a tab"}, {**body, "page": "p\u00e4ge-of-a-tab"}, {**body, "after": "a token; of a press"}, {**body, "after": "t" * 65}, {k: v for k, v in body.items() if k != "after"}]
+           {**body, "page": "short"}, {**body, "page": "p" * 65}, {**body, "page": "a page; of a tab"}, {**body, "page": "p\u00e4ge-of-a-tab"}, {**body, "after": "a token; of a press"}, {**body, "after": "t" * 65}, {k: v for k, v in body.items() if k != "after"},
+           {k: v for k, v in body.items() if k != "look"}, {**body, "look": None}, {**body, "look": "round"}, {**body, "look": {**FACE_LOOK, "extra": 1}}, {**body, "look": {k: v for k, v in FACE_LOOK.items() if k != "gap"}},
+           {**body, "look": {**FACE_LOOK, "r": -1}}, {**body, "look": {**FACE_LOOK, "r": 1.5}}, {**body, "look": {**FACE_LOOK, "r": True}}, {**body, "look": {**FACE_LOOK, "fs": 10**5}}, {**body, "look": {**FACE_LOOK, "ctl": "11"}},
+           {**body, "look": {**FACE_LOOK, "ff": "f" * 61}}, {**body, "look": {**FACE_LOOK, "ff": 5}}, {**body, "look": {**FACE_LOOK, "ac": "red"}}, {**body, "look": {**FACE_LOOK, "bg": "#12345"}}, {**body, "look": {**FACE_LOOK, "fg": "#FFFFFF"}},
+           {**body, "look": {**FACE_LOOK, "fg": "url(x)"}}]
     for one in bad:
         assert post(ui, "desk_seen", one)[0] == 400, one
     assert w.desk.seen("faced")[0] is report                                              # none of them was taken
-    assert post(ui, "desk_seen", {**body, "controls": [{**CONTROL, "k": "tmk-switch"}] * 200, "text": "x" * 6000})[0] == 200      # the most it may hold
+    assert post(ui, "desk_seen", {**body, "controls": [{**CONTROL, "k": "tmk-switch"}] * 200, "text": "x" * 6000, "look": {**FACE_LOOK, "ctl": None, "ff": "f" * 60, "bg": "#11223344"}})[0] == 200      # the most it may hold
     assert post(ui, "desk_seen", {**body, "rev": body["rev"] + 1, "cols": 41})[0] == 200 and w.desk.seen("faced")[0]["cols"] == 40     # not the newest frame: nothing to say
     assert post(ui, "desk_seen", {**body, "win": "w99"})[0] == 200                       # a window that is gone: ignored
 
