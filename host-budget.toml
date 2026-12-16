@@ -189,7 +189,7 @@ why = "the look slice: the page's measure of how its windows, the desk and a fac
 
 [[raise]]
 date = "2026-12-15"
-pr = 0      # TODO: the number of the pull request that merges feat/desk-shot
+pr = 163
 by = 510
 service = "draw"
 why = "a brain that reads images looks at the desk: a headless chromium copy of /desk/ is the only thing that draws the page (tmk/shot.py, about 130: one at a time, the target window on top; the DevTools client tmk/cdp.py, about 220, moved from tests/ so the tests and the service share it), and the server must make that copy a reader, not a second user (webui.py viewer token, no transcript for it, about 40; desktop.py, cockpit.py and uifiles.py carry the word, the picture, the cap of four a turn and the file shot.png, about 120)"
