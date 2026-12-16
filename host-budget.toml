@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40379
+lines = 40388
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -383,3 +383,10 @@ pr = 195
 by = 136
 service = "files"
 why = "a world follows shipped upgrades of skills, elements and apps: an own entry that is a copy of a shipped version (the digest of each is in state/shipped-seen) stops masking the shipped item at a start; the host decides it because a layer file cannot tell what the repo ships or which versions this world was offered; OS route considered: the layers are the only copy of an entry, and the compare needs the repo's folders"
+
+[[raise]]
+date = "2026-12-16"
+pr = 196
+by = 9
+service = "engine"
+why = "a line the engine aborts and rolls back (token or time limit, cancel) gave exit 0 and printed nothing, so an app said Copied for a copy that never happened: Runtime.run now gives 124 or 130 and one reason line (line_abort), and Cockpit puts it in `done`; OS route considered: the kernel never sees an aborted line (the engine restores the pre-line state, exit_status included), so only the host that watches the engine can say it"

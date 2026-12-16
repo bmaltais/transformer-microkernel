@@ -209,9 +209,9 @@ def test_a_delete_click_in_files_removes_the_file_at_once_with_no_brain_and_the_
         ck.close()
 
 
-def _files(tmp_path, app=FILES_DELETE):
-    """(the cockpit, the desktop, the Files window, what the page was sent for it): two files in /notes."""
-    rt = Runtime(str(tmp_path / "state"))
+def _files(tmp_path, app=FILES_DELETE, **limits):
+    """(the cockpit, the desktop, the Files window, what the page was sent for it): two files in /notes. `limits`: the Runtime's."""
+    rt = Runtime(str(tmp_path / "state"), **limits)
     ck = C.Cockpit(rt, FakeRouter([FakeBrain("b", [])]), DirStore(tmp_path / "docs"))
     rt.run("mkdir /notes")
     rt.put_files({"/notes/a.txt": b"one\n"})
@@ -283,5 +283,21 @@ def test_failed_hears_the_last_line_of_what_the_kernel_printed_and_at_most_200_c
         _click_del(desk, wid, path="/notes/" + "n" * 300)
         assert _wait(lambda: sent[-1]["note"].startswith("Not deleted: /notes/n")), sent
         assert sent[-1]["note"].startswith("Not deleted: /notes/nnn") and len(sent[-1]["note"].split(": ", 2)[2]) <= 200
+    finally:
+        ck.close()
+
+
+def test_a_line_the_runtime_aborts_gives_the_rest_of_the_handler_up_and_failed_hears_the_reason(tmp_path):
+    """The owner's Files `cpy` (a copy of a big file hit the turn's token limit and was rolled back): the line gave exit 0 and printed nothing, so the handler said "Copied".
+    Now the aborted line fails: 124 and a reason line, `failed` hears it, and the note behind the line is never set."""
+    big = "cat " + "/notes/big " * 8 + "> /notes/copy"
+    app = {**FILES_DELETE, "on": {**FILES_DELETE["on"], "cpy": {"args": ["path", "where"], "do": [{"run": big, "failed": {"on": "bad", "with": ["=path"]}}, {"set": {"note": "Copied"}}]}}}
+    ck, desk, wid, sent = _files(tmp_path, app, turn_max_tokens=60_000)
+    try:
+        ck.runtime.put_files({"/notes/big": (b"y" * 99 + b"\n") * 100})
+        _click_del(desk, wid, name="cpy")
+        assert _wait(lambda: sent and sent[-1]["note"].startswith("Not deleted: /notes/a.txt: ")), sent
+        assert "was aborted (max_tokens) and its state rolled back" in sent[-1]["note"] and not any(s["note"] == "Copied" for s in sent), sent[-1]["note"]
+        assert not any(p.endswith("copy") for p in ck.runtime.paths("/notes/"))      # rolled back
     finally:
         ck.close()
