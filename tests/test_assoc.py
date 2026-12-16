@@ -181,6 +181,17 @@ def test_nothing_is_written_until_something_is_learned_and_an_unchanged_layer_is
     assert a2 == a and abi == H and note == ""
 
 
+def test_a_layer_saved_with_fewer_slots_gets_the_room_of_today_when_it_loads(tmp_path):
+    st, f = _lf(tmp_path, capacity=4)
+    a, _, _ = f.load()
+    a.write(addr("x"), (), val("1"))
+    assert f.save(a) and f.load()[0].capacity == 4
+    bigger = A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 32, ok, lambda v: [v["text"]])
+    b, _, _ = bigger.load()
+    assert b.capacity == 32 and list(b.slots) == list(a.slots)
+    assert A.LayerFile(st, "t.tmk", L.LayerType.MEMORY, H, 2, ok, lambda v: [v["text"]]).load()[0].capacity == 4      # never smaller than what it was saved with
+
+
 def test_the_previous_generation_becomes_a_private_slot_once_per_session(tmp_path):
     st, f = _lf(tmp_path)
     a, _, _ = f.load()

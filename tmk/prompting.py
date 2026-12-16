@@ -10,9 +10,9 @@ from .gate import clip
 REPAIRS = 2                        # times a brain is asked again with the exact error of its answer
 ROUNDS = 20                        # times a brain may look at its results and go on in a turn: a brain that tests an app presses its buttons at several sizes, a round each; the Stop button, the silence limit and the gate bound a turn, not this
 REQUEST_ROUNDS = 3                 # the same for an app's request to the brain service: a fetch loop that only reads pages stops early
-FETCH_FEEDBACK = 32_000            # characters of one fetched page that go back to the brain (a 5-item GitHub JSON is ~25 000)
-ACTIONS_MAX = 40_000               # characters of "what already ran" in a prompt (room for one full fetch plus the other results)
-ATTACHMENT_CHARS = 8000            # characters of one text attachment in a prompt
+FETCH_FEEDBACK = 64_000            # characters of one fetched page that go back to the brain (a 5-item GitHub JSON is ~25 000)
+ACTIONS_MAX = 100_000              # characters of "what already ran" in a prompt (room for one full fetch plus the other results)
+ATTACHMENT_CHARS = 32_000            # characters of one text attachment in a prompt
 WHY_FAIL, WHY_TRANSPORT = 600, 300       # the room each part of one brain's reason gets in the transcript's error, so that a long one cannot push out another
 _TEXT_TYPES = {"application/json", "application/xml", "application/javascript", "application/x-yaml", "application/toml"}
 

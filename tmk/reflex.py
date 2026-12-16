@@ -35,7 +35,7 @@ POINTERS = frozenset(["it", "it's", "that", "that's", "this", "them", "those", "
 REPLIES = frozenset(["yes", "yep", "yeah", "y", "ok", "okay", "sure", "go", "go on", "go ahead", "continue", "next", "more", "proceed", "do so",
                      "please"])   # an answer to a brain's question, whatever the folder: the same words mean something else each time
 CORRECTIONS = frozenset(["no", "nope", "wrong", "actually", "oops", "sorry", "stop", "cancel"])
-MAX_LINE, MAX_CMDS, MAX_CMD_BYTES = 400, 16, 2000
+MAX_LINE, MAX_CMDS, MAX_CMD_BYTES = 1000, 32, 8000
 SUMMARY = ("Lines a brain answered the same way again and again, run without a brain from now on. "
            "Private: it holds your lines and commands, and is never exported.")
 # How the layer is used, as the manifest says it. `:reflexes` is a line of the cockpit's _META, "?line" is read by dialect.interpret, and the

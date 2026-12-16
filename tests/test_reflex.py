@@ -94,7 +94,7 @@ def test_drop_removes_a_reflex(st):
     ("i meant list files", ["ls"]), ("list files", []), ("", ["ls"]), ("list files", ["nosuch"]), ("list files", ["ls | nosuch"]),
     ("list files", ["ls |"]), ("my password is x", ["echo hi"]), ("say hi", ["echo ghp_abcdefghijklmnopqrstuvwxyz0123"]),
     ("build the tool", ["tc a.c"]), ("verify", ["tas x"]), ("save the tool", ["persist x"]), ("poke it", ["write a 00"]),
-    ("run post", ["post 1"]), ("list files", ["ls", "tc x"]), ("x " * 300, ["ls"]), ("list files", ["ls"] * 20),
+    ("run post", ["post 1"]), ("list files", ["ls", "tc x"]), ("x " * (R.MAX_LINE // 2 + 1), ["ls"]), ("list files", ["ls"] * (R.MAX_CMDS + 1)),
     ("remove it", ["rm a.txt"]), ("clean up", ["rm a.txt"]), ("delete a.txt", ["rm a.txt"]), ("delete a.txt", ["rm a.txt b.txt"]),
     ("clean the folder", ["ls; rm a.txt"]), ("save hi", ["echo hi > out.txt"]), ("write hi to a.txt", ["echo hi > a.txt"]),
     ("note hi", ["echo hi >> log"]), ("delete files", ["rm -r a"]), ("count a.txt", ["cat a.txt | rm x"]),   # destructive: never learned

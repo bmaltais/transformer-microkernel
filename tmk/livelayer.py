@@ -108,7 +108,7 @@ def shipped_in(root, parse):
             for here, _, names in sorted(os.walk(top)):
                 for f in sorted(names):
                     with open(os.path.join(here, f), encoding="utf-8") as fh:
-                        files[os.path.relpath(os.path.join(here, f), top).replace(os.sep, "/")] = fh.read(65537)
+                        files[os.path.relpath(os.path.join(here, f), top).replace(os.sep, "/")] = fh.read(1 << 20)
             out[name] = parse(name, files)
         except (OSError, ValueError, UnicodeDecodeError):
             continue

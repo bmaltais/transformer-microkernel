@@ -70,7 +70,7 @@ def test_the_first_copula_wins_and_a_repeat_is_already_known(st):
 
 
 @pytest.mark.parametrize("text, why", [
-    ("what is my editor?", "question"), ("", "nothing"), ("   ", "nothing"), ("x" * 401, "at most 400"), ("a\x01b", "control"), ("a\x7fb", "control"),
+    ("what is my editor?", "question"), ("", "nothing"), ("   ", "nothing"), ("x" * (M.MAX_TEXT + 1), f"at most {M.MAX_TEXT}"), ("a\x01b", "control"), ("a\x7fb", "control"),
 ])
 def test_what_is_not_a_fact_is_refused_with_a_reason(st, text, why):
     m = M.Memory(st, H)

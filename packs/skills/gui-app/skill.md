@@ -1,6 +1,6 @@
 ---
 name: gui-app
-when: create or open an app, window, widget, dock, panel, tally, button, tracker, calculator, timer, clock; face, look, color; put on a key; pretty (not a terminal app)
+when: create or open an app, window, widget, dock, panel, tally, button, tracker, calculator, timer, clock; face, look, color; put on a key; pretty (not a terminal app); change the look of apps and their elements: switches, stars, buttons
 ---
 An app to look at and click has "face" in place of "view" (leave "view" out): one string of plain HTML, CSS and JS, no framework, no network. State, data, handlers, keys and triggers stay as they are and hold all that must last. An app "in the terminal" (top, a console, a log) has "view". Both only when asked.
 

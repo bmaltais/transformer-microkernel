@@ -39,8 +39,8 @@ from .selfcheck import RESERVED
 from .ui_schema import UIError, validate_payload
 from .uilayer import APP_NAME
 
-MAX_ACTIONS = 8
-USE_LINES, USE_CHARS = 20, 500      # a `use` has at most this many lines, each this long (checked when it runs, `Cockpit._do_use`: a bad one fails that action alone)
+MAX_ACTIONS = 32
+USE_LINES, USE_CHARS = 100, 500      # a `use` has at most this many lines, each this long (checked when it runs, `Cockpit._do_use`: a bad one fails that action alone)
 MAX_CMD = 500           # kernel ARGCAP is 512
 MAX_SOURCE = FCAP - 1     # a kernel file holds FCAP bytes
 MAX_DOC = 64 * 1024

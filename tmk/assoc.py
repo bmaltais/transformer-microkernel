@@ -53,8 +53,8 @@ MAGIC = b"ASC1"
 HEAD = struct.Struct("<4sIQI")
 ROW = struct.Struct("<IQdBHHI")
 MAX_CAPACITY = 4096
-MAX_FEATURES = 256        # per head and slot
-MAX_VALUE = 4096          # bytes of JSON per slot
+MAX_FEATURES = 1024       # per head and slot: one per word of a fact, so a fact of about 1000 words (n_address is a u16)
+MAX_VALUE = 32768         # bytes of JSON per slot (a fact of 2000 characters in a script of 4 bytes each fits twice)
 MAX_STRENGTH = 8.0
 HALF_LIFE = 200.0         # ticks (writes and reinforcements) after which a slot has half its strength
 FLOOR = 0.05              # an unpinned slot below this effective strength is dropped
@@ -176,7 +176,7 @@ class Assoc:
         weakest unpinned slot, and with all pinned raises LayerFull."""
         address, content = tuple(sorted(set(address))), tuple(sorted(set(content)))
         if not address or len(address) > MAX_FEATURES or len(content) > MAX_FEATURES:
-            raise ValueError("a layer key must have 1 to 256 features")
+            raise ValueError(f"a layer key must have 1 to {MAX_FEATURES} features")
         if len(_dump(value)) > MAX_VALUE:
             raise ValueError("the value is too big for a slot")
         strength = min(max(float(strength), 0.0), MAX_STRENGTH)
@@ -340,6 +340,7 @@ class LayerFile:
             self._clear_tmp()
             (assoc, abi), note = load_or_recover(self.state, self.path, self.type, decode, lambda: (Assoc(self.capacity), None),
                                                  mode=MODE, restored="restored rollback slot", fresh="starting empty")
+        assoc.capacity = max(assoc.capacity, self.capacity)      # a layer saved when the room was smaller gets the room of today (no slot moves)
         return assoc, abi, note or ""
 
     def _body(self, assoc):

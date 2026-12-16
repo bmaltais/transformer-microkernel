@@ -103,8 +103,8 @@ def test_the_layer_survives_a_restart_and_an_outside_edit_is_picked_up(tmp_path)
     ("e1", own(css="a{b:url(x)}"), "may not hold url"), ("e1", own(css="@import 'x';"), "may not hold @import"), ("e1", own(css="a{b:c}</style><script>1</script>"), "may not hold </"),
     ("e1", own(css="a{content:'\\75rl(x)'}"), "backslash"), ("e1", own(css=" "), "css of e1 must be text"), ("e1", own(use=""), "`use` of e1 must be text"),
     ("e1", own(js="document.write('</script>')"), "js of e1 may not hold </"), ("e1", own(js="x = '<!--'"), "js of e1 may not hold <!--"), ("e1", own(js=3), "js of e1 is JS text|must be text"),
-    ("e1", own(use="a\nb"), "plain text on one line"), ("e1", own(use="x" * 201), "at most 200"), ("e1", own(css="a{b:c}" * 3000), "at most 16"),
-    ("e1", own(css="a{b:c}" * 1600, js="x=1;" * 1800), "at most 16 KB in all"), ("e1", {**own(), "by": "nobody"}, "needs by"), ("e1", {**own(), "extra": 1}, "no setting called extra"),
+    ("e1", own(use="a\nb"), "plain text on one line"), ("e1", own(use="x" * (C.USE_MAX + 1)), f"at most {C.USE_MAX}"), ("e1", own(css="a{b:c}" * 13000), f"at most {C.TEXT_MAX}"),
+    ("e1", own(css="a{b:c}" * 7000, js="x=1;" * 9000), f"at most {C.ELEMENT_MAX // 1024} KB in all"), ("e1", {**own(), "by": "nobody"}, "needs by"), ("e1", {**own(), "extra": 1}, "no setting called extra"),
 ])
 def test_an_element_that_is_not_valid_is_refused_and_the_file_is_as_it_was(layer, name, entry, why):
     put(layer, "keep", own())
@@ -116,7 +116,7 @@ def test_an_element_that_is_not_valid_is_refused_and_the_file_is_as_it_was(layer
 
 @pytest.mark.parametrize("css", ["@import 'x.css';", "@ import url(x)", "a{background:url(x.png)}", "a{b:URL (x)}", "a{b:image-set('x' 1x)}", "@font-face{src: local(x)}",
                                  "a{b:c}</style><script>1</script>", "a{content:'\\75rl(x)'}", "a{background:src(x)}", "a{background:SRC (x)}", "a{background:image(x)}", "a{background:-webkit-image (x)}", "a{b:u/**/rl(x)}",
-                                 "x" * (16 * 1024 + 1), "/* </style><script>fetch('x')</script> */",      # the HTML parser ignores CSS comments: this leaves the style and runs
+                                 "x" * (C.TEXT_MAX + 1), "/* </style><script>fetch('x')</script> */",      # the HTML parser ignores CSS comments: this leaves the style and runs
                                  'a{content:"/*"} b{background:url(https://e/x)} c{content:"*/"}'])      # a string that holds comment marks hides the url from a check of the uncommented text
 def test_the_css_check_refuses_what_loads_something_or_leaves_the_style(css):
     assert C.css_fault(css)
@@ -124,10 +124,11 @@ def test_the_css_check_refuses_what_loads_something_or_leaves_the_style(css):
 
 def test_the_css_check_allows_what_a_look_needs():
     assert C.css_fault('@property --sx{syntax:"<length>";inherits:false;initial-value:0px} a>b{color:light-dark(#fff,#000)} @media(max-width:480px){a{b:c}}') is None
-    assert C.css_fault(5) and C.js_fault(5) and C.js_fault("x" * (16 * 1024 + 1)) and C.js_fault("a </script>") and C.js_fault("a <!-- b") and C.js_fault("if (a < b && c > d) {}") is None
+    assert C.css_fault(5) and C.js_fault(5) and C.js_fault("x" * (C.TEXT_MAX + 1)) and C.js_fault("a </script>") and C.js_fault("a <!-- b") and C.js_fault("if (a < b && c > d) {}") is None
 
 
-def test_the_sizes_are_capped_in_all_and_in_number(layer, tmp_path):
+def test_the_sizes_are_capped_in_all_and_in_number(layer, tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "ALL_MAX", 96 * 1024), monkeypatch.setattr(C, "MAX_ELEMENTS", 48)      # the check, at small numbers
     for i in range(6):      # 6 x 15 KB of the elements that are on is over 96 KB with what ships
         put(layer, f"e{i}", own(css="a{b:c}" * 2400)) if i < 5 else None
     with pytest.raises(C.ComponentsError, match="at most 96 KB"):
@@ -141,6 +142,7 @@ def test_the_sizes_are_capped_in_all_and_in_number(layer, tmp_path):
 
 
 def test_a_file_is_read_against_its_own_elements_alone_and_a_change_against_them_with_what_ships(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "ALL_MAX", 96 * 1024), monkeypatch.setattr(C, "MAX_ELEMENTS", 48)      # the check, at small numbers
     assert len(C.shipped()) < C.MAX_ELEMENTS and sum(len(e.css) + len(e.js or "") for e in C.shipped().values()) <= C.ALL_MAX - 3 * 16 * 1024      # room is left for the user's own
     big, full = {f"e{i}": own(css="a{b:c}" * 2400) for i in range(6)}, {f"e{i}": own() for i in range(C.MAX_ELEMENTS)}
     for n, own_elements in (("size", big), ("count", full)):      # past the totals only with what ships: a later tmk may ship more, and the user's file stays good

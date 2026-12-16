@@ -25,7 +25,7 @@ from .manifest import Change, commit
 from .userfs import StateDir, load_or_recover
 
 MODE = 0o600
-MAX_BYTES = 4 << 20
+MAX_BYTES = 16 << 20      # a document is read whole into memory: a bound against a hostile file, not against a person
 MAX_DEPTH = 32
 
 

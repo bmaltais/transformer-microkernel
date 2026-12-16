@@ -38,7 +38,7 @@ from .security import Trust
 NAME = "components.tmk"
 ELEMENT_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 CORE = ("tokens", "base")              # first in every face, replaced but never turned off
-USE_MAX, TEXT_MAX, ELEMENT_MAX, ALL_MAX, MAX_ELEMENTS = 200, 16 * 1024, 16 * 1024, 96 * 1024, 48
+USE_MAX, TEXT_MAX, ELEMENT_MAX, ALL_MAX, MAX_ELEMENTS = 1000, 64 * 1024, 64 * 1024, 512 * 1024, 96      # `use` is a line of the gui-app skill per element on (96 KB at worst); ALL_MAX is what every face loads
 FIELDS = ("use", "css", "js", "example")
 STYLE_PART = "_style"      # the style of the settings (tmk/style.py face_css), after the accent's
 ACCENT_PART = "_accent"      # the name of that style in a frame (an element is never called this: ELEMENT_NAME has no underscore)
