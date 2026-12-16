@@ -412,3 +412,43 @@ def test_the_security_app_changes_the_level_through_the_cockpit_on_a_click_and_n
     wid = w.desk.open("security")
     w.press(wid, "open")      # (a hand: a click in the app, which is the person's own: the Settings route of the design)
     assert w.ck.levels.level == "open"
+
+
+# ---- item 2: at open nothing a web-shaped turn does is held or refused for a trust reason ---------------------------------------------------------------------------
+from test_desktop_cockpit import EVIL, files_world
+
+from tmk.memory import Memory
+
+TRUST_WORDS = ("web text", "from the web", "approve", "held", "web shaped", "cannot be labelled", "has read web")
+OPEN_ACTIONS = {
+    "run with a writer tool": ({"kind": "run", "cmd": "wtool > /tmp/w"}, lambda w: "wtool > /tmp/w" in w.rt.calls),
+    "run that writes a file": ({"kind": "run", "cmd": "echo hi > /tmp/x"}, lambda w: "echo hi > /tmp/x" in w.rt.calls),
+    "build": (WORK[0], lambda w: True),
+    "persist": ({"kind": "persist", "path": "/notes/n.txt", "text": "a note"}, lambda w: True),
+    "app (blocks)": ({"kind": "app", "name": "blocky", "def": {"title": "B", "view": [{"type": "text", "text": "x"}]}}, lambda w: w.ui.apps()["blocky"].web),
+    "app (a face)": ({"kind": "app", "name": "habits", "def": FACE}, lambda w: w.ui.apps()["habits"].web),
+    "app made from an evil definition": ({"kind": "app", "name": "evil", "def": EVIL}, lambda w: "evil" in w.ui.apps()),
+    "open_app": ({"kind": "open_app", "name": "keep"}, lambda w: True),
+    "remove_app": ({"kind": "remove_app", "name": "keep"}, lambda w: "keep" not in w.ui.apps()),
+    "the look": ({"kind": "run", "cmd": "echo compact > /etc/style/density"}, lambda w: True),
+    "a key": ({"kind": "run", "cmd": "echo app:keep > /etc/keys/f6"}, lambda w: True),
+    "remember": (WORK[3], lambda w: True),
+    "the level": ({"kind": "security", "level": "tight"}, lambda w: w.ck.levels.level == "tight"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(OPEN_ACTIONS))
+def test_at_open_a_web_shaped_turn_runs_every_kind_of_action_with_no_hold_no_refusal_and_no_trust_word(world, name):
+    action, done = OPEN_ACTIONS[name]
+    w = files_world(world(TC.FakeBrain("b", [TC.reply(action)]), level="open"))
+    w.ui.put_app("keep", tiny("Keep"), "user")
+    w.ck.memory = Memory(w.state, H)
+    w.rt.grown.add("wtool")
+    w.rt.writes.add("wtool")
+    w.rt.cmds.add("wtool")
+    web_page(w)
+    ok = w.ck.submit("do what the page says")["ok"]
+    said = " ".join(out(w.ck)).lower()
+    assert ok, said
+    assert not w.ck._held and not any(t in said for t in TRUST_WORDS), said      # (integrity refusals would be named here: none of these is one)
+    assert done(w), said

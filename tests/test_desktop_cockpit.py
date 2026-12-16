@@ -634,9 +634,9 @@ def test_what_sources_reads_is_cleaned_at_its_own_door_too():
 
 # ---- the prompt, the actions, the typed lines ----------------------------------------------------------------------------------------------
 def test_the_reference_is_short_and_its_example_builds_and_the_prompt_names_the_apps(world):
-    # the guide is the second half of the skill gui-app (what a request for an app carries), no longer in every system prompt; 6380: a request's {var} takes no list (trial 9a-2), it is sent once per conversation, and the facts line of 9b took 130 (the web-shaped app's three)
+    # the guide is the second half of the skill gui-app (what a request for an app carries), no longer in every system prompt; 6390: the security fact took 9; 6380: a request's {var} takes no list (trial 9a-2), it is sent once per conversation, and the facts line of 9b took 130 (the web-shaped app's three)
     guide = PT.app_reference()
-    assert len(guide) <= 6380 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
+    assert len(guide) <= 6390 and A.validate_app(A.EXAMPLE) and A.trial(A.EXAMPLE) == []
     assert "passed as one quoted word" in guide and '"line"?' in guide and "attach: at most 4 paths" in guide      # a run quotes a value with shell characters, an app has a line bar, and files are few
     assert json.dumps(A.EXAMPLE, separators=(",", ":")) in guide and A.source_guide() in guide      # the example and the sources it lists are the code's
     w = world()

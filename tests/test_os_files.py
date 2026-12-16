@@ -396,15 +396,16 @@ def web_page(ck, **files):
     ck.gate.labels.mark("/notes/page.txt", Trust.WEB)
 
 
-def test_a_definition_that_a_line_which_read_web_text_writes_keeps_the_web_tag_and_a_face_is_refused(ck):
+def test_a_definition_that_a_line_which_read_web_text_writes_keeps_the_web_tag_and_a_face_waits_for_the_approval_at_moderate(ck):
     web_page(ck, **{"plain.json": json.dumps(WEBDEF), "face.json": json.dumps({"title": "Calc", "face": PIN})})
     ck.desktop.ui.put_app("calc", {**WEBDEF, "title": "Mine"}, "user")
     ck.submit("cat /notes/page.txt; cat /notes/plain.json > /sys/ui/calc/definition")
     assert len(ck._held) == 1 and ck.desktop.ui.apps()["calc"].definition["title"] == "Mine"
     assert ck.submit(":approve")["ok"] and ck.desktop.ui.apps()["calc"].web and ck.desktop.ui.apps()["calc"].definition["title"] == "Web"
-    ck.submit("cat /notes/page.txt; cat /notes/face.json > /sys/ui/calc/definition")      # a face is code: not from web text, approved or not
+    ck.submit("cat /notes/page.txt; cat /notes/face.json > /sys/ui/calc/definition")      # a face is code: held like any web text, and the approval installs it (tagged web); tight refuses (tests/test_seclevel.py)
+    assert len(ck._held) == 1 and "face" not in ck.desktop.ui.apps()["calc"].definition
     ck.submit(":approve")
-    assert "face" not in ck.desktop.ui.apps()["calc"].definition and "cannot have a face" in "\n".join(texts(ck, "error"))
+    assert "face" in ck.desktop.ui.apps()["calc"].definition and ck.desktop.ui.apps()["calc"].web
 
 
 def test_a_definition_that_web_text_shaped_may_not_carry_a_credential(ck):
