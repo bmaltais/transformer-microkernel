@@ -24,7 +24,7 @@ Full method and tools: [docs/DEVELOPING-INSIDE.md](docs/DEVELOPING-INSIDE.md), `
 - Outside fixes (host Python, kernel C, the page build) only for a blocker to working inside: name the blocker, keep it quick, one focused test.
 - A limit that protects nothing is raised. Nanny rules go; the web-text gate, secrets, the user's money and unrecoverable loss stay (`Security:` commit, a test that the protection holds, a review).
 - Every improvement is a line in the improvement log of the doc.
-- Nothing built inside is lost: copy it out into `packs/apps`, `packs/skills` or `packs/devkit` before you stop.
+- Nothing built inside is lost: end every session with `tools/tmk-export/export.py` (apps, skills, components, themes, grown tools into a worktree branch; it never commits) before you stop.
 - Friction is measured: the 6-task bench, the score and the log are in the doc.
 
 ## Layers first, minimal host

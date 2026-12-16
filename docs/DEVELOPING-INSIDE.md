@@ -108,22 +108,33 @@ These are the limits of [AGENTS.md](../AGENTS.md) "Main principle", and a layer 
 
 When unsure whether a rule is a nanny rule, it is not yet one: ask for a review instead of deleting it.
 
-## 6. Keep what you build
+## 6. Keep what you build: export
 
-Nothing built inside is lost: an app, a skill or a command that exists only in a scratch state dir dies with it. Before you stop, copy what you made out into the repo, in a worktree branch and never on main:
+Nothing built inside is lost: an app, a skill or a command that exists only in a scratch state dir dies with it. **Every inside session ends with export**, in a worktree branch and never on main:
 
-| made inside | copy out to |
+```bash
+git worktree add ../tmk-NAME -b feat/NAME origin/main
+python tools/tmk-export/export.py --state-dir ~/.cache/tmk-dev/s1 --list                      # what there is: kind, name, new/changed/same/refused, by, web, repo paths
+python tools/tmk-export/export.py --state-dir ~/.cache/tmk-dev/s1 --into ../tmk-NAME [NAMES]  # write it, check it, print git diff --stat
+```
+
+`tools/tmk-export/export.py` reads a copy of the state dir's layer files (a running tmk is never read mid-write; it works while the scratch tmk is up), compares each thing the person or a brain made with the repo and writes the new and the changed ones. It never commits, pushes or merges: you read the diff, bump what it reminds you of, commit and open the PR as usual.
+
+| made inside | written to |
 |---|---|
-| an app: `cat /sys/ui/NAME/definition` (or the files of its window) | `packs/apps/NAME.json`. An app that already has a folder in `packs/apps/src/NAME/` is patched there as well, since the JSON must equal the compiled folder (`tests/test_appspec.py`, `tests/test_apps.py`) |
-| a skill (`/skills`) | `packs/skills/NAME/skill.md` (and its reference files) |
-| a grown command | `packs/devkit/NAME.c`, with its source |
-| styles, keys, components | the matching pack under `packs/` |
+| an app (ui.tmk) | `packs/apps/NAME.json`, and where the app has a spec folder, `packs/apps/src/NAME/`: only the keys that changed are patched in their file (`state.toml`, `style.toml` ...), so the comments stay; a `'''` face block is replaced whole, a scalar line in place, a changed handler as its own `[on.NAME]` block. The folder is then compiled with appspec and must equal the app inside exactly, else nothing of it is written. A new app gets a whole folder, with a one-line tests.spec and `[permissions]` read from its steps: add the tests that say what it does. |
+| a skill (skills.tmk) | `packs/skills/NAME/skill.md` and `ref/...` |
+| a component (components.tmk) | `packs/components/NAME/element.{md,css,js}` |
+| a theme of style.tmk | `packs/themes/NAME.json` |
+| a grown tool | the source file of the pack tool it replaces, `packs/PACK/FILE.c`; a tool no pack has only when you name it, to `packs/devkit` (`--pack`) with its `[[tool]]` row. The grown tool's Tiny C source is kept in `code/ext_tools.json`, which is what export reads |
 
-Then run the tests of what you copied (`tests/test_apps.py` for an app) and open a PR as usual.
+Refused, with the reason printed: an app that web text shaped (retype it, or have a brain rewrite it in a typed turn), anything with a secret in it (the vault's own scan; the file and kind are named, never the value), and what is never exported and never even read: state, notes, history, trace, memory and conversations. The person's settings (`/etc/style`, keys, layout) have no repo home: a new default is a host change. `--into` refuses main, a detached head and a folder that is not the top of a worktree.
 
-A tool copied out into `packs/` is trusted from the next `:pack add` on: `packs.ships` compares the working tree with the pack, so a pack that equals its folder is tmk's own and its tools are not web text. The copy-out is therefore the owner's review of that tool: read what you copy, and do not copy what you have not read.
+After it writes, export checks what it can cheaply: an app's folder compiles to the app inside and its tests.spec passes (appspec.load), a skill, a component and a theme parse, a tool builds with `tc` (`--no-build` skips that). It then prints `git diff --stat` and what to remember: the version bump and CHANGELOG line of an app that changed, the version of a pack whose tool changed. Those are reminded, not invented. Run the tests of what you copied (`tests/test_apps.py`, `tests/test_appspec.py`) and open the PR.
 
-Later this becomes one step: `:propose NAME... -- why` collects the items, their diff and their checks, and holds for `:approve` before a branch and a PR are made. Until it exists, the copy is by hand.
+A tool copied out into `packs/` is trusted from the next `:pack add` on: `packs.ships` compares the working tree with the pack, so a pack that equals its folder is tmk's own and its tools are not web text. The copy-out is therefore the owner's review of that tool: read the diff before you commit it.
+
+Later `/sys/changes.json` and `:propose NAME... -- why` will show the same list and hold it for `:approve` before a branch and a PR are made; they will reuse this diff.
 
 ## 7. Measure the friction
 
