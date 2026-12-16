@@ -12,6 +12,9 @@ spending has a limit the user sets; nothing outside its own folder changes witho
 Do not add a rule that stops the OS from changing itself unless one of the five needs it. The older rules below that go further are being replaced step
 by step in #82, undo first: each stands until its step lands, so do not drop one in passing.
 
+## First principles
+Every design, fix, review and plan starts from what the goal needs and what is known to be true (the code, measurements, primary sources), not from analogy, habit or what an earlier design or doc says. Name the assumptions a step rests on and check each; drop what the goal does not need.
+
 ## Develop tmk from inside tmk
 Full method and tools: [docs/DEVELOPING-INSIDE.md](docs/DEVELOPING-INSIDE.md), `tools/tmk-drive/`.
 - Act as a person using tmk to build tmk's features from inside it. Fix outside only when it is absolutely necessary, because the problem is outside what tmk controls.
