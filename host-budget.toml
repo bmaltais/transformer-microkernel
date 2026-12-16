@@ -196,21 +196,21 @@ why = "a brain that reads images looks at the desk: a headless chromium copy of 
 
 [[raise]]
 date = "2026-12-15"
-pr = 0   # TODO: the PR number of feat/run-own-tools, once it is opened
+pr = 164
 by = 96
 service = "gate"
 why = "a brain installs any .tas file as a command (build {name, from, usage}): the action, its gate judgement and held text, the cockpit's read of the file and its trust (cockpit _tool_group, _tas_text), and Runtime.build_asm sharing build's one install path; no OS route: the check that holds it to a tc tool's rights is the host verifier and the journal entry it reads (tas.typed)"
 
 [[raise]]
 date = "2026-12-15"
-pr = 0   # TODO: the PR number of feat/run-own-tools, once it is opened
+pr = 164
 by = 32
 service = "gate"
 why = "a grown tool's trust comes from the files it really opens, not from reading '/': the VFS tells the line's watch before a file is opened for reading (vfs.on_read, gate.Watch.read, Gate.opened_cause), the policy marks a tool run as opens instead of a read of '/', and the cockpit lowers a line when the watch heard web text; the labels and the VFS are host, no OS route holds them"
 
 [[raise]]
 date = "2026-12-15"
-pr = 0   # TODO: the PR number of feat/run-own-tools, once it is opened
+pr = 164
 by = 18
 service = "engine"
 why = "a run line cut at the 35M-token limit that runs tc or a grown tool runs once more at the build budget (Runtime.run, _retry_room) and the cockpit says what it used; the limit and the watchdog are the host's, and the OS cannot raise the cap it is held to"
