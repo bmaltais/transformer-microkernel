@@ -1909,7 +1909,7 @@ static void ap_then(int idx) {                        /* the place behind a visi
 }
 /* a step that asks the host for something. 0: not one; 1: its request is made; 2: a visible run (the handler stops here) */
 __attribute__((noinline)) static int ap_effect(int s, const char *num, int idx) {
-    int w, into, ih, rep, rh, fl, fh, at, ah, r = 1, k;
+    int w, into, ih, rep, rh, fl, fh, at, ah, ro, roh, r = 1, k;
     static const char *kinds[5] = { "run", "ask", "fetch", "open", "close" };
     for (k = 0; k < 5; k++) { w = ap_member(s, kinds[k], slen(kinds[k])); if (ap_has) break; }
     if (k == 5) return 0;
@@ -1919,6 +1919,7 @@ __attribute__((noinline)) static int ap_effect(int s, const char *num, int idx) 
     rep = ap_member(s, "reply", 5); rh = ap_has;
     fl = ap_member(s, "failed", 6); fh = ap_has;
     at = ap_member(s, "attach", 6); ah = ap_has;
+    ro = ap_member(s, "role", 4); roh = ap_has;
     if (k == 0 || (k == 1 && !ih && !rh)) {      /* a command line, or a visible ask: the template, and the values of its slots for the host to put in */
         int vis = k == 0 && !ih;
         if (ap_ty(w) != AP_STR) { ap_fail("this needs one line of text"); return 1; }
@@ -1935,6 +1936,7 @@ __attribute__((noinline)) static int ap_effect(int s, const char *num, int idx) 
         if (ih) { ap_rkey("into"); ap_dump(into); }
         if (rh) ap_rcall("reply", rep);
         if (fh) ap_rcall("failed", fl);
+        if (k == 1 && roh && ap_ty(ro) == AP_STR) { ap_rkey("role"); ap_dump(ro); }
         if (k == 1 && ah && ap_ty(at) == AP_LIST) {
             ap_rkey("attach"); ap_oc('[');
             for (k = 0; k < AP_N(at) && !ap_bad; k++) {

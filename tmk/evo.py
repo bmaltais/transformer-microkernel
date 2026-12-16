@@ -304,6 +304,7 @@ class Evolution:
         self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty, SUMMARY, CAPABILITIES)
         self._doc, self.note = self._file.load()
         self._busy = threading.Lock()
+        self.over = lambda: (None, None)      # the model and effort of the role `evolve` (the cockpit sets it); the brains of the role are `brains`
         self._turn = 0      # the cockpit turn of the round that runs (`run`), so its brains' figures are counted on that turn
 
     # -------------------------------------------------------------- run
@@ -411,13 +412,13 @@ class Evolution:
     def _ask(self, request, incumbent, cancel, say):
         """Every brain at the same time. A brain that fails, answers nothing, answers without code, or returns the current source is a verdict."""
         prompt, system = self._prompt(request, incumbent), self._system()
-        cands = [_Cand(b) for b in self.brains[:MAX_CANDIDATES]]
+        cands, (model, effort) = [_Cand(b) for b in self.brains[:MAX_CANDIDATES]], self.over()
         say(f"asking {len(cands)} brain(s): " + ", ".join(c.brain.name for c in cands))
 
         def work(c):
             t0 = time.monotonic()
             try:
-                answer = self.gate.ask(c.brain, system, prompt, _code, (), cancel, label="evolve", turn=self._turn)
+                answer = self.gate.ask(c.brain, system, prompt, _code, (), cancel, label="evolve", turn=self._turn, model=model, effort=effort)
             except (BrainError, P.Denied) as e:
                 c.why = self.gate.scrub(e)       # a CLI may echo what it was sent
             except Exception as e:  # noqa: BLE001  (a defective brain must not stop the others; its message may hold anything)

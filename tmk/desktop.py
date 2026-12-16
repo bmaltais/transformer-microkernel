@@ -1455,7 +1455,7 @@ class Desktop:
             return self._after(w, inst.refused(replace(fx, failed=None), f"at most {FETCHES_MAX} fetches of a window are out at once", fx.trust), hand=True)
         for t in tickets:
             t.cancel()
-        ticket = self.cockpit.brain_service.submit(Request(w.name, fx.text, fx.attach, inst.hosts(), fx.trust, fx.attended, functools.partial(inst.live, fx.epoch), fx.kind == "fetch"),
+        ticket = self.cockpit.brain_service.submit(Request(w.name, fx.text, fx.attach, inst.hosts(), fx.trust, fx.attended, functools.partial(inst.live, fx.epoch), fx.kind == "fetch", fx.role),
                                                    functools.partial(self._delivered, w, rec))
         with self._rlock:      # replaced, stopped or closed while it was being submitted: its ticket was not there to cancel
             rec.ticket, gone = ticket, rec.state != "out"

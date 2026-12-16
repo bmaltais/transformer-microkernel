@@ -408,6 +408,18 @@ def test_each_brain_of_a_round_shows_in_the_trace_as_an_evolve_call_outside_any_
     assert sorted((c.brain, c.label, c.turn) for c in calls) == [("a", "evolve", 0), ("b", "evolve", 0)]
 
 
+def test_the_model_and_effort_of_the_evolve_role_go_with_each_call(ar):
+    got = []
+
+    class Taker(Brain):
+        def ask(self, system, prompt, attachments=(), cancel=None, model=None, effort=None):
+            got.append((model, effort))
+            return super().ask(system, prompt, attachments, cancel)
+    ar.evo(Taker("a", fenced(GOOD)), Taker("b", fenced(WRONG))).over = lambda: ("opus", "high")
+    ar.run("lines")
+    assert got == [("opus", "high")] * 2
+
+
 def test_a_brain_that_raises_something_else_is_a_verdict_and_leaks_nothing(ar):
     res = ar.run("lines", Brain("crash", error=OSError("boom: sk-secret")), Brain("a", fenced(GOOD)))
     assert verdicts(res) == {"crash": "brain", "a": "won"} and "OSError" in res.candidates[0]["why"] and "secret" not in res.text
