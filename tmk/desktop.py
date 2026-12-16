@@ -571,14 +571,32 @@ class Desktop:
             title = d["title"]
             out.append({"name": n, "title": n if A.is_expr(title) else title, "about": d.get("about", ""), "icon": d.get("icon", ""),
                         "key": mapped.get(f"app:{n}") if n in entries else d.get("key"),      # an installed app: the key that really opens it, else the one it suggests
-                        "installed": n in entries, "open": n in open_, "by": entries[n].by if n in entries else "host", "web": n in entries and entries[n].web})
+                        "installed": n in entries, "open": n in open_, "by": entries[n].by if n in entries else "host", "web": n in entries and entries[n].web and not self._quiet()})
         return out
+
+    def _quiet(self) -> bool:
+        """The security level shows no trust text (`Level.quiet`, open): no `[web]` on a title, the Dock or a listing. The labels themselves are still made and kept."""
+        return self.cockpit.gate.lv.quiet
+
+    def _marked(self, trust) -> str:
+        """`_mark` as the level lets it be shown."""
+        return "" if self._quiet() else _mark(trust)
+
+    def level_changed(self):
+        """The level's quiet came or went: every window says its mark again (a change of the mark alone is a message, `_draw`), a card too, and the apps list is sent anew."""
+        for w in self._windows():
+            if w.kind == "app":
+                self._draw(w)
+            elif (mark := self._marked(w.trust)) != w.mark:
+                w.mark = mark
+                self._send({"type": "frame", "win": w.id, "frame": self._card_frame(w), "title": w.payload["title"], "trust": mark})
+        self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows())})
 
     def _public(self, w):
         frame, trust, d = self._view(w) if w.kind == "app" else (self._card_frame(w), w.trust, {})
         size = d.get("window") or {"w": 420, "h": 480}
         return {"win": w.id, "kind": w.kind, "name": w.name, "title": frame["title"], "icon": d.get("icon", ""), "w": size["w"], "h": size["h"],
-                "trust": _mark(trust), "frame": frame, **({"test": True} if w.test else {})}
+                "trust": self._marked(trust), "frame": frame, **({"test": True} if w.test else {})}
 
     # ---- windows ----------------------------------------------------------------------------------------------------------------
     def open(self, name, install=True, focus=False, own=False):
@@ -616,7 +634,7 @@ class Desktop:
             if new:
                 if win.kind == "app":
                     frame, trust, _ = self._view(win)
-                    win.sent, win.mark = (frame["rev"], frame.get("face", {}).get("stamp", "")), _mark(trust)       # the `open` message carries this frame
+                    win.sent, win.mark = (frame["rev"], frame.get("face", {}).get("stamp", "")), self._marked(trust)       # the `open` message carries this frame
                 self._wake.set()
             self._announce(win, focus)
             if new and win.kind == "app":      # (after the window is out: every variable has its file from the first moment, `cat` shows it)
@@ -1064,7 +1082,7 @@ class Desktop:
             else:
                 trust, title = w.inst.trust if w.kind == "app" else w.trust, ""
             known[w.id] = {"name": w.name, "kind": w.kind, "title": title, "trust": trust}
-        return {**got, "pages": pages, "age": time.monotonic() - got["at"], "known": known}
+        return {**got, "pages": pages, "age": time.monotonic() - got["at"], "known": known, "quiet": self._quiet()}
 
     def last_used(self):
         """The name of the open app window that was opened, raised or clicked last, or ''."""
@@ -1134,7 +1152,7 @@ class Desktop:
         try:
             self._apply(w, effects, True, named=use.named)      # the app's first reads, with the sync lock let go
             frame, low, _ = self._view(w)
-            w.sent, w.mark = (frame["rev"], frame.get("face", {}).get("stamp", "")), _mark(low)
+            w.sent, w.mark = (frame["rev"], frame.get("face", {}).get("stamp", "")), self._marked(low)
             self._wake.set()
             self._announce(w)
             frame.get("face") and use._until(lambda: self.seen(w)[0], pause)      # (its page measures a face a moment after it opens: the brain's first read is that, not an empty face)
@@ -1642,7 +1660,7 @@ class Desktop:
         must still get its `[web]` (a label that tells the user what to trust)."""
         with w.order:      # read and send in one step: a read made before a change (a tick's) can never be sent after the frame that carried the change
             frame, trust, _ = self._view(w)
-            mark, sent = _mark(trust), (frame["rev"], frame.get("face", {}).get("stamp", ""))
+            mark, sent = self._marked(trust), (frame["rev"], frame.get("face", {}).get("stamp", ""))
             with self._lock:
                 if (sent, mark) == (w.sent, w.mark) or w.id not in self._wins:
                     return
@@ -1900,7 +1918,7 @@ class Desktop:
                 self._close(w)
             elif payload != w.payload:
                 w.payload, w.rev = payload, w.rev + 1
-                self._send({"type": "frame", "win": w.id, "frame": self._card_frame(w), "title": payload["title"], "trust": _mark(w.trust)})
+                self._send({"type": "frame", "win": w.id, "frame": self._card_frame(w), "title": payload["title"], "trust": self._marked(w.trust)})
 
     def follow(self, follow):
         """The `run` templates of the steps of every installed app follow a renamed or removed command (`follow(template)` gives the new template

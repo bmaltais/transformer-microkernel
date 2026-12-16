@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from tmk import seclevel as SL
 from tmk import security as S
+from tmk import uifiles
 from tmk import userfs as U
 from tmk.security import Trust
 
@@ -286,3 +287,42 @@ def test_at_open_no_one_is_asked_for_a_new_host_and_a_brain_remembers_without_th
     web_page(w)
     w.ck.submit("do something unrelated")
     assert not w.ck._held and not any("quoted from the line" in t for t in out(w.ck))
+
+
+# ---- open shows no trust text (item 1) -----------------------------------------------------------------------------------------------
+import test_desk_scene as DS
+from test_desktop import tiny
+
+
+def _web_window(w):
+    w.ui.put_app("a", tiny(), "brain:x", web=True)
+    return w.desk.open("a")
+
+
+def _desktop_text(w, wid):
+    w.desk.scene(DS.scene(DS.one(f"tmk-{wid}", "", 0, 0, 100, 100)))
+    return uifiles.desktop(w.desk.scene_view())[0]
+
+
+def test_at_open_a_window_that_shows_web_data_has_no_web_mark_but_the_label_is_kept_and_moderate_has_it(world):
+    w = world(level="moderate")
+    wid = _web_window(w)
+    assert w.win(wid)["trust"] == "web" and "[web]" in _desktop_text(w, wid) and w.desk.listing()[0]["web"]
+    w.ck.levels.set("open", "user")      # (a lowering reaches the gate from the next line, and the windows say their mark again then)
+    w.ck._refresh_level()
+    assert w.frames(wid)[-1]["trust"] == "" and w.win(wid)["trust"] == ""
+    assert "[web]" not in _desktop_text(w, wid) and not any(a["web"] for a in w.desk.listing())
+    assert w.desk._wins[wid].inst.trust < Trust.MODEL      # the label is still computed
+    w.ck.levels.set("moderate", "user")
+    w.ck._refresh_level()
+    assert w.frames(wid)[-1]["trust"] == "web" and "[web]" in _desktop_text(w, wid)
+
+
+def test_at_open_the_brain_is_told_nothing_of_web_text_but_the_level_line(world):
+    w = world(level="moderate")
+    _web_window(w)
+    assert "(web)" in w.ck._windows_line(["a"]) and "waits for the user's approval" in w.ck._system()
+    w.ck.levels.set("open", "user")
+    w.ck._refresh_level()
+    assert "(web)" not in w.ck._windows_line(["a"]) and "approval" not in w.ck._system() and "web" not in w.ck._system().lower().replace("fetched pages", "")
+    assert "Security level: open." in w.ck._compose("hi", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())[0]
