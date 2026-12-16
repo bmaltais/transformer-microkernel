@@ -10,7 +10,7 @@ from tmk import layers as L
 from tmk import manifest as M
 from tmk import policy as P
 from tmk import userfs as U
-from tmk.kernel import KERNEL_BIN, builtin_names
+from tmk.kernel import KERNEL_BIN, builtin_names, kernel_defines
 from tmk.runner import ENGINE
 
 needs_engine = pytest.mark.skipif(not (os.path.exists(KERNEL_BIN) and os.path.exists(ENGINE)), reason="run ./build.sh first")
@@ -60,7 +60,7 @@ def test_typed_line_as_the_live_shell_keeps_it():
     ("echo a & b && c", [["echo", "a", "b", "c"]]),                           # '&' is a blank
     ("echo a|cat", [["echo", "a"], ["cat"]]),
     ("a b c d e f g h i j k l m n", [list("abcdefghijklmn")]),                # every word reaches the command
-    ("a | b | c | d", [["a"], ["b"], ["c"], ["d"]]),                          # four stages are the most
+    ("a | b | c | d | e | f | g | h | i", [list(c) for c in "abcdefghi"]),    # no stage limit short of the line's
     ("", []), ("  \t ", []), ("# only a comment", []), ("> f", []),
 ])
 def test_parse_words_and_stages(line, want):
@@ -89,20 +89,21 @@ def test_parse_redirections_like_run_line():
 
 
 def test_parse_refuses_what_the_kernel_cannot_hold_whole():
-    """A fifth stage and a line over LINE_MAX bytes are refused by the kernel before anything runs: no stage, no redirect, flagged."""
-    assert P._parse("a | b | c | d")[3] == ""
-    for line in ("a | b | c | d | e", "echo hi > /tmp/f | a | b | c | d", "a|b|c|d|", "x " * 256):
+    """An empty stage and a line over LINE_MAX bytes are refused by the kernel before anything runs: no stage, no redirect, flagged. Any number of
+    stages that fits the line is not (a line of 511 bytes holds 256 of them)."""
+    assert P._parse("a | b | c | d")[3] == "" and len(P._parse("|".join("a" * 256))[0]) == 256
+    for line in ("a | b | | e", "echo hi > /tmp/f | a | b | c | |", "a|b|c|d|", "x " * 256):
         assert P._parse(line)[:3] == ([], None, None) and P._parse(line)[3], line
     assert P._parse("a" * 511)[3] == "" and P._parse("a" * 512)[3] == P.TOO_LONG and P._parse(" " * 20 + "a" * 511)[3] == ""
-    got = fx("touch /tmp/a; touch /tmp/b | touch /tmp/c | touch /tmp/d | touch /tmp/e | touch /tmp/f > /tmp/g; touch /tmp/h")
-    assert set(got.writes) == {"/tmp/a", "/tmp/h"} and not got.opaque and not fx("a | b | c | d | e").code    # nothing of the refused segment ran
+    got = fx("touch /tmp/a; touch /tmp/b | touch /tmp/c | touch /tmp/d | touch /tmp/e | touch /tmp/f > /tmp/g | | touch /tmp/i; touch /tmp/h")
+    assert set(got.writes) == {"/tmp/a", "/tmp/h"} and not got.opaque and not fx("a | b | | e").code    # nothing of the refused segment ran
     assert "refuses" in fx("a " * 300).opaque
-    assert "refuses" in P.quiet_problem("a | b | c | d | e")
+    assert "refuses" in P.quiet_problem("a | b | | e")
 
 
 @pytest.mark.parametrize("line, why", [
     ("echo a | | cat", P.EMPTY_STAGE), ("echo a |", P.EMPTY_STAGE), ("| echo a", P.EMPTY_STAGE), ("|", P.EMPTY_STAGE), ("a | > f | b", P.EMPTY_STAGE),
-    ("a | b | c | d |", "too many pipes (4 stages at most)"),
+    ("a | b | c | d | e | f | g | h |", P.EMPTY_STAGE),
     ("echo a >", P.NO_FILE), ("echo a > | b", P.NO_FILE), ("cat <", P.NO_FILE), ("cat < > f", P.NO_FILE), ("echo a > # x", P.NO_FILE), ("echo >>", P.NO_FILE),
     ("echo a > x > y", "more than one > in a line"), ("echo a > x >> y", "more than one > in a line"), ("cat < x < y", "more than one < in a line"),
 ])
@@ -137,7 +138,8 @@ def test_the_most_words_a_line_holds_is_what_the_kernel_has_room_for():
 
 
 def test_the_kernels_own_limits_are_read_from_its_source():
-    assert (P.ARGCAP, P.MAXSTAGE, P.LINE_MAX) == (512, 4, 511)
+    assert (P.ARGCAP, P.LINE_MAX) == (512, 511)
+    assert kernel_defines()["MAXSTAGE"] >= P.ARGCAP // 2    # a line of LINE_MAX bytes holds at most ARGCAP / 2 stages ("a|a|..."): the kernel has room for all of them
 
 
 # ------------------------------------------------------------------ what each command opens

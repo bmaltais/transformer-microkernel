@@ -33,6 +33,7 @@ from textual.widgets import Button, Checkbox, DataTable, Input, Label, Select, S
 from .panels import Paint, caption, clean, num, short
 
 MAX_CHARS = 20000     # per text block: a runaway output must not freeze the screen
+WRAP_MIN = 20     # the least width a table column is narrowed to: its cells wrap there
 CAP = {"card": 12, "window": 16}   # rows a table shows before it scrolls
 EIGHTHS = " ▏▎▍▌▋▊▉"
 MIN_BAR = 3                             # the narrowest bar of a meter
@@ -577,19 +578,49 @@ class Rows(Listing):
 
     def __init__(self, b, ref=None):
         super().__init__(classes="blk")
-        self.ref, self.b, self.roomy, self.seen = ref, b, False, None
-        self.add_columns(*[Text(clean(c)) for c in b["columns"]])
+        self.ref, self.b, self.roomy, self.seen, self.room = ref, b, False, None, 0
         self.fill(b)
         if b.get("selected") is not None:
             self.cursor_coordinate = Coordinate(b["selected"], 0)
 
     def fill(self, b):
+        """The columns are made again from the cells, each as wide as its widest cell, the widest narrowed (to WRAP_MIN at least) when together they are wider than the pane: a long
+        cell wraps, and its row is as tall as it needs, instead of being cut at the edge."""
         p = Paint(getattr(self.app, "ink", None) if self.is_attached else None)
-        for col in self.columns.values():      # (a column only ever grows: clear() keeps what the old rows made of it, and a table whose cells got shorter would stay wide)
-            col.content_width = col.label.cell_len
-        for i, row in enumerate(b["rows"]):
-            self.add_row(*[self.cell(c, p) if i == b.get("selected") else Text(clean(c)) for c in row], key=str(i))
-        self.fit(len(b["rows"]) + 1)
+        heads = [Text(clean(c)) for c in b["columns"]]
+        rows = [[self.cell(c, p) if i == b.get("selected") else Text(clean(c)) for c in row] for i, row in enumerate(b["rows"])]
+        self.natural = [max([h.cell_len, 1, *(r[k].cell_len for r in rows if k < len(r))]) for k, h in enumerate(heads)]
+        widths = self.squeeze(self.natural, self.room)
+        self.clear(columns=True)
+        for h, w in zip(heads, widths, strict=True):
+            self.add_column(h, width=w)
+        for i, row in enumerate(rows):
+            self.add_row(*row, height=None, key=str(i))
+        self.fit(len(rows) + 1)
+        self.call_after_refresh(self.fit_wrapped)
+
+    def squeeze(self, natural, room):
+        """Column widths for `room` cells: the natural ones, and when they do not fit the widest column gives up what is over (never below WRAP_MIN)."""
+        widths, over = list(natural), sum(natural) + 2 * self.cell_padding * len(natural) - room
+        while room > 0 and over > 0:
+            i = max(range(len(widths)), key=widths.__getitem__)
+            cut = min(over, widths[i] - WRAP_MIN)
+            if cut <= 0:
+                break
+            widths[i] -= cut
+            over -= cut
+        return widths
+
+    def fit_wrapped(self):
+        """The height of the rows after they wrapped (the header counts): known only once the table has laid them out."""
+        if self.is_attached and self.virtual_size.height != self.lines:
+            self.fit(self.virtual_size.height)
+
+    def on_resize(self, event=None):
+        """The pane has another width: the columns are made again for it when they would come out otherwise."""
+        self.room = self.scrollable_content_region.width
+        if self.squeeze(self.natural, self.room) != [c.width for c in self.columns.values()]:
+            self.reload(self.b)
 
     @staticmethod
     def cell(c, p):

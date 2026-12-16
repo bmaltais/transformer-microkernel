@@ -1,4 +1,4 @@
-"""Issues #53 and #59: a line typed into the kernel never loses a word, and a line it cannot carry out as written (a fifth stage, an empty
+"""Issues #53 and #59: a line typed into the kernel never loses a word, and a line it cannot carry out as written (an empty
 stage, a redirect with no file name, a second `>` or `<`) is refused whole, before any stage of it runs. The kernel runs here as the original wasm in wasmtime (no engine: the engine's
 bit-exactness has its own tests) and the host's copy of its parser, `policy._parse`, must read every line the same way: the gate judges a
 line as the kernel will read it."""
@@ -14,7 +14,6 @@ from tmk.kernel import KERNEL_WASM, session_input, wasmtime_stdout
 pytestmark = pytest.mark.skipif(not os.path.exists(KERNEL_WASM), reason="run ./build.sh first")
 
 TOO_LONG = "sh: line too long (511 bytes at most)\n"
-TOO_MANY = "sh: too many pipes (4 stages at most)\n"
 EMPTY = "sh: empty pipe stage\n"
 NO_FILE = "sh: redirect with no file name\n"
 TWICE_OUT, TWICE_IN = "sh: more than one > in a line\n", "sh: more than one < in a line\n"
@@ -60,14 +59,23 @@ def test_a_line_that_does_not_fit_is_refused_whole_and_changes_nothing():
              "echo a | cat | cat | cat | touch /tmp/h", "echo a | cat | cat | cat |", "ls /tmp", "cat /tmp/f",
              "echo " + "d" * 506]                       # 511 bytes: fits
     got = live(lines)
-    assert got[1] == got[2] == TOO_LONG and got[3] == got[4] == got[5] == TOO_MANY
-    assert got[6] == "f\n" and got[7] == "keep\n" and got[8] == "d" * 506 + "\n"
+    assert got[1] == got[2] == TOO_LONG and got[3] == got[4] == "" and got[5] == EMPTY        # five stages run (the file g and h are made)
+    assert got[6] == "f\ng\nh\n" and got[7] == "keep\n" and got[8] == "d" * 506 + "\n"
     assert live(["echo \x01a\x04 " + "x" * 500, "pwd"]) == ["a " + "x" * 500 + "\n", "/\n"]      # control bytes are dropped, not counted
 
 
 def test_a_batch_script_refuses_a_long_statement_and_goes_on():
-    script = (f"echo {numbers(15)}; echo " + "z" * 520 + " > /tmp/q; echo " + "z" * 50 + "\n   echo " + "y" * 500 + "\necho a|b|c|d|e;echo still\nls /tmp")
-    assert batch(script) == [numbers(15) + "\n", TOO_LONG, "z" * 50 + "\n", "y" * 500 + "\n", TOO_MANY, "still\n", ""]
+    script = (f"echo {numbers(15)}; echo " + "z" * 520 + " > /tmp/q; echo " + "z" * 50 + "\n   echo " + "y" * 500 + "\necho a|cat|cat|cat|cat;echo still\nls /tmp")
+    assert batch(script) == [numbers(15) + "\n", TOO_LONG, "z" * 50 + "\n", "y" * 500 + "\n", "a\n", "still\n", ""]
+
+
+def test_a_line_may_have_as_many_stages_as_it_has_room_for():
+    """The stage limit was 4. Now a line's own 511 bytes bound it: "a|a|...|a" is 256 stages, each one run (and each one a command that is not found)."""
+    deep = "|".join(["a"] * 256)
+    assert len(deep) == 511
+    got = live(["echo hi | cat | cat | cat | cat | cat | cat | cat | cat | cat | wc -c", "echo " + "x" * 20 + "|" + "|".join(["cat"] * 100) + "|wc -c", deep, "pwd"])
+    assert got[0] == "3\n" and got[1] == "21\n"
+    assert got[2].count("command not found") == 256 and "too many" not in got[2] and got[3] == "/\n"
 
 
 def test_a_line_the_shell_cannot_carry_out_is_refused_before_anything_of_it_runs():
@@ -132,7 +140,7 @@ def test_the_hosts_reading_of_a_line_is_the_kernels():
         assert P.refusal(line) == (P.TOO_LONG if cut else refused), line
         host = kernel_parse(segs[0])             # the host's other reader agrees on the words, and never keeps a line the kernel refuses
         assert (host is None) == bool(refused) and (host is None or host[0] == stages), line
-    assert {P.EMPTY_STAGE, P.NO_FILE, "too many pipes (4 stages at most)", "more than one > in a line", "more than one < in a line"} <= set(refusals), refusals
+    assert {P.EMPTY_STAGE, P.NO_FILE, "more than one > in a line", "more than one < in a line"} <= set(refusals), refusals
 
 
 def test_every_word_of_a_line_is_in_the_other_host_reader_too():

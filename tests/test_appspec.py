@@ -178,7 +178,6 @@ def test_a_line_may_do_no_more_than_the_permissions_say(counter, line, says):
 
 
 @pytest.mark.parametrize("line, says", [
-    ("echo {n} | cat | cat | cat | cat > /tmp/counter", "sh: too many pipes (4 stages at most)"),
     ("echo {n} | | cat", "sh: empty pipe stage"), ("echo {n} |", "sh: empty pipe stage"), ("cat /tmp/counter | > /tmp/counter", "sh: empty pipe stage"),
     ("echo {n} >", "sh: redirect with no file name"), ("echo {n} > /tmp/counter > /tmp/counter", "sh: more than one > in a line"),
     ("cat < /tmp/counter < /tmp/counter", "sh: more than one < in a line"), ("echo {n}; echo {n} | | cat", "sh: empty pipe stage"),

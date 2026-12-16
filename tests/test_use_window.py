@@ -381,7 +381,7 @@ def test_in_the_real_terminal_the_test_gets_a_pane_of_its_own_that_goes_and_the_
         w.ck.close()
 
 
-@pytest.mark.parametrize("do", [["[Pause]"] * 21, ["x" * 501], [5], "", {"a": 1}, None, [[1, 2]], []])
+@pytest.mark.parametrize("do", [["[Pause]"] * 101, ["x" * 501], [5], "", {"a": 1}, None, [[1, 2]], []])
 def test_a_use_that_is_badly_formed_fails_alone_and_the_app_made_beside_it_stays(world, do):  # noqa: F811
     made = {"kind": "app", "name": "dice", "def": {"title": "D", "view": [{"type": "text", "text": "hi"}]}}
     brain = FakeBrain("b", [reply(made, {"kind": "use", "name": "dice", "do": do}), reply(say="ok")])
@@ -389,4 +389,4 @@ def test_a_use_that_is_badly_formed_fails_alone_and_the_app_made_beside_it_stays
     action = validate({"kind": "use", "name": "dice", "do": do})      # (a bad `do` is no bad answer)
     assert "app dice" in Gate.describe(action)
     assert w.ck.submit("make dice and test it")["ok"]
-    assert "dice" in w.desk.ui.apps() and "use: 'do' is a line or a list of 1 to 20 lines, each of at most 500 characters" in brain.calls[1][1]
+    assert "dice" in w.desk.ui.apps() and "use: 'do' is a line or a list of 1 to 100 lines, each of at most 500 characters" in brain.calls[1][1]

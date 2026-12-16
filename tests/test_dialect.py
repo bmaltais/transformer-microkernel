@@ -46,12 +46,12 @@ def test_prose_that_starts_with_a_command_is_asked(line):
     assert got(line) == (ASK, line)
 
 
-@pytest.mark.parametrize("line", ["rm -rf build", "rm -R build", "rm /d -r", "cat -n f", "grep -i foo f", "wc -l f", "ls -R", "ls |", "tr -d a"])
+@pytest.mark.parametrize("line", ["rm -rf build", "rm -R build", "rm /d -r", "cat -n f", "grep -x foo f", "wc -x f", "ls -R", "ls |", "tr -d a"])
 def test_flags_the_kernel_would_read_as_paths_are_never_run_as_typed(line):
     assert got(line) == (ASK, line)
 
 
-@pytest.mark.parametrize("line", ["ls | | wc", "| ls", "cat a | wc >", "cat a > b > c", "cat < a < b", "ls | cat | cat | cat | cat", "ls; ls | | wc"])
+@pytest.mark.parametrize("line", ["ls | | wc", "| ls", "cat a | wc >", "cat a > b > c", "cat < a < b", "ls; ls | | wc"])
 def test_a_line_the_kernel_refuses_is_never_run_as_typed(line):
     """Issue #59: such a line is a line the kernel refuses whole (policy.refusal), so it is no "run": the brain is asked, and `calls` and
     `command_spans` see no command in the part the kernel refuses."""

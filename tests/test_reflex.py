@@ -276,7 +276,7 @@ def test_the_kernel_parser_names_redirect_targets_and_the_old_view_is_unchanged(
     assert kernel_parse("cat a >> log | wc < in") == ([["cat", "a"], ["wc"]], ["log", "in"], True)
     assert kernel_parse("wc < in") == ([["wc"]], ["in"], False)                       # < reads: only > and >> write
     assert kernel_parse('cat > ""') == ([["cat"]], [""], True) and kernel_parse("ls &&") is None and kernel_parse("ls |") is None
-    assert all(kernel_parse(seg) is None for seg in ("cat >", "ls | | wc", "| ls", "a | b | c | d | e", "cat > a > b", "cat < a < b"))     # the kernel refuses them (#59)
+    assert all(kernel_parse(seg) is None for seg in ("cat >", "ls | | wc", "| ls", "a | b | | e", "cat > a > b", "cat < a < b"))     # the kernel refuses them (#59)
     assert _kernel_stages("ls > x") == ([["ls"]], True) and _kernel_stages("ls") == ([["ls"]], False) and _kernel_stages("ls |") is None
 
 

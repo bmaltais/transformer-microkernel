@@ -1024,7 +1024,8 @@ static void reap(struct proc *p) {
  * Room is for the longest line (ARGCAP - 1 bytes):
  * every word and its NUL take at least one more byte than their text (a separator or two quotes), so abuf holds all of them, and a
  * word that is not the last starts at least 2 bytes after the previous one, so at most ARGCAP / 2 words, plus one 0 after each stage. */
-#define MAXSTAGE 4
+#define MAXSTAGE 256   /* a stage takes at least 2 bytes of the line ("a|"), so ARGCAP / 2 stages is what a line can hold: no stage limit beyond the line's. The cost is 12 bytes of zeroed statics a stage (3 KiB), no tokens (a stage is run one after another, with 2 pipe buffers in all) */
+_Static_assert(MAXSTAGE >= ARGCAP / 2, "a line can hold more stages than the shell has room for");
 static volatile int exit_status;   /* volatile: only the host reads it. The status of the last command of a line (a POSIX shell's `$?`), peeked when the line is done (tmk/dma.py `status`) */
 static const char *chain_at;   /* run_line stops at a `&&` or `||` and leaves here the text after it (the second operator byte is at chain_at[-1]); 0 when the segment has no more */
 static int st_first[MAXSTAGE], st_argc[MAXSTAGE];
@@ -1069,7 +1070,7 @@ static int run_line(const char *s, const char *e, int prev, int go) {
             if (s + 1 < e) { if (s[1] == '|') { chain_at = s + 2; e = s; continue; } }   /* `||`: this part ends here, run_chain takes the rest */
             if (pending) return sh_err(NO_FILE);
             if (na == st_first[nst - 1]) return sh_err(EMPTY_STAGE);
-            if (nst == MAXSTAGE) return sh_err("too many pipes (4 stages at most)");
+            if (nst == MAXSTAGE) return sh_err("too many pipes");
             st_argc[nst - 1] = na - st_first[nst - 1]; sargv[na] = 0; na++; st_first[nst] = na; nst++; s++; continue;
         }
         if (ch == '&') {

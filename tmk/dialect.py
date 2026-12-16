@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 
 from .kernel import segment_spans, shell_segments
-from .policy import TOO_LONG, refusal
+from .policy import TOO_LONG, grep_flags, refusal
 
 
 @dataclass(frozen=True)
@@ -27,11 +27,11 @@ class Intent:
 
 
 # What the kernel's builtins really accept (kernel/builtins/*.c, run_cmd in microkernel.c): at most this many arguments, and no
-# flags at all (a leading dash is read as a file name) except `head -n N` and `rm -r`. A line that gives a builtin more than that, or names
+# flags at all (a leading dash is read as a file name) except `head`/`tail` `-n N` and `-c N`, `wc -l|-w|-c`, `grep -v -i -c` and `rm -r`. A line that gives a builtin more than that, or names
 # a file "the" or "me", is a sentence that happens to start with a command name ("head over to the tmp folder", "rm the old
 # files"). None = any number. grep, tr and echo take free text, so only their count (and echo never) is checked.
 _MAXARGS = {"ls": None, "cd": 1, "pwd": 0, "wc": 1, "grep": 2, "tr": 3, "ps": 0, "uname": 0, "help": 0, "wait": 0,
-            "post": 1, "persist": None, "cat": None, "rm": None, "touch": None, "mkdir": None, "stat": None, "head": 1}
+            "post": 1, "persist": None, "cat": None, "rm": None, "touch": None, "mkdir": None, "stat": None, "head": 1, "tail": 1}
 _FREE_TEXT = {"grep", "tr"}
 _HEX = re.compile(r"(?:[0-9A-Fa-f]{2})+")
 _STOP = {"the", "to", "of", "me", "my", "please", "and", "for", "is", "are", "what", "there", "tell", "about", "with", "from", "this", "that",
@@ -46,8 +46,12 @@ def _fits(cmd, args):
     if cmd not in _MAXARGS:
         return True
     limit = _MAXARGS[cmd]
-    if cmd == "head" and args[:1] == ["-n"]:
+    if cmd in ("head", "tail") and args[:1] in (["-n"], ["-c"]):
         args, limit = args[1:], 2
+    if cmd == "wc" and args[:1] in (["-l"], ["-w"], ["-c"]):
+        args = args[1:]
+    if cmd == "grep":
+        args = args[grep_flags(args):]
     if cmd == "rm" and args[:1] == ["-r"]:
         args = args[1:]
     if limit is not None and len(args) > limit:

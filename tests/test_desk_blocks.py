@@ -132,6 +132,24 @@ def test_the_tables_of_a_window_run_on_the_clicks_their_keys_and_their_highlight
         ["Click to select, double-click or press Enter to open", "Click or press Enter to run", "Double-click or press Enter to run", "Double-click or press Enter to run"]
 
 
+def test_a_long_cell_wraps_in_the_window_and_says_all_of_itself_on_hover(live, page):
+    """A review in a table: the sentences of its cells are read in full, not cut at the window's edge (the window had to be scrolled sideways) and the pointer says each one
+    in full. A name, a number or a date (24 characters or fewer) stays on one line, with no title."""
+    w, ui = live
+    said = "Pause does not stop reads. Clicking pause only stops the writes to the log"
+    path = "/very/long/path/with/no/space/in/it/at/all/but/a/great/many/slashes/x.py"
+    rows = [["Pause", said], ["Short", "ok yes"], ["Path", path], ["Date", "2026-12-16 10:22:33"], ["Edge", "a" * 24], ["Over", "b" * 25]]
+    w.ui.put_app("review", {"title": "Review", "view": [{"type": "table", "columns": ["Finding", "Detail"], "rows": rows}]}, "user")
+    wid = opened(page, w, ui, "review", front=True)
+    still(page, win(wid))
+    got = page.eval("""(() => { const t = document.querySelector('WIN table.data'), wrap = t.closest('.tablewrap'), lines = (td) => Math.round(td.getBoundingClientRect().height / parseFloat(getComputedStyle(td).lineHeight));
+      return {wide: wrap.scrollWidth - wrap.clientWidth, cells: [...t.querySelectorAll('tbody tr')].map((tr) => { const td = tr.children[1]; return [td.className, td.title, lines(td)]; })}; })()""".replace("WIN", win(wid)))
+    assert got["wide"] <= 1, got                     # nothing is cut at the edge: no sideways scroll
+    assert [c[0] for c in got["cells"]] == ["long", "", "long", "", "", "long"], got
+    assert [c[1] for c in got["cells"]] == [said, "", path, "", "", "b" * 25]      # the full text on hover, only where it is long
+    assert got["cells"][0][2] > 1 and got["cells"][2][2] > 1 and got["cells"][1][2] == 1 and got["cells"][3][2] == 1, got      # the sentence and the path wrap; a short one does not
+
+
 # ---- trees, and the one tab stop of live table rows ---------------------------------------------------------------------------------------------
 def tree_rows(page, wid):
     """[(label, level, expanded, selected, tabindex)] of the rows of the tree of a window."""
