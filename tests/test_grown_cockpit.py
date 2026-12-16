@@ -455,6 +455,19 @@ def test_what_a_gone_command_leaves_in_src_is_said_with_the_way_to_stop_it(mk):
     assert ck.submit("remove beat and call htop2 beat")["ok"] and "still there" not in texts(ck)[-1]
 
 
+def test_compile_onto_a_shipped_tool_replaces_it_and_keeps_its_usage_but_an_outside_packs_tool_is_refused(mk):
+    ck, rt = mk()
+    rt._set([*rt.entries, {"kind": "tas", "name": "pseudo", "source": "x", "pack": "pseudo"},
+             {"kind": "tas", "name": "peek", "source": "old", "pack": "devkit", "shipped": True, "usage": "peek FILE TEXT"},
+             {"kind": "tas", "name": "roll", "source": "old", "pack": "words", "web": True, "usage": "roll [PACKUSAGE]"}])
+    entry = lambda n: next(e for e in rt.entries if e["name"] == n)
+    assert not ck.submit(":compile roll f.txt")["ok"] and "grown command" in texts(ck, "error")[-1] and rt.edit_calls == [] and entry("roll")["source"] == "old"
+    rt.run_apart = lambda line: {"ok": True, "text": "int peek() { return 0; }\n", "error": ""}      # (the compiler's output)
+    r = ck.submit(":compile peek f.txt")
+    assert r["ok"] and rt.edit_by == ["user"] and rt.edit_calls[0][0][:2] == ("build", "peek") and "replaced peek (peek FILE TEXT)" in texts(ck)[-1]
+    assert entry("peek") == {"kind": "tas", "name": "peek", "source": entry("peek")["source"], "usage": "peek FILE TEXT"} and entry("peek")["source"] != "old"
+
+
 def test_compile_onto_a_taken_name_is_refused_before_the_compiler_is_built(mk):
     ck, rt = mk()
     assert not ck.submit(":compile htop f.txt")["ok"] and rt.builds == [] and rt.edit_calls == []     # no `pseudo` was built on the way

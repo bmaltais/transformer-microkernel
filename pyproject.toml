@@ -35,6 +35,7 @@ tmp_path_retention_policy = "failed"   # a full run writes 9 GB of state dirs an
 testpaths = ["tests"]
 addopts = "-v --tb=short --dist loadgroup"
 markers = [
+    "ships: the world starts with the packs of tmk's own repo built (every other test sets TMK_SHIP_PACKS=0: that start costs about 2 s)",
     'slow: heavy multi-minute end-to-end test (clang rebuilds/grows, optimize passes, long engine gates, cold boots); deselect with -m "not slow"',
 ]
 

@@ -151,6 +151,13 @@ def module_kernel_copy(tmp_path_factory):
         shutil.rmtree(root, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def no_shipped_packs(request, monkeypatch):
+    """A cockpit builds the packs of tmk's own repo when a world starts (about 2 s): only a test marked `ships` wants that (a child process inherits it)."""
+    if request.node.get_closest_marker("ships") is None:
+        monkeypatch.setenv("TMK_SHIP_PACKS", "0")
+
+
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     """A fake `claude` that serves several lines per process (tests/fake_claude.py)."""

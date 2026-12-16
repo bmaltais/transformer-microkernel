@@ -454,8 +454,9 @@ def pack_from_dir(src, vault) -> Pack:
 
 
 def shipped(root) -> dict[str, str]:
-    """{tool name: pack name} for the packs of tmk's own repo (<root>/packs/NAME/pack.toml), read from the folder: nothing is copied into a world until a line
-    needs a tool. Names only; `pack_from_dir` checks the whole pack when it is built. A folder with no readable pack.toml is not a pack."""
+    """{tool name: pack name} for the packs of tmk's own repo (<root>/packs/NAME/pack.toml), read from the folder: the cockpit builds the ones a world lacks when it
+    starts. Names only; `pack_from_dir` checks the whole pack when it is built. A folder with no readable pack.toml is not a pack, and a tool whose source file is not
+    there (packs/conway holds the recipe of packs/conway.tmk, its source lives in examples/apps/conway) is not shipped."""
     out = {}
     try:
         names = sorted(os.listdir(os.path.join(root, "packs")))
@@ -464,10 +465,25 @@ def shipped(root) -> dict[str, str]:
     for name in names:
         try:
             with open(os.path.join(root, "packs", name, "pack.toml"), "rb") as f:
-                out.update({t["name"]: name for t in tomllib.load(f).get("tool", [])})
+                out.update({t["name"]: name for t in tomllib.load(f).get("tool", []) if os.path.isfile(os.path.join(root, "packs", name, t["source"]))})
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
     return out
+
+
+OFFERED = "shipped-packs"      # in the state dir, a name a line: the shipped packs this world was given (one the person removed is not built again at a start)
+
+
+def offered(state_dir) -> set[str]:
+    try:
+        with open(os.path.join(_abs(state_dir), OFFERED), encoding="utf-8") as f:
+            return set(f.read().split())
+    except (OSError, ValueError):
+        return set()
+
+
+def offer(state_dir, names) -> None:
+    atomic_write(os.path.join(_abs(state_dir), OFFERED), "\n".join(sorted(offered(state_dir) | set(names))).encode(), 0o600)
 
 
 def ships(pack, root, vault) -> bool:

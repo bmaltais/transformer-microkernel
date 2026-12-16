@@ -278,6 +278,14 @@ class History:
             d["head"] = now
             return self._save() if save else None
 
+    def forget(self, n):
+        """Drop change `n`, the newest, from the list (the host's own at a start, the shipped packs: not the person's to undo). The journal stays: head is after it."""
+        with self.lock:
+            d = self._doc
+            if not d["pending"] and d["changes"] and d["changes"][-1]["n"] == n:
+                d["changes"].pop()
+                self._save()
+
     def begin(self, who, why, current, new, undo=None, renamed=()):
         """Write ahead a swap from journal `current` to journal `new` (an undo of change `undo`: `new` is its list). The number of the change,
         or None when the file cannot be written or another change is pending: nothing is kept then."""

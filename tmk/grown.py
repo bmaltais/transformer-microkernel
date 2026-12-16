@@ -87,6 +87,11 @@ def owns_name(entry):
     return entry.get("kind") != "wfs" and bool(entry.get("source") or entry.get("asm") or entry.get("renamed"))
 
 
+def replaceable(entry):
+    """A tool of a pack of tmk's own repo (built by the host or `:pack add NAME`), not of an outside pack (web)."""
+    return bool(entry.get("shipped")) and not entry.get("web")
+
+
 def _of(entry, name):
     """True for a tool entry (tas or text, not a persisted file) called `name`."""
     return entry.get("kind") != "wfs" and entry.get("name") == name
@@ -100,7 +105,8 @@ def plan(entries, edits, base):
     A build of a new name appends an entry that has no frame yet; a build of a grown name replaces it in place, and keeps none of its tags:
     the entry is the source, the usage and the tag of the edit only. A rename keeps every key of the entry (its usage under the new name, or the new name alone when it has none, the
     `web` tag, a key a later feature adds).
-    A tool of a pack (`:compile` and `:pack remove` go by that tag) can be removed, not renamed or replaced; an older text tool can be removed or replaced."""
+    A tool of a pack (`:compile` and `:pack remove` go by that tag) can be removed, not renamed or replaced, except one of a pack of tmk's own repo (`replaceable`): a build
+    of that name replaces it, with none of its tags. An older text tool can be removed or replaced."""
     cur = [dict(e) for e in entries]
 
     def grown(name):
@@ -113,7 +119,7 @@ def plan(entries, edits, base):
             if n in base and not (verb == "remove" and e is not None):   # a later Base ROM may have taken the name of an entry: only the entry goes
                 return None, f"{n} is a base command or a reserved name: it cannot be removed, renamed or replaced"
         if verb == "build":
-            if e is not None and "pack" in e:
+            if e is not None and "pack" in e and not replaceable(e):
                 return None, f"{name} is a tool of the pack {e['pack']}: it can be removed, not replaced"
             if not TOOL_NAME.fullmatch(name):
                 return None, f"{name!r} is not a tool name: [a-z][a-z0-9_]{{0,11}}"
