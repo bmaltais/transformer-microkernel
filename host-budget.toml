@@ -385,6 +385,7 @@ service = "files"
 why = "a world follows shipped upgrades of skills, elements and apps: an own entry that is a copy of a shipped version (the digest of each is in state/shipped-seen) stops masking the shipped item at a start; the host decides it because a layer file cannot tell what the repo ships or which versions this world was offered; OS route considered: the layers are the only copy of an entry, and the compare needs the repo's folders"
 
 [[raise]]
+date = "2026-12-16"
 pr = 196
 by = 9
 service = "engine"
