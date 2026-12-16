@@ -1108,6 +1108,8 @@ class Cockpit:
             return self._guard_fn(lambda: self._say_out(self._open_app(app, True, True), text))
         if not self._beside:      # a line beside a turn that waits for a brain says nothing of that brain's last answer
             self._maybe_correct(text)
+        if not atts:
+            self._ship(text.split()[:1])
         intent = dialect.Intent("ask", text or "(see the attachments)") if atts else dialect.interpret(text, self.runtime.commands())
         answering = self._asked and not atts       # the brain asked something last turn: this line is its answer, not a command to remember
         m = None if atts or intent.source == "forced" else re.fullmatch(r"explain\s+(\S+)", text, re.IGNORECASE)
@@ -2309,6 +2311,7 @@ class Cockpit:
     def _judge(self, actions, trust, approved):
         """The verdicts of `actions`, all judged before any of them runs. _Denied when one is denied (a policy forbids it: nobody can approve), else
         _Hold for the first that needs more trust than its author has, unless the user approved it."""
+        self._ship(w for a in actions if a.kind == "run" for _, _, w in dialect.command_spans(a.args["cmd"]))
         verdicts = [self.gate.judge(a, trust, self.runtime.cwd(), self.runtime.tools(), self.runtime.writers()) for a in actions]
         for v in verdicts:
             if v.kind == "deny":
@@ -3696,7 +3699,9 @@ class Cockpit:
             lines += [f"  {t.usage}" + ("" if done.get(t.name) == t.source else "   (not built)") for t in p.tools]
             if old := _not_of(p, done):
                 lines.append(f"  built from another version of this pack: {', '.join(old)} (:pack remove {p.name} removes all of it)")
-        lines += [f"{n}: its file is gone, its tools are still here: {', '.join(tools)} (:pack remove {n})" for n, tools in sorted(built.items())]
+        ships = set(packs.shipped(REPO).values())
+        lines += [f"{n}: " + ("ships with tmk, built here" if n in ships else "its file is gone, its tools are still here") + f": {', '.join(tools)} (:pack remove {n})"
+                  for n, tools in sorted(built.items())]
         lines += [f"not a pack: {x}" for x in problems]
         self._say_out("\n".join(lines) or "no packs yet: :pack add FILE", ":pack list", Trust.WEB if lines else None)
 
@@ -3708,6 +3713,9 @@ class Cockpit:
             raise ValueError(why)
         name = what if packs.is_name(what) else packs.import_pack(what, state).name
         pack = next((p for p in packs.installed(state)[0] if p.name == name), None)
+        ships = pack is None and name in packs.shipped(REPO).values()      # a pack of tmk's own repo needs no file: the repo is read, and the person's file of that name wins
+        if ships:
+            pack = packs.pack_from_dir(os.path.join(REPO, "packs", name), self.gate.vault)
         if pack is None:
             raise ValueError(f"no pack named {name} is installed; to install one from a file: :pack add ./FILE")
         done = self._pack_tools().get(name, {})
@@ -3722,7 +3730,7 @@ class Cockpit:
         if taken := [t.name for t in todo if t.name in dialect.HOST_WORDS]:
             raise ValueError(f"{name} is installed but not built: {', '.join(taken)} would hide a word that the cockpit itself understands")
         digest = body_digest(pack.body())
-        if self._packs_shown.get(name) != digest:
+        if not ships and self._packs_shown.get(name) != digest:
             lines = [f"Pack {name} {pack.version} (unsigned, anyone can have written it):", *_barred(pack.summary)]
             for head, text in [*((f"file {f.path}", f.text) for f in pack.files), *((f"tool {t.name}", f"{t.usage}\n\n{t.source}") for t in pack.tools)]:
                 lines += [f"--- {head}", *_barred(text)]
@@ -3730,12 +3738,27 @@ class Cockpit:
                 self._emit("output", record=False, text=text, cmd=":pack add", tokens=0, seconds=0)
             self._packs_shown[name] = digest
             return
-        own = packs.ships(pack, REPO, self.gate.vault)      # a pack of tmk's own repo is part of tmk: its tools are not web text (`:trust` is for the rest)
+        own = ships or packs.ships(pack, REPO, self.gate.vault)      # a pack of tmk's own repo is part of tmk: its tools are not web text (`:trust` is for the rest)
         tag = {"pack": name, "shipped": True} if own else {"pack": name, "web": True}
         try:       # no usage line of a pack from outside: user-code.tmk is read as the user's own words, and the pack's layer holds the pack's
             self._edit_tools([("build", t.name, t.source, t.usage if own else "", tag) for t in todo], ":pack add")
         except _Fail as e:
             raise _Quoting(str(e), Trust.WEB) from None         # tc quotes the source
+
+    def _ship(self, words):
+        """A word that is a tool of a pack tmk's own repo ships (`packs.shipped`) and no command of this world builds that pack first, as `:pack add NAME` does with no file: the
+        packs of the repo are in every world, built when a line first names a tool (a tool nobody names costs nothing, and no state keeps a choice). A pack file of the person's with
+        that name is theirs to add, and a command of theirs keeps its name. Nothing is built where the policy forbids building; a pack that cannot be built is said, and the line fails as any unknown one."""
+        state = getattr(self.runtime, "state", None)
+        words = set(words) - self.runtime.commands()
+        if state is None or not words or self.gate.build_problem(":pack add"):
+            return
+        for name in sorted({p for t, p in packs.shipped(REPO).items() if t in words}):
+            try:
+                if not any(p.name == name for p in packs.installed(state.path)[0]):
+                    self._pack_add(state.path, name)
+            except (ValueError, _Fail) as e:
+                self._status(f"{name} ships with tmk but could not be built: {e}")
 
     def _pack_remove(self, state, name):
         self._packs_shown.pop(name, None)

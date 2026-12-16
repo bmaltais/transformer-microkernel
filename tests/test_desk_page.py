@@ -1559,8 +1559,7 @@ def test_the_windows_key_typed_in_a_face_long_after_the_last_click_still_opens_t
     at = visible_point(page, f"#win-tmk-{wid} iframe.face")
     page.click(at["x"], at["y"])
     page.wait("document.activeElement.matches('iframe.face')", what="the keys in the frame")
-    page.pump(6.0)
-    assert page.eval("navigator.userActivation.isActive") is False
+    page.wait("navigator.userActivation.isActive === false", timeout=10, what="the click's activation to run out (5 s)")      # (not `pump(6.0)`: a pump ends when the page has said something and gone quiet, so it may return at once)
     meta(page)
     page.wait(LAUNCHER, what="the apps view by a lone press of Meta, with the click long past")
     assert "tried to act" not in page.eval(LOG)      # and the page does not blame the app for it
