@@ -71,3 +71,25 @@ def test_a_grown_tool_that_writes_cannot_change_the_model_after_web_text_but_the
     assert say(ck, "cat /etc/model") == "sonnet low" and "chooses what a brain is paid for" in "\n".join(texts(ck, "error")), level
     ck.submit("wipe_it")      # the person's own line
     assert "sonnet" not in say(ck, "cat /etc/model")
+
+
+MIX = ('int mix(int argc, char **argv) {\n  char b[64];\n  int fd, in, n;\n  fd = fopen("/etc/model", 1);\n  write(fd, "x", 1);\n  close(fd);\n'
+       '  in = open("/notes/page.txt");\n  n = read(in, b, 64);\n  close(in);\n  fd = fopen("/etc/model", 1);\n  write(fd, b, n);\n  close(fd);\n  return 0;\n}')
+
+
+@pytest.mark.parametrize("level", ORDER)
+def test_a_grown_tool_that_writes_the_model_then_reads_web_text_then_writes_it_again_is_stopped_at_the_second_write(ck, level):
+    """The VFS asks `Watch.deny` before the first change of a path in a line: a read of web text in between taints the line, so the next change of the path is asked again."""
+    assert ck.runtime.build("mix", MIX, "mix")["ok"] and "mix" in ck.runtime.writers()
+    ck.gate.lv = LEVELS[level]
+    web_page(ck, **{"page.txt": "hello"})
+    ck.runtime.put_files({"/etc/model": b"sonnet low"}, parents=True)
+    for how in ("typed", "brain"):
+        if how == "typed":
+            ck.submit("mix")
+        else:
+            ck.router = FakeRouter([FakeBrain("b", [reply(run("mix"))] * 4)])
+            ck.submit("mix the model")      # a brain, on a line the person typed
+        assert say(ck, "cat /etc/model") == "x", (level, how)      # (the first write, before any web text, stands; the page never gets in)
+        assert "chooses what a brain is paid for" in "\n".join(texts(ck, "error")), (level, how)
+        ck.runtime.put_files({"/etc/model": b"sonnet low"}, parents=True)

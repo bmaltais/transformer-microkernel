@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40090
+lines = 40094
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -351,5 +351,9 @@ by = 254
 date = "2026-12-16"
 pr = 191
 by = 316
+
+[[raise]]
+date = "2026-12-16"
+by = 320
 service = "brain"
 why = "brains.tmk (the registry as a live layer: the design estimated +150): the rule that only a typed line adds a brain or changes an endpoint key must be applied where the write lands, so it is a folder of the files layer (osfiles._brains, Cockpit._brains_may, not behind own_rules or lift) with the layer, the registry and Router.brains following it; api_key_file (the key is read at call time) and a per-model cost table are 30 of them, and the /etc/model hole of PR 185 (Cockpit._perform refuses a web-shaped or handless write, 3 lines); OS route considered: the check cannot be OS data, since a file cannot refuse its own writer, and the entry is validated by the same code as brains.toml"

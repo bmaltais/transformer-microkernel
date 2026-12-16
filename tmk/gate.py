@@ -96,18 +96,18 @@ class Watch:
     that writes cannot be read ahead for): it is asked before each write, removal and move, as the label is, and a True refuses the change."""
 
     def __init__(self, labels, tainted, line="", temp=(), names=None, deny=None):
-        self.labels, self.tainted, self.touched, self.removed, self.deny = labels, tainted, [], [], deny
+        self.labels, self.tainted, self.touched, self.removed, self.deny, self.vfs = labels, tainted, [], [], deny, None
         self.temp, self.names, self.literal, self.exists = set(temp), names, _literal(line), None
         self.web_read = ""      # the first path the line really opened that web text wrote (or whose names web text chose): the line is web from then on
 
     @contextmanager
     def hooked(self, vfs):
         """The VFS calls `write`, `move`, `remove` and `read` while the block runs."""
-        vfs.on_write, vfs.on_move, vfs.on_remove, vfs.on_read, self.exists = self.write, self.move, self.remove, self.read, vfs.exists
+        vfs.on_write, vfs.on_move, vfs.on_remove, vfs.on_read, self.exists, self.vfs = self.write, self.move, self.remove, self.read, vfs.exists, vfs
         try:
             yield self
         finally:
-            vfs.on_write = vfs.on_move = vfs.on_remove = vfs.on_read = None
+            vfs.on_write = vfs.on_move = vfs.on_remove = vfs.on_read = self.vfs = None
 
     def _check(self, *paths):
         self.labels.check(paths[-1])      # a path that cannot be labelled is not changed: nothing would say where its text came from
@@ -140,6 +140,8 @@ class Watch:
     def taint(self):
         """The line read web text after it began (a window turned web): what it wrote already, and will write, is web."""
         self.tainted = True
+        if self.vfs is not None:
+            self.vfs._noted.clear()      # (the VFS tells `write` about a path once a turn: from now on the line is web, so the next change of each path is asked about again, `deny` too)
         for path in self.touched:
             if self.labels.of(path, self.temp) >= Trust.LOCAL:
                 self.labels.mark(path, Trust.WEB)

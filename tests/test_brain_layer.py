@@ -253,6 +253,15 @@ def test_an_entry_a_brain_writes_keeps_brains_tomls_other_keys_following_the_fil
     assert got["cost"] == 1 and got["command"] == "tr a b" and "extra" not in got
 
 
+def test_over_is_set_by_tmk_and_never_written_and_the_vault_reads_a_table_inside_an_entry(ck):
+    ok = 'kind = "command"\ncommand = "cat"\n'
+    for bad in (ok + 'over = {cost = 1}\n', ok + '[over]\nk = "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"\n'):
+        ck.submit(entry(ck, "x", bad))
+        assert names(ck) == set() and "over is set by tmk" in texts(ck, "error")[-1] and "AAAAAAAAAA" not in json.dumps(ck.events())
+    assert BL.words({"over": {"k": "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, "cost": {"opus": 1}}) == ["over", "cost", "k", "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "opus"]
+    assert ck.gate.credential(*BL.words({"over": {"k": "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}))
+
+
 def test_the_router_swaps_in_a_new_list_so_a_reader_of_the_old_one_keeps_a_whole_list(tmp_path):
     toml = tmp_path / "brains.toml"
     toml.write_text('[[brain]]\nname = "a"\nkind = "command"\ncommand = "cat"\n')

@@ -69,14 +69,16 @@ def parse(name, text):
         raise ValueError(f"/etc/brains/{name} must be lines of key = value, as in a [[brain]] table of brains.toml ({e})") from None
     if set(doc) == {"brain"} and isinstance(doc["brain"], list) and len(doc["brain"]) == 1 and isinstance(doc["brain"][0], dict):
         doc = doc["brain"][0]      # a table pasted whole, with its [[brain]] line
+    if "over" in doc:
+        raise ValueError(f"/etc/brains/{name}: over is set by tmk, from brains.toml, and is not a line to write")
     if doc.pop("name", name) != name:
         raise ValueError(f"the name inside /etc/brains/{name} must be {name}: the file name is the brain's name")
     return doc
 
 
 def words(table):
-    """Every text an entry holds (its key names, its string values, the models of a cost table), for the vault."""
-    return [*map(str, table), *(v for v in table.values() if isinstance(v, str)), *(m for v in table.values() if isinstance(v, dict) for m in v)]
+    """Every text an entry holds (its key names, its string values, and the same in a table inside it: the models of a cost table), for the vault."""
+    return [*map(str, table), *(v for v in table.values() if isinstance(v, str)), *(t for v in table.values() if isinstance(v, dict) for t in words(v))]
 
 
 def endpoint(table):
