@@ -1043,6 +1043,10 @@ class Desktop:
         """(PNG, trust) of the newest picture of the window `name` (the desktop's for ''), or None."""
         return self._pics.get(name)
 
+    def pictures(self):
+        """The names of the windows that have a picture ('' the desktop's), closed ones included."""
+        return list(self._pics)
+
     def scene_view(self, titles=True):
         """What a brain reads of the desktop as a whole (`uifiles.desktop`): the account of the page that spoke last, how many pages have one, seconds since it was given, and what
         the server knows of each of its windows (`known`: window id -> name, kind, title and trust, as `Instance.shown` has them, the trust with the title). None when no page said.

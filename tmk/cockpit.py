@@ -2814,6 +2814,8 @@ class Cockpit:
         shown = min(((t, n) for n in names & self._seeing() if (t := self.desktop.seen(n)[2]) is not None), default=(Trust.KEYBOARD, ""))      # (WEB is 0)
         if len(parts) == 4 and parts[3] == uifiles.SHOT:      # a picture of the window may hold more than the window's text now does
             shown = min(shown, self._picture_trust(parts[2]))
+        elif len(parts) < 4:      # a read of a folder that holds pictures (`cp -r /sys/ui`): each may hold a window that has since closed
+            shown = min([shown, *(self._picture_trust(n) for n in self.desktop.pictures() if len(parts) < 3 or parts[2] == n)])
         if len(parts) < 4 or parts[3] == "definition":      # the definition of an app that web text shaped is web text, whether its window is open or not: where this line can see /sys/ui (else a `/` read is no web read)
             shown = min([shown, *((Trust.WEB, n) for n, e in self.desktop.ui.apps().items() if e.web and n in self._seeing(True) and (len(parts) < 3 or parts[2] == n))])
         return min(shown, self._desk_trust()) if len(parts) < 3 or parts[:2] != ["sys", "ui"] else shown      # (a listing, or a read of everything, may read the desktop file too)

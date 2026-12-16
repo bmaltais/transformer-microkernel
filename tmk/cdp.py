@@ -119,8 +119,8 @@ class Page:
     def pump(self, seconds=0.0):
         """Read what the page has said (errors, logs) without asking for anything."""
         try:
-            raw = self.ws.recv(seconds or 0.001)
-            while raw is not None:
+            raw, end = self.ws.recv(seconds or 0.001), time.monotonic() + max(seconds, 0.5)
+            while raw is not None and time.monotonic() < end and not (self.halt and self.halt.is_set()):      # (bounded: a page that never stops talking cannot keep a shot's lock)
                 self._note(json.loads(raw))
                 raw = self.ws.recv(0.001)
         except ConnectionError:         # the page closed itself

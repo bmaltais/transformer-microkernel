@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40394
+lines = 40400
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -190,6 +190,6 @@ why = "the look slice: the page's measure of how its windows, the desk and a fac
 [[raise]]
 date = "2026-12-15"
 pr = 0      # TODO: the number of the pull request that merges feat/desk-shot
-by = 504
+by = 510
 service = "draw"
 why = "a brain that reads images looks at the desk: a headless chromium copy of /desk/ is the only thing that draws the page (tmk/shot.py, about 130: one at a time, the target window on top; the DevTools client tmk/cdp.py, about 220, moved from tests/ so the tests and the service share it), and the server must make that copy a reader, not a second user (webui.py viewer token, no transcript for it, about 40; desktop.py, cockpit.py and uifiles.py carry the word, the picture, the cap of four a turn and the file shot.png, about 120)"
