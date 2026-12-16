@@ -720,12 +720,12 @@ def _check_events(exprs):
     """[(first index, the event's list)] for `exprs` ([expression, names, where]): the list is [[names, [expression, ...]], ...], the names told once for a run of expressions that may use the same ones."""
     events, cur, size, units, first = [], [], 0, 0, 0
     for n, (e, names, _) in enumerate(exprs):
-        grown = len(e) + 4 + (0 if cur and cur[-1][0] == names else len(json.dumps(names)))
+        grown = len(json.dumps(e)) + 2 + (0 if cur and cur[-1][0] == names else len(json.dumps(names)))      # (as sent: a non-ASCII character is 6 bytes)
         cost = 400 + len(e) * (len(names) + 1)
         if cur and (size + grown > CHECK_BYTES or units + cost > CHECK_UNITS):
             events.append((first, cur))
             cur, size, units, first = [], 0, 0, n
-            grown = len(e) + 4 + len(json.dumps(names))
+            grown = len(json.dumps(e)) + 2 + len(json.dumps(names))
         if cur and cur[-1][0] == names:
             cur[-1][1].append(e)
         else:
