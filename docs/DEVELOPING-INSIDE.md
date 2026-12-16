@@ -121,6 +121,8 @@ Nothing built inside is lost: an app, a skill or a command that exists only in a
 
 Then run the tests of what you copied (`tests/test_apps.py` for an app) and open a PR as usual.
 
+A tool copied out into `packs/` is trusted from the next `:pack add` on: `packs.ships` compares the working tree with the pack, so a pack that equals its folder is tmk's own and its tools are not web text. The copy-out is therefore the owner's review of that tool: read what you copy, and do not copy what you have not read.
+
 Later this becomes one step: `:propose NAME... -- why` collects the items, their diff and their checks, and holds for `:approve` before a branch and a PR are made. Until it exists, the copy is by hand.
 
 ## 7. Measure the friction
