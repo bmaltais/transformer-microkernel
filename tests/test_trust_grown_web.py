@@ -2,6 +2,7 @@
 a shipped panel app (the Dock) needs no entry of it in ui.tmk, and a pack of tmk's own repo is not web text while a pack from a file is."""
 import os
 import sys
+import types
 
 import pytest
 
@@ -12,6 +13,7 @@ from test_cockpit import FakeBrain, FakeRouter, reply
 from test_pack_use import pack as pack_file
 
 from tmk import apps as A
+from tmk import cockpit as CK
 from tmk import packs as PK
 from tmk import policy as P
 from tmk import security
@@ -115,38 +117,106 @@ def test_a_pack_of_tmks_own_repo_is_not_web_and_one_from_a_file_is(ck, tmp_path)
     assert tagged(ck).get("web") and not tagged(ck).get("shipped") and ck.gate.read_trust(P.line_effects("peek", "/", ck.runtime.tools())) == Trust.WEB
 
 
-# ---- the packs of tmk's own repo are in every world: built when a line first names a tool -----------------------------------------------
-def test_a_fresh_world_has_peek_with_no_pack_add_and_the_turn_stays_clean(ck):
-    assert "peek" not in ck.runtime.tools() and ck.runtime.tool_entries() == []
-    assert ask(ck)["ok"]
+# ---- the packs of tmk's own repo are in every world: built when it starts, by the host --------------------------------------------------
+def said(ck):
+    return [e["text"] for e in ck.events() if e["type"] == "output"]
+
+
+def ship(ck, monkeypatch):
+    """What open_cockpit does at a start, for a cockpit that was opened with TMK_SHIP_PACKS=0 (the other tests: that start costs 2 s)."""
+    monkeypatch.delenv("TMK_SHIP_PACKS", raising=False)
+    ck.ship_packs()
+
+
+def reopen(ck, request):
+    """The same state dir, closed and opened again as a restart does it."""
+    state = ck.runtime.state.path
+    ck.close()
+    new = CK.open_cockpit(types.SimpleNamespace(state_dir=state, brains=os.path.join(os.path.dirname(state), "brains.toml"), net=False, net_allow=[]))
+    request.addfinalizer(new.close)
+    return new
+
+
+@pytest.mark.ships
+def test_a_fresh_world_has_peek_before_any_line_names_it_and_undo_does_not_list_it(ck):
+    assert {"peek", "nl", "rev"} <= set(ck.runtime.tools()) and ck.runtime.history.changes() == []
     peek = tagged(ck)
     assert peek["pack"] == "devkit" and peek["shipped"] and not peek.get("web") and peek["usage"] == "peek FILE TEXT"
-    assert ck.gate.read_trust(runs_peek(ck)) > Trust.WEB and ck._causes == []
+    assert ask(ck)["ok"] and ck.gate.read_trust(runs_peek(ck)) > Trust.WEB and ck._causes == []        # the turn that uses it stays clean (before any text a pack said)
     dock = ck.desktop.ui.apps()["dock"]
     assert not dock.web and FACE.replace("margin:0", "margin:0 ") in dock.definition["face"]
-    assert [e["name"] for e in ck.runtime.tool_entries()] == ["peek"]       # only the pack that a line named
-    assert ck.submit(":pack list")["ok"] and "devkit: ships with tmk, built here: peek" in [e["text"] for e in ck.events() if e["type"] == "output"][-1]
+    assert ck.submit("cat /sys/cmd/peek")["ok"] and "int peek(" in said(ck)[-1]
+    assert "peek" in ck._system().partition("Grown here: ")[2].partition(".")[0]          # (the core prompt tells a brain)
+    assert ck.submit(":pack list")["ok"] and "devkit: ships with tmk, built here: peek" in said(ck)[-1]
+    assert [c for c in ck.runtime.history.changes() if not c["layer"]] == []        # (no change of the tools: `:undo` has nothing of the host's to take back)
+    ck.submit(":undo")      # (the Dock edit, the newest change)
+    assert {"peek", "nl", "rev"} <= set(ck.runtime.tools())
 
 
-def test_a_line_the_person_types_builds_the_shipped_tool_too_and_pack_remove_takes_it_away(ck):
-    assert ck.submit("peek /sys/ui/dock/definition shelf")["ok"]
-    assert "peek" in ck.runtime.tools() and tagged(ck)["shipped"] and "shelf" in [e["text"] for e in ck.events() if e["type"] == "output"][-1]
+@pytest.mark.ships
+def test_a_pack_the_person_removed_stays_removed_across_restarts(ck, request):
     assert ck.submit(":pack remove devkit")["ok"] and "peek" not in ck.runtime.tools()
-    assert ck.submit(":pack add devkit")["ok"] and "peek" in ck.runtime.tools() and not tagged(ck).get("web")        # no file, no first showing: the repo's own
+    again = reopen(ck, request)
+    assert "peek" not in again.runtime.tools() and {"nl", "rev"} <= set(again.runtime.tools())        # (textkit was not removed)
+    assert again.submit(":pack add devkit")["ok"] and "peek" in again.runtime.tools() and not tagged(again).get("web")        # no file, no first showing: the repo's own
 
 
-def test_a_command_of_the_persons_own_keeps_its_name_and_so_does_their_pack_file(ck, tmp_path):
+def test_a_command_of_the_persons_own_keeps_its_name_and_so_does_their_pack_file(ck, tmp_path, monkeypatch):
     assert ck.runtime.build("peek", PEEK, "peek FILE TEXT", by="user")["ok"]
-    ask(ck)
-    assert tagged(ck)["source"] == PEEK and not tagged(ck).get("pack")
+    ship(ck, monkeypatch)
+    assert tagged(ck)["source"] == PEEK and not tagged(ck).get("pack") and "nl" in ck.runtime.tools()
+    assert PK.offered(ck.runtime.state.path) == {"textkit"}          # (devkit is offered again at the next start, when the name is free)
     assert ck.submit(":rm-cmd peek")["ok"]
     PK.import_pack(pack_file(tmp_path, name="devkit", tools=(("peek", 'int peek() { puts("mine"); return 0; }'),)), ck.runtime.state.path)
-    ask(ck)
+    ship(ck, monkeypatch)
     assert "peek" not in ck.runtime.tools()          # their pack of that name is theirs to :pack add (shown first, web)
 
 
-def test_no_build_is_made_where_the_policy_forbids_building(ck):
+def test_no_build_is_made_where_the_policy_forbids_building(ck, monkeypatch):
     ck.gate.policy = P.STRICT
     assert not ck.gate.policy.build
-    ask(ck)
-    assert "peek" not in ck.runtime.tools()
+    ship(ck, monkeypatch)
+    assert ck.runtime.tool_entries() == [] and PK.offered(ck.runtime.state.path) == set()
+
+
+def test_a_failure_is_one_line_and_the_next_start_tries_again(ck, monkeypatch):
+    monkeypatch.setattr(ck.runtime, "edit_tools", lambda *a, **k: {"ok": False, "stage": "tc", "error": "it did not compile", "post": None, "aborted": None})
+    ship(ck, monkeypatch)
+    assert said(ck)[-1] == "devkit, textkit ships with tmk but could not be built: it did not compile" and PK.offered(ck.runtime.state.path) == set()
+
+
+def test_an_installed_tmk_with_no_packs_folder_ships_none(ck, tmp_path, monkeypatch):
+    monkeypatch.setattr(CK, "REPO", str(tmp_path))
+    ship(ck, monkeypatch)
+    assert ck.runtime.tool_entries() == [] and said(ck) == []
+
+
+# ---- the person's own build of a shipped tool replaces it ----------------------------------------------------------------------------
+PEEK2 = PEEK.replace("no such file", "no such file here")
+
+
+def rebuild(ck, source=PEEK2, usage="peek FILE [TEXT]"):
+    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "build", "name": "peek", "source": source, "usage": usage})])])
+    return ck.submit("Rebuild the tool peek so that it prints the file when there is no text.")
+
+
+def test_a_build_of_the_persons_replaces_the_shipped_tool_and_undo_brings_it_back(ck, monkeypatch):
+    ship(ck, monkeypatch)
+    shipped = tagged(ck)
+    assert shipped["source"] != PEEK2 and rebuild(ck)["ok"]
+    mine = tagged(ck)
+    assert mine["source"] == PEEK2 and not {"pack", "shipped", "web"} & set(mine) and mine["usage"] == "peek FILE [TEXT]"
+    assert ck.submit(":pack list")["ok"] and "devkit: peek is your own version" in said(ck)[-1]
+    assert ck.submit(":undo")["ok"]
+    back = tagged(ck)
+    assert back["pack"] == "devkit" and back["shipped"] and back["source"] == shipped["source"] and back["usage"] == "peek FILE TEXT"
+
+
+def test_an_outside_packs_tool_still_cannot_be_replaced(ck, tmp_path, monkeypatch):
+    ck.gate.lv = security.LEVELS[security.DEFAULT]
+    assert add_pack(ck, pack_file(tmp_path, name="words", tools=(("roll", 'int roll() { puts("ROLLED"); return 0; }'),)))["ok"]
+    brain = FakeBrain("b", [reply({"kind": "build", "name": "roll", "source": 'int roll() { puts("MINE"); return 0; }', "usage": "roll"}), reply(say="no")])
+    ck.router = FakeRouter([brain])
+    ck.submit("Rebuild the tool roll to print MINE.")
+    assert tagged(ck, "roll")["pack"] == "words" and tagged(ck, "roll").get("web") and "MINE" not in tagged(ck, "roll")["source"]
+    assert "can be removed, not replaced" in str(brain.calls[-1])

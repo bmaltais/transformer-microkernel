@@ -95,7 +95,7 @@ from .conversation import UNFINISHED, Conversation
 from .gate import Gate, defang, full_events
 from .gate import _show as gate_show
 from .gate import clip as _clip
-from .grown import followed_commands
+from .grown import followed_commands, replaceable
 from .manifest import body_digest
 from .memory import PLAIN
 from .prompting import ACTIONS_MAX, REPAIRS, ROUNDS, attachment_part, page_feedback
@@ -1108,8 +1108,6 @@ class Cockpit:
             return self._guard_fn(lambda: self._say_out(self._open_app(app, True, True), text))
         if not self._beside:      # a line beside a turn that waits for a brain says nothing of that brain's last answer
             self._maybe_correct(text)
-        if not atts:
-            self._ship(text.split()[:1])
         intent = dialect.Intent("ask", text or "(see the attachments)") if atts else dialect.interpret(text, self.runtime.commands())
         answering = self._asked and not atts       # the brain asked something last turn: this line is its answer, not a command to remember
         m = None if atts or intent.source == "forced" else re.fullmatch(r"explain\s+(\S+)", text, re.IGNORECASE)
@@ -2311,7 +2309,6 @@ class Cockpit:
     def _judge(self, actions, trust, approved):
         """The verdicts of `actions`, all judged before any of them runs. _Denied when one is denied (a policy forbids it: nobody can approve), else
         _Hold for the first that needs more trust than its author has, unless the user approved it."""
-        self._ship(w for a in actions if a.kind == "run" for _, _, w in dialect.command_spans(a.args["cmd"]))
         verdicts = [self.gate.judge(a, trust, self.runtime.cwd(), self.runtime.tools(), self.runtime.writers()) for a in actions]
         for v in verdicts:
             if v.kind == "deny":
@@ -3642,7 +3639,8 @@ class Cockpit:
             raise ValueError("a compiled tool's name cannot end in _")
         if path != sanitize(path) or any(ord(c) < 32 or ord(c) == 127 for c in path) or len(path) > 200:
             raise ValueError("the file name holds control characters or is too long")
-        if name in self.runtime.commands():
+        shipped = next((e for e in self.runtime.tool_entries() if e.get("name") == name and replaceable(e)), None)       # a tool of a pack of tmk's own repo: your build replaces it
+        if name in self.runtime.commands() and shipped is None:
             raise ValueError(f"{name} is " + (f"a grown command: :rm-cmd {name} first, then :compile again" if name in self.runtime.tools()
                                               else "a command of the kernel: pick another name"))
         self._pseudo_ready()
@@ -3661,6 +3659,12 @@ class Cockpit:
         if text == NO_PROGRAM:
             raise ValueError(f"{path} holds no program: it is empty or only comments")
         self._status(f"building {name}", working=True)
+        if shipped is not None:       # replaced in place, with the usage line the shipped tool had; `:undo` brings it back
+            try:
+                self._edit_tools([("build", name, text, shipped.get("usage", ""), {"web": True} if from_web else None)], ":compile")
+            except _Fail as e:
+                raise _Quoting(f"the program from {path} did not build: {e}", low) from None
+            return
         built = self.runtime.build(name, text, by="user", tag={"web": True} if from_web else None)
         self._check_cancel()
         if not built.get("ok"):
@@ -3702,6 +3706,8 @@ class Cockpit:
         ships = set(packs.shipped(REPO).values())
         lines += [f"{n}: " + ("ships with tmk, built here" if n in ships else "its file is gone, its tools are still here") + f": {', '.join(tools)} (:pack remove {n})"
                   for n, tools in sorted(built.items())]
+        mine = {e["name"] for e in self.runtime.tool_entries() if "pack" not in e}
+        lines += [f"{p}: {t} is your own version" for t, p in sorted(packs.shipped(REPO).items()) if t in mine]       # (a build of yours replaced the shipped tool)
         lines += [f"not a pack: {x}" for x in problems]
         self._say_out("\n".join(lines) or "no packs yet: :pack add FILE", ":pack list", Trust.WEB if lines else None)
 
@@ -3745,20 +3751,29 @@ class Cockpit:
         except _Fail as e:
             raise _Quoting(str(e), Trust.WEB) from None         # tc quotes the source
 
-    def _ship(self, words):
-        """A word that is a tool of a pack tmk's own repo ships (`packs.shipped`) and no command of this world builds that pack first, as `:pack add NAME` does with no file: the
-        packs of the repo are in every world, built when a line first names a tool (a tool nobody names costs nothing, and no state keeps a choice). A pack file of the person's with
-        that name is theirs to add, and a command of theirs keeps its name. Nothing is built where the policy forbids building; a pack that cannot be built is said, and the line fails as any unknown one."""
+    def ship_packs(self):
+        """At a start, builds the packs of tmk's own repo that this world never had (`packs.offered`), in one swap by the host that `:undo` does not list: `peek` is in
+        every world. A command or a pack file of the person's of that name wins, a policy that forbids building builds nothing, a failure is one line."""
         state = getattr(self.runtime, "state", None)
-        words = set(words) - self.runtime.commands()
-        if state is None or not words or self.gate.build_problem(":pack add"):
+        if state is None or os.environ.get("TMK_SHIP_PACKS") == "0" or self.gate.build_problem(":pack add"):       # (TMK_SHIP_PACKS=0: the tests, where a start must not cost two seconds)
             return
-        for name in sorted({p for t, p in packs.shipped(REPO).items() if t in words}):
+        have = packs.offered(state.path) | {p.name for p in packs.installed(state.path)[0]}
+        edits, todo = [], []
+        for name in sorted(set(packs.shipped(REPO).values()) - have):
             try:
-                if not any(p.name == name for p in packs.installed(state.path)[0]):
-                    self._pack_add(state.path, name)
-            except (ValueError, _Fail) as e:
-                self._status(f"{name} ships with tmk but could not be built: {e}")
+                pack = packs.pack_from_dir(os.path.join(REPO, "packs", name), self.gate.vault)
+            except (packs.PackError, OSError) as e:
+                self._say_out(f"{name} ships with tmk but could not be read: {e}", "startup")
+                continue
+            if not any(t.name in self.runtime.commands() or t.name in dialect.HOST_WORDS for t in pack.tools):
+                edits += [("build", t.name, t.source, t.usage, {"pack": name, "shipped": True}) for t in pack.tools]
+                todo.append(name)
+        if edits:
+            r = self.runtime.edit_tools(edits, "host", f"built the shipped pack {', '.join(todo)}", unrecorded=True)
+            if r["ok"]:
+                packs.offer(state.path, todo)
+            else:
+                self._say_out(f"{', '.join(todo)} ships with tmk but could not be built: {r['error']}", "startup")
 
     def _pack_remove(self, state, name):
         self._packs_shown.pop(name, None)
@@ -4000,5 +4015,6 @@ def open_cockpit(opts):
                  evolution.note):
         if note:
             ck._say_out(note, "startup")
+    ck.ship_packs()
     ck.desktop.autostart_soon()      # the cockpit is ready: what ui.tmk says opens at start, on a thread of its own (first reads may take a while)
     return ck

@@ -40,6 +40,12 @@ def focus_bar(page, wid):
     page.eval(f"document.querySelector({bar(wid)!r}).focus()")
 
 
+def forged_rounds(page, rounds=10):
+    """Wait until the forger has sent all of its messages `rounds` more times (every 50 ms): what it sent before this has been handled, whatever it did to the page."""
+    sent = in_face(page, "window.n")
+    until(page, f"{rounds} more rounds of the forger's messages", lambda: in_face(page, "window.n") >= sent + rounds)
+
+
 def out_of(w, wid):
     return w.win(wid)["frame"]["face"]["state"]["out"]
 
@@ -104,16 +110,15 @@ def test_no_message_of_a_face_makes_a_line_and_the_bar_still_does_once_a_person_
     wid = opened(page, w, ui, "forger", front=True)
     page.wait("document.querySelector('.tmk-app iframe.face[src]')", what="the face's frame")
     page.eval("window.__posts = []; const f = window.fetch; window.fetch = (u, ...a) => { window.__posts.push(String(u)); return f(u, ...a); }")
-    page.pump(1.5)      # the face sends all of its messages, about thirty times each
-    until(page, "the face's messages", lambda: in_face(page, "window.n") > 10)      # (it did send them)
+    until(page, "the face's messages, about thirty times each", lambda: in_face(page, "window.n") >= 30)
     page.click_on(f"#win-tmk-{wid} .wm-name")      # a person's click on the window gives the page an activation too
-    page.pump(1.0)
+    forged_rounds(page)
     assert not any("desk_line" in p for p in page.eval("window.__posts")) and w.rt.calls == [] and w.ck.history == [] and out_of(w, wid) == ""
     assert not [e for e in w.ck.events() if e["type"] == "input"]      # nothing was typed, so nothing reached the cockpit
     focus_bar(page, wid)
     page.type("ls\n")      # what a person types in the bar does
     until(page, "the typed line", lambda: "ran ls" in out_of(w, wid))
-    page.pump(0.5)
+    forged_rounds(page, 5)
     assert w.rt.calls == ["ls"] and w.ck.history == ["ls"] and len([e for e in w.ck.events() if e["type"] == "input"]) == 1
     assert next(e for e in w.ck.events() if e["type"] == "input")["via"] == "forger"
 

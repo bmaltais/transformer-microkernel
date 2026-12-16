@@ -210,6 +210,14 @@ def test_a_tool_of_a_pack_can_be_removed_but_not_renamed_or_replaced_and_a_text_
     assert [e["kind"] for e in new] == ["tas", "tas"] and new[1]["source"] == "S"
 
 
+def test_a_tool_of_a_pack_of_tmks_own_repo_is_replaced_by_a_build_of_the_same_name_with_none_of_its_tags_and_one_of_an_outside_pack_is_not():
+    cur = [tool("peek", pack="devkit", shipped=True, usage="peek FILE TEXT"), tool("roll", pack="words", web=True), tool("both", pack="x", shipped=True, web=True)]
+    new, why = G.plan(cur, [("build", "peek", "S", "peek FILE", None)], BASE)
+    assert why == "" and (new[0]["name"], new[0]["source"]) == ("peek", "S") and {"pack", "shipped"}.isdisjoint(new[0]) and new[0]["usage"] == "peek FILE"
+    assert "removed, not replaced" in G.plan(cur, [("build", "roll", "S")], BASE)[1] and "removed, not replaced" in G.plan(cur, [("build", "both", "S")], BASE)[1]
+    assert "pack" in G.plan(cur, [("rename", "peek", "p")], BASE)[1]          # (renaming it stays refused)
+
+
 def test_a_tool_without_a_stored_source_renames_by_its_frame_alone():
     e = {"kind": "tas", "name": "a", "frame": frame("a")}
     new, why = G.plan([e], [("rename", "a", "b")], BASE)

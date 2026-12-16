@@ -993,14 +993,15 @@ class Runtime:
         commands() minus tools(), which would hide a base command that a grown tool shares its name with."""
         return frozenset(BASE_HELP) | frozenset(builtin_names(self.live.builtins)) | RESERVED
 
-    def edit_tools(self, edits, by="user", reason=None):
+    def edit_tools(self, edits, by="user", reason=None, unrecorded=False):
         """Remove, rename and replace grown tools by name, in one request: `edits` are ("remove", name), ("rename", old, new) and
         ("build", name, source, usage, tag[, asm: assembly text, then `source` is None]), applied in order (tmk/grown.py plan(): the names, the frames, the sources and the usage lines;
         `usage` and `tag` as build() takes them, both may be left out). What has no frame yet is compiled once under its final name (a build
         that a later edit renames is compiled as the new name, one that is removed not at all), a cancel is looked for, then ONE swap_tools
         puts everything in, checks it cold and rolls it all back on any failure. {"ok", "stage": "plan"|"write"|"tc"|"tas"|"swap"|"done",
         "error", "post", "aborted"} like build(): on a failure nothing is changed (the tools, the weights, the files, the folder and the
-        description in user-code.tmk are as before). `by` and `reason` go to that description's changelog; the reason says each edit."""
+        description in user-code.tmk are as before). `by` and `reason` go to that description's changelog; the reason says each edit. `unrecorded`: the change is
+        left out of the history `:undo` reads (the host's own edit at a start: the shipped packs)."""
         with self._op("edit_tools"):
             try:
                 edits = [self._checked_build(e, by) if e[0] == "build" else e for e in edits]
@@ -1021,6 +1022,8 @@ class Runtime:
             except Aborted as a:
                 return _fail("swap", _abort_text(a.reason, "swap", 0), aborted=a.reason)
             swap = self._swap(new, by, reason or grown.reason(journal, edits), renamed=[e[1:] for e in edits if e[0] == "rename"])
+            if unrecorded and swap["ok"] and swap["change"]:
+                self.history.forget(swap["change"])
             return {"ok": swap["ok"], "stage": "done" if swap["ok"] else "swap", "error": swap["error"], "post": swap["post"], "aborted": None}
 
     def undo(self, n=None, by="user", layers=None):

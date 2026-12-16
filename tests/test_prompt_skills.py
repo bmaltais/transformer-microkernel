@@ -194,13 +194,13 @@ def test_web_text_a_click_a_clock_and_a_request_line_it_shaped_cannot_write_core
 
 
 # ---- done when 4: a request carries the skill its words match ---------------------------------------------------------------------------------------
-@pytest.mark.parametrize("line, wanted", [("make a command that counts words", "tiny-c"), ("write a program that sums numbers", "tiny-c"), ("make a tally app", "gui-app"), ("draw a form", "ui"),
+@pytest.mark.parametrize("line, wanted", [("make a command that counts words", "tiny-c"), ("write a program that sums numbers", "tiny-c"), ("make a tally app", "gui-app+edit-app"), ("draw a form", "ui"),
                                           ("make f7 open the clock", "gui-app")])
 def test_a_request_carries_the_skill_its_words_match_and_no_other(ck, line, wanted):
     prompt = asked(ck, line)
     carried = {n for n in skills.shipped() if f"Skill {n} (this request needs it" in prompt}
-    assert carried == {wanted}, carried
-    assert f"{wanted}: " in prompt.partition("Skills (know-how")[2]      # and the index lists it, with every other skill but core
+    assert carried == set(wanted.split("+")), carried      # ("app" is a word of edit-app's name: a request that says it carries both)
+    assert f"{wanted.split('+')[0]}: " in prompt.partition("Skills (know-how")[2]      # and the index lists it, with every other skill but core
 
 
 @pytest.mark.parametrize("line, path", [("switch to the dark theme", "/etc/style"), ("set the layout to split", "/etc/desk")])

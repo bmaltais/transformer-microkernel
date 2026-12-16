@@ -51,6 +51,35 @@ def until(page, what, fn, seconds=10):
     raise AssertionError(f"timed out waiting for {what}; the page said {page.errors[-3:]}")
 
 
+KILL_GAP_MS = 1500      # dockstrip.tsx: one destructive act (close, quit, undo, remove) in this time
+
+
+def page_clock(page):
+    """The page's own clock in ms (the strip's gap between destructive acts counts on it): read it right after an act's effect shows, and `after_gap` waits from there."""
+    return page.eval("performance.now()")
+
+
+def after_gap(page, since):
+    """Wait until the strip lets another destructive act through: its gap has run on the page's clock since `since` (what `page_clock` gave after the last act)."""
+    until(page, "the gap between destructive acts to pass", lambda: page_clock(page) - since > KILL_GAP_MS + 50, seconds=KILL_GAP_MS / 1000 + 5)
+
+
+def frames(page, n=3):
+    """Wait for the page to draw n frames: what its handlers were sent before this has been handled (a test that shows that nothing happened waits here, not for a time)."""
+    page.eval(f"(async () => {{ for (let i = 0; i < {n}; i++) await new Promise((r) => requestAnimationFrame(r)); return true; }})()")
+
+
+def clock_ticks(ck, page, n=2):
+    """Wait until the Dock's own clock has ticked n more times (the window's `due`, the time of its next tick, moves at each one)."""
+    win = ck.desktop._named("dock")
+    seen = {win.due}
+
+    def ticked():
+        seen.add(win.due)
+        return len(seen) > n
+    until(page, f"{n} ticks of the Dock's clock", ticked, seconds=2 * n + 6)
+
+
 def wait_dock(page, js, what, seconds=10):
     return until(page, what, lambda: in_dock(page, js), seconds)
 
