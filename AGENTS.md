@@ -14,6 +14,8 @@ by step in #82, undo first: each stands until its step lands, so do not drop one
 
 ## Develop tmk from inside tmk
 Full method and tools: [docs/DEVELOPING-INSIDE.md](docs/DEVELOPING-INSIDE.md), `tools/tmk-drive/`.
+- Act as a person using tmk to build tmk's features from inside it. Fix outside only when it is absolutely necessary, because the problem is outside what tmk controls.
+- Every friction you meet is noted and fixed so the next use is smoother. Examples: a slow step, a brain that does not notice an error shown in the terminal and react to it, overlapping fields, text hidden in the terminal, a window that draws badly. Remedies: new tmk tools built inside, skills, a layer for specialised work, or research (papers, prior art, the best apps).
 - Work inside tmk: apps, faces, skills, components, styles, keys and OS files are written, tested and looked at through a running scratch tmk (`run.py --tui --ui --state-dir DIR`), driven with `tools/tmk-drive`.
 - tmk's own brain does the work from your prompts; you write the prompts. When it fails, it is a prompt to improve or a gap in tmk to fix.
 - Outside fixes (host Python, kernel C, the page build) only for a blocker to working inside: name the blocker, keep it quick, one focused test.

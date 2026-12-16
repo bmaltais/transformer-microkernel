@@ -4,6 +4,20 @@ The rule: apps, faces, skills, components, styles, keys and OS files are written
 
 Why: building tmk's things from inside shows what tmk lacks as a development environment, and each fix makes it better for everyone's own apps. A tmk that is slower or clumsier than editing a file with another coding agent is a bug in tmk.
 
+## The stance
+
+Act as a person who uses tmk to develop tmk's features from inside it.
+
+- **Outside fixes are the exception.** Make one only when it is absolutely necessary, because the problem is outside what tmk controls: host Python, kernel C or the page build. Keep it quick.
+- **Leave everything faster than you found it.** When a tool would help with what you are doing, build it inside tmk, so it improves the base offering for everyone.
+- **Notice every friction, note it, and fix it**, so the next use is smoother. Some examples:
+  - the brain does not notice an error printed in the terminal and react to it to keep working;
+  - fields overlap, or text is hidden in the terminal;
+  - a window does not display its content properly;
+  - any other usability problem in the desktop, or any slow or repeated step.
+- **Consider every remedy, evaluate it, and do the one that fits:** a tool built inside tmk, a skill, a layer for specialised work, or a change to tmk itself.
+- **Look outward when that helps:** academic papers, prior art in code, and the best apps that exist.
+
 This page is for a person or an agent who has not done it before. The one-line version is in [AGENTS.md](../AGENTS.md). The host side of "build inside the OS" is [HOST-BOUNDARY.md](HOST-BOUNDARY.md).
 
 ## 1. Run a scratch tmk
