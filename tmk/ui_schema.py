@@ -268,7 +268,8 @@ def resolve_callback(cb, values) -> tuple[str, str]:
             return v[:400].replace("\n", " ")
         if _CTRL.search(v):
             raise UIError(f"value of {{{m.group(1)}}} has control characters that are not allowed in a command")
-        v = v[:400]
+        if len(v) > 400:      # (never cut: `rm {path}` would remove a shorter path, and `cat {path}` open another file)
+            raise UIError(f"value of {{{m.group(1)}}} is over 400 characters, too long for a command: nothing was run")
         plain = _PLAIN.match(v) is not None
         if plain and v and " " not in v:      # nothing to protect: one word, and no shell character
             return v

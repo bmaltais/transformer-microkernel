@@ -11,9 +11,10 @@ import re
 from typing import NamedTuple
 
 MAX_LINES, MAX_LINE = 8, 64 * 1024
+WITH_MAX, WITH_TEXT = 8, 4096      # an app's open with: how many variables, and the longest text for one (a path)
 KEYS = {"run": ("cmd", "tpl", "slots"), "fetch": ("url", "out"), "open": ("app",)}
 APP_KEYS = {"run": ("tpl", "slots", "into", "failed", "then", "trigger"), "ask": ("tpl", "slots", "text", "into", "reply", "failed", "attach", "trigger"), "fetch": ("url", "into", "reply", "failed", "trigger"),
-            "open": ("app", "trigger"), "close": ("trigger",)}      # (the keys of the lines the builtin writes, no more: an app's request is never a typed command or a file path; `trigger`: true, a trigger of the app made it, not the user's own click)
+            "open": ("app", "with", "trigger"), "close": ("trigger",)}      # (the keys of the lines the builtin writes, no more: an app's request is never a typed command or a file path; `trigger`: true, a trigger of the app made it, not the user's own click)
 _WORDS = {"fetch": ("url", "out"), "open": ("app",), "close": (), "ask": ()}      # the words of a verb, in order (`@run` takes the rest of the line)
 LINE = re.compile(r"@([a-z]+)(?:\s+(.*))?", re.DOTALL)
 
@@ -27,8 +28,9 @@ def _call(v):      # a callback: [handler, [values]]
 
 
 _SHAPE = {"slots": lambda v: isinstance(v, dict), "then": lambda v: isinstance(v, list) and len(v) == 3 and _text(v[0]) and _text(v[1]) and isinstance(v[2], list), "reply": _call, "failed": _call,
-          "attach": lambda v: isinstance(v, list) and all(_text(x) for x in v), "trigger": lambda v: v is True}
-_WHY = {"slots": "an object", "then": "[handler, place, [values]]", "reply": "[handler, [values]]", "failed": "[handler, [values]]", "attach": "a list of paths", "trigger": "true"}
+          "attach": lambda v: isinstance(v, list) and all(_text(x) for x in v), "trigger": lambda v: v is True,
+          "with": lambda v: isinstance(v, dict) and 0 < len(v) <= WITH_MAX and all(isinstance(k, str) and isinstance(x, str) and len(x) <= WITH_TEXT for k, x in v.items())}
+_WHY = {"slots": "an object", "then": "[handler, place, [values]]", "reply": "[handler, [values]]", "failed": "[handler, [values]]", "attach": "a list of paths", "trigger": "true", "with": f"an object of up to {WITH_MAX} variables, each a text of at most {WITH_TEXT} characters"}
 
 
 class Req(NamedTuple):

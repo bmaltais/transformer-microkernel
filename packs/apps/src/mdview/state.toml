@@ -1,0 +1,9 @@
+[state]
+cur = ""
+docs = {}
+fresh = ""
+freshp = ""
+incoming = ""
+seen = 0
+tabs = []
+want = ""

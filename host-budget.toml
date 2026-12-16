@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40388
+lines = 40444
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -390,3 +390,10 @@ pr = 196
 by = 9
 service = "engine"
 why = "a line the engine aborts and rolls back (token or time limit, cancel) gave exit 0 and printed nothing, so an app said Copied for a copy that never happened: Runtime.run now gives 124 or 130 and one reason line (line_abort), and Cockpit puts it in `done`; OS route considered: the kernel never sees an aborted line (the engine restores the pre-line state, exit_status included), so only the host that watches the engine can say it"
+
+[[raise]]
+date = "2026-12-16"
+pr = 197
+by = 56
+service = "engine"
+why = "an app's `open` with text for the opened app's state: the kernel's app builtin writes it into the request line (OS side, 16 lines of C); the host only checks it against the other app's declared text variables, lowers it to the opener's trust and lets its triggers look (apps.py, desktop.py), since the instances live in the host"

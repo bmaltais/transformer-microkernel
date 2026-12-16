@@ -1,0 +1,144 @@
+[on.cpy]
+args = [ "src", "dst", "where" ]
+do = [
+  { run = "cp {src} {dst}" },
+  { set = { clist = "…", cpath = "=where", note = "='Copied to ' + dst" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.del]
+args = [ "path", "where" ]
+do = [
+  { run = "rm {path}" },
+  { set = { clist = "…", cpath = "=where", note = "='Deleted ' + path", sel = "" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.delm2]
+args = [ "a0", "a1", "where" ]
+do = [
+  { run = "rm {a0} {a1}" },
+  { set = { clist = "…", cpath = "=where", note = "Deleted selection", sel = "" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.delm3]
+args = [ "a0", "a1", "a2", "where" ]
+do = [
+  { run = "rm {a0} {a1} {a2}" },
+  { set = { clist = "…", cpath = "=where", note = "Deleted selection", sel = "" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.delm4]
+args = [ "a0", "a1", "a2", "a3", "where" ]
+do = [
+  { run = "rm {a0} {a1} {a2} {a3}" },
+  { set = { clist = "…", cpath = "=where", note = "Deleted selection", sel = "" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.delm5]
+args = [ "a0", "a1", "a2", "a3", "a4", "where" ]
+do = [
+  { run = "rm {a0} {a1} {a2} {a3} {a4}" },
+  { set = { clist = "…", cpath = "=where", note = "Deleted selection", sel = "" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.delm6]
+args = [ "a0", "a1", "a2", "a3", "a4", "a5", "where" ]
+do = [
+  { run = "rm {a0} {a1} {a2} {a3} {a4} {a5}" },
+  { set = { clist = "…", cpath = "=where", note = "Deleted selection", sel = "" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.delm7]
+args = [ "a0", "a1", "a2", "a3", "a4", "a5", "a6", "where" ]
+do = [
+  { run = "rm {a0} {a1} {a2} {a3} {a4} {a5} {a6}" },
+  { set = { clist = "…", cpath = "=where", note = "Deleted selection", sel = "" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.full]
+args = [ "path" ]
+do = [
+  { set = { sel = "=path" } },
+  { into = "info", run = "stat {path}" },
+  { into = "preview", run = "cat {path}" },
+]
+
+[on.load]
+do = [ { set = { listing = "…" } }, { into = "listing", run = "ls {dir}" } ]
+
+[on.lsc]
+args = [ "path" ]
+do = [ { set = { clist = "…", cpath = "=path" } }, { into = "clist", run = "ls {path}" } ]
+
+[on.mkd]
+args = [ "path", "where" ]
+do = [
+  { run = "mkdir {path}" },
+  { set = { clist = "…", cpath = "=where", note = "='Created folder ' + path" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.mkf]
+args = [ "path", "where" ]
+do = [
+  { run = "touch {path}" },
+  { set = { clist = "…", cpath = "=where", note = "='Created file ' + path" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.mvf]
+args = [ "src", "dst", "where" ]
+do = [
+  { run = "mv {src} {dst}" },
+  { set = { clist = "…", cpath = "=where", note = "='Renamed to ' + dst", sel = "" } },
+  { into = "clist", run = "ls {where}" },
+  { into = "listing", run = "ls {dir}" },
+]
+
+[on.nav]
+args = [ "path" ]
+do = [
+  { set = { dir = "=path", info = "", listing = "…", note = "", preview = "", sel = "" } },
+  { into = "listing", run = "ls {path}" },
+]
+
+[on.openmd]
+args = [ "path" ]
+do = [ { run = "mdsend {path}" }, { open = "mdview" } ]
+
+[on.peek]
+args = [ "path" ]
+do = [
+  { set = { info = "", preview = "", sel = "=path" } },
+  { into = "info", run = "stat {path}" },
+  { into = "preview", run = "head {path}" },
+]
+
+[on.peekd]
+args = [ "path" ]
+do = [
+  { set = { info = "", preview = "", sel = "=path" } },
+  { into = "info", run = "stat {path}" },
+  { into = "preview", run = "ls {path}" },
+]
+
+[[triggers]]
+at = "open"
+on = "load"

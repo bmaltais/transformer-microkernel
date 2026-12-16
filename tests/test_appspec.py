@@ -196,6 +196,20 @@ def test_a_line_the_kernel_refuses_only_for_an_empty_value_is_accepted(counter):
     assert "the shell refuses it" in appspec._line_problem(P.DEV, {"run": "echo {path} | | cat"}, ())
 
 
+def test_an_app_that_may_read_the_whole_disk_may_take_a_path_from_a_slot_in_a_quiet_read_and_only_one_that_may_write_it_all_in_a_visible_line(counter):
+    """A file manager's paths come from its state. A relative path is some place inside the disk only where the app may reach all of it: a quiet read of an app that reads `/`, or a line of an app that reads and writes `/`."""
+    from dataclasses import replace
+    reader = replace(P.CEILING, name="t", summary="t", read=("/",), write=("/tmp",), build=False)
+    assert appspec._line_problem(reader, {"run": "ls {dir}", "into": "x"}, ()) == "" and appspec._line_problem(reader, {"run": "cat {path}", "into": "x"}, ()) == ""
+    assert "write full paths" in appspec._line_problem(reader, {"run": "ls {dir}"}, ())      # a visible line: the shell may stand anywhere, and the app may write only /tmp
+    for line in ("rm tmp/x", "echo 1 > tmp/n"):      # fixed relative paths: not known to be in /tmp
+        assert "relative path" in appspec._line_problem(reader, {"run": line}, ()), line
+    assert "it would write files" in appspec._line_problem(reader, {"run": "rm tmp/x", "into": "x"}, ())
+    both = replace(reader, write=("/",))
+    assert appspec._line_problem(both, {"run": "rm {path}"}, ()) == "" and appspec._line_problem(both, {"run": "ls {dir}"}, ()) == ""
+    assert "write full paths" in appspec._line_problem(replace(reader, read=("/tmp",)), {"run": "ls {dir}", "into": "x"}, ())
+
+
 def test_a_quiet_line_only_reads_and_a_nested_step_is_found_too(counter):
     run(counter, "echo 1 > /tmp/x", into=True)
     assert "a line with into only reads: it would write files" in refused(counter)

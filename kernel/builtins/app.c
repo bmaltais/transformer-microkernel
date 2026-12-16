@@ -1946,8 +1946,20 @@ __attribute__((noinline)) static int ap_effect(int s, const char *num, int idx) 
             }
             ap_oc(']');
         }
-    } else if (k == 3) { ap_rbeg("open"); ap_rkey("app"); ap_dump(w); }
-    else ap_rbeg("close");
+    } else if (k == 3) {                              /* open an app, and with: the text values (an expression is computed) for the named variables of its state; the host checks them against that app */
+        int wi = ap_member(s, "with", 4), wh = ap_has;
+        ap_rbeg("open"); ap_rkey("app"); ap_dump(w);
+        if (wh && ap_ty(wi) == AP_OBJ) {
+            ap_rkey("with"); ap_oc('{');
+            for (k = 0; k < AP_N(wi); k++) {
+                int v = ap_text(AP_L(wi)[2 * k + 1], "a value of with");
+                if (ap_bad) return 1;
+                if (k) ap_oc(',');
+                ap_dump(AP_L(wi)[2 * k]); ap_oc(':'); ap_dump(v);
+            }
+            ap_oc('}');
+        }
+    } else ap_rbeg("close");
     if (ap_bad) return 1;
     ap_rend();
     return r;

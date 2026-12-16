@@ -1,0 +1,17 @@
+[pack]
+name = "filekit"
+version = "1.0"
+summary = "Copy and move files: cp and mv, made inside tmk for its file manager."
+
+[[tool]]
+name = "cp"
+source = "cp.c"
+usage = "cp SRC DST"
+
+[[tool]]
+name = "mv"
+source = "mv.c"
+usage = "mv OLD NEW"
+
+[[file]]
+path = "README.md"
