@@ -106,7 +106,7 @@ from .prompting import no_brain_managed as _no_brain_managed
 from .prompting import textual as _textual
 from .prompting import why_not as _why_not
 from .reflex import key as reflex_key
-from .runtime import FILE_MAX, HARD_TOKENS, Held
+from .runtime import ENTRY_KEYS, FILE_MAX, HARD_TOKENS, Held
 from .security import BARE, DEFAULT, LEVELS, ORDER, Trust
 from .shell import sanitize
 from .sleep import IdleLoop, Sleeper
@@ -122,7 +122,7 @@ from .ui_schema import (
     validate_payload,
 )
 from .uilayer import PIN_NAME
-from .userfs import quote
+from .userfs import TOOL_KINDS, quote
 
 HISTORY_MAX = 2000
 _LOCAL_KINDS = ("run", "details", "fetch")      # what the kernel answers by itself: Intent kinds
@@ -162,7 +162,8 @@ QUIET_TOKENS = 4_000_000           # kernel tokens a quiet line of an app may us
 DRAW_WAIT = 1.0                    # seconds the host waits for a frontend to draw the app a brain made or changed
 APP_CHARS = 12000                  # characters of the definitions of the apps a request names, in a prompt and in a read of one or a source
 PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
-PSEUDO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "packs", "pseudo", "pseudo.c")
+REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)      # (the source tree: packs/ is beside tmk/)
+PSEUDO = os.path.join(REPO, "packs", "pseudo", "pseudo.c")
 _WHOLE = re.compile(r"/sys/(?:cmd/|ui/[^/\s]+/definition)")      # a read of these is not cut at 1500
 _SKILL_READ = re.compile(r"(?=.*/skills\b)(?!.*[&$`#<>])(?:(?:cat|head|wc|ls|grep(?:\s+-\w+)*\s+(?:\w+|'[^']*'))(?:\s+(?:-\w+|\d+|(?!\S*\.\.)/skills(?:/[\w.-]+)*/?))*\s*(?:[;|]\s*|$))+")      # a line that only reads /skills/ (cat, grep, head, wc, ls of /skills/ paths, no `..`, glob, redirect or substitution): a brain told to read a skill gets it whole, up to 20000 characters (gui-app filled is 15 KB)
 _OPEN_LINE = re.compile(r"(open |launch )?(?:the )?([a-z][a-z0-9_]{0,15})(?: app)?")      # a line that names an app and nothing else
@@ -909,7 +910,7 @@ class Cockpit:
             self._rec = None
             self._turn_n += 1
             self._turn = self._turn_n
-            t0, ok, cancelled = time.monotonic(), False, False
+            t0, ok, cancelled, mine = time.monotonic(), False, False, self._turn
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._refresh_level()
             self._hand, self._click, self._level_touched = own, click, False
@@ -956,7 +957,9 @@ class Cockpit:
                     self._emit("error", text=f"{type(e).__name__}: {e}")
             if self._rec is not None and not cancelled:
                 self._record_turn(ok, via)
-            return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3), low=int(min(self._ran_low, self._turn_low)), held=bool(self._held), exit=self._exit)
+            used = self.gate.tokens.of_turn(mine)      # what the brains used on this turn's own calls (counted in Gate.ask, by turn), when any was asked
+            return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3), low=int(min(self._ran_low, self._turn_low)), held=bool(self._held), exit=self._exit,
+                              **({"brain": {"calls": used[0], "input": used[1], "output": used[2], "cost": round(used[3], 5)}} if used[0] else {}))
         finally:
             self._turn_thread, self._rec, self._answering, self._beside, self._via = None, None, None, False, None
             if not aside and self.access is not None:      # the hosts a brain reached on this turn's own request go with it
@@ -2243,7 +2246,7 @@ class Cockpit:
 
     def _definition(self, name):
         """(the text of `/sys/ui/NAME/definition`; its trust: WEB when web text made the app)."""
-        e = self.desktop.ui.apps()[name]
+        e = self.desktop.entry(name)      # (the Dock runs from its shipped definition until the person writes one of their own)
         return json.dumps(e.definition, separators=(",", ":")), Trust.WEB if e.web else None
 
     def _notes(self, query=""):
@@ -2724,7 +2727,7 @@ class Cockpit:
     def _do_app(self, name, **a):
         web, defn = self._cur < Trust.MODEL, a.get("def")      # text from the web shaped it: the app keeps that tag until one that was not replaces it
         if defn is None:      # a change of a part: the same checks and trial as a whole definition (`_install_app`)
-            if (entry := self._desk().ui.apps().get(name)) is None:
+            if (entry := self._desk().entry(name)) is None:      # (the Dock has no entry until its first edit: `_definition` shows it the same way)
                 raise _Fail(f"app: there is no app {name} to change; make it with a whole def")
             try:
                 defn, web = uifiles.patched(entry.definition, a["set"]), web or entry.web
@@ -2746,7 +2749,7 @@ class Cockpit:
             self._again = True
             return f"; {at}: " + "; ".join(bad)
         if (frame or {}).get("face") and not face:
-            return f"; it has a face, drawn in the desktop at /desk/ (no page said how it was drawn in time: cat /sys/ui/{name}/layout)"
+            return "; it has a face, drawn in the desktop at /desk/" + ("" if self.desktop.is_panel(name) else f" (no page said how it was drawn in time: cat /sys/ui/{name}/layout)")
         return f"; {at}, it fits" if report else ""
 
     def _do_use(self, name, do):
@@ -2793,7 +2796,7 @@ class Cockpit:
         of a turn, or in an app's own read of an app that is the user's (`_app_read`); a callback, sleep and `:evolve` see none."""
         if not self._reading() or self.desktop is None:
             return frozenset()
-        return frozenset(self.desktop.ui.apps()) if installed else self.desktop.names()
+        return frozenset(self.desktop.entries()) if installed else self.desktop.names()      # (a panel app that ships is there to read and edit, installed or not)
 
     def _reading(self, root="/sys/ui"):
         """A kernel line on this thread may read what a brain may see (windows under /sys/ui, sources under /sys/cmd: `root`): a turn of the user's own act (a typed line, a click in a window of tmk), or an
@@ -3186,7 +3189,34 @@ class Cockpit:
 
     def _m_trust(self, args):
         """Typed only: the user says that a file, folder, note or pin is theirs again. No action, UI callback or kernel line can say it."""
-        self._say_out(self.gate.trust(self._one(args, ":trust PATH"), self.runtime.cwd()), ":trust")
+        path = P.norm(self._one(args, ":trust PATH"), self.runtime.cwd())
+        self._say_out(self.gate.trust(path, also=self._trust_tools(path)), ":trust")
+
+    def _trust_tools(self, path):
+        """What `:trust /sys/cmd/NAME` (or /sys/cmd, or /) did to the grown commands that carry the web tag, as a list of words. The command is built
+        again from its own source with no tag, in one change (:undo takes it back): the person who types this says that its text is theirs, as for
+        a file. A tool of a pack is the pack's for good (:pack remove), one with no source kept cannot be built again (:rm-cmd it)."""
+        rest = path.removeprefix("/sys/cmd").lstrip("/") if path == "/" or path == "/sys/cmd" or path.startswith("/sys/cmd/") else None
+        if rest is None or "/" in rest:
+            return []
+        name, said, edits = rest or None, [], []
+        for e in self.runtime.tool_entries():
+            if not e.get("web") or e.get("kind") not in TOOL_KINDS or name not in (None, e.get("name")):
+                continue
+            if e.get("pack"):
+                said.append(f"{e['name']} is the pack {e['pack']}'s (:pack remove {e['pack']})")
+            elif not (e.get("source") or e.get("asm")):
+                said.append(f"{e['name']} has no source kept to build again (:rm-cmd {e['name']})")
+            else:
+                tag = {k: v for k, v in e.items() if k not in ENTRY_KEYS and k not in ("web", "pack")}
+                edits.append(("build", e["name"], e.get("source"), e.get("usage", ""), tag, *([e["asm"]] if e.get("asm") else [])))
+        if edits:
+            try:
+                self._edit_tools(edits, ":trust")
+                said.insert(0, f"built {', '.join(e[1] for e in edits)} again from its source with no web tag")
+            except _Fail as f:
+                said.insert(0, f"{', '.join(e[1] for e in edits)} could not be built again: {f}")
+        return said
 
     def _ui_text_trust(self):
         """What the text ui.tmk puts in a manifest is worth (an app's `about`, who changed what): the layer's own answer, None when this session has no
@@ -3548,7 +3578,7 @@ class Cockpit:
             request = parse_request(rest)
         except ValueError as e:
             raise ValueError(f"{e}\nusage: {EVOLVE_USAGE}") from None
-        res = evo.run(request, self._cancel, lambda t: self._status(t, working=True, brain="evolve"))
+        res = evo.run(request, self._cancel, lambda t: self._status(t, working=True, brain="evolve"), self._turn)
         self._brain_calls += len(res.candidates)
         cwd, tools = self.runtime.cwd(), {*self.runtime.tools(), request.name}      # a typed example runs the tool, installed or not
         failed = any(c.get("verdict") == "brain" and c.get("why") for c in res.candidates)       # a brain's error can quote a server
@@ -3652,7 +3682,7 @@ class Cockpit:
         """{pack name: {tool: source}} of the tools in the journal that were built from a pack file. The compiler of packs/pseudo has the `pack` key and no `web`."""
         out = {}
         for e in self.runtime.tool_entries():
-            if e.get("pack") and e.get("web"):
+            if e.get("pack") and (e.get("web") or e.get("shipped")):
                 out.setdefault(e["pack"], {})[e["name"]] = e.get("source")
         return out
 
@@ -3672,8 +3702,8 @@ class Cockpit:
 
     def _pack_add(self, state, what):
         """FILE: installs the file. Then, and for a NAME: the first time the pack is shown whole, the next `:pack add NAME` builds its tools, so no
-        source is built that this session did not show. They are the pack's and web text's for good (the tags `pack` and `web`): what they print
-        is web text, and evolution leaves them alone. All of them are built or none."""
+        source is built that this session did not show. From outside, they are the pack's and web text's (the tags `pack` and `web`): what they print
+        is web text, and evolution leaves them alone. A pack that tmk's own repo ships (`packs.ships`) is tagged `pack` and `shipped` only: part of tmk, not web text. All of them are built or none."""
         if why := self.gate.build_problem(":pack add"):
             raise ValueError(why)
         name = what if packs.is_name(what) else packs.import_pack(what, state).name
@@ -3700,8 +3730,10 @@ class Cockpit:
                 self._emit("output", record=False, text=text, cmd=":pack add", tokens=0, seconds=0)
             self._packs_shown[name] = digest
             return
-        try:       # no usage line: user-code.tmk is read as the user's own words, and the pack's layer holds the pack's
-            self._edit_tools([("build", t.name, t.source, "", {"pack": name, "web": True}) for t in todo], ":pack add")
+        own = packs.ships(pack, REPO, self.gate.vault)      # a pack of tmk's own repo is part of tmk: its tools are not web text (`:trust` is for the rest)
+        tag = {"pack": name, "shipped": True} if own else {"pack": name, "web": True}
+        try:       # no usage line of a pack from outside: user-code.tmk is read as the user's own words, and the pack's layer holds the pack's
+            self._edit_tools([("build", t.name, t.source, t.usage if own else "", tag) for t in todo], ":pack add")
         except _Fail as e:
             raise _Quoting(str(e), Trust.WEB) from None         # tc quotes the source
 

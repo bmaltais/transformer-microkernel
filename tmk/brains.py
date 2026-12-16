@@ -43,7 +43,7 @@ expensive one wins, a clearly better brain wins nearly always, and one with few 
 A brain is remote (the prompt leaves this machine) unless its url is loopback or its entry says `local = true`; a policy may allow
 only local brains (tmk/policy.py remote_brains).
 Every brain also takes `context` (tokens, at least 8000): how big a conversation with it may grow, by tmk's estimate, before the cockpit
-starts it again from a summary. The default is 100000 for claude and 32000 for the others.
+starts it again from a summary. The default is 32000 for the others; for claude it is half the model's window as the CLI reports it (at most 300000, the cost of every step; 100000 until the first answer).
 Every brain also takes `timeout` (seconds, default 120): how long it may stay silent, with no output, stream event or streamed HTTP data, before the call
 is cut. Each sign of life starts it again, so a long answer that keeps coming is not cut. One answer may take MAX_ANSWER (20 minutes) in all, or its
 `timeout` when that is more. The error says which limit ran out.
@@ -104,6 +104,7 @@ COST_PENALTY = 0.1                  # per unit of cost, against a Beta sample in
 LATENCY_PENALTY, LATENCY_CAP = 0.05, 30.0   # at most this much, reached at LATENCY_CAP average seconds
 _POLL = 0.05                        # how often a running call looks at `cancel`
 MAX_ANSWER = 20 * 60.0              # seconds: the most one answer may take however much it keeps sending (a brain's `timeout` above it wins)
+WINDOW_SHARE, WINDOW_CAP = 0.5, 300_000      # a claude brain with no `context` keeps a conversation to this part of its model's window, at most this many tokens (ClaudeBrain._learn)
 MIN_CONTEXT = 8000                  # tokens: the least a `context` key may say (the system text alone is about 3700, a recap up to 2000)
 _EFFORTS = ("low", "medium", "high")
 _MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-\[\]]{0,63}")      # starts with a letter or digit, so a line can never pass as a flag of the CLI
@@ -583,10 +584,11 @@ class ClaudeBrain(Brain):
 
     streams = True
 
-    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False, context=100_000, effort=None):
+    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False, context=None, effort=None):
         if effort is not None and effort not in _EFFORTS:
             raise ValueError("effort must be low, medium or high")
-        super().__init__(name, vision, cost, timeout, local, context)
+        super().__init__(name, vision, cost, timeout, local, context or 100_000)
+        self.auto_context = context is None      # no `context` in the entry: the CLI says how big the model's window is, and `_learn` sizes the conversation to it
         self.model, self.exe, self.effort = model, exe, effort
         self.default = DEFAULT_MODEL    # what /etc/model says (`use_model_file`); the entry's own `model` wins
 
@@ -628,7 +630,20 @@ class ClaudeBrain(Brain):
         if result is None:
             raise BrainError(f"{self.name}: claude sent no result")
         _tell_usage(on_event, result)
+        self._learn(result)
         return self._text(result)
+
+    def _learn(self, result):
+        """The claude CLI's `result` names the window of the model it ran (`modelUsage.<model>.contextWindow`). A brain whose entry has no `context` keeps
+        its conversation to WINDOW_SHARE of it, at most WINDOW_CAP: every step of a turn pays for the whole conversation again (at the cache's price), so the cap is
+        the owner's money, not the window. A conversation that fits is not summarised, so what the brain did a few turns ago stays in front of it."""
+        if not self.auto_context:
+            return
+        used = result.get("modelUsage")
+        windows = [m.get("contextWindow") for m in used.values() if isinstance(m, dict)] if isinstance(used, dict) else []
+        windows = [w for w in windows if isinstance(w, int) and not isinstance(w, bool) and w > 0]
+        if windows:
+            self.context = max(MIN_CONTEXT, min(int(max(windows) * WINDOW_SHARE), WINDOW_CAP))
 
     def _text(self, result):
         if result.get("is_error") or not isinstance(result.get("result"), str):
@@ -646,7 +661,9 @@ class ClaudeBrain(Brain):
             live = conversation.keep(_Live(self._argv(system, model), self.name, model))
             prompt, images = conversation.opening(prompt), [*conversation.images(), *images]
         try:
-            return self._text(live.turn(_line_of(prompt, images), cancel, self.timeout, on_event))
+            result = live.turn(_line_of(prompt, images), cancel, self.timeout, on_event)
+            self._learn(result)
+            return self._text(result)
         except BrainError as e:
             conversation.drop()
             raise self._cli_error(e) from None

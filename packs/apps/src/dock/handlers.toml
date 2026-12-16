@@ -13,18 +13,19 @@ args = [ "id", "to" ]
 do = [ { if = "=id in tiles", then = [ { set = { tiles = '=toggle(tiles, id) + [id] if to < 0 else slice(toggle(tiles, id), 0, to) + [id] + slice(toggle(tiles, id), to)' } } ] } ]
 
 # The clock looks at the apps only through `sig` (which apps there are, and which are installed): a quiet tick computes that and nothing else (the walk is a handler of its own that a trigger runs, so a quiet tick does not carry its steps: what an event costs follows the size of its handler). When it changes, a walk starts (`walking`, and `go`, which the
-# clock flips in each tick of a walk: the trigger runs on a rise, so every other tick), six places of each list in every run (the language has no loop): upwards over the installed apps (`names`, `n` of them, from `c`): one that was never offered gets a tile at the end unless it has one, and is offered, once.
+# clock sets in each tick of a walk and the walk puts out again: the trigger runs on a rise, so once each tick), six places of each list in every run (the language has no loop): upwards over the installed apps (`names`, `n` of them, from `c`): one that was never offered gets a tile at the end unless it has one, and is offered, once.
 # Then downwards over the tiles (`d`, -1: done) and, when those are done, over the offers (`e`, -2: not yet, -1: done), so that taking one out moves no place still to come: a tile leaves when its app is not
 # in the list, or it was offered and is not installed (a pinned app that is listed and not installed keeps its tile), and its offer goes with it, so an app that comes back gets a tile; an offer with no tile leaves when its app is not installed. An empty list of apps means they are not
 # known yet (the apps that ship are always there), so nothing is walked then.
 [on.tick]
 do = [
   { if = '=sig != join(col(if_none(apps, []), "name"), " ") + join(col(if_none(apps, []), "installed"), " ")', then = [ { set = { sig = '=join(col(if_none(apps, []), "name"), " ") + join(col(if_none(apps, []), "installed"), " ")', n = '=sum(col(if_none(apps, []), "installed"))', names = '=col(sort(if_none(apps, []), "installed", True), "name")', c = 0, d = "=len(tiles) - 1", e = -2, walking = "=len(if_none(apps, [])) > 0", go = false } } ] },
-  { if = "=walking", then = [ { set = { go = "=not go" } } ] },
+  { if = "=walking", then = [ { set = { go = true } } ] },
 ]
 
 [on.walk]
 do = [
+  { set = { go = false } },
   { if = '=c + 0 < n and not ("tmk-" + get(names, c + 0, "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(names, c + 0, "")] if not ("tmk-" + get(names, c + 0, "") in tiles) else tiles', offered = '=offered + ["tmk-" + get(names, c + 0, "")]' } } ] },
   { if = '=c + 1 < n and not ("tmk-" + get(names, c + 1, "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(names, c + 1, "")] if not ("tmk-" + get(names, c + 1, "") in tiles) else tiles', offered = '=offered + ["tmk-" + get(names, c + 1, "")]' } } ] },
   { if = '=c + 2 < n and not ("tmk-" + get(names, c + 2, "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(names, c + 2, "")] if not ("tmk-" + get(names, c + 2, "") in tiles) else tiles', offered = '=offered + ["tmk-" + get(names, c + 2, "")]' } } ] },

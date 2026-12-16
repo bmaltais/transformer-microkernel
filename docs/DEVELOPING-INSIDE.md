@@ -51,6 +51,8 @@ The TUI is for starting and stopping tmk (F10 quits). Everything else goes throu
 - Port, CDP port, state dir and log come from flags or env (`--ui-port`, `--cdp`, `--state-dir`, `--log`; `TMK_UI_PORT` ...). Two scratch tmks side by side need only different ports and state dirs.
 - Put a timeout on every call (`--timeout S`, and `timeout` around the shell command). A turn that ends on a hold or does not end is information: read it, do not wait.
 
+- **Look at the screen after every change.** Read a `drive.mjs look` screenshot as a person would see it, and measure behaviour with real mouse events (`tools/tmk-drive/examples/dockhover.mjs` logs the tiles' places each frame). DOM text or frame timing alone misses overlap, clipping, drift and things that stick to the pointer: the Dock's row slid along with the mouse past its ends while its frame times were perfect, and the Terminal's input field covers the last line of the transcript. A rebuilt Terminal must keep its last line visible (a test).
+
 The brain behind tmk costs money. Each `ask` logs its tokens and cost to a csv; count the calls you make and say so in the PR.
 
 ## 3. Write prompts that work
@@ -118,6 +120,8 @@ Nothing built inside is lost: an app, a skill or a command that exists only in a
 | styles, keys, components | the matching pack under `packs/` |
 
 Then run the tests of what you copied (`tests/test_apps.py` for an app) and open a PR as usual.
+
+A tool copied out into `packs/` is trusted from the next `:pack add` on: `packs.ships` compares the working tree with the pack, so a pack that equals its folder is tmk's own and its tools are not web text. The copy-out is therefore the owner's review of that tool: read what you copy, and do not copy what you have not read.
 
 Later this becomes one step: `:propose NAME... -- why` collects the items, their diff and their checks, and holds for `:approve` before a branch and a PR are made. Until it exists, the copy is by hand.
 

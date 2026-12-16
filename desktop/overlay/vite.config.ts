@@ -19,6 +19,7 @@ const SWAP: Record<string, string> = {
 	"src/apps/index.ts": "apps.ts",                  // 100+ Linux apps; ours are tmk's
 	"src/components/Apps.tsx": "no-apps.tsx",       // the Settings and System windows of a Linux machine
 	"src/themes/index.ts": "themes.ts",              // five themes that imitate other systems; ours is tmk's own
+	"src/components/Dock.tsx": "dockstrip.tsx",      // the Dock, drawn by the dock app's face: ours is the strip that holds its frame
 	"src/pins.ts": "dock.ts",                        // the Dock's tiles in the page's own storage; ours are the state of the OS's dock app
 };
 const swapped = new Map(Object.entries(SWAP).map(([k, v]) => [path.join(web, k), own(v)]));
@@ -58,7 +59,6 @@ const EDITS: Record<string, [from: string | RegExp, to: string, why: string][]> 
 	// The top bar's status items are the machine's (cpu, memory, network, usb, sound): tmk has none of them. Its logo is theirs too.
 	"components/TopBar.tsx": [[APPLETS, "const APPLETS: { id: string; Item: ComponentType<AppletItemProps>; Panel: ComponentType<PopoverProps> }[] = [];", "the status items"],
 		["<Mark size={16} />", "", "their logo"]],
-	"components/Dock.tsx": [['label="unkernel: Apps"', 'label="Apps"', "their name"]],
 	"ui.ts": [['base || "unkernel"', 'base || "tmk"', "their name"]],
 	// Their commands (keys, the HUD that the prefix draws, the menus' hints): of those that work with no Linux, the Terminal (ours) and the launcher stay, and the window snaps (the desktop's own).
 	"keys.ts": [

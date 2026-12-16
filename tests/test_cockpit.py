@@ -1060,3 +1060,19 @@ def test_a_sigterm_while_the_session_closes_does_not_interrupt_the_fold_of_the_j
     p.terminate()      # a service stop while it closes
     out, err = p.communicate(timeout=20)
     assert p.returncode == 0 and "closed" in out, (p.returncode, out, err)
+
+
+def test_a_turn_that_asked_a_brain_says_what_it_used_in_its_done_event(make):
+    """The Terminal's person and a driver both want a turn's cost: `done` carries the figures that `Gate.ask` counted during that turn only."""
+    brain = FakeBrain("b", [reply(say="one"), reply(say="two")])
+    ck, _ = make(brain)
+    asked = brain.ask
+
+    def counted(*a, **k):
+        ck.gate.tokens.add("b", 1200, 80, 0.01, turn=ck._turn)
+        ck.gate.tokens.add("b", 5000, 500, 0.5)      # (an app's request of the brain, in the middle of the turn: no turn's)
+        return asked(*a, **k)
+    brain.ask = counted
+    assert ck.submit("first")["brain"] == {"calls": 1, "input": 1200, "output": 80, "cost": 0.01}
+    assert ck.submit("second")["brain"]["input"] == 1200      # the second turn's own figures, not the running total
+    assert "brain" not in ck.submit("echo hi")      # a line that asked no brain says nothing

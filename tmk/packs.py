@@ -406,8 +406,16 @@ def export_pack(src, out, vault) -> Pack:
     """Packs <src>/pack.toml and the files it names into the pack file `out`. `vault` (security.Vault) judges every text and every
     string pack.toml decodes to: one secret anywhere refuses the whole export. PackError, and no file written, for anything wrong,
     and for an `out` that is a file of the user's and not a pack."""
-    root, out = os.path.realpath(_abs(src)), _abs(out)
+    out = _abs(out)
     _may_replace(out)
+    pack = pack_from_dir(src, vault)
+    atomic_write(out, encode_pack(pack))
+    return pack
+
+
+def pack_from_dir(src, vault) -> Pack:
+    """The pack that <src>/pack.toml and the files it names make (what `export_pack` writes), checked by `vault` as there. PackError for anything wrong."""
+    root = os.path.realpath(_abs(src))
     toml = _utf8("pack.toml", _read_inside(root, "pack.toml", MAX_TOML))
     try:
         doc = tomllib.loads(toml)
@@ -442,8 +450,16 @@ def export_pack(src, out, vault) -> Pack:
     found += [f"pack.toml {where}: {kind}" for where, text in _decoded_strings(doc, "") for _, kind in vault.findings(text)]
     if found:
         raise PackError(f"{len(found)} secret(s) found, nothing exported: " + "; ".join(found[:10]) + ("; ..." if len(found) > 10 else ""))
-    atomic_write(out, encode_pack(pack))
     return pack
+
+
+def ships(pack, root, vault) -> bool:
+    """Is `pack` the very pack that <root>/packs/<its name> makes: a pack of tmk's own repo, part of tmk like the shipped apps and skills (its
+    tools are not web text)? Compared by content, so a file from anywhere else that only has the same name is not."""
+    try:
+        return pack_from_dir(os.path.join(root, "packs", pack.name), vault).body() == pack.body()
+    except (PackError, OSError):
+        return False
 
 
 # ------------------------------------------------------------------------------------------------------------------ command line

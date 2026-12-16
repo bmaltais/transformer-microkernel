@@ -256,7 +256,7 @@ class Gate:
                 raw = target.ask(system, str(prompt), attachments, cancel=cancel, **sink)
             finally:
                 if figures:
-                    self.tokens.add(who, *figures[0])
+                    self.tokens.add(who, *figures[0], turn=turn)
             try:
                 value = parse(raw)
                 reply = isinstance(value, Reply)
@@ -428,7 +428,7 @@ class Gate:
         """Why `read_trust(fx, deep)` is below LOCAL, in words ("/page.txt is from the web ..."), or ''. A path is quoted and cut when it is not
         plain: it can be 255 bytes a name, and the user reads this before :approve."""
         if tool := self._web_tool(fx):
-            return f"the tool {tool} was built from web text"
+            return f"the tool {tool} was built from web text (:trust /sys/cmd/{tool} ends that)"
         if self.labels and fx:
             for p in self._reads(fx, deep):
                 if (bad := self.labels.culprit(p)) is not None:
@@ -521,10 +521,10 @@ class Gate:
             return f"provenance: a label could not be dropped ({e}); it stays"
         return None
 
-    def trust(self, path, cwd="/") -> str:
+    def trust(self, path, cwd="/", also=()) -> str:
         """The user's :trust PATH: the label of the path and of everything under it is dropped, in the files' labels and in the notes'. Says
-        what it did, and when a folder above still makes the path web."""
-        p, said = P.norm(path, cwd), []
+        what it did, and when a folder above still makes the path web. `also`: what the caller did for the path besides (grown commands)."""
+        p, said = P.norm(path, cwd), list(also)
         for what, labels in (("files", self.labels), ("notes and pins", self.doc_labels), ("names", self.names)):
             if labels is None:
                 continue

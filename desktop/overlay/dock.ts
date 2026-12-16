@@ -93,3 +93,7 @@ export function move(t: PinTarget, to: number): void {
 	local = at < 0 ? [...rest, id] : [...rest.slice(0, at), id, ...rest.slice(at)];
 	derive(); call("move", { id, to: at });
 }
+
+/** The labels of the tiles the Dock's face draws, as it last said them (dockstrip.tsx): `desk_scene` reports them (scene.ts). */
+export let labels: string[] = [];
+export const setLabels = (l: string[]) => { labels = l; };

@@ -304,12 +304,14 @@ class Evolution:
         self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty, SUMMARY, CAPABILITIES)
         self._doc, self.note = self._file.load()
         self._busy = threading.Lock()
+        self._turn = 0      # the cockpit turn of the round that runs (`run`), so its brains' figures are counted on that turn
 
     # -------------------------------------------------------------- run
-    def run(self, request, cancel, status=None) -> Result:
+    def run(self, request, cancel, status=None, turn=0) -> Result:
         """One round. `cancel` is a threading.Event, `status(text)` is told what is going on. Never raises for a brain, a build or a case."""
         if not self._busy.acquire(blocking=False):
             return self._no("an evolution is running already")
+        self._turn = turn
         try:
             return self._run(request, cancel, status or (lambda _: None))
         except _Cancelled:
@@ -407,7 +409,7 @@ class Evolution:
         def work(c):
             t0 = time.monotonic()
             try:
-                answer = self.gate.ask(c.brain, system, prompt, _code, (), cancel, label="evolve")
+                answer = self.gate.ask(c.brain, system, prompt, _code, (), cancel, label="evolve", turn=self._turn)
             except (BrainError, P.Denied) as e:
                 c.why = self.gate.scrub(e)       # a CLI may echo what it was sent
             except Exception as e:  # noqa: BLE001  (a defective brain must not stop the others; its message may hold anything)

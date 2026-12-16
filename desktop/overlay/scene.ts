@@ -4,6 +4,7 @@
 // desktop look is measured here with getComputedStyle, as drawn (never copied from /etc/style: a setting that draws nothing must show as no change).
 import { drawnGeom, isVisible, wm, wm$ } from "@unk/wm.ts";
 import { PAGE } from "@tmk/blocks";
+import { labels } from "@own/dock.ts";
 import { SCENE_MAX, SCENE_MS, SHADOW_BLUR } from "@own/settings.ts";
 
 type Post = (path: string, body: unknown) => Promise<unknown>;
@@ -56,7 +57,7 @@ export function scene() {
 		const w = byId.get(id)!, g = drawnGeom(w, s);
 		return { id, t: cut(w.title, SCENE_MAX.title), x: whole(g.x), y: whole(g.y), w: whole(g.w), h: whole(g.h), min: !!w.minimized, max: !!w.maximized, shown: isVisible(w, s), look: w.minimized ? null : frameLook(id) };
 	});
-	const tiles = [...document.querySelectorAll<HTMLElement>("#dock .dock-tile")].map((e) => cut(e.dataset.label || e.getAttribute("aria-label"), SCENE_MAX.tile));
+	const tiles = labels.map((l) => cut(l, SCENE_MAX.tile));
 	const errors = (((window as any).KW?.errors ?? []) as { message?: unknown }[]).slice(-SCENE_MAX.errors).map((e) => cut(e.message, SCENE_MAX.text));
 	return { page: PAGE, area: { w: whole(s.area.w), h: whole(s.area.h) }, compact: !!s.compact, focused: wm.focused() ?? "", wins, dock: tiles.slice(0, SCENE_MAX.dock), errors, look: deskLook() };
 }

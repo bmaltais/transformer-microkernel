@@ -242,3 +242,79 @@ def test_a_panel_that_web_text_shaped_does_not_start_and_the_dock_is_no_window_o
     with pytest.raises(ValueError, match="16 windows are open"):
         w.desk.ui.put_app("extra", {"title": "E", "view": [{"type": "text", "text": "x"}]}, "user")
         w.desk.open("extra")
+
+
+def test_a_dock_edit_that_cannot_be_drawn_closes_it_and_its_undo_brings_the_shipped_dock_back_with_its_tiles(tmp_path):
+    """The Dock is a face the person edits: an edit that cannot be drawn, with no earlier definition to go back to, closes its window; the `:undo` of that edit opens it again (a sync that finds
+    a panel app with no window and no entry of the person's), with the tiles it had."""
+    ck = session(tmp_path)
+    try:
+        ck.submit(f'echo ["{TERM}","tmk-calc"] > /apps/dock/state/tiles')
+        assert ck.desktop.flush()
+        ck.desktop.ui.put_app("dock", {"title": "Dock", "panel": "dock", "state": {"tiles": ["tmk-x"]}, "data": {"apps": "tmk.apps"}, "view": [{"type": "text", "text": '=1 / sum(col(apps, "installed"))'}]}, "user")      # (the sample of the apps has one installed; this session has none: the trial passes, the draw does not)
+        ck.desktop.sync()
+        assert ck.desktop._named("dock") is None
+        ck.submit(":undo")
+        assert (dock := ck.desktop._named("dock")) is not None and dock.panel == "dock" and "dock" not in ck.desktop.ui.apps() and "face" in dock.defn
+        assert dock.inst.state["tiles"] == [TERM, "tmk-calc"] and json.loads(ck.runtime.run("cat /apps/dock/state/tiles")["text"]) == [TERM, "tmk-calc"]
+    finally:
+        ck.close()
+
+
+def test_a_dock_that_web_text_shaped_is_closed_and_opened_again_as_a_window_and_its_undo_sorts_it_back(ck):
+    """A window keeps its id when its edit turns it into a plain window (or back): the page must be told to sort it anew, or it keeps what it drew as the other (the Dock's powers on a web page's window)."""
+    dock = dock_open(ck)
+    got = []
+    ck.desktop.subscribe(got.append)
+    dock.sent = None
+    ck.desktop._draw(dock)
+    assert [m["panel"] for m in got if m["type"] == "frame" and m["win"] == dock.id] == ["dock"]      # (a frame says what the window is: the page takes it as the Dock's only then)
+    got.clear()
+    ck.desktop.ui.put_app("dock", {**A.bundled()["dock"]}, "brain:x", web=True)
+    ck.desktop.sync()
+    sorted_ = [m for m in got if m["type"] in ("close", "open")]
+    assert [m["type"] for m in sorted_] == ["close", "open"] and sorted_[1]["win"]["win"] == dock.id and "panel" not in sorted_[1]["win"]
+    assert not any("panel" in m for m in got if m["type"] == "frame")
+    got.clear()
+    ck.desktop.undo("user")
+    sorted_ = [m for m in got if m["type"] in ("close", "open")]
+    assert [m["type"] for m in sorted_] == ["close", "open"] and sorted_[1]["win"]["panel"] == "dock"
+
+
+def test_a_dock_edit_that_starts_its_state_anew_is_sorted_by_the_page_as_well(ck, monkeypatch):
+    """The restart (`fresh`: the kept state cannot be drawn, so the retry keeps none) is a way of reloading too: the close and the open must go out in it, in both directions."""
+    dock = dock_open(ck)
+    inst, undrawable, once = dock.inst, type(dock.inst).undrawable, []
+
+    def forced(self):      # (the kept state cannot be drawn, once: the retry with `keep=False` can)
+        return "forced" if self is inst and not once and not once.append(1) else undrawable(self)
+    got = []
+    ck.desktop.subscribe(got.append)
+    monkeypatch.setattr(type(inst), "undrawable", forced)
+    ck.desktop.ui.put_app("dock", {**A.bundled()["dock"], "about": "changed"}, "brain:x", web=True)      # (a new definition, not the trust alone)
+    ck.desktop.sync()
+    assert once and [m["type"] for m in got if m["type"] in ("close", "open")] == ["close", "open"] and "panel" not in next(m for m in got if m["type"] == "open")["win"]
+    got.clear()
+    once.clear()
+    ck.desktop.undo("user")
+    assert once and [m["type"] for m in got if m["type"] in ("close", "open")] == ["close", "open"] and next(m for m in got if m["type"] == "open")["win"]["panel"] == "dock"
+
+
+def test_a_good_write_of_the_dock_opens_it_again_after_a_bad_edit_closed_it(tmp_path):
+    """The `:undo` of a bad edit is not the only way back: the next edit that can be drawn opens the Dock too (a sync that sees its definition change)."""
+    ck = session(tmp_path)
+    try:
+        bad = {"title": "Dock", "panel": "dock", "state": {"tiles": ["tmk-x"]}, "data": {"apps": "tmk.apps"}, "view": [{"type": "text", "text": '=1 / sum(col(apps, "installed"))'}]}
+        ck.desktop.ui.put_app("dock", bad, "user")
+        ck.desktop.sync()
+        assert ck.desktop._named("dock") is None
+        ck.desktop.sync()      # (a sync that sees nothing new leaves it closed: the bad entry stands)
+        assert ck.desktop._named("dock") is None
+        ck.desktop.ui.put_app("dock", {**bad, "state": {"tiles": ["tmk-y"]}}, "user")      # (a second edit that cannot be drawn: it stays closed too)
+        ck.desktop.sync()
+        assert ck.desktop._named("dock") is None
+        ck.desktop.ui.put_app("dock", {**A.bundled()["dock"]}, "user")
+        ck.desktop.sync()
+        assert (dock := ck.desktop._named("dock")) is not None and dock.panel == "dock"
+    finally:
+        ck.close()

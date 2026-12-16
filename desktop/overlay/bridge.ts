@@ -103,10 +103,21 @@ function paintLine(v: View, frame: Frame) {
 	v.bar.input.placeholder = frame.line.hint;
 }
 
+// The Terminal keeps the place and size the person gave it across a reload of the page (the page's own memory: nothing of tmk's).
+const BOX_KEY = "tmk-terminal-box";
+function terminalBox(): Geom {
+	try {
+		const b = JSON.parse(localStorage.getItem(BOX_KEY) || "null"), { area } = wm$.get();
+		if (b && ["x", "y", "w", "h"].every((k) => Number.isFinite(b[k]) && b[k] >= 0)) { const w = Math.min(Math.max(b.w, 320), area.w), h = Math.min(Math.max(b.h, 200), area.h); return { w, h, x: clamp(b.x, 0, area.w - w), y: clamp(b.y, 0, area.h - h) }; }
+	} catch { /* not there, or not ours: the default */ }
+	return TERMINAL.box;
+}
+let boxSaved = "";
+
 /** Where a new window goes: the first corner of a grid of places that no open window covers much, else a cascade. */
 function place(w: number, hgt: number) {
 	const { area } = wm$.get(), open: { x: number; y: number; w: number; h: number }[] = wm.list().filter((o) => !o.minimized);
-	if (!wm.get(CONSOLE)) open.push(TERMINAL.box);      // the Terminal opens after the first snapshot, where it will be
+	if (!wm.get(CONSOLE)) open.push(terminalBox());      // the Terminal opens after the first snapshot, where it will be
 	const covered = (x: number, y: number) => open.reduce((n, o) => n + Math.max(0, Math.min(x + w, o.x + o.w) - Math.max(x, o.x)) * Math.max(0, Math.min(y + hgt, o.y + o.h) - Math.max(y, o.y)), 0);
 	let best = { x: 24 + 28 * open.length, y: 24 + 28 * open.length, c: Infinity };
 	for (let y = 16; y + hgt <= area.h; y += 40) for (let x = 16; x + w <= area.w; x += 40) {
@@ -120,7 +131,7 @@ function place(w: number, hgt: number) {
 // A click on a title bar or a dock tile gives the manager's focus and leaves the browser's in the window before (the Terminal's prompt), so both are made one: when the
 // manager's focus changes, and after every click, when the browser's is on nothing or on the chrome or another window. A field of the launcher or a menu keeps its own.
 let keep: Element | null = null;      // the keys stay where they are (a question that comes while a person types in another window raises the Terminal and does not take them): the element that has them, until the focus is elsewhere or the person presses or types in the page
-function follow(force = false) {
+export function follow(force = false) {
 	if (keep) { if (document.activeElement === keep) return; keep = null; }      // (not a flag that a call clears: the manager's own focus change may come after it, and takes nothing meanwhile)
 	const id = wm.focused(), root = id === CONSOLE ? consoleEl : id ? views.get(id.slice(4))?.el : undefined, at = document.activeElement;
 	if (!root || root.contains(at)) return;
@@ -136,13 +147,20 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) { vi
 const want = new Set<string>();      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
 // A panel app (tmk/apps.py `panel`) is no window: the Dock reads the tiles from the frame of the `dock` one (dock.ts), and calls its handlers through the face channel; any other is drawn nowhere.
 let dockWin = "", dockRev = 0;
+/** The Dock's face is drawn like any face (blocks.js `paintFrame`), in a window of no window manager: its frame goes in `dockEl`, which the strip (dockstrip.tsx) places. `page` is what the strip adds to its state. */
+export const dockEl = h("div", { id: "dock-face" });
+export const dockView = { id: "", el: dockEl, body: dockEl, err: h("p", { hidden: true }), grid: h("div"), views: new Map(), sent: null, faulted: -1, rev: -1, title: "Dock", page: {} as Record<string, unknown> } as unknown as View & { page: Record<string, unknown> };
 function takeDock(rec: Rec, frame: Frame) {
 	if (rec.win === dockWin && frame.rev < dockRev) return;      // (an older frame than the one held)
-	dockWin = rec.win; dockRev = frame.rev;
+	dockWin = rec.win; dockRev = frame.rev; dockView.id = rec.win;
+	Object.assign(dockView, { shown: () => !document.hidden, told: [Math.floor(innerWidth / 8), Math.floor(innerHeight / 16)] });      // (the face's page reports how it is drawn, as any face's does: blocks.js `faceTell` needs the room it was told; a brain that edits the Dock hears of a script error)
 	feedDock(frame, (name, values) => { api("/api/desk_call", { win: rec.win, name, values, epoch: frame.face?.epoch }).catch((e: Error) => { warn(e); revertDock(); }); });
+	paintFrame(dockView, frame, { title: "Dock", byIndex: true, fit: true, rev: () => dockView.rev, fire: () => {} });
+	dockView.rev = frame.rev;
 }
 function openRec(rec: Rec, take = false) {
-	if (rec.panel) { if (rec.panel === "dock") takeDock(rec, rec.frame); return; }
+	if (rec.win === dockWin && rec.panel !== "dock") closeRec(rec.win);      // (the window that was the Dock is a plain window now: it keeps nothing it drew as the Dock)
+	if (rec.panel) { if (rec.panel === "dock") { if (views.has(rec.win)) closeRec(rec.win); takeDock(rec, rec.frame); } return; }      // (a snapshot says the window that the page holds as a plain view is the Dock: the view goes first)
 	const id = wid(rec.win), web = rec.trust === "web";
 	let v = views.get(rec.win);
 	if (v) { v.web = web; wm.update(id, { title: shownTitle(v) }); if (take) { wm.focus(id); tellScene(true); } paint(v, rec.frame); return; }      // (a raise says the desktop again, whether or not it changed: tmk waits for it to tell a brain what came of it)
@@ -167,15 +185,22 @@ function openRec(rec: Rec, take = false) {
 // "The app" for a brain is the window a person last used: a click or a focus in it, its title bar and its Dock tile included. The manager's own focus (a window that closes gives it
 // to the next, `follow` moves the keys to it) is not a person's act, so it says nothing.
 let following = false;
-const touched = (win: string | undefined) => { if (win && views.has(win)) api("/api/desk_focus", { win }).catch(() => {}); };
+export const touched = (win: string | undefined) => { if (win && views.has(win)) api("/api/desk_focus", { win }).catch(() => {}); };
 const inWindow = (t: EventTarget | null) => (t as Element | null)?.closest?.(".wm-win")?.id.replace(/^win-tmk-/, "");
 document.addEventListener("pointerdown", (e) => touched(inWindow(e.target)), true);
 // A face's frame is not heard: a script in it can take the focus for itself (a browser that fires `focusin` on the iframe for it, or after a press in it), and that is no person's act. Only a press on the window is.
 document.addEventListener("focusin", (e) => { if (!following && !(e.target as Element | null)?.closest?.("iframe.face")) touched(inWindow(e.target)); });
-document.addEventListener("click", (e) => touched(((e.target as Element | null)?.closest?.("#dock [data-win]") as HTMLElement | null)?.dataset.win?.replace(/^tmk-/, "")), true);      // a Dock tile, by mouse or key
+// (A Dock tile is in the Dock's frame, which the page does not hear: dockstrip.tsx says `touched` and `follow` when the face asks to show or hide a window.)
 
 function closeRec(win: string) {
-	if (win === dockWin) { dockWin = ""; dockRev = 0; unfeedDock(); return; }
+	if (win === dockWin) {      // the Dock is gone (or the window is no Dock): its face is taken out of the page, so what it drew keeps no powers (a hit area, a shelf, the room, an act)
+		dockWin = ""; dockRev = 0; dockView.rev = -1; dockView.id = ""; unfeedDock();
+		paintFrame(dockView, { rev: 0, title: "Dock", blocks: [], error: "" } as unknown as Frame, { title: "Dock", byIndex: true, fit: true, rev: () => dockView.rev, fire: () => {} });
+		const app = document.getElementById("app");
+		for (const k of ["l", "r", "b"]) app?.style.removeProperty(`--dock-${k}`);
+		document.getElementById("dock-glass")?.style.setProperty("display", "none");
+		return;
+	}
 	const v = views.get(win);
 	if (v) { v.sees.disconnect(); v.gone = true; clearTimeout(v.rest); v.bar?.dispose(); }
 	views.delete(win); wm.remove(wid(win));
@@ -214,6 +239,8 @@ wm$.subscribe(() => {
 		else if (!same(now, to) && !(mine && same(mine, to))) { asked.set(o.id, to); back.push([o.id, to]); }
 	}
 	for (const [id, to] of back) wm.resize(id, to);
+	const g = given.get(CONSOLE), saved = g && JSON.stringify(g);
+	if (saved && saved !== boxSaved) { boxSaved = saved; try { localStorage.setItem(BOX_KEY, saved); } catch { /* a page that may not keep anything */ } }
 	for (const id of [...given.keys()]) if (!s.windows.some((o) => o.id === id)) for (const m of [given, prev, asked]) m.delete(id), shrunk.delete(id);
 });
 
@@ -270,7 +297,7 @@ function onDesk(msg: any) {
 	switch (msg.type) {
 		case "open": { const take = want.delete(msg.win.win) || msg.focus === true; openRec(msg.win, take); break; }
 		case "frame": {
-			if (msg.win === dockWin) { takeDock({ win: dockWin } as Rec, msg.frame); break; }
+			if (msg.win === dockWin) { if (msg.panel === "dock") takeDock({ win: dockWin } as Rec, msg.frame); else closeRec(msg.win); break; }      // (the Dock only while the server says the window is the panel: else its face and its powers go, and the server's `open` follows)
 			const v = views.get(msg.win);
 			if (v) { v.web = msg.trust === "web"; wm.update(wid(msg.win), { title: shownTitle(v) }); paint(v, msg.frame); }
 			break;
@@ -327,6 +354,12 @@ async function undoLast() {
 async function removeApp(name: string, title: string) {
 	try { await api("/api/desk_remove", { name }); say("note", WORDS.removed(title)); } catch (e) { warn(e as Error); }
 }
+/** What the Dock's tile menu asks (dockstrip.tsx `act`): the same two actions as a window's menu. The app is named by its tile's id, and only an installed one can be removed. */
+export const dockUndo = () => void undoLast();
+export function dockRemove(tile: string) {
+	const app = tmk.apps.find((a) => `tmk-${a.name}` === tile && a.installed);
+	if (app) void removeApp(app.name, app.title);
+}
 /** Added by build (vite.config.ts) to unkernel's window items, before Close Window: for every window, Undo; for an app's, Remove. */
 export function windowActions(id: string): MenuEntry[] {
 	const v = views.get(id.replace(/^tmk-/, "")), app = v && tmk.apps.find((a) => a.name === v.name && a.installed);
@@ -364,6 +397,7 @@ export async function sync(): Promise<void> {
 		const live = new Set<string>();
 		for (const rec of d.windows ?? []) { live.add(rec.win); openRec(rec); const v = views.get(rec.win); if (v?.temp) setRoom(v, null); }      // (a snapshot says nothing of a room: the person's size shows)
 		for (const win of [...views.keys()]) if (!live.has(win)) closeRec(win);
+		if (dockWin && !live.has(dockWin)) closeRec(dockWin);
 	} catch (e) {
 		if (![401, 403].includes((e as any).status)) warn(e as Error);      // a wrong token is said once, by the stream
 	} finally {
@@ -448,7 +482,7 @@ consoleEl.addEventListener("click", (e) => { if (!getSelection()?.toString() && 
 export function openConsole(keys = true) {
 	if (wm.get(CONSOLE)) { wm.focus(CONSOLE); if (keys) setTimeout(() => input.focus(), 0); return; }
 	const meta = { id: TERMINAL.id, title: TERMINAL.title, icon: glyph(TERMINAL.icon, true), glyph: glyph(TERMINAL.icon, true) };
-	wm.open({ id: CONSOLE, appId: TERMINAL.id, title: TERMINAL.title, meta: meta as never, content: consoleEl, ...TERMINAL.box, minW: 320, minH: 200, onFocus: () => follow(true) });
+	wm.open({ id: CONSOLE, appId: TERMINAL.id, title: TERMINAL.title, meta: meta as never, content: consoleEl, ...terminalBox(), minW: 320, minH: 200, onFocus: () => follow(true) });
 	if (keys) setTimeout(() => input.focus(), 50);
 }
 
@@ -525,11 +559,16 @@ function takeToken(changed: boolean) {
 	token = next;
 	sessionStorage.setItem("tmk-token", token);
 	if (!changed) return;      // at load there is nothing of an old server yet
+	forgetServer();
+	void stream();      // a no-op while the loop runs: it picks the new token up itself
+}
+/** What this page knows of a server that is gone (a new token is a new server): its windows, its Dock (a panel is in no `views`, and a new server counts its frames from 1: the old number would make every new frame of the Dock look old), its counters. */
+function forgetServer() {
 	last = 0; gen = 0; queue = []; ready = false; held = asking = null; shownQ = raisedQ = 0; clearTimeout(armTimer);
 	for (const win of [...views.keys()]) closeRec(win);
+	if (dockWin) closeRec(dockWin);
 	log.replaceChildren();
 	setBusy(false);
-	void stream();      // a no-op while the loop runs: it picks the new token up itself
 }
 takeToken(false);
 window.addEventListener("hashchange", () => takeToken(true));
@@ -562,7 +601,7 @@ async function streamLoop() {
 					sessionStorage.removeItem("tmk-token");
 					await bootstrapToken();
 					renewed = true;
-					last = 0;
+					forgetServer();      // (a token that is refused is a server that restarted: the page asked it for the new one by itself)
 					continue;
 				}
 				setBusy(false); say("err", WORDS.noAccess); return;
