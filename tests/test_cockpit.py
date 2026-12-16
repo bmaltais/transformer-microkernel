@@ -667,7 +667,7 @@ def test_retry_and_correction_append_one_corrected_line_for_the_last_pass(make):
     assert corrected(ck) == 2
     ck.submit("wrong")
     assert corrected(ck) == 3
-    ck._last_ask = ("something else entirely", time.monotonic() - 120)
+    ck._last_ask = ("something else entirely", time.monotonic() - 120, "b")
     ck.submit("something else entirely")        # too late to count as a retry
     assert corrected(ck) == 3
 

@@ -331,3 +331,40 @@ def test_a_paste_of_several_lines_that_starts_with_an_at_name_is_an_ordinary_tur
     write(ck, "chat a\n")
     ck.submit("@b explain\nthis whole paste")
     assert len(a.calls) == 1 and not b.calls and "@b explain" in a.calls[0][1]
+
+
+# ---- the same ask put to another brain is a comparison, not a retry --------------------------------------------------------------------
+def corrections(ck):
+    return [w for w in log(ck) if "corrected" in w]
+
+
+def test_the_same_ask_to_two_brains_blames_neither(ck):
+    a, b = two()
+    ck.pool = FakePool([a, b])
+    ck.submit("@a in one sentence: what is a microkernel?")
+    ck.submit("@b in one sentence: what is a microkernel?")
+    assert len(a.calls) == 1 and len(b.calls) == 1 and not corrections(ck)
+    write(ck, "review b\n")
+    ck.submit("@a in one sentence: what is a microkernel?")
+    ck.submit("@review in one sentence: what is a microkernel?")      # a role that pins another brain
+    assert not corrections(ck)
+
+
+def test_the_same_ask_to_the_same_brain_blames_it(ck):
+    a, b = two()
+    ck.pool = FakePool([a, b])
+    ck.submit("@a in one sentence: what is a microkernel?")
+    ck.submit("@a in one sentence: what is a microkernel?")
+    assert len(corrections(ck)) == 1
+    ck.submit("@a in one sentence: what is a microkernel?")      # a plain line that goes to a (the first brain): the same one again
+    ck.submit("in one sentence: what is a microkernel?")
+    assert len(corrections(ck)) == 3
+
+
+def test_an_explicit_correction_after_an_at_turn_blames(ck):
+    a, b = two()
+    ck.pool = FakePool([a, b])
+    ck.submit("@b in one sentence: what is a microkernel?")
+    assert not corrections(ck)
+    ck.submit("no, that's not what I meant")
+    assert len(corrections(ck)) == 1
