@@ -46,7 +46,6 @@ static int ap_dp;
 #define ap_wh ((char *)hi(TC_OB_AT + 128700))
 #define ap_t ((char *)hi(TC_OB_AT + 128900))
 static int ap_ml;
-static int ap_strict;             /* ap_same tells true from 1 */
 static int ap_tz;                 /* the offset of local time, seconds */
 static int ap_now;                /* the number `now` */
 static char ap_id[32];
@@ -542,7 +541,6 @@ static int ap_txt(int v, const char *what) {
 static int ap_same(int a, int b) {
     int ta = ap_ty(a), tb = ap_ty(b), i, n;
     if (a == b) return 1;
-    if (ap_strict && ta != tb) return 0;
     if (ap_bnum(a) && ap_bnum(b)) return ap_cmpn(a, b) == 0;
     if (ta != tb || ta == 0) return 0;
     if (ta == AP_STR) return AP_N(a) == AP_N(b) && seq(AP_S(a), AP_S(b));
@@ -1867,27 +1865,20 @@ static void ap_whens(void) {                          /* the `when` triggers tha
     for (k = 0; k < n; k++) if (ap_due[k]) ap_runtrig(AP_L(tr)[k]);
     ap_bad = 0;
 }
-static void ap_print(void) {                          /* what the event changed: the variables it set that differ from the files, as lines of the output */
-    int n, v, top, same, first = 1;
+static void ap_print(void) {                          /* what the event set: every variable it assigned (the host stores the whole state on each event, so one that did not change is no cost to it), as lines of the output */
+    int n, first = 1;
     ap_obeg(AP_STATE);
     ap_ofm = "the state of an app is at most 64 KB";
     if (ap_ns) ap_oc(']');
-    ap_strict = 1;
     for (n = ap_env; n; n = AP_W(n, 0)) {
         const char *nn = AP_S(AP_W(n, 1));
         if (!(AP_W(n, 3) & 1) || (AP_W(n, 3) & 4) || !nn[0]) continue;
-        top = ap_top;
-        v = ap_file("/app/state/", nn);
-        same = ap_found && ap_same(v, AP_W(n, 2));
-        ap_top = top;                                 /* (the old value is read to compare and then forgotten: the arena does not fill with copies of the state) */
-        if (same) continue;
         if (first) { ap_oc(ap_o > ap_out ? ',' : '{'); ap_os("\"sets\":{", 8); } else ap_oc(',');
         first = 0;
         ap_ojs(nn, slen(nn), 1); ap_oc(':'); ap_dump(AP_W(n, 2));
         if (ap_bad) break;
     }
     if (!first) ap_oc('}');
-    ap_strict = 0;
     ap_oend();
 }
 static int ap_fails(const char *prefix) {             /* the event failed: only the `!` line is printed */
@@ -2085,7 +2076,7 @@ static int cmd_app(void) {
     int n, v, ok, fd, fire, nfire, cbk;
     n = ap_rd(argc > 1 ? argv[1] : "/app/ev");
     if (n < 0) { puts_fd(2, "app: runs in the app engine only\n"); return 2; }
-    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0; ap_jr = 0; ap_ov = 0; ap_rl = 0; ap_ne = 0; ap_args = 0; ap_chk = 0; ap_ol = 0; ap_ns = 0; ap_n0 = 0; ap_intr = 0; ap_strict = 0; ap_dclr = 0; ap_ofm = "a value is too big";
+    ap_top = 16; ap_hp = 0; ap_bad = 0; ap_env = 0; ap_loc = 0; ap_nstep = 0; ap_ev = 1; ap_tz = 0; ap_jr = 0; ap_ov = 0; ap_rl = 0; ap_ne = 0; ap_args = 0; ap_chk = 0; ap_ol = 0; ap_ns = 0; ap_n0 = 0; ap_intr = 0; ap_dclr = 0; ap_ofm = "a value is too big";
     l = iobuf;
     ap_line(&l, w, 32);                                  /* app NAME */
     while (*l && *l != '\n') l++;

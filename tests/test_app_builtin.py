@@ -723,12 +723,12 @@ def test_a_member_is_read_only_from_an_object():
     assert out == ["=n 1", "when 00001"]
 
 
-def test_a_variable_that_changes_only_its_type_is_printed_and_the_arena_does_not_fill_with_the_old_values():
+def test_every_variable_an_event_sets_is_printed_even_one_that_holds_the_value_it_had():
     out, status, _ = one([{"set": {"f": 1, "l": "=[1, 2]", "g": "=[True]", "same": "=[1]"}}], state={"f": True, "l": [True, 2], "g": [True], "same": [1.0]})
-    assert (out, status) == (["=f 1", "=l [1,2]"], 0)
+    assert (out, status) == (["=f 1", "=l [1,2]", "=g [true]", "=same [1]"], 0)      # (the facade stores the whole state on every event: the files are not read back to compare)
     big = " " * 8000
     steps = [{"set": {f"v{i}": "=1"}} for i in range(8)]
-    out, status, _ = one(steps, state={f"v{i}": big for i in range(8)})                  # eight values of 8 KB read back to compare: the arena holds only one at a time
+    out, status, _ = one(steps, state={f"v{i}": big for i in range(8)})
     assert status == 0 and len(out) == 8
 
 
