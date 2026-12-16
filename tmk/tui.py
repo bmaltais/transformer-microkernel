@@ -42,7 +42,7 @@ from textual.widgets import Button, Label, Static
 from textual.widgets.text_area import Selection
 
 from . import composer, panels, tui_blocks, tui_prompt, tui_windows
-from .bar import Bar
+from .bar import lease
 from .cockpit import Busy, Cockpit
 from .panels import CANVAS_MAX, AppsPanel, Canvas, TextPanel, clean, fmt
 from .security import DEFAULT as DEFAULT_LEVEL
@@ -716,7 +716,7 @@ class Tui(App):
             self.inbar.stop()      # it ends and cleans up on its own thread
             self.inbar = None
         elif on and self.inbar is None:
-            self.inbar = Bar(self.cockpit, lambda o: self.post_message(Incoming("bar", o)))
+            self.inbar = lease(self.cockpit, lambda o: self.post_message(Incoming("bar", o)))
         if self.hint:
             self.hint = ""
             self.refresh_status()

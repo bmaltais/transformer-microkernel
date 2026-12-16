@@ -223,7 +223,7 @@ class _BarAnswers:
                 self.bar.stop()
                 self.bar = None
             if on and self.bar is None:
-                self.bar = bar.Bar(self.cockpit, self._said)
+                self.bar = bar.lease(self.cockpit, self._said)
             b = self.bar
             if not b:
                 return {}

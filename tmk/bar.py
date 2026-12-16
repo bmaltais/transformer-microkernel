@@ -47,6 +47,7 @@ READS = frozenset({"ls", "cat", "wc", "grep", "head", "tr", "stat", "ps", "cd", 
 DANGER = re.compile(r"(?<![\w-])(?:rm|tas|persist)(?![\w-])|>")      # in a command: it deletes, overwrites or changes the OS; the words in plain English are only words, that Enter sends to a brain
 BLANK = frozenset([0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, *range(0x180B, 0x1810), *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0)])      # letters and marks that draw nothing (the others that draw nothing are Cf or Zs: refused by their category)
 SAFE_NAME = re.compile(r":?[A-Za-z0-9_./-]+")      # what a name may be to complete a line: only letters, digits and `_ . / -` (a `:` first for a `:` command): no mark that a shell or a reader could take for more than a name
+_LOCK = threading.Lock()      # makes the cockpit's `_Shared` once
 FAILS = 3                   # failures in the last 20 draws that turn the bar off for the session
 
 
@@ -348,6 +349,66 @@ class Bar:
             self.deliver("input bar off for this session: it failed too often; the prompt is as it was")
         elif result and self.q.empty():
             self.deliver(result)
+
+
+class _Shared:
+    """The one Bar of a cockpit: the terminal screen and the page ask the same engine (one engine, one process and one state folder, not one for each), and each answer
+    reaches every holder with its text, which each keeps only if it still holds that text. It starts with the first lease and ends with the last."""
+
+    def __init__(self, cockpit):
+        self.cockpit, self.leases, self.bar, self.lock = cockpit, [], None, threading.Lock()
+
+    def said(self, o):      # on the bar's thread
+        with self.lock:
+            if isinstance(o, str):      # it turned itself off: the next lease starts a new one
+                self.bar = None
+            leases = list(self.leases)
+        for lease in leases:
+            lease.deliver(o)
+
+    def join(self, deliver):
+        with self.lock:
+            lease = Lease(self, deliver)
+            self.leases.append(lease)
+            if self.bar is None:
+                self.bar = Bar(self.cockpit, self.said)
+            lease.bar = self.bar
+        return lease
+
+    def leave(self, lease, wait):
+        with self.lock:
+            lease.bar = None
+            if lease in self.leases:
+                self.leases.remove(lease)
+            last, self.bar = (self.bar, None) if not self.leases else (None, self.bar)
+        if last is not None:
+            last.close() if wait else last.stop()
+
+
+class Lease:
+    """A holder's handle on the cockpit's Bar, with the same `offer`, `stop` and `close`; the Bar itself ends with its last holder."""
+
+    def __init__(self, shared, deliver):
+        self.shared, self.deliver, self.bar = shared, deliver, None
+
+    def offer(self, text):
+        if (bar := self.bar) is not None:      # (read once: `stop` clears it)
+            bar.offer(text)
+
+    def stop(self):
+        self.shared.leave(self, False)
+
+    def close(self):
+        self.shared.leave(self, True)
+
+
+def lease(cockpit, deliver):
+    """A hold on the Bar of `cockpit` (started if none is running), for the screen or for the page: `deliver` gets each Offer, and a str when the bar turned itself off."""
+    with _LOCK:
+        shared = cockpit.__dict__.get("_bar_shared")
+        if shared is None:
+            shared = cockpit.__dict__["_bar_shared"] = _Shared(cockpit)
+    return shared.join(deliver)
 
 
 if __name__ == "__main__":
