@@ -1,7 +1,19 @@
 # tiles: the Dock's tiles in order. offered: the ids that got a tile once, so a tile the person took off stays off (an app that is gone leaves it).
 # sig: the apps as the last walk saw them (which are installed). walking: a walk is on (go: its trigger); c, d, e: its places over the apps (upwards), the tiles and the offers (downwards; -1 done, e -2 not yet);
 # n, names: the installed apps (first) and the rest, as the walk started.
+# The Dock's settings, as macOS's Desktop & Dock has them (the face reads them; `echo left > /apps/dock/state/position` moves the Dock):
+#   size: the tile's size in px (16 to 128). magnify: the size under the pointer (0: off; else the size to 160). position: "bottom", "left" or "right".
+#   autohide: the Dock is out of sight until the pointer reaches its edge (off: only while a maximized window is shown). bounce: a tile bounces while its app opens.
+#   recents: up to three recently opened apps that are not kept, after a separator. indicators: the dot under a running app's tile. recent: the ids the face has seen run (newest first).
 [state]
+size = 56
+magnify = 96
+position = "bottom"
+autohide = false
+bounce = true
+recents = true
+indicators = true
+recent = []
 tiles = [ "tmk-os-terminal" ]
 offered = [ "tmk-os-terminal" ]
 c = 0

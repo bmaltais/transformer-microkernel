@@ -1,6 +1,219 @@
-# A panel app opens at start, cannot be closed and is drawn in no window: the desktop reads the tiles from its state. A frontend can call a handler of a face only, so it has the shortest face there is.
+# A panel app opens at start, cannot be closed and is drawn in no window. Its face IS the Dock: the page keeps only a strip that places this frame over the desktop and does what the face asks of the windows
+# (desktop/overlay/dockstrip.tsx). Everything you see (the shelf, the tiles, the magnification, the bounce, the menus) is the CSS and the script below: edit them from inside tmk and the Dock changes at the next frame.
+# The face reads the state (the settings and `tiles`), the apps (the data `apps`) and, from the page, `desk`: {apps: {id: {t: title, s: glyph svg, v: viewBox, c: [colour, colour]}}, wins: [{id, a: app id, t, m: minimized, f: focused, s: status}], max: a maximized window is shown, compact, launcher}.
+# It tells the page where it is (`dock`: the room the workspace leaves, the part that takes the pointer, the tiles; `bar`: the shelf, for the blur under it) and, after a click, what to do with a window (`act`: open, show, min, launcher).
+# It changes the list only through the handlers pin, unpin and move, and keeps `recent` with tmk.set.
 panel = "dock"
-face = "<!doctype html><meta charset=utf-8><p>The Dock. Its tiles are the file /apps/dock/state/tiles.</p>"
+face = '''
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent!important;font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;-webkit-user-select:none}
+:root{--tint:rgb(255 255 255/.22);--edge:rgb(255 255 255/.5);--hi:rgb(255 255 255/.55);--shadow:rgb(0 0 0/.22);--dot:rgb(40 40 46/.8);--line:rgb(0 0 0/.22);--menu:rgb(246 246 248/.93);--menu-fg:#1d1d1f;--menu-line:rgb(0 0 0/.12)}
+:root[data-look=dark]{--tint:rgb(34 36 46/.42);--edge:rgb(255 255 255/.2);--hi:rgb(255 255 255/.22);--shadow:rgb(0 0 0/.45);--dot:rgb(255 255 255/.85);--line:rgb(255 255 255/.28);--menu:rgb(44 44 50/.94);--menu-fg:#f2f2f4;--menu-line:rgb(255 255 255/.14)}
+#all{position:absolute;inset:0;transition:transform .22s cubic-bezier(.2,.8,.2,1),opacity .22s}
+#all.hid{opacity:0}
+:root[data-pos=bottom] #all.hid{transform:translateY(120px)}:root[data-pos=left] #all.hid{transform:translateX(-120px)}:root[data-pos=right] #all.hid{transform:translateX(120px)}
+#bar{position:absolute;left:0;top:0;box-sizing:border-box;border:1px solid var(--edge);background:var(--tint);box-shadow:inset 0 1px 0 var(--hi),0 6px 22px var(--shadow)}
+.tile{position:absolute;left:0;top:0;margin:0;padding:0;border:0;background:none;outline:0;cursor:default;will-change:transform;touch-action:none}
+.tile .bn,.tile .sh,.tile .ic{display:block;width:100%;height:100%}
+.tile .sh{filter:drop-shadow(0 2px 2.5px rgb(0 0 0/.35))}
+.tile .ic{position:relative;clip-path:var(--sq);display:grid;place-items:center;color:#fff;background:linear-gradient(var(--c1),var(--c2))}
+.tile .ic::after{content:"";position:absolute;inset:0;background:linear-gradient(rgb(255 255 255/.38),rgb(255 255 255/0) 55%);pointer-events:none}
+.tile svg{width:58%;height:58%;filter:drop-shadow(0 1px 1px rgb(0 0 0/.35));position:relative;z-index:1}
+.tile:focus-visible .ic{outline:2px solid #4a9dff;outline-offset:-2px}
+.tile i.dot{position:absolute;width:4px;height:4px;border-radius:50%;background:var(--dot);pointer-events:none}
+:root[data-pos=bottom] .tile i.dot{left:calc(50% - 2px);bottom:-7px}:root[data-pos=left] .tile i.dot{top:calc(50% - 2px);left:-7px}:root[data-pos=right] .tile i.dot{top:calc(50% - 2px);right:-7px}
+.tile i.dot.e{background:#ff5a52}.tile i.dot.d{opacity:.45}
+.tile.go .bn{animation:bounce .62s cubic-bezier(.3,.7,.4,1) 6}
+.tile.poof{transition:opacity .22s;opacity:0}
+.tile.away{opacity:.55}
+@keyframes bounce{0%,100%{transform:translate(0,0)}40%{transform:translate(var(--bx,0),var(--by,-26px))}}
+.sep{position:absolute;left:0;top:0;background:var(--line);border-radius:1px}
+#label{position:absolute;left:0;top:0;padding:6px 11px;border-radius:9px;background:rgb(38 38 44/.88);color:#fff;font-size:13px;white-space:nowrap;box-shadow:0 3px 12px rgb(0 0 0/.35),inset 0 0 0 .5px rgb(255 255 255/.18);pointer-events:none;opacity:0;transition:opacity .08s}
+#label.on{opacity:1}
+#menu{position:absolute;left:0;top:0;min-width:176px;padding:5px;border-radius:11px;background:var(--menu);color:var(--menu-fg);box-shadow:0 8px 30px rgb(0 0 0/.4),0 0 0 .5px var(--menu-line);font-size:13px}
+#menu[hidden]{display:none}
+#menu .hd{padding:5px 10px 6px;opacity:.55;font-weight:600}
+#menu button{display:block;width:100%;text-align:left;border:0;background:none;color:inherit;font:inherit;padding:6px 10px;border-radius:6px;cursor:default}
+#menu button:hover,#menu button:focus-visible{background:#0a6cff;color:#fff;outline:0}
+#menu hr{border:0;border-top:1px solid var(--menu-line);margin:4px 6px}
+</style>
+<div id=all><div id=bar></div><div id=lay></div></div><div id=label></div><div id=menu hidden></div>
+<script>
+const E=document.documentElement,$=s=>document.querySelector(s),post=m=>parent.postMessage(m,"*"),all=$("#all"),bar=$("#bar"),lay=$("#lay"),label=$("#label"),menu=$("#menu");
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v)),num=(v,d,a,b)=>typeof v==="number"&&isFinite(v)?clamp(v,a,b):d;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+// the squircle of a tile: |x|^5 + |y|^5 = 1 as a polygon in percent (clip-path, so it holds at any size)
+E.style.setProperty("--sq","polygon("+Array.from({length:72},(_,i)=>{const t=i/72*2*Math.PI,c=Math.cos(t),s=Math.sin(t);return(50+50*Math.sign(c)*Math.abs(c)**.4).toFixed(2)+"% "+(50+50*Math.sign(s)*Math.abs(s)**.4).toFixed(2)+"%"}).join(",")+")");
+const GRID='<path d="M2.5 2.5h4.5v4.5H2.5z M9 2.5h4.5v4.5H9z M2.5 9h4.5v4.5H2.5z M9 9h4.5v4.5H9z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>';
+const GAP=6,SEP=12,EDGE=8,PADIN=6,PADOUT=10;      // between tiles, a separator's room, the shelf's distance from the screen edge, its padding on the tile's inner and edge sides (the dot lives in the second)
+let st={},cf={},items=[],els=new Map(),slots=[],cur=[],pending=null,pendAt=0,p=null,shift=0,raf=0,hover=null,W=innerWidth,H=innerHeight,opened=false,revealed=false,hideT=0,drag=null,menuOf=null,lastReport="",bounced=new Map(),seenWins=new Set(),lastBar="";
+function conf(s){const d=s.desk||{},compact=!!d.compact,size=num(s.size,56,16,128),mg=num(s.magnify,0,0,160),pos=compact?"bottom":s.position==="left"||s.position==="right"?s.position:"bottom",S=compact?Math.min(size,40):size;
+  return{S,k:!compact&&mg>=S?mg/S:1,pos,vert:pos!=="bottom",auto:s.autohide===true,max:!!d.max,bounce:s.bounce!==false,recents:s.recents!==false,dots:s.indicators!==false,compact,T:S+PADIN+PADOUT,R:S*2.6}}
+function build(s){
+  const d=s.desk||{},A=d.apps||{},run=new Map();
+  for(const w of d.wins||[])if(A[w.a]&&!run.has(w.a))run.set(w.a,w);
+  const kept=(pending||s.tiles||[]).filter((id,i,a)=>typeof id==="string"&&A[id]&&a.indexOf(id)===i);
+  const mk=(id,sec)=>({id,sec,kind:"app",t:A[id].t,a:A[id],w:run.get(id),pin:sec==="pin"});
+  const out=[{id:"launcher",sec:"pin",kind:"launcher",t:"Apps",w:null}];
+  kept.forEach(id=>out.push(mk(id,"pin")));
+  for(const id of run.keys())if(!kept.includes(id))out.push(mk(id,"run"));
+  const rec=cf.recents?(s.recent||[]).filter(id=>typeof id==="string"&&A[id]&&!kept.includes(id)&&!run.has(id)).slice(0,3):[];
+  if(rec.length){out.push({id:"sep",kind:"sep"});rec.forEach(id=>out.push(mk(id,"rec")))}
+  return out}
+function layout(order,gapAt){      // rest slots along the axis, centred on the screen; `gapAt`: leave room for a dragged tile there
+  const L=cf.vert?H:W;let a=0;const sl=[];
+  order.forEach((it,i)=>{if(i===gapAt)a+=cf.S+GAP;const w=it.kind==="sep"?SEP:cf.S;sl.push({it,a,w});a+=w+GAP});
+  if(gapAt>=order.length)a+=cf.S+GAP;
+  const o=(L-(a-GAP))/2;sl.forEach(s=>s.a+=o);return sl}
+function boxOf(a,w){const b=EDGE+PADOUT,S=cf.S;return cf.pos==="bottom"?{x:a,y:H-b-S,w,h:S}:cf.pos==="left"?{x:b,y:a,w:S,h:w}:{x:W-b-S,y:a,w:S,h:w}}
+const stamp=it=>JSON.stringify([it.id,it.t,it.a&&it.a.s,it.a&&it.a.c,it.w&&[it.w.m,it.w.s],cf.S,cf.dots,cf.pos]);
+const bouncing=id=>{const t=bounced.get(id);return cf.bounce&&t&&performance.now()-t<6000};
+function startBounce(id){if(!cf.bounce)return;bounced.set(id,performance.now());const el=els.get(id);if(el){el.classList.remove("go");void el.offsetWidth;el.classList.add("go")}setTimeout(()=>{const e=els.get(id);if(e&&!bouncing(id))e.classList.remove("go")},6100)}
+function render(){
+  items=build(st);slots=layout(items);const keep=new Set();
+  E.dataset.pos=cf.pos;all.classList.toggle("hid",hidden()&&!revealed&&!menuOf);
+  slots.forEach(({it,a,w},i)=>{
+    keep.add(it.id);let el=els.get(it.id);
+    if(!el){el=document.createElement(it.kind==="sep"?"div":"button");el.className=it.kind==="sep"?"sep":"tile";el.dataset.id=it.id;if(it.kind!=="sep")bindTile(el);els.set(it.id,el);lay.append(el)}
+    el._it=it;
+    if(it.kind==="sep"){el.style.width=cf.vert?cf.S*.7+"px":"1px";el.style.height=cf.vert?"1px":cf.S*.7+"px"}
+    else{
+      const k=stamp(it);
+      if(el._k!==k){el._k=k;const A=it.a||{},c=A.c||["#8d93a6","#565b6c"],g=it.kind==="launcher";
+        el.style.setProperty("--c1",c[0]);el.style.setProperty("--c2",c[1]);el.setAttribute("aria-label",it.t||it.id);
+        el.innerHTML='<span class=bn><span class=sh><span class=ic><svg viewBox="'+esc(g?"0 0 16 16":A.v||"0 0 16 16")+'">'+(g?GRID:A.s||"")+'</svg></span></span></span>'+(cf.dots&&it.w?'<i class="dot'+(it.w.s==="error"?" e":it.w.m?" d":"")+'"></i>':"")}
+      el.style.width=el.style.height=cf.S+"px";el.classList.toggle("go",!!bouncing(it.id))}
+    if(!drag||drag.id!==it.id){const b=boxOf(a,w);el.style.left=b.x+"px";el.style.top=b.y+"px";if(!drag)el.style.transform=""}
+    el.dataset.slot=i});
+  for(const[id,el]of els)if(!keep.has(id)&&!(drag&&drag.id===id)){el.remove();els.delete(id)}
+  cur=slots.map((_,i)=>cur[i]||1);
+  const org=cf.pos==="bottom"?"50% 100%":cf.pos==="left"?"0 50%":"100% 50%";
+  lay.style.setProperty("--by",cf.vert?"0px":-Math.round(cf.S*.45)+"px");lay.style.setProperty("--bx",cf.pos==="left"?Math.round(cf.S*.45)+"px":cf.pos==="right"?-Math.round(cf.S*.45)+"px":"0px");
+  for(const el of els.values())el.style.transformOrigin=org;
+  tick()}
+const hidden=()=>cf.auto||cf.max;
+// ---- magnification: a tile grows by a cosine of its distance to the pointer, the row spreads to make room, and the point under the pointer stays under it
+function tick(){raf=0;
+  const n=slots.length,pa=p,ws=[],want=cf.k>1&&pa!=null&&!drag;let moving=false;
+  for(let i=0;i<n;i++){const s=slots[i];let t=1;
+    if(want&&s.it.kind!=="sep"){const d=Math.abs(pa-(s.a+s.w/2));t=d<cf.R?1+(cf.k-1)*(1+Math.cos(Math.PI*d/cf.R))/2:1}
+    const c=cur[i]||1,nx=Math.abs(t-c)<.004?t:c+(t-c)*.5;if(nx!==c)moving=true;cur[i]=nx;ws.push(s.w*nx)}
+  let acc=n?slots[0].a:0;const news=[];
+  for(let i=0;i<n;i++){news.push(acc);acc+=ws[i]+GAP}
+  let sh=0;
+  if(want&&n){let j=slots.findIndex(s=>pa<s.a+s.w+GAP/2);if(j<0)j=n-1;const s=slots[j],f=clamp((pa-s.a)/s.w,0,1);sh=pa-(news[j]+f*ws[j])}
+  shift+=(sh-shift)*.6;if(Math.abs(shift-sh)<.05)shift=sh;else moving=true;
+  for(let i=0;i<n;i++){const s=slots[i],el=els.get(s.it.id);if(!el||(drag&&drag.id===s.it.id))continue;
+    const dc=news[i]+shift+ws[i]/2-(s.a+s.w/2),sc=s.it.kind==="sep"?1:cur[i];
+    el.style.transform=(cf.vert?"translate3d(0,"+dc.toFixed(2)+"px,0)":"translate3d("+dc.toFixed(2)+"px,0,0)")+" scale("+sc.toFixed(3)+")";el._sc=sc;el._dc=dc}
+  setBar(n?news[0]+shift-10:0,n?news[n-1]+ws[n-1]+shift+10:0);hoverLabel();
+  if(moving||want)raf=requestAnimationFrame(tick)}
+const kick=()=>{if(!raf)raf=requestAnimationFrame(tick)};
+function setBar(a0,a1){      // the shelf along the axis; across, the tile's size and the paddings
+  const T=cf.T;let x,y,w,h;
+  if(cf.pos==="bottom"){x=a0;w=a1-a0;h=T;y=H-EDGE-T}else{y=a0;h=a1-a0;w=T;x=cf.pos==="left"?EDGE:W-EDGE-T}
+  const r=Math.min(22,T*.3);
+  bar.style.transform="translate("+x+"px,"+y+"px)";bar.style.width=w+"px";bar.style.height=h+"px";bar.style.borderRadius=r+"px";
+  const hid=all.classList.contains("hid"),k=[x,y,w,h,r,hid].map(v=>typeof v==="number"?Math.round(v*10)/10:v).join();
+  if(k!==lastBar){lastBar=k;post({tmk:"bar",r:hid?[0,0,0,0,0]:[x,y,w,h,r]})}}
+// ---- what the page needs: the room, the part that takes the pointer, where the tiles rest
+function report(){
+  all.classList.toggle("hid",hidden()&&!revealed&&!menuOf);
+  const T=cf.T,room=hidden()?0:T+EDGE+4,hid=all.classList.contains("hid"),span=cf.vert?H:W,A=cf.pos;
+  let hit;
+  if(drag||menuOf)hit=[0,0,W,H];
+  else if(hid)hit=A==="bottom"?[0,H-3,W,3]:A==="left"?[0,0,3,H]:[W-3,0,3,H];
+  else{const f=slots.length?slots[0].a-cf.R:0,l=slots.length?slots[slots.length-1].a+slots[slots.length-1].w+cf.R:0,depth=EDGE+T+(hover?cf.S*cf.k+60:0),a0=clamp(f,0,span),a1=clamp(l,0,span);
+    hit=A==="bottom"?[a0,H-depth,a1-a0,depth]:A==="left"?[0,a0,depth,a1-a0]:[W-depth,a0,depth,a1-a0]}
+  const tiles=slots.filter(s=>s.it.kind!=="sep").map(s=>{const b=boxOf(s.a,s.w);return[s.it.id,String(s.it.t||s.it.id).slice(0,80),Math.round(b.x),Math.round(b.y),Math.round(b.w),Math.round(b.h)]});
+  const m={tmk:"dock",room:{l:A==="left"?room:0,r:A==="right"?room:0,b:A==="bottom"?room:0},hit:hit.map(Math.round),tiles},k=JSON.stringify(m);
+  if(k!==lastReport){lastReport=k;post(m)}}
+// ---- the pointer
+const along=e=>cf.vert?e.clientY:e.clientX;
+addEventListener("pointermove",e=>{
+  if(drag&&drag.moved){dragMove(e);return}
+  clearTimeout(hideT);if(hidden()&&!revealed){revealed=true;render()}
+  const t=e.target.closest&&e.target.closest(".tile"),was=hover!==null;hover=t?t.dataset.id:null;p=along(e);
+  if(!was)report();kick();hoverLabel()});
+document.addEventListener("mouseleave",leave);document.addEventListener("pointerleave",leave);
+function leave(){if(drag)return;p=null;hover=null;label.classList.remove("on");kick();report();clearTimeout(hideT);if(hidden()&&!menuOf)hideT=setTimeout(()=>{revealed=false;render();report()},350)}
+function hoverLabel(){const id=drag?drag.id:hover,el=id&&els.get(id),b=el&&slots.find(x=>x.it.id===id);
+  if(!b||menuOf||(drag&&!drag.moved)||!el._it){label.classList.remove("on");return}
+  label.textContent=drag&&drag.away?"Remove":el._it.t||id;
+  const c=b.a+b.w/2+(el._dc||0),off=EDGE+PADOUT+cf.S*(el._sc||1)+10,w=label.offsetWidth,h=label.offsetHeight;let x,y;
+  if(drag){const r=el.getBoundingClientRect();x=r.left+r.width/2-w/2;y=r.top-h-8}
+  else if(cf.pos==="bottom"){x=c-w/2;y=H-off-h}else if(cf.pos==="left"){x=off;y=c-h/2}else{x=W-off-w;y=c-h/2}
+  label.style.transform="translate("+Math.round(clamp(x,4,W-w-4))+"px,"+Math.round(clamp(y,4,H-h-4))+"px)";label.classList.add("on")}
+// ---- a tile: a click opens or shows it (hides it when it has the focus), a press and a pull drags it, a right click opens its menu
+function bindTile(el){
+  el.addEventListener("pointerdown",e=>{if(e.button!==0)return;closeMenu();const it=el._it;drag={id:it.id,el,x0:e.clientX,y0:e.clientY,moved:false,away:false,can:it.pin&&it.kind==="app"&&!cf.compact,pid:e.pointerId,to:-1,from:0}});
+  el.addEventListener("pointerup",e=>{if(e.button!==0)return;const d=drag;if(!d||d.id!==el._it.id)return;if(d.moved)endDrag();else{drag=null;click(el)}});
+  el.addEventListener("contextmenu",e=>{e.preventDefault();if(drag&&!drag.moved)drag=null;openMenu(el)});
+  el.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();click(el)}else if(e.key==="ContextMenu"||(e.shiftKey&&e.key==="F10")){e.preventDefault();openMenu(el)}})}
+const rectOf=el=>{const r=el.getBoundingClientRect();return[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]};
+function click(el){const it=el._it;
+  if(it.kind==="launcher"){post({tmk:"act",op:"launcher"});return}
+  const w=it.w;
+  if(w)post({tmk:"act",op:w.f&&!w.m&&!cf.compact?"min":"show",id:w.id,app:it.id,rect:rectOf(el)});
+  else{post({tmk:"act",op:"open",id:it.id});startBounce(it.id)}}
+document.addEventListener("pointermove",e=>{const d=drag;if(!d||d.moved)return;
+  if(!d.can||Math.hypot(e.clientX-d.x0,e.clientY-d.y0)<6)return;
+  d.moved=true;try{d.el.setPointerCapture(d.pid)}catch(_){}
+  d.from=slots.findIndex(s=>s.it.id===d.id);d.el.style.zIndex=3;label.classList.remove("on");p=null;report();dragMove(e)},true);
+function dragMove(e){const d=drag;if(!d||!d.moved)return;
+  const S=cf.S,dx=e.clientX-d.x0,dy=e.clientY-d.y0;
+  d.el.style.transform="translate3d("+dx+"px,"+dy+"px,0) scale(1.05)";
+  const cross=cf.pos==="bottom"?H-e.clientY:cf.pos==="left"?e.clientX:W-e.clientX;d.away=cross>cf.T+EDGE+S*.9;d.el.classList.toggle("away",d.away);
+  // the place it would take among the other kept tiles (the launcher stays first, the running and recent ones stay after)
+  const pa=along(e),others=slots.filter(s=>s.it.id!==d.id),first=others.findIndex(s=>s.it.pin&&s.it.kind==="app"),last=others.reduce((m,s,i)=>s.it.pin&&s.it.kind==="app"?i:m,-1);
+  let to=0;for(let i=0;i<others.length;i++)if(pa>others[i].a+others[i].w/2)to=i+1;
+  d.to=clamp(to,Math.max(first,0),last+1);
+  const sl=layout(others.map(s=>s.it),d.to);
+  for(const s of sl){const el=els.get(s.it.id);if(!el)continue;const o=slots.find(z=>z.it.id===s.it.id),b1=boxOf(s.a,s.w),b0=boxOf(o.a,o.w);el.style.transition="transform .18s";el.style.transform="translate3d("+(b1.x-b0.x)+"px,"+(b1.y-b0.y)+"px,0)"}
+  hoverLabel()}
+function endDrag(){const d=drag;drag=null;if(!d)return;
+  try{d.el.releasePointerCapture(d.pid)}catch(_){}
+  for(const el of els.values())el.style.transition="";
+  d.el.classList.remove("away");d.el.style.zIndex="";label.classList.remove("on");
+  const tiles=pending||st.tiles||[],id=d.id;
+  if(d.away){d.el.classList.add("poof");setTimeout(()=>d.el.classList.remove("poof"),260);pending=tiles.filter(x=>x!==id);pendAt=performance.now();tmk.call("unpin",{id})}
+  else{
+    const rest=tiles.filter(x=>x!==id),shown=slots.map(s=>s.it).filter(it=>it.kind==="app"&&it.pin&&it.id!==id),k=clamp(d.to-slots.findIndex(s=>s.it.pin&&s.it.kind==="app"&&s.it.id!==id),0,shown.length),to=k>=shown.length?-1:rest.indexOf(shown[k].id);
+    if(d.to!==d.from){pending=to<0?[...rest,id]:[...rest.slice(0,to),id,...rest.slice(to)];pendAt=performance.now();tmk.call("move",{id,to})}}
+  p=null;hover=null;render();report();kick()}
+addEventListener("pointercancel",()=>{if(drag){drag=null;render();report()}});
+// ---- a tile's menu
+function openMenu(el){const it=el._it,w=it.w,rows=['<div class=hd>'+esc(it.t||it.id)+'</div>'];menuOf=it.id;p=null;kick();label.classList.remove("on");
+  if(it.kind==="launcher")rows.push(["Open Apps","launcher"]);
+  else{rows.push([w?"Show":"Open",w?"show":"open"]);if(w&&!w.m)rows.push(["Hide","min"]);rows.push("-");rows.push(it.pin?["Remove from Dock","unpin"]:["Keep in Dock","pin"])}
+  menu.innerHTML=rows.map(r=>typeof r==="string"?(r==="-"?"<hr>":r):'<button data-op="'+r[1]+'">'+esc(r[0])+'</button>').join("");menu.hidden=false;
+  const r=rectOf(el),mw=menu.offsetWidth,mh=menu.offsetHeight;let x,y;
+  if(cf.pos==="bottom"){x=r[0]+r[2]/2-mw/2;y=r[1]-mh-12}else if(cf.pos==="left"){x=r[0]+r[2]+12;y=r[1]}else{x=r[0]-mw-12;y=r[1]}
+  menu.style.transform="translate("+Math.round(clamp(x,4,W-mw-4))+"px,"+Math.round(clamp(y,4,H-mh-4))+"px)";report();
+  menu.onclick=ev=>{const b=ev.target.closest("button");if(!b)return;const op=b.dataset.op;closeMenu();
+    if(op==="unpin"||op==="pin")tmk.call(op,op==="pin"?{id:it.id,at:-1}:{id:it.id});
+    else if(op==="launcher")post({tmk:"act",op});
+    else{post({tmk:"act",op,id:op==="open"?it.id:w&&w.id,app:it.id,rect:rectOf(el)});if(op==="open")startBounce(it.id)}}}
+function closeMenu(){if(!menuOf)return;menuOf=null;menu.hidden=true;report()}
+addEventListener("pointerdown",e=>{if(menuOf&&!e.target.closest("#menu"))closeMenu()},true);
+addEventListener("keydown",e=>{if(e.key==="Escape")closeMenu()});
+addEventListener("resize",()=>{W=innerWidth;H=innerHeight;render();report()});
+// ---- the state: the settings, the list, what is open
+tmk.on(s=>{
+  st=s;cf=conf(s);const d=s.desk||{},wins=d.wins||[],A=d.apps||{};
+  if(pending&&(JSON.stringify(s.tiles)!==JSON.stringify(pending)||performance.now()-pendAt>2500))pending=null;
+  // an app with a window stops bouncing; one that the OS says is open and has no window yet bounces (opened from the launcher or by a brain)
+  const live=new Set(wins.map(w=>w.a));for(const a of live)bounced.delete(a);
+  for(const a of s.apps||[])if(a&&a.open&&A["tmk-"+a.name]&&!live.has("tmk-"+a.name)&&!bounced.has("tmk-"+a.name)&&opened)startBounce("tmk-"+a.name);
+  opened=true;
+  // recents: apps that ran and are not kept, newest first (the face keeps them in the state, so a reload has them)
+  const kept=s.tiles||[];let rec=(s.recent||[]).filter(x=>typeof x==="string"),ch=false;
+  for(const w of wins){if(!A[w.a]||kept.includes(w.a)||w.a==="tmk-os-terminal")continue;if(!seenWins.has(w.a)&&rec[0]!==w.a){rec=[w.a,...rec.filter(x=>x!==w.a)].slice(0,6);ch=true}seenWins.add(w.a)}
+  for(const a of[...seenWins])if(!live.has(a))seenWins.delete(a);
+  if(ch)tmk.set({recent:rec});
+  if(!drag){render();report()}});
+</script>
+'''
 
 [window]
 w = 320
