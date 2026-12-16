@@ -332,6 +332,8 @@ def split_app(name, defn, version="1.0.0") -> dict:
 def patch_app_folder(folder: Path, old: dict, new: dict) -> list:
     """Change the files of the spec `folder` so that it compiles to `new` instead of `old`; only the keys that differ are touched. Returns what was said about comments lost."""
     said = []
+    with contextlib.suppress(appspec.SpecError):      # what the folder says is what is patched, whatever the JSON of the repo holds (a view.toml of one comment says no view, the JSON may still hold one)
+        old = compiled(folder).definition
     changed = [k for k in sorted({*old, *new}) if k not in old or k not in new or not same_json(old[k], new[k])]
     edits = {}      # file -> [(key, new or DELETE)]
     for k in changed:

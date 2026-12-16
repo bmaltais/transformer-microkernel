@@ -3,7 +3,9 @@ key its frames offer is pressed, with every quiet read and request answered and 
 step no error shows and the frame draws. (Two engines were compared here until the kernel's became the only one: this keeps the part that still says something.)
 The apps: the examples of examples/apps, the bundled apps of packs/apps (calc, security, sysmon, telemetry and the panels brains, layers and calls), and a copy of the owner's own apps made from the real
 state dir into a scratch one (never written; none is skipped when there is no such dir)."""
+import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -29,6 +31,13 @@ REAL = Path.home() / ".local" / "share" / "tmk-os" / "default" / "ui.tmk"
 ROUNDS = 2
 
 
+def fact_text(line) -> str:
+    """What a quiet read answers: the sample of an OS fact (`A.sample`) when the line cats /sys/NAME.json and one is held (a file of the OS is JSON, as the producer writes it), else a sample text."""
+    m = re.fullmatch(r"cat /sys/(\w+)\.json", line.strip())
+    sample = A.sample(f"tmk.{m.group(1)}") if m else None
+    return json.dumps(sample) if sample is not None else "sample 12"
+
+
 def walk(name, defn, data=None) -> list:
     """Opens the app and presses everything it offers: the sentences of the errors that showed (none is the pass) and how many presses gave a frame."""
     data = data if data is not None else {n: "low\n" if A.PATH_SOURCE.fullmatch(s) else A.sample(s) for n, s in A.bindings(defn).items()}      # (a file bound by its path reads as text)
@@ -42,7 +51,7 @@ def walk(name, defn, data=None) -> list:
         while queue and left:      # what the events asked, answered the same way every time: a read or request with a sample text, a visible line run
             fx, left = queue.pop(0), left - 1
             if fx.kind == "read":
-                queue += inst.result(fx.into, "sample 12")
+                queue += inst.result(fx.into, fact_text(fx.text))
             elif fx.kind in ("request", "fetch"):
                 queue += inst.reply(fx, "sample 12", None)
             elif fx.kind == "run":

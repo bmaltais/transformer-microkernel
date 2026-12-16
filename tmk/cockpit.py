@@ -157,6 +157,7 @@ _NET_LINES = re.compile(r"\s*:\s*net-(?:allow|deny)")      # the lines that name
 _TURNS_CAUSE = "web text (a page, a pack, a web file, a mini-app) is in the recent turns"      # the two reasons that `:clear` ends: when they are the only ones, say so
 _TALK_CAUSE = "web text entered the conversation with "
 CLEAR_WEB = "Or type :clear and ask again to have it without the web text."
+UNDO_WEB = "Or type :undo back to a version web text did not shape, then :clear: the app itself is tagged web, and a change keeps the tag."
 _TOOL_KINDS = ("build", "remove_tool", "rename_tool")     # a run of these in one answer is one change of the tools
 SOURCE_CHARS = 100_000             # characters of grown sources in a prompt, for the commands the request names
 FACTS_CHARS = 6000                # characters of remembered facts in a prompt
@@ -2817,16 +2818,17 @@ class Cockpit:
         return changed, f"; {key.upper()} opens it" if desk.ui.keys().get(key) == f"app:{name}" else f"; {key.upper()} was taken"
 
     def _do_app(self, name, **a):
-        web, defn = self._cur < Trust.MODEL, a.get("def")      # text from the web shaped it: the app keeps that tag until one that was not replaces it
+        web, defn, own = self._cur < Trust.MODEL, a.get("def"), False      # text from the web shaped it: the app keeps that tag until one that was not replaces it
         if defn is None:      # a change of a part: the same checks and trial as a whole definition (`_install_app`)
             if (entry := self._desk().entry(name)) is None:      # (the Dock has no entry until its first edit: `_definition` shows it the same way)
                 raise _Fail(f"app: there is no app {name} to change; make it with a whole def")
             try:
-                defn, web = uifiles.patched(entry.definition, a["set"]), web or entry.web
+                defn, web, own = uifiles.patched(entry.definition, a["set"]), web or entry.web, entry.web
             except ValueError as e:
                 raise _Fail(f"app: {e}") from None
         what = f"app {name} {'made' if 'def' in a else 'changed'}" + (" (web)" if web and not self.gate.lv.quiet else "")
-        return self._ui_change(what, lambda: self._install_app(name, defn, self._by(), web, self._front())[1] + self._drawing(name), "app")
+        how = (UNDO_WEB if own else CLEAR_WEB if self._clear_would_help() else "") if web and not self.gate.lv.quiet else ""      # what gets a clean app back: the line says it, as a held action does
+        return self._ui_change(what, lambda: self._install_app(name, defn, self._by(), web, self._front())[1] + self._drawing(name) + (f". {how}" if how else ""), "app")
 
     def _drawing(self, name):
         """How the window of an app just made or changed was drawn, for the answer (waits DRAW_WAIT seconds at most): one line for each thing wrong, and the
