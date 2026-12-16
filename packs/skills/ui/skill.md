@@ -1,6 +1,6 @@
 ---
 name: ui
-when: draw a form, table, chart, buttons or other interface (a ui action, not an app window)
+when: draw or show a form, table, chart, graph, plot, list, menu, buttons or other interface on the canvas (a ui action, not an app window)
 ---
 A UI payload is what a tool or a brain turn draws on the canvas, with the ui action.
 
