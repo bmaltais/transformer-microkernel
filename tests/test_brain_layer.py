@@ -19,7 +19,14 @@ from test_os_files import say, web_page
 from tmk import brainlayer as BL
 from tmk import cockpit as C
 from tmk import policy as P
-from tmk.brains import BrainError, ClaudeBrain, OpenAIBrain, Router, load_brains, read_tables
+from tmk.brains import (
+    BrainError,
+    ClaudeBrain,
+    OpenAIBrain,
+    Router,
+    load_brains,
+    read_tables,
+)
 from tmk.gate import Gate
 from tmk.security import BARE, LEVELS, ORDER, Trust
 from tmk.store import DirStore

@@ -34,7 +34,7 @@ def entry_table(name, entry):
     if not isinstance(entry, dict) or not (isinstance(entry.get("by"), str) and BY.fullmatch(entry["by"])):
         raise ValueError(f"brain {name} needs by: user, host or brain:NAME")
     if not isinstance(entry.get("over", {}), dict):
-        raise ValueError(f"brain {name}: over must be the table it stands over")
+        raise ValueError(f"brain {name}: over must be the table it stands over")  # noqa: TRY004 - a ValueError is the sentence for the user
     table = {"name": name, **{k: v for k, v in entry.items() if k not in ("by", "over")}}
     try:
         _brain_from(table, 0, set())

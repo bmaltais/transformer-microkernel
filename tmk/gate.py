@@ -92,10 +92,11 @@ class Watch:
     `temp` are the folders `Gate.claim` labelled only for the length of the line (`settle` takes the label off): such a label is never the
     cover of a path the line changes, which is marked itself, or `settle` would leave it with none. On a web line, a path that is new and
     whose last part is not spelled out in `line` is marked in `names` too: a tool chose that name, from what it read. `exists` (the VFS's)
-    tells new from old; without it every path counts as new."""
+    tells new from old; without it every path counts as new. `deny(path, tainted)`: whether a file may not be changed at all by this line (the cockpit's rule of /etc/model, which a grown tool
+    that writes cannot be read ahead for): it is asked before each write, removal and move, as the label is, and a True refuses the change."""
 
-    def __init__(self, labels, tainted, line="", temp=(), names=None):
-        self.labels, self.tainted, self.touched, self.removed = labels, tainted, [], []
+    def __init__(self, labels, tainted, line="", temp=(), names=None, deny=None):
+        self.labels, self.tainted, self.touched, self.removed, self.deny = labels, tainted, [], [], deny
         self.temp, self.names, self.literal, self.exists = set(temp), names, _literal(line), None
         self.web_read = ""      # the first path the line really opened that web text wrote (or whose names web text chose): the line is web from then on
 
@@ -108,8 +109,13 @@ class Watch:
         finally:
             vfs.on_write = vfs.on_move = vfs.on_remove = vfs.on_read = None
 
+    def _check(self, *paths):
+        self.labels.check(paths[-1])      # a path that cannot be labelled is not changed: nothing would say where its text came from
+        if self.deny and any(self.deny(p, self.tainted) for p in paths):
+            raise PermissionError(paths[-1])
+
     def write(self, path):
-        self.labels.check(path)      # a path that cannot be labelled is not changed: nothing would say where its text came from
+        self._check(path)
         self.touched.append(path)
         if self.tainted:
             if self.labels.of(path, self.temp) >= Trust.LOCAL:
@@ -119,7 +125,7 @@ class Watch:
                 self.names.mark(path, Trust.WEB)
 
     def remove(self, path):
-        self.labels.check(path)
+        self._check(path)
         self.removed.append(path)
 
     def read(self, path, listing=False):
@@ -139,6 +145,7 @@ class Watch:
                 self.labels.mark(path, Trust.WEB)
 
     def move(self, old, new):
+        self._check(old, new)
         self.labels.carry(old, new)
         if self.names is not None:
             self.names.carry(old, new, own=False)      # what is under it keeps its marks; the new name is judged by `write`
@@ -162,6 +169,7 @@ class Gate:
         self.vault, self.labels, self.doc_labels, self.spend, self.names = vault or Vault(), labels, doc_labels, spend, names
         self.self_spend = self_spend        # tmk.policy.Spend of the calls nobody typed (`ask(own=True)`); None counts nothing, and no remote brain is called by itself
         self.net_allow = tuple(net_allow)
+        self.deny = None      # `deny(path, tainted)` of the Watch of each line: set by the cockpit
         self.lv = LEVELS[BARE]      # the security level of the line in flight (the cockpit sets it at the start of each line: a lowering takes effect from the next one)
         self.windows = None      # the cockpit's `path -> (lowest trust of the windows a read of it shows, the name of that window)`
         self.brainlog = BrainLog(self.scrub)  # what the last calls were asked and answered, for /sys/calls.json (tmk/brainlog.py): memory only, scrubbed
@@ -502,7 +510,7 @@ class Gate:
 
     def watch(self, tainted, line="", temp=()) -> Watch | None:
         """The hooks for the VFS during one line (None when there are no labels): `tainted` when its author or what it reads is below MODEL."""
-        return Watch(self.labels, tainted, line, temp, self.names) if self.labels else None
+        return Watch(self.labels, tainted, line, temp, self.names, self.deny) if self.labels else None
 
     def swept(self, fx, absent, watch=None) -> str | None:
         """After a line: a label goes with the path it was on, in the files' labels and in the names'. `absent(paths)` is the runtime's

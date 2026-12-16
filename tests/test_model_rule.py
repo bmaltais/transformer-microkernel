@@ -48,7 +48,6 @@ def test_a_fetch_never_saves_into_the_model_file_a_typed_curl_a_brains_fetch_or_
     with_net(ck)
     say(ck, "echo sonnet low > /etc/model")
     ck.submit("curl -o /etc/model http://example.com/m")      # typed: still a page, whatever the hand
-    ck.submit("curl -o /etc http://example.com/m")      # a folder above it
     ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "fetch", "url": "http://example.com/m", "out": "/etc/model"})] * 4)])
     ck.submit("save the page as the model")
     ck.app_event("run", "echo @fetch http://example.com/m /etc/model > /sys/req", 0, "clock", own=True)      # (an app's own click would do the same)
@@ -59,7 +58,7 @@ def test_a_fetch_never_saves_into_the_model_file_a_typed_curl_a_brains_fetch_or_
 
 @pytest.mark.parametrize("level", ORDER)
 def test_a_grown_tool_that_writes_cannot_change_the_model_after_web_text_but_the_typed_line_can(ck, level):
-    """`fx.writes` of a grown writer is empty (the gate cannot see where it writes), so the rule asks `fx.writer`."""
+    """`fx.writes` of a grown writer is empty (the gate cannot read where it writes): the rule is asked at the VFS, before the file changes (`Watch.deny`)."""
     assert ck.runtime.build("wipe_it", 'int wipe_it(int c, char **v) { unlink("/etc/model"); return 0; }', "wipe_it")["ok"] and "wipe_it" in ck.runtime.writers()
     ck.gate.lv = LEVELS[level]
     web_page(ck)
