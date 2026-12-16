@@ -170,3 +170,10 @@ pr = 160
 by = 35
 service = "draw"
 why = "style keys reach the desk and the faces: the values that /etc/style holds are carried to the page's stylesheet and to every face's last style (style.py desk_props, face_css; the drawing is glass.css)"
+
+[[raise]]
+date = "2026-12-15"
+pr = 0      # TODO: the PR number of fix/app-turn-output (3g part 1)
+by = 20
+service = "draw"
+why = "a turn started from an app's bar belongs to that window: the cockpit stamps its events with the app, the terminal's frontends skip its words (Cockpit.in_window, WebUI._sse, TUI show) and Desktop.line appends each piece to the window as it comes; the drawing rule sits where the terminal is drawn"

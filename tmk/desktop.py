@@ -879,40 +879,48 @@ class Desktop:
 
     def line(self, w, epoch, text):
         """Runs `text`, which the person typed in the bar of window `w` (`line_window` has said it may), exactly as a typed line of the main prompt: `Cockpit.submit`, the same
-        gate, KEYBOARD trust, actions and brain questions, the busy rules (`Busy` says so), recorded once; its `input` event says `via` the app, and the Terminal log shows the
-        line and its output as for any line. The page asks nothing but this: a face never causes one (it cannot call a route), and `ask` is 0, so the line decides no question.
-        What the Terminal log shows of the turn (outputs, a brain's words, errors, and a status that says why nothing ran) is also appended, after the line, to the app's `into` variable, the window's trust lowered by
-        what the turn ran and was shown (`done["low"]`; a brain's words are no more than MODEL), in one step with the epoch check (`Instance.line_out`): an app replaced or
-        reset meanwhile gets nothing. This thread takes the turn lock as a frontend's does, waiting for it (no lock of this module is held)."""
-        me, got, mine, lows = threading.get_ident(), [], [], []
+        gate, KEYBOARD trust, actions and brain questions, the busy rules (`Busy` says so), recorded once; every event of the turn says `via` the app, and the turn belongs to the window:
+        the line, each round's words, each action's result, each error and a status that says why nothing ran are appended, as they come, to the app's `into` variable
+        (`Instance.line_out`), and the main terminal's frontends print none of them (`Cockpit.in_window`; a question and a held list stay there, the bar shows none). The page asks nothing
+        but this: a face never causes one (it cannot call a route), and `ask` is 0, so the line decides no question. Each piece lowers the window's trust by its own (a brain's words are no
+        more than MODEL), and the turn's (`done["low"]`) is added at its end, each in one step with the epoch check: an app replaced or reset meanwhile gets nothing (the cockpit's event
+        log still has it). This thread takes the turn lock as a frontend's does, waiting for it (no lock of this module is held)."""
+        me, mine, early, lows = threading.get_ident(), [], [], []
+
+        def put(text, low):      # a piece of the turn, in the window as it comes (the Terminal does not print it)
+            lows.append(low)
+            if w.inst.line_out(text + "\n", epoch, low):
+                w.touched = time.monotonic_ns()
+                self._after(w, [], hand=True)
+
+        def begin(text):      # the line first, then what was said before it began
+            for piece in [(f"$ {text}", Trust.KEYBOARD), *early]:
+                put(*piece)
+            early.clear()
 
         def hear(ev):
             if threading.get_ident() != me:      # a thread of another source speaks for the parked turn's number while it waits for a brain: its events are not this line's
                 return
             if ev["type"] == "input" and ev.get("via") == w.name and not mine:
                 mine.append(ev["turn"])
-                got.append(("in", f"$ {ev['text']}"))
+                begin(ev["text"])
             elif ev["type"] == "status" and not mine:      # said before the line began (it decided a question that is not shown here)
-                got.append(("status", str(ev["text"])))
+                early.append((str(ev["text"]), Trust.KEYBOARD))
             elif mine and ev["turn"] == mine[0]:
                 if ev["type"] in ("output", "error", "status") and not ev.get("q") and not ev.get("working"):      # a refusal or a cancel is a status: the person asked, so they are told
-                    got.append((ev["type"], str(ev["text"])))
-                    lows.append(ev.get("low", Trust.KEYBOARD))      # an output says whose choice it shows
+                    put(str(ev["text"]), ev.get("low", Trust.KEYBOARD))      # an output says whose choice it shows
                 elif ev["type"] == "say":
-                    got.append(("say", f"{ev.get('brain') or 'brain'}: {ev['text']}"))
+                    put(f"{ev.get('brain') or 'brain'}: {ev['text']}", Trust.MODEL)
                 elif ev["type"] == "ask" and ev.get("q"):      # `ask q=0` closes a question: nothing to tell
-                    got.append(("ask", "(a question waits in the Terminal)"))
+                    put("(a question waits in the Terminal)", Trust.KEYBOARD)
         unsubscribe = self.cockpit.subscribe(hear)
         try:
             done = self.cockpit.submit(text, (), 0, via=w.name)
         finally:
             unsubscribe()
         if not mine:
-            got.insert(0, ("in", f"$ {text}"))
-        low = min([Trust.KEYBOARD if done is None else Trust(done["low"]), *map(Trust, lows)])      # the turn's lowest, and each output's own
-        if any(k == "say" for k, _ in got):
-            low = min(low, Trust.MODEL)
-        w.inst.line_out("\n".join(t for _, t in got) + "\n", epoch, low)
+            begin(text)
+        w.inst.line_out("", epoch, min([Trust.KEYBOARD if done is None else Trust(done["low"]), *map(Trust, lows)]))      # no text: the trust the whole turn earned
         w.touched = time.monotonic_ns()
         self._after(w, [], hand=True)
 

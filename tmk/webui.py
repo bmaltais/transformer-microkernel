@@ -43,7 +43,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import bar, composer, face, uifiles
 from . import style as styles
 from .apps import SIZE_MAX
-from .cockpit import Busy
+from .cockpit import Busy, Cockpit
 from .ui_schema import UIError
 from .uilayer import APP_NAME, PIN_NAME
 
@@ -642,6 +642,8 @@ class _Handler(BaseHTTPRequestHandler):
     api_events.method = "GET"
 
     def _sse(self, ev):
+        if Cockpit.in_window(ev):      # a turn of an app's bar speaks in that window
+            return
         self.wfile.write(f"id: {ev['id']}\ndata: {json.dumps(ev, default=str)}\n\n".encode())
 
     def api_state(self, q):

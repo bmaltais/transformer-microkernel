@@ -44,7 +44,7 @@ def out_of(w, wid):
     return w.win(wid)["frame"]["face"]["state"]["out"]
 
 
-def test_the_bar_sits_below_the_frame_outside_it_and_a_typed_line_runs_into_the_app_and_the_terminal(live, face_page):
+def test_the_bar_sits_below_the_frame_outside_it_and_a_typed_line_runs_into_the_app_and_not_the_terminal(live, face_page):
     page = face_page
     w, ui = live
     w.ui.put_app("term", TERM, "user")
@@ -59,8 +59,8 @@ def test_the_bar_sits_below_the_frame_outside_it_and_a_typed_line_runs_into_the_
     until(page, "the output in the app's state", lambda: "ran ls" in out_of(w, wid))
     assert out_of(w, wid) == "$ ls\nran ls\n\n" and w.rt.calls == ["ls"] and w.ck.history == ["ls"]
     until(page, "the output in the face", lambda: in_face(page, "document.getElementById('o').textContent") == "$ ls\nran ls\n\n")      # the face redrew with it
-    until(page, "the Terminal's log", lambda: page.eval("[...document.querySelectorAll('.tmk-log .tmk-l')].map((e) => e.textContent).some((t) => t.includes('ran ls'))"))
-    assert any("tmk> ls" in t for t in page.eval("[...document.querySelectorAll('.tmk-log .tmk-l.in')].map((e) => e.textContent)"))      # the line is in its log too
+    until(page, "the turn's end in the Terminal", lambda: "tmk> ls" in "".join(page.eval("[...document.querySelectorAll('.tmk-log .tmk-l.in')].map((e) => e.textContent)")) and "⏳" not in page.eval("document.title"))
+    assert not any("ran ls" in t for t in page.eval("[...document.querySelectorAll('.tmk-log .tmk-l')].map((e) => e.textContent)"))      # the turn belongs to the window: its output is not printed in the main terminal (its line, and the busy mark between `input` and `done`, are)
     assert page.eval(f"document.querySelector({bar(wid)!r}).value") == ""      # what was sent is gone from the bar
 
 

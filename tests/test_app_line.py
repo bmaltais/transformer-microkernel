@@ -2,6 +2,7 @@
 output is appended to the app's own text state. The definition, the refusals of the route, what the line is (the same typed line: history once, the `via` of its event, the Terminal
 log, the busy rules, brain questions and writes allowed), and where the output goes (the cap, the trust it earned, the epoch). The page is in tests/test_desk_line.py."""
 # ruff: noqa: F811 - a fixture imported from another test file is named again as the argument that asks for it
+import json
 import sys
 import threading
 import time
@@ -10,12 +11,14 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
-from test_cockpit import FakeBrain, reply
+from test_cockpit import BUILD, FakeBrain, reply
 from test_desktop import World, tiny, world  # noqa: F401 - the fixture
-from test_webui import home, post  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
+from test_webui import SSE, home, post  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
 from tmk import apps as A
 from tmk import webui
+from tmk.brains import BrainError
+from tmk.cockpit import Cockpit
 from tmk.security import Trust
 from tmk.uilayer import UILayerError
 
@@ -339,3 +342,72 @@ def test_the_page_can_ask_the_hint_and_never_the_variable_and_a_change_of_the_de
     w.ui.put_app("term", {k: v for k, v in TERM.items() if k != "line"}, "user")      # the app lost its line: the window the page drew refuses the old one
     until(lambda: "line" not in w.win(win)["frame"], "the new definition")
     assert post(ui, "desk_line", {"win": win, "epoch": epoch(w, win), "line": "ls"})[0] == 400 and w.rt.calls == []
+
+
+# ---- a turn of the bar belongs to the window (roadmap 3g, part 1) -------------------------------------------------------------------------
+MADE = {"title": "Mk", "state": {"x": 0}, "view": [{"type": "text", "text": "hi"}]}
+
+
+def more(*actions, say=""):
+    return json.dumps({"say": say, "actions": list(actions), "more": True})
+
+
+def terminal(ui):
+    """What the main terminal's page is told: the event stream from the start, up to its `ready` (every shown event goes through `_sse`, the replay and the live ones)."""
+    sse, got = SSE(ui), []
+    try:
+        while (m := sse.next()) and m[0] != "ready":
+            if m[0] == "message":
+                got.append(m[2])
+    finally:
+        sse.close()
+    return got
+
+
+def test_every_round_result_and_error_of_a_turn_from_the_bar_lands_in_the_window_and_none_prints_in_the_terminal(desk):
+    brain = FakeBrain("b", [more({"kind": "app", "name": "mk", "def": MADE}, say="first"), more(BUILD, say="second"),
+                            more({"kind": "use", "name": "mk", "do": ["[Look] | ~ /f"]}, say="third"),
+                            more({"kind": "run", "cmd": "cat /nonexist"}, say="fourth"), BrainError("boom")])
+    w, ui, win = desk(brain)
+    typed(w, ui, win, "?make things")
+    until(turn_done(w), "the turn")
+    until(lambda: "boom" in state(w, win)["out"], "the last round's error in the app")
+    out = state(w, win)["out"]
+    for part in ("$ ?make things", "b: first", "app mk made", "b: second", "built roll", "b: third", "use mk:", "b: fourth", "ran cat /nonexist", "boom"):
+        assert part in out, part
+    mine = [e for e in terminal(ui) if e.get("via")]
+    assert mine and all(e["type"] in ("input", "done") or e.get("working") for e in mine)      # the brackets of the turn and its "working" notes: no word of it
+    assert not [e for e in terminal(ui) if e["type"] in ("say", "output", "error")]
+    assert len(brain.calls) == 5 and w.ck.history == ["?make things"]
+
+
+def test_a_turn_typed_in_the_main_terminal_prints_there_and_not_in_the_window(desk):
+    w, ui, win = desk(FakeBrain("b", [more({"kind": "run", "cmd": "ls"}, say="one"), reply(say="two")]))
+    assert w.ck.submit("?from the terminal")["ok"]
+    shown = terminal(ui)
+    assert [e["text"] for e in shown if e["type"] == "say"] == ["one", "two"] and [e for e in shown if e["type"] == "output"]
+    assert state(w, win)["out"] == "" and not [e for e in w.ck.events() if e.get("via")]
+
+
+def test_a_line_typed_in_the_terminal_beside_the_turn_of_the_bar_neither_steals_nor_mixes_its_output(desk):
+    brain = Slow("b", [more({"kind": "run", "cmd": "ls"}, say="first"), reply(say="second")])
+    w, ui, win = desk(brain)
+    typed(w, ui, win, "?think")
+    assert brain.asked.wait(5)
+    until(lambda: w.ck._parked is not None, "the turn to wait for the brain")
+    assert w.ck.submit("pwd")["ok"]      # a look beside it, typed in the main terminal
+    brain.go.set()
+    until(turn_done(w, 2), "both turns")
+    until(lambda: "b: second" in state(w, win)["out"], "the bar's turn in the window")
+    out = state(w, win)["out"]
+    assert "ran pwd" not in out and out.count("b: first") == 1 and "ran ls" in out and "b: second" in out
+    shown = terminal(ui)
+    assert [e["text"] for e in shown if e["type"] == "output"] == ["ran pwd\n"] and not [e for e in shown if e["type"] == "say"]
+
+
+def test_what_the_terminal_must_show_stays_there_a_question_a_held_list_and_the_brackets_of_the_turn():
+    shown = lambda **ev: not Cockpit.in_window(ev)
+    assert shown(type="ask", q=3, via="term") and shown(type="output", q=3, text="held", via="term") and shown(type="input", via="term") and shown(type="done", via="term")
+    assert shown(type="status", working=True, via="term") and shown(type="ui", via="term")
+    assert not shown(type="say", via="term") and not shown(type="error", via="term") and not shown(type="output", via="term") and not shown(type="status", via="term")
+    assert shown(type="say") and shown(type="error") and shown(type="output") and shown(type="status")      # a turn of the terminal
