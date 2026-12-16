@@ -370,19 +370,34 @@ def test_an_app_definition_is_written_to_its_file_and_a_new_name_makes_the_app_a
 
 
 def test_rm_r_of_an_app_removes_it_with_its_keys_and_state_and_undo_brings_it_back(ck):
-    """9c: `:rm-app` and the brain's `remove_app` are `rm -r /sys/ui/NAME`, through the same seam as every other write of the OS."""
+    """9c: `rm -r /sys/ui/NAME` removes an app with its keys, through the same seam as every other write of the OS; its state stays, so `:undo` brings it back whole."""
     defn = {"title": "Tally", "state": {"n": 0}, "view": [{"type": "text", "text": "=n"}]}
     ck.desktop.ui.put_app("tally", defn, "user")
     ck.desktop.ui.configure({"keys": {"f7": "app:tally"}, "autostart": ["tally"]}, "user")
     ck.desktop.sync()
+    ck.runtime.put_files({"/apps/tally/state/n": b"7"}, parents=True)
     assert say(ck, "rm -r /sys/ui/tally") == ""
     assert "tally" not in ck.desktop.ui.apps() and ck.desktop.ui.keys()["f7"] == "none" and ck.desktop.ui.config.get("autostart", []) == []
     ck.submit(":undo")
     assert ck.desktop.ui.apps()["tally"].definition == defn and ck.desktop.ui.keys()["f7"] == "app:tally"
+    assert ck.desktop.flush() and ck.runtime.run("cat /apps/tally/state/n")["text"] == "7"      # the state is not erased by the removal: an undo brings it back whole
     line(ck, "rm -r /sys/ui/nosuch")
     assert "no such file" in texts(ck)[-1]
     ck.submit("rm /sys/ui/tally/definition")      # the file is the app
     assert "tally" not in ck.desktop.ui.apps()
+
+
+def test_an_app_that_takes_the_name_of_a_removed_one_starts_with_empty_state(ck):
+    ck.desktop.ui.put_app("tally", {"title": "Tally", "state": {"n": 0}, "view": [{"type": "text", "text": "=n"}]}, "user")
+    ck.desktop.sync()
+    ck.runtime.put_files({"/apps/tally/state/n": b"7"}, parents=True)
+    say(ck, "rm -r /sys/ui/tally")
+    assert ck.desktop.flush() and ck.runtime.run("cat /apps/tally/state/n")["text"] == "7"      # (kept while the name is free)
+    ck.desktop.ui.put_app("tally", {"title": "Other", "state": {"n": 0}, "view": [{"type": "text", "text": "=n"}]}, "user")
+    ck.desktop.sync()
+    assert ck.desktop.flush() and "no such file" in ck.runtime.run("cat /apps/tally/state/n")["text"]
+    assert not ck.desktop.names() and ck.desktop.open("tally") and ck.desktop.flush()      # a window of it starts from nothing too
+    assert ck.runtime.run("cat /apps/tally/state/n")["text"].strip() == "0"
 
 
 def test_a_rm_that_a_restart_replays_writes_nothing(ck):

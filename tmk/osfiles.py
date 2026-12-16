@@ -98,7 +98,7 @@ def _named(items, layer, key, label, parse, view=lambda o: o) -> Folder:
 
 
 def _apps(desk) -> Folder:
-    """/sys/ui/NAME/definition is an app: a write makes or changes it, `rm -r /sys/ui/NAME` removes it with its keys and state (`:undo` and `:undo-ui` bring it back)."""
+    """/sys/ui/NAME/definition is an app: a write makes or changes it, `rm -r /sys/ui/NAME` removes it with its keys (`:undo` and `:undo-ui` bring it back with its saved state: removing keeps /apps/NAME/state, and a new app that takes the name erases it)."""
     def apply(writes, by, dry, web):
         for path, t in writes.items():
             name, _, rest = path.partition("/")

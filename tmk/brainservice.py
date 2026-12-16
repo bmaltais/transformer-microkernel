@@ -16,7 +16,7 @@ does by itself (not `attended`) has an hour's budget; a whole request has a few 
 once and without a brain. `done` is called once, on a worker thread, unless the ticket was cancelled, the service closed, or `live()` says the client has
 moved on (a window that was closed, replaced or forgotten): then nothing is delivered and the work stops at its next step, a running brain included.
 
-The log (`log()`, shown by `:requests`) keeps the last LOG_KEPT requests: when, whose, attended or not, the start of the scrubbed message, the hosts fetched, the
+The log (`log()`, the fact /sys/requests.json) keeps the last LOG_KEPT requests: when, whose, attended or not, the start of the scrubbed message, the hosts fetched, the
 brain, the seconds and how it ended; refusals of one client for one reason, with no other request of it between, are one line (the time of the last, and their `count`).
 `forget()` (`:forget`) empties it and cancels what runs."""
 

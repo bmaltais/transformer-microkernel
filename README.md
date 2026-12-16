@@ -523,11 +523,11 @@ view, a little state and what each click or key does. Three ship with tmk-os and
   A window keeps the size you gave it when the page goes narrow and wide again.
 - **Ask a brain:** `make me an app called disk that shows how full / is, with a refresh button` is a typed request like any other. A brain may
   make, replace or remove an app, open one, change the keys, the layout and the look, and click, type and test in an open window of an app (`use`; it opens a closed one), only on a line you typed (never from a button or an app),
-  and what it wants to change shows first when web text shaped it (`:approve`). `rm -r /sys/ui/NAME` removes one with its keys and its saved state (`:undo` brings it back).
+  and what it wants to change shows first when web text shaped it (`:approve`). `rm -r /sys/ui/NAME` removes one with its keys (its saved state stays: `:undo` brings the app back whole, and a new app of that name starts empty).
 - **Write one yourself:** an app can be a folder of small commented files that stays its source: `:app examples/apps/counter` checks it, runs its tests and
   installs it, and after an edit the same line updates the open window. Its `tests.spec` clicks buttons, sends forms and clicks, opens and toggles table rows and tree items by their hidden ids. The guide is [examples/apps](examples/apps/README.md).
 - **Apps and the brain:** the brain is a service apps are clients of. An app may ask it from any handler, when it opens and on a timer, and many requests run at once beside what you
-  type (`examples/apps/weather` updates itself every 15 minutes). A window with requests out is marked in its title bar. `:requests` lists them (the last 50, with the app, who asked, the
+  type (`examples/apps/weather` updates itself every 15 minutes). A window with requests out is marked in its title bar. `cat /sys/requests.json` lists them (the last 50, with the app, who asked, the
   brain, the hosts fetched and how it ended) and `:requests stop [APP]` takes them back; the app is told. An app that asks by itself has an hour's budget of 30 requests (120 for all apps).
 - **Restyle:** the look is a file for each setting in `/etc/style` (`ls /etc/style` lists them, `cat /etc/style/theme` shows one). `echo nord > /etc/style/theme`, `echo roomy > /etc/style/density`, `echo 4 > /etc/style/radius`,
   `echo 0.9 > /etc/style/opacity` and so on; `rm` of a file, or `default` in it, takes the setting out again, and `/etc/style/accent` is the hue (0 to 360) of every app face. A wrong value fails the line and changes nothing. `:undo` takes the change back. A few themes ship (mocha, latte, nord, gruvbox-dark, solarized-light, paper). `auto` follows the Omarchy theme

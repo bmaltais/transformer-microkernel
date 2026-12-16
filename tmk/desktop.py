@@ -406,7 +406,7 @@ class _Using:
 
 class _Job(NamedTuple):
     """A job of the state writer. `save`: the state of `win`, `arg` its last one when the window is gone, else its newest when the job runs (a click that came meanwhile is never lost,
-    nor written before an older one). `load`: the state of a window that opened while its files could not be read. `forget`: `arg` says which files hold a forgotten text. `erase`: `arg` is the name of an app that was removed: its state goes."""
+    nor written before an older one). `load`: the state of a window that opened while its files could not be read. `forget`: `arg` says which files hold a forgotten text. `erase`: `arg` is the name of an app that a new entry took: the state left by an app of that name goes."""
     kind: str
     win: object = None
     arg: object = None
@@ -487,6 +487,7 @@ class Desktop:
         self._seen = (ui.generation, style.generation, components.generation)
         self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
+        self._removed = {}                                                # app -> the definition it had when `remove_app` took it out (an entry that comes back as it was keeps its state)
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
@@ -674,6 +675,7 @@ class Desktop:
                 entries = self.ui.apps()
             if name not in entries:
                 raise ValueError(f"there is no app called {name} (cat /sys/apps.json lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
+        self._track(entries)      # a new entry has no state: what a removed app of its name left is erased, queued before the window reads its files
         entry = entries[name]
         inst = A.make_instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
@@ -1625,8 +1627,17 @@ class Desktop:
                 w.kept.pop(var, None)
                 self._save(w)
 
+    def _left_state(self, name):
+        """/apps/NAME/state holds files, or cannot be told now (a run or a build has the runtime): an erase job holds every window's files, so it is queued only then."""
+        try:
+            return bool(self.runtime.details(f"/apps/{name}/state", wait=False))
+        except Held:
+            return True
+        except (OSError, ValueError, RuntimeError):      # no such folder, hidden by the policy, or the runtime is closed
+            return False
+
     def _erase(self, name):
-        """`rm -r /sys/ui/NAME`: the files of the removed app's state go, so an app that comes later with its name does not inherit them."""
+        """A new entry took the name of an app that was removed (`_track`): the state it left in /apps/NAME/state goes, so the new app does not inherit it. Removing an app keeps its state, so `:undo` brings it back whole."""
         where = f"/apps/{name}/state"
         try:
             gone = [e["name"] for e in self.runtime.details(where)]
@@ -1765,8 +1776,13 @@ class Desktop:
 
     def _track(self, entries, undone=False):
         """Which apps this session changed: those whose definition is not the one the last sync saw (a new one too; one that is gone is forgotten). An
-        undo is no change: it puts back a definition that was there before, which a fault must not take back again."""
+        undo is no change: it puts back a definition that was there before, which a fault must not take back again. A new entry starts with no state
+        (`_erase`), unless an undo brought it back: `undone`, or its definition is the one `remove_app` took out (a sync between the undo's write and its note)."""
         now = {n: e.definition for n, e in entries.items()}
+        for n in now.keys() - self._known.keys():
+            back = self._removed.pop(n, None)
+            if not undone and self.runtime is not None and (back is None or not same_json(back, now[n])) and self._left_state(n):
+                self._writer.put(_Job("erase", arg=n))
         moved = {n for n, d in now.items() if n not in self._known or not same_json(self._known[n], d)}
         self._changed = ({*self._changed} - moved if undone else {*self._changed} | moved) & now.keys()
         self._known = now
@@ -1831,6 +1847,8 @@ class Desktop:
 
     def remove_app(self, name, by):
         """Remove an app and every key, pane and autostart entry that pointed at it: one change, so :undo (or :undo-ui) brings it all back."""
+        if name in (entries := self.ui.apps()):      # (before the change: a sync that sees the app gone finds what it was)
+            self._removed[name] = entries[name].definition
         def edit(doc):
             if name not in doc["apps"]:
                 raise self.ui.Error(f"there is no app called {name}")
@@ -1851,9 +1869,7 @@ class Desktop:
                 if not layout:
                     del cfg["layout"]
         self.ui.change(edit, by, f"removed {name}")
-        self.sync()
-        if self.runtime is not None:      # (after the sync: the window's last save is queued first) a later app of this name, from web text say, starts from nothing
-            self._writer.put(_Job("erase", arg=name))
+        self.sync()      # (the state stays: `:undo` brings the app back with it; an app that takes the name later starts from nothing, `_track`)
 
     def undo(self, by):
         """Take back the newest change of ui.tmk, style.tmk or components.tmk not taken back (history.tmk knows which: #85). What it puts back is no change of this session's."""

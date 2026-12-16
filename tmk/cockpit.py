@@ -10,7 +10,7 @@ run again: every repair prompt lists what was done. A brain that raises BrainErr
 next brain gets the task. An unexpected exception (engine died) ends the turn with an error: asking a brain again cannot help.
 
 An app's `ask` with `into` or `reply` is no turn: it is a request to `self.brain_service` (tmk/brainservice.py), which runs beside the turns on worker threads. This module gives the service what
-it needs (the gate, the brains, the system text, the network, and `_read_attached`, which reads an app's files under the turn lock only for the moment of the read) and shows `:requests`.
+it needs (the gate, the brains, the system text, the network, and `_read_attached`, which reads an app's files under the turn lock only for the moment of the read) and gives `:requests stop` (what the apps asked is the fact /sys/requests.json).
 
 Scorecard: one record per brain per turn, ok = its first answer worked ("first-try pass rate", the issue's metric), why = what failed
 first, prefixed "repaired:" when a repair then succeeded. A cancelled turn records nothing.

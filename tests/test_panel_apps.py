@@ -81,12 +81,14 @@ def test_calls_is_a_private_fact_and_the_other_two_are_not():
     assert "calls" in A.PRIVATE_FACTS and not {"scores", "layers"} & set(A.PRIVATE_FACTS)
 
 
-GONE = re.compile(r"(?<![\w\"'/.\])]):(layers|explain|brains|stats|trace|notes|history|evolution|apps|rm-app)\b")
+GONE = re.compile(r"(?<![\w\"'/.\])]):(layers|explain|brains|stats|trace|notes|history|evolution|apps|rm-app)\b|:requests\b(?! stop|\")")
 
 
-def test_no_typed_verb_that_a_panel_app_or_a_file_replaced_is_left_in_the_code_or_the_skills():
-    """9c done-when 4: `:layers :explain :brains :stats :trace :notes :history :evolution :apps :rm-app` are gone (a fact is read with `cat /sys/NAME.json`, an app is `:app NAME`)."""
+def test_no_typed_verb_that_a_panel_app_or_a_file_replaced_is_left_in_the_code_the_skills_or_the_docs():
+    """9c done-when 4: `:layers :explain :brains :stats :trace :notes :history :evolution :apps :rm-app` and the list form of `:requests` are gone (a fact is read with `cat /sys/NAME.json`,
+    an app is `:app NAME`). The words of run.py's own REPL (`:stats` of README's meta commands, run.py) are another thing."""
     root = Path(__file__).resolve().parent.parent
-    found = [f"{f.relative_to(root)}:{n}: {line.strip()[:100]}" for f in [*(root / "tmk").glob("*.py"), *(root / "packs" / "skills").rglob("*.md")]
-             for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1) if GONE.search(line)]
+    files = [*(root / "tmk").glob("*.py"), *(root / "packs" / "skills").rglob("*.md"), *(root / "docs").rglob("*.md"), *(root / "examples").rglob("*.md"), root / "README.md", root / "AGENTS.md"]
+    found = [f"{f.relative_to(root)}:{n}: {line.strip()[:100]}" for f in files
+             for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1) if GONE.search(line) and not line.startswith("Interactive meta commands:")]
     assert not found, "\n".join(found)

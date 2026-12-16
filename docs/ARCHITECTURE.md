@@ -601,7 +601,7 @@ router, the stores and the labels (each under its own lock), the brain objects (
 that `standing_listed` takes) and the telemetry's count of brain calls (the service counts its own). The turn lock is taken only to read files.
 
 *The log.* `log()` keeps the last 50 requests: when, which app, attended or not, the start of the scrubbed message (one defanged line of 200 characters), the hosts fetched (a redirect's too), the brain, the seconds and how it ended; refusals of one client for one reason that follow each other are one line with a count.
-`:requests` shows it (as output that no prompt quotes), `:requests stop [APP]` cancels, `:forget` empties it and stops what is out.
+`cat /sys/requests.json` shows it, `:requests stop [APP]` cancels, `:forget` empties it and stops what is out.
 
 ### `net` (tmk/net.py) and `netaccess` (tmk/netaccess.py)
 `--net` is off by default. `Net(allow=(), hosts=None, lan=None)`, `.fetch(url) -> Response(status, type, body, truncated)`, `NetError`. Caps: 256 KB,
