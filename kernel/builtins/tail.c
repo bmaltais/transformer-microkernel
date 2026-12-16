@@ -1,5 +1,5 @@
 /* tmk-builtin: tail */
-/* tail [-n LINES | -c BYTES] [FILE]: the end of a stream. It keeps a window of the last 64 to 128 KiB it read (a longer stream is cut at the front: after a cut the first
+/* tail [-n LINES | -c BYTES | -LINES] [FILE]: the end of a stream. It keeps a window of the last 64 to 128 KiB it read (a longer stream is cut at the front: after a cut the first
  * line shown is the first whole one). */
 static int cmd_tail(void) {
     int cnt = 10, first = 1, by = 0, cut = 0, fd, n, i, k = 0, s = 0, tot = 0;
@@ -7,6 +7,7 @@ static int cmd_tail(void) {
         if (seq(argv[1], "-n")) { cnt = atoi_s(argv[2]); first = 3; }
         else if (seq(argv[1], "-c")) { cnt = atoi_s(argv[2]); first = 3; by = 1; }
     }
+    if (first == 1) { if (argc > 1) { i = dash_num(argv[1]); if (i >= 0) { cnt = i; first = 2; } } }
     fd = sopen(first);
     if (fd < 0) return 1;
     while ((n = sread(fd, iobuf + tot, PIPECAP - tot)) > 0) {

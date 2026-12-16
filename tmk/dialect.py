@@ -27,7 +27,7 @@ class Intent:
 
 
 # What the kernel's builtins really accept (kernel/builtins/*.c, run_cmd in microkernel.c): at most this many arguments, and no
-# flags at all (a leading dash is read as a file name) except `head`/`tail` `-n N` and `-c N`, `wc -l|-w|-c`, `grep -v -i -c` and `rm -r`. A line that gives a builtin more than that, or names
+# flags at all (a leading dash is read as a file name) except `head`/`tail` `-n N`, `-c N` and `-N`, `wc -l|-w|-c`, `grep -v -i -c` and `rm -r`. A line that gives a builtin more than that, or names
 # a file "the" or "me", is a sentence that happens to start with a command name ("head over to the tmp folder", "rm the old
 # files"). None = any number. grep, tr and echo take free text, so only their count (and echo never) is checked.
 _MAXARGS = {"ls": None, "cd": 1, "pwd": 0, "wc": 1, "grep": 2, "tr": 3, "ps": 0, "uname": 0, "help": 0, "wait": 0,
@@ -48,6 +48,8 @@ def _fits(cmd, args):
     limit = _MAXARGS[cmd]
     if cmd in ("head", "tail") and args[:1] in (["-n"], ["-c"]):
         args, limit = args[1:], 2
+    elif cmd in ("head", "tail") and args[:1] and re.fullmatch(r"-[0-9]+", args[0]):      # `head -3 f`: the obsolete `-n 3`
+        args = args[1:]
     if cmd == "wc" and args[:1] in (["-l"], ["-w"], ["-c"]):
         args = args[1:]
     if cmd == "grep":
@@ -153,18 +155,24 @@ def calls(cmds, tool):
 
 
 def _word(seg, i):
-    """One kernel word starting at i (a quoted word may hold spaces; in double quotes backslash escapes only '"' and '\\', in single quotes nothing)."""
-    n, out = len(seg), []
-    if (q := seg[i:i + 1]) in ('"', "'"):
-        i += 1
-        while i < n and seg[i] != q:
-            if seg[i] == "\\" and q == '"' and seg[i + 1:i + 2] in ('"', "\\"):
-                i += 1
-            out.append(seg[i]); i += 1
-        return "".join(out), i + 1
-    while i < n and seg[i] not in " \t|<>&":
-        out.append(seg[i]); i += 1
-    return "".join(out), i
+    """(word, end) of the kernel word starting at i: a quote opens anywhere in it and it goes on after the closing quote (`'my file'.txt`), a quoted part may hold
+    spaces; in double quotes backslash escapes only '"' and '\\', in single quotes nothing. An unclosed quote holds the rest of the segment (end is then past it)."""
+    n, out, q = len(seg), [], ""
+    while i < n:
+        c = seg[i]
+        if q:
+            if c == q:
+                q = ""; i += 1
+                continue
+            if c == "\\" and q == '"' and seg[i + 1:i + 2] in ('"', "\\"):
+                i += 1; c = seg[i]
+        elif c in "\"'":
+            q = c; i += 1
+            continue
+        elif c in " \t|<>&":
+            break
+        out.append(c); i += 1
+    return "".join(out), i + 1 if q else i
 
 
 # ---- translation: words and the operators '|' ';' of a bash or PowerShell line ---------------------------------------------

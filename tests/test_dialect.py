@@ -30,7 +30,7 @@ def test_forced_prefixes():
 
 @pytest.mark.parametrize("line", [
     "ls", "ls /tmp", "ls /apps; ls /apps/todo /apps/habits", "cd ..", "pwd", "cat a.txt b.txt", "echo hello > f.txt", 'echo "a;b" ; pwd', "ls | grep x | head -n 3",
-    "echo what is this?", "grep the notes", "grep foo notes.txt", "head -n 5 f", "wc f", "rm a b", "rm -r /d", 'cat "my file"',
+    "echo what is this?", "grep the notes", "grep foo notes.txt", "head -n 5 f", "head -3 f", "cat f | head -3", "wc f", "rm a b", "rm -r /d", 'cat "my file"',
     "# just a comment", "ls ; pwd ; ps",
 ])
 def test_known_lines_go_native_unchanged(line):
@@ -41,12 +41,13 @@ def test_known_lines_go_native_unchanged(line):
     "write a haiku about kernels into haiku.txt", "write a poem", "post a note", "persist the notes",
     "head over to the tmp folder and tell me what is there?", "ls the files in my folder", "rm the old files please",
     "cat the notes and tell me", "cd to the tmp folder", "help me with this", "grep what is this?",
+    "cd Bob's folder", "head bob's file", "rm bob's file", "echo it's ok", "grep -i it's f", "cat Bob's notes", 'echo say "hi',      # an apostrophe or a quote that never closes: the kernel refuses it, so it is a sentence
 ])
 def test_prose_that_starts_with_a_command_is_asked(line):
     assert got(line) == (ASK, line)
 
 
-@pytest.mark.parametrize("line", ["rm -rf build", "rm -R build", "rm /d -r", "cat -n f", "grep -x foo f", "wc -x f", "ls -R", "ls |", "tr -d a"])
+@pytest.mark.parametrize("line", ["rm -rf build", "rm -R build", "rm /d -r", "cat -n f", "grep -x foo f", "wc -x f", "ls -R", "ls |", "tr -d a", "head -3x f", "tail -3 -n 2 f"])
 def test_flags_the_kernel_would_read_as_paths_are_never_run_as_typed(line):
     assert got(line) == (ASK, line)
 
