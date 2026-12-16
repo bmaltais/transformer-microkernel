@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 41156
+lines = 41157
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -458,6 +458,6 @@ why = "appspec.needed skips a path that [permissions] already declares as an exa
 [[raise]]
 date = "2026-12-16"
 pr = 212
-by = 167
+by = 168
 service = "brain"
 why = "roles: /etc/brains/roles (parse, check, show: brainlayer.py), the typed @ROLE and @BRAIN turn, the brain a role pins and the model and effort it fixes, refused at use, a conversation per role, the role of an app's request and of :evolve, and its note in the request log; the file is the person's typed line only (_brains_may tier roles) since a role decides which brain gets a prompt; OS route considered: none, the prefix must be read before a turn begins and the check that no other brain is asked in its place is the host's (the design estimated +30 for the prefix alone)"

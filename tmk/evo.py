@@ -305,6 +305,7 @@ class Evolution:
         self._doc, self.note = self._file.load()
         self._busy = threading.Lock()
         self._turn = 0      # the cockpit turn of the round that runs (`run`), so its brains' figures are counted on that turn
+        self._chosen = ([], None, None, "")      # what `choice` gave the round that runs
 
     # -------------------------------------------------------------- run
     def choice(self):
