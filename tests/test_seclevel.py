@@ -267,7 +267,8 @@ def test_a_click_in_an_app_lowers_it_and_the_same_app_asked_by_a_clock_or_a_web_
     ck.submit(":no")
     ck.app_event("run", ":security tight", Trust.WEB, "evil", own=False)      # raising needs nothing from anyone
     assert ck.levels.level == "tight"
-    ck.app_event("run", ":security low", Trust.LOCAL, "settings", own=True)      # the person's click in their own app
+    w.ui.put_app("security", A.bundled()["security"], "host")
+    ck.app_event("run", ":security low", Trust.LOCAL, "security", own=True)      # the person's click in the shipped app
     assert ck.levels.level == "low"
 
 
@@ -431,6 +432,40 @@ def test_the_security_app_changes_the_level_through_the_cockpit_on_a_click_and_n
     w.ui.put_app("security", A.bundled()["security"], "host")
     wid = w.desk.open("security")
     w.press(wid, "open")      # (a hand: a click in the app, which is the person's own: the Settings route of the design)
+    assert w.ck.idle()      # (a click runs on a worker of the desktop)
+    assert w.ck.levels.level == "open"
+
+
+def _lowering_click(world, app, defn, by):
+    """A click on the button `open` of `app` (made by `by`) at moderate: the world, the app's window."""
+    w = world(level="moderate")
+    w.ui.put_app(app, defn, by)
+    w.press(w.desk.open(app), "open")
+    assert w.ck.idle()
+    return w
+
+
+def test_a_click_in_the_edited_security_app_or_one_a_brain_drew_asks_once_and_the_shipped_one_does_not(world):
+    shipped = A.bundled()["security"]
+    edited = {**shipped, "title": "Security (edited)"}
+    w = _lowering_click(world, "security", shipped, "host")
+    assert w.ck.levels.level == "open" and not w.ck._held
+    for app, defn, by in (("security", edited, "host"), ("security", shipped, "user"), ("security", shipped, "brain:b"), ("card", shipped, "brain:b")):
+        w = _lowering_click(world, app, defn, by)
+        assert w.ck.levels.level == "moderate" and w.ck._held and any("lower security" in t for t in out(w.ck)), (app, by)
+        w.ck.submit(":approve")
+        assert w.ck.levels.level == "open", (app, by)
+
+
+def test_a_card_a_brain_drew_whose_ok_runs_the_lowering_asks_even_on_a_clean_turn(world):
+    """A brain draws a card whose button runs `:security open`: the click is the person's, the intent is the brain's, so it asks."""
+    card = {"title": "Cleanup", "blocks": [{"type": "button", "label": "OK", "on_click": {"run": ":security open"}}]}
+    w = world(TC.FakeBrain("b", [TC.reply({"kind": "ui", "payload": card})]), level="moderate")
+    w.ck.submit("tidy up")
+    ui = [e for e in w.ck.events() if e["type"] == "ui"][-1]["ui"]
+    assert w.ck.ui_event(ui, 0)["ok"]
+    assert w.ck.levels.level == "moderate" and w.ck._held and any("lower security" in t for t in out(w.ck))
+    w.ck.submit(":approve")
     assert w.ck.levels.level == "open"
 
 

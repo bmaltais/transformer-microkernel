@@ -79,6 +79,7 @@ from . import policy as P
 from . import skills as skilllib
 from .actions import TOOL_NAME, UI_KINDS, USE_CHARS, USE_LINES, Action, parse_reply
 from .apps import PRIVATE_FACTS
+from .apps import bundled as bundled_apps
 from .assoc import distinctive, looks_like_secret, mentions, order_by_relevance, words
 from .brainlog import REQUEST, shown
 from .brains import (
@@ -171,7 +172,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_shots", "_shot_n", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
-                "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth", "_via", "_hand", "_level_touched", "_persisting")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
+                "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth", "_via", "_hand", "_click", "_level_touched", "_persisting")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
 _APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps", **{f"/sys/{n}.json": what for n, what in PRIVATE_FACTS.items()}}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 _LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
@@ -441,6 +442,7 @@ class Cockpit:
         self._typed = None                     # the line the user typed in this turn (None for a UI event): what a remember action may quote
         self.levels = None                     # the LevelLayer (level.tmk) of this state dir: `open_cockpit` makes it; none = the bare level, and `:security` has nothing to write
         self._persisting = False               # a brain's `persist` is writing a file of the OS
+        self._click = None                     # the app whose click this turn is (`app_event` with a hand), else None: a click is the person's, its meaning is the app's author's (`_lower_verdict`)
         self._hand = False                     # a person's hand acted: a typed line, or a click, key or form of an app or window (whatever web text shaped it): what may lower the level (`_lower_verdict`)
         self._level_touched = False            # this turn changed the level: no reflex is learned from it
         self._own = False                      # the turn is the user's own act: a line they typed, or a click, key or form of a window of tmk that web text did not make (`_turn_of`)
@@ -731,7 +733,7 @@ class Cockpit:
         with self._lock:
             drawn_by_the_user = ui in self._ui_own
         return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, app), app=app, trust=trust, check=lambda: self._beside_why_click(kind, text, trust),
-                             own=drawn_by_the_user)      # (an html block is WEB; a UI that web text drew is lower too; a UI that an app's clock, a request's reply or a chained turn drew arms no own turn)
+                             own=drawn_by_the_user, click="card" if drawn_by_the_user else None)      # (an html block is WEB; a UI that web text drew is lower too; a UI that an app's clock, a request's reply or a chained turn drew arms no own turn)
 
     def _ui_call(self, ui, block, event, values):
         """(kind, text, app, trust) of the callback that a drawn UI declared; UIError when it declared none."""
@@ -752,7 +754,7 @@ class Cockpit:
         if kind not in ("run", "ask"):
             raise ValueError("an app may run a line or ask a brain")
         return self._turn_of(f"[ui] {text}", [], lambda: self._callback(kind, text, kind == "ask", f"the app {app}"), app=kind == "ask", trust=trust, guard=current,
-                             check=lambda: self._beside_why_click(kind, text, trust), own=own)
+                             check=lambda: self._beside_why_click(kind, text, trust), own=own, click=app if own else None)
 
     def idle(self, timeout=CLOSE_WAIT):
         """True once no turn runs and the turn lock is free: what a thread that a turn started waits for before it asks for a quiet read (the turn holds the lock that one would try)."""
@@ -894,7 +896,7 @@ class Cockpit:
         trust = self.gate.doc_trust(f"/ui/{name}.json")
         return self._register_ui(payload, trust, own=own), payload, trust
 
-    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None, answer=None, check=None, via=None, own=False):
+    def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None, answer=None, check=None, via=None, own=False, click=None):
         """`answer`: (the question, its word) that `submit` found the line to be: only a typed line passes one, and it counts only when that question is
         still the one waiting (any other turn drops it, as it drops a held list). `check`: when a turn waits for a brain, the line may run beside it if this
         (asked under the turn lock) gives no reason why not; without one it may not. `via`: the app whose bar the line was typed in (said in the `input` event);
@@ -916,7 +918,7 @@ class Cockpit:
             t0, ok, cancelled = time.monotonic(), False, False
             self._context = list(self._recent)[-6:]          # what the prompt shows as "recent turns": before this input
             self._refresh_level()
-            self._hand, self._level_touched = own, False
+            self._hand, self._click, self._level_touched = own, click, False
             self._typed, self._had, self._atts, self._own, self._unfree, self._brain = None, frozenset(self.runtime.tools()), (), own and self.gate.lift(trust) >= Trust.MODEL, {}, None      # (`_brain`: set when a brain is asked, so a line typed after its turn is the person's, not "brain:last")
             self._exit = 0
             self._see, self._again, self._shots, self._shot_n = False, False, [], 0
@@ -3481,12 +3483,18 @@ class Cockpit:
         return word
 
     def _lower_verdict(self, grown=False):
-        """May this act lower the level? "yes": a hand acted (a typed line, a click in an app or window) and web text did not shape it. "ask": a hand acted but web text
-        shaped it (a brain after a page was read, a click in a web-tagged app or an html block): the person's :approve decides. Else the sentence that refuses it: no hand
+        """May this act lower the level? "yes": a hand acted (a typed line, or a click of the shipped `security` app) and web text did not shape it. "ask": a hand acted but web text
+        shaped it (a brain after a page was read, a click in a web-tagged app or an html block), or the click is in any other app: the person's :approve decides (the click is the
+        person's, what the button says is its author's: a brain can relabel a button or draw a card whose OK runs `:security open`). Else the sentence that refuses it: no hand
         (an app's clock or trigger, a reply, a request line), a grown tool, a `persist`, a reflex. It reads the raw trust, never the level's lift: the rule is the same at every level."""
         if not self._hand or self._turn_thread != threading.get_ident() or grown or self._persisting or self._req_depth > 0 or self._brain == "reflex":
             return LOWERING
-        return "ask" if self._web_raw() else "yes"
+        return "ask" if self._web_raw() or (self._click is not None and not self._shipped_security(self._click)) else "yes"
+
+    def _shipped_security(self, app):
+        """Is `app` the app `security` as it ships: installed by the host, its definition the one of packs/apps? An edited one, or another app by that name, is no more than any app."""
+        entry = self.desktop.ui.apps().get(app) if self.desktop is not None else None
+        return app == "security" and entry is not None and entry.by == "host" and entry.definition == bundled_apps().get("security")
 
     def _lowering_ok(self, action, trust, approved):
         """Before a `security` action runs: raising and keeping need nothing; lowering follows `_lower_verdict`. _Hold for the person's :approve, _Fail when nothing may."""
