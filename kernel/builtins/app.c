@@ -65,8 +65,7 @@ static void ap_ph(int v) {         /* a handle on the stack of the values being 
 
 /* ---- the arena */
 static int ap_new(int type, int n, int bytes) {
-    int v = ap_top, sz = bytes + 15;
-    sz = (sz >> 2) << 2;
+    int v = ap_top, sz = bytes + 12;
     if (bytes > 16000 || v + sz > AP_SINK) { ap_fail("this takes too much memory"); v = AP_SINK; }
     else ap_top = v + sz;
     AP_W(v, 0) = type; AP_W(v, 1) = n; AP_W(v, 2) = 0;
@@ -349,23 +348,27 @@ static int ap_pnumx(const char *p, int n, int lit) {
 /* the common case, [sign] digits [. digits] with at most 18 whole digits, read straight into the three limbs: the number, with *e where it ends; -1 when it is not that (no digit, an exponent, a long whole part:
  * ap_pnumx reads those). A failure (the rounding overflows) is 0 with ap_bad set. */
 static int ap_pnumf(const char *p, const char **e) {
-    int c = byte_at(p), neg = 0, nf = 0, k, h = 0, l = 0, f = 0, i;
+    int c = byte_at(p), neg = 0, nf = 0, k, h = 0, l = 0, f = 0, t, cnt = 0;
     const char *st, *s, *fs;
     if (c == '-') { neg = 1; p++; }
     else { AP_B(c); if (c == '+') p++; }
     st = p;
-    while ((c = byte_at(p)) >= '0' && c <= '9') p++;
+    while ((c = byte_at(p)) >= '0' && c <= '9') {      /* the last nine digits of the whole part are `l`, the ones before them `h` (a tenth digit moves the first of `l` over) */
+        if (cnt < 9) { l = (l << 3) + (l << 1) + c - '0'; cnt++; }
+        else {
+            if (h >= 100000000) { *e = p; return -1; }
+            for (t = 0; l >= 100000000; t++) l = l - 100000000;
+            h = (h << 3) + (h << 1) + t;
+            l = (l << 3) + (l << 1) + c - '0';
+        }
+        p++;
+    }
     s = p; fs = p;
     if (c == '.') { p++; fs = p; while ((c = byte_at(p)) >= '0' && c <= '9') p++; nf = p - fs; }
     *e = p;
     if (s == st && !nf) return -1;
     AP_B(c);
     if (c == 'e' || c == 'E') return -1;
-    while (st < s && byte_at(st) == '0') st++;
-    if (s - st > AP_IP) return -1;
-    i = s - st;
-    for (k = i > 9 ? i - 9 : 0; k > 0; k--) { h = (h << 3) + (h << 1) + byte_at(st) - '0'; st++; }
-    for (; st < s; st++) l = (l << 3) + (l << 1) + byte_at(st) - '0';
     if (nf) {
         for (k = 0; k < nf && k < 9; k++) f = (f << 3) + (f << 1) + byte_at(fs + k) - '0';
         for (; k < 9; k++) f = (f << 3) + (f << 1);
@@ -422,36 +425,30 @@ static int ap_jnum(void) {                           /* the number at ap_jp: rea
     while (byte_at(ap_jp) > ' ' && byte_at(ap_jp) != ',' && !ap_close(byte_at(ap_jp))) ap_jp++;
     return ap_pnum(q, ap_jp - q, 0);
 }
+#define AP_SP(c) do { c = byte_at(ap_jp); if (c == ' ') { ap_jp++; c = byte_at(ap_jp); } if (c <= ' ') { ap_jp = js_ws(ap_jp); c = byte_at(ap_jp); } } while (0)      /* blanks (the host writes one after a comma and a colon) */
 static int ap_load(int depth) {
     int c, v, base, n, i, isarr, isobj;
     const char *q;
-    JS_WS(ap_jp);
-    c = byte_at(ap_jp);
-    if (c == '"') {
-        q = ap_jp + 1;                                  /* a text with no escape and no control byte is copied as it is (the host writes its files with escapes, so most are) */
+    char *d, *d0, *dend;
+    AP_SP(c);
+    if (c == '"') {                                     /* a text is made where the arena stands, then given its place: one pass (a text that is not plain is decoded by js_string, into the same room) */
+        if (ap_top + 16100 > AP_SINK) { ap_fail("this takes too much memory"); return 0; }
+        d0 = d = ap_ar + ap_top + 12; dend = d0 + 16001; q = ap_jp + 1;
         while (1) {
             c = byte_at(q);
-            if (c > '\\' && c != 127) { q++; continue; }
+            if (c > '\\' && c != 127) { if (d >= dend) { ap_fail("a text is too long"); return 0; } *d = c; d++; q++; continue; }
             if (c == '"' || c < ' ' || c == '\\' || c == 127) break;
-            q++;
+            if (d >= dend) { ap_fail("a text is too long"); return 0; }
+            *d = c; d++; q++;
         }
-        if (c == '"') {
-            n = q - ap_jp - 1;
+        if (c == '"') { n = d - d0; ap_jp = q + 1; }
+        else {
+            ap_jp = js_string(ap_jp, d0, 16001);
+            n = js_n;
             if (n > 16000) { ap_fail("a text is too long"); return 0; }
-            v = ap_new(AP_STR, n, n + 1);
-            for (i = 0; i < n; i++) ap_ar[v + 12 + i] = byte_at(ap_jp + 1 + i);
-            ap_ar[v + 12 + n] = 0;
-            ap_jp = q + 1;
-            return v;
         }
-        q = js_string(ap_jp, 0, 0);
-        n = js_n;
-        if (n > 16000) { ap_fail("a text is too long"); return 0; }
         v = ap_new(AP_STR, n, n + 1);
-        js_string(ap_jp, ap_ar + v + 12, n + 1);
-        AP_N(v) = n;
         ap_ar[v + 12 + n] = 0;
-        ap_jp = q;
         return v;
     }
     AP_B(c);
@@ -470,13 +467,15 @@ static int ap_load(int depth) {
         if (depth >= 64) { ap_fail("a value is nested too deeply"); return 0; }
         base = ap_hp;
         ap_jp++;
-        while (1) {
-            JS_WS(ap_jp);
-            if (ap_close(byte_at(ap_jp))) { ap_jp++; break; }
-            if (byte_at(ap_jp) == ',') { ap_jp++; continue; }
+        AP_SP(c);
+        if (ap_close(c)) ap_jp++;
+        else while (1) {
             if (ap_hp + 2 > AP_HS || ap_bad) { ap_fail("a value is too big"); return 0; }
-            if (isobj) { ap_hs[ap_hp] = ap_load(depth + 1); ap_hp++; JS_WS(ap_jp); ap_jp++; }     /* the key, then the colon */
+            if (isobj) { ap_hs[ap_hp] = ap_load(depth + 1); ap_hp++; AP_SP(c); ap_jp++; }     /* the key, then the colon */
             ap_hs[ap_hp] = ap_load(depth + 1); ap_hp++;
+            AP_SP(c);
+            ap_jp++;
+            if (c != ',') break;                       /* the closing bracket (a text that ends early ends here too) */
         }
         n = ap_hp - base;
         if (n > 3900) { ap_fail("a value is too big"); return 0; }
