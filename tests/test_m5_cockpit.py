@@ -85,7 +85,7 @@ class Evolution:
         self.result = E.Result(True, [{"brain": "scripted", "verdict": "won", "why": "", "tokens": 90, "seconds": 0.5, "digest": "ab12"}], "ok", "Evolution of dice: won")
         self.table = [{"run": 1, "time": 0, "tool": "dice", "brain": "scripted", "verdict": "won", "tokens": 90, "digest": "ab12", "live": True}]
 
-    def run(self, request, cancel, status=None):
+    def run(self, request, cancel, status=None, turn=0):
         self.requests.append(request)
         status("every brain is writing")
         if self.block:
@@ -729,8 +729,8 @@ def test_close_in_the_middle_of_an_evolution_cancels_it_waits_for_it_and_leaves_
     order = []
     run_ = evo.run
 
-    def run_then_note(request, cancel, status=None):
-        out = run_(request, cancel, status)
+    def run_then_note(request, cancel, status=None, turn=0):
+        out = run_(request, cancel, status, turn)
         time.sleep(0.2)                                         # a trial engine that takes a moment to stop
         order.append("trial stopped")
         return out
@@ -778,7 +778,7 @@ def test_close_waits_a_bounded_time_for_a_turn_that_ignores_the_cancel(mk, monke
     evo = Evolution()
     ck, rt = mk(FakeBrain("b", []), evolution=evo)
     release = threading.Event()
-    evo.run = lambda request, cancel, status=None: (release.wait(5), evo.result)[1]
+    evo.run = lambda request, cancel, status=None, turn=0: (release.wait(5), evo.result)[1]
     t = threading.Thread(target=ck.submit, args=(":evolve dice",))
     t.start()
     time.sleep(0.1)
