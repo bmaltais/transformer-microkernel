@@ -2,13 +2,13 @@
 
 [[view]]
 type = "text"
-text = '="no scores yet: ask a brain something first" if len(if_none(sc.scores, [])) == 0 else "Task and brain: tries, passes and the time a try took"'
+text = '="no scores yet: ask a brain something first" if len(if_none(sc.scores, [])) == 0 else "Task and brain: tries, passes (a call you undid or called wrong is no pass) and the time a try took"'
 tone = "dim"
 
 [[view]]
 type = "table"
-columns = [ "task / brain", "tries", "pass", "rate", "avg", "last failure" ]
-rows = { each = "=if_none(sc.scores, [])", item = [ '=it.task + " / " + it.brain', "=it.tries", "=it.passes", '=pct(100 * it.passes / it.tries, 0) if it.tries else "-"', "=dur(it.avg_seconds)", "=it.why" ] }
+columns = [ "task / brain", "tries", "pass", "rate", "avg", "wrong" ]
+rows = { each = "=if_none(sc.scores, [])", item = [ '=it.task + " / " + it.brain', "=it.tries", "=it.passes", '=pct(100 * it.passes / it.tries, 0) if it.tries else "-"', "=dur(it.avg_seconds)", "=it.corrected" ] }
 
 [[view]]
 type = "text"

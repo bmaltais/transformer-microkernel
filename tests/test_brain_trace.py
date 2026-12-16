@@ -8,7 +8,7 @@ import sys
 import threading
 
 import pytest
-from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, reply, run
+from test_cockpit import FakeBrain, FakePool, FakeRuntime, reply, run
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -70,7 +70,7 @@ def make(tmp_path, *brains, env=None, policy=P.DEV):
     store = DirStore(tmp_path / "docs")
     gate = Gate.for_store(store, policy, env=env if env is not None else {"MY_TOKEN": SECRET})
     state = U.StateDir(str(tmp_path / "state"))
-    ck = C.Cockpit(rt, FakeRouter(brains), store, None, None, M.Memory(state, bytes(range(32))), T.Trace(state, bytes(range(32))), gate=gate)
+    ck = C.Cockpit(rt, FakePool(brains), store, None, None, M.Memory(state, bytes(range(32))), T.Trace(state, bytes(range(32))), gate=gate)
     return ck, rt
 
 

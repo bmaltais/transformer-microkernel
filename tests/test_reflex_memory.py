@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import prompt_text as PT
-from test_cockpit import FakeBrain, FakeRouter, FakeRuntime, grow, reply, run
+from test_cockpit import FakeBrain, FakePool, FakeRuntime, corrected, grow, reply, run
 
 from tmk import cockpit as C
 from tmk import manifest as MF
@@ -36,7 +36,7 @@ def mk(tmp_path):
         st = U.StateDir(str(root / "state"))
         rx = R.Reflexes(st, H) if layers and reflexes else None
         mem = M.Memory(st, H) if layers and memory else None
-        return C.Cockpit(rt, FakeRouter(brains), DirStore(root / "docs"), None, rx, mem), rt
+        return C.Cockpit(rt, FakePool(brains), DirStore(root / "docs"), None, rx, mem), rt
     return build
 
 
@@ -51,7 +51,7 @@ def shape(ck, turn):
 
 
 def teach(ck, line=LINE, cmds=("ls",), n=3):
-    ck.router.brains[0].replies += [reply(*[run(c) for c in cmds])] * n
+    ck.pool.brains[0].replies += [reply(*[run(c) for c in cmds])] * n
     for _ in range(n):
         assert ck.submit(line)["ok"]
 
@@ -66,8 +66,8 @@ def test_a_line_that_starts_with_its_own_command_can_be_learned_but_not_one_that
 def test_a_habit_typed_again_does_not_turn_the_brains_last_answer_into_a_fail(mk):
     ck, _ = mk(FakeBrain("b", []))
     teach(ck)
-    before = ck.router.corrections
-    assert ck.submit(LINE)["ok"] and ck.telemetry()["reflex_hits"] == 1 and ck.router.corrections == before
+    before = corrected(ck)
+    assert ck.submit(LINE)["ok"] and ck.telemetry()["reflex_hits"] == 1 and corrected(ck) == before
 
 
 def test_a_brain_may_quote_a_line_that_was_forced_with_a_question_mark(mk):
@@ -172,7 +172,7 @@ def test_a_brain_keeps_a_secret_only_as_the_user_typed_it(mk):
 def test_a_meta_line_does_not_answer_the_brains_question(mk):
     ck, _ = mk(FakeBrain("b", []))
     teach(ck)
-    ck.router.brains[0].replies += [reply(say="Shall I build it?"), reply(say="Built.")]
+    ck.pool.brains[0].replies += [reply(say="Shall I build it?"), reply(say="Built.")]
     ck.submit("think about a dice tool")
     ck.submit(":pins")
     assert ck.submit(LINE)["ok"] and ck.telemetry()["reflex_hits"] == 0 and texts(ck, "say")[-1] == "Built."
@@ -244,7 +244,7 @@ def test_a_reflex_in_another_folder_is_not_used_and_the_folder_is_the_one_before
         teach(ck, "get me into the sub folder", ["cd /sub"], n=1)
     assert ck.reflexes.list()[0].cwd == "/"
     rt.where = "/other"
-    ck.router.brains[0].replies.append(reply(run("cd /sub")))
+    ck.pool.brains[0].replies.append(reply(run("cd /sub")))
     assert ck.submit("get me into the sub folder")["ok"] and ck.telemetry()["reflex_hits"] == 0
     rt.where = "/"
     assert ck.submit("get me into the sub folder")["ok"] and ck.telemetry()["reflex_hits"] == 1
@@ -289,7 +289,7 @@ def test_a_cancelled_reflex_drops_nothing(mk):
 
 # ---- what teaches --------------------------------------------------------------------------------------------------------------
 def three(ck, submit):
-    ck.router.brains[0].replies += [reply(run("ls"))] * 3
+    ck.pool.brains[0].replies += [reply(run("ls"))] * 3
     for _ in range(3):
         submit()
     return ck.reflexes.list()
@@ -299,7 +299,7 @@ def test_what_is_not_a_clean_typed_first_answer_teaches_nothing(mk):
     ck, _ = mk(FakeBrain("b", []))
     assert three(ck, lambda: ck.submit(LINE, [Attachment("n.txt", "text/plain", b"hi")])) == []
     assert three(ck, lambda: ck._turn_of("[ui] x", [], lambda: ck._callback("ask", LINE, False))) == []
-    brain = ck.router.brains[0]
+    brain = ck.pool.brains[0]
     brain.replies += ["no json", reply(run("ls"))] * 3                        # repaired
     for _ in range(3):
         assert ck.submit(LINE)["ok"]
@@ -326,7 +326,7 @@ def test_only_the_first_brain_teaches(mk):
 
 def test_a_turn_with_a_remember_action_teaches_no_reflex(mk):
     ck, _ = mk(FakeBrain("b", []))
-    ck.router.brains[0].replies += [reply(run("ls"), REMEMBER)] * 3
+    ck.pool.brains[0].replies += [reply(run("ls"), REMEMBER)] * 3
     for _ in range(3):
         assert ck.submit("note for later: my editor is vim")["ok"]
     assert ck.reflexes.list() == [] and ck.memory.answer("my editor") == "my editor is vim"
@@ -338,7 +338,7 @@ def test_a_reflex_that_cannot_be_saved_is_a_status_line_not_a_failed_turn(mk, mo
     def full():
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(ck.reflexes, "save", full)
-    ck.router.brains[0].replies.append(reply(run("ls")))
+    ck.pool.brains[0].replies.append(reply(run("ls")))
     assert ck.submit(LINE)["ok"] and any("reflexes not saved" in t for t in texts(ck, "status"))
     monkeypatch.setattr(ck.memory, "save", full)
     assert ck.submit(":remember my cat is grey")["ok"] and any("memory not saved" in t for t in texts(ck, "status"))
@@ -362,11 +362,11 @@ def test_an_explicit_correction_after_a_hit_drops_that_reflex_and_blames_no_brai
     ck, _ = mk(FakeBrain("b", []))
     teach(ck)
     assert ck.submit(LINE)["ok"]                                              # the first retype follows a brain answer: the scorecard sees it
-    blamed = ck.router.corrections
+    blamed = corrected(ck)
     assert ck.submit(LINE)["ok"] and ck.submit(LINE)["ok"]                    # retyping after a hit is use, not a correction
-    assert ck.router.corrections == blamed and ck.reflexes.live() == 1
+    assert corrected(ck) == blamed and ck.reflexes.live() == 1
     ck.submit("no, that is not what I wanted")
-    assert ck.router.corrections == blamed and ck.reflexes.list() == []
+    assert corrected(ck) == blamed and ck.reflexes.list() == []
     assert not R.Reflexes(U.StateDir(ck.reflexes._file.state.path), H).list()                # and it was saved
 
 
@@ -374,13 +374,13 @@ def test_a_correction_after_a_brain_answer_blames_the_brain_and_unteaches_the_li
     ck, _ = mk(FakeBrain("b", [reply(run("ls")), reply(say="ok")]))
     assert ck.submit(LINE)["ok"] and ck.reflexes.list() != []
     ck.submit("wrong")
-    assert ck.router.corrections == 1 and ck.reflexes.list() == []
+    assert corrected(ck) == 1 and ck.reflexes.list() == []
 
 
 def test_a_repeat_after_brain_answers_keeps_the_scorecard_behaviour_and_still_counts_for_learning(mk):
     ck, _ = mk(FakeBrain("b", []))
     teach(ck)
-    assert ck.router.corrections == 2 and ck.reflexes.live() == 1
+    assert corrected(ck) == 2 and ck.reflexes.live() == 1
 
 
 def test_a_line_typed_after_a_hit_that_is_not_a_correction_leaves_the_reflex(mk):
@@ -394,7 +394,7 @@ def test_a_line_typed_after_a_hit_that_is_not_a_correction_leaves_the_reflex(mk)
 
 # ---- conversation: the brain asked something --------------------------------------------------------------------------------------
 def asking(ck, question="Which folder do you mean?"):
-    ck.router.brains[0].replies.append(reply(say=question))
+    ck.pool.brains[0].replies.append(reply(say=question))
     assert ck.submit("tell me about my place")["ok"]
 
 
@@ -418,7 +418,7 @@ def test_an_answer_teaches_no_reflex(mk):
     ck, _ = mk(FakeBrain("b", []))
     for _ in range(3):
         asking(ck)
-        ck.router.brains[0].replies.append(reply(run("ls")))
+        ck.pool.brains[0].replies.append(reply(run("ls")))
         assert ck.submit("list my notes")["ok"]
     assert ck.reflexes.list() == []
 
@@ -467,9 +467,9 @@ def test_a_brain_answer_that_is_not_a_clean_first_answer_drops_the_reflex_the_li
 def test_a_question_mark_retry_of_a_live_reflex_line_still_counts_on_the_scorecard(mk):
     ck, _ = mk(FakeBrain("b", []))
     teach(ck)
-    before = ck.router.corrections
-    ck.router.brains[0].replies.append(reply(run("ls")))
-    assert ck.submit("?" + LINE)["ok"] and ck.router.corrections == before + 1
+    before = corrected(ck)
+    ck.pool.brains[0].replies.append(reply(run("ls")))
+    assert ck.submit("?" + LINE)["ok"] and corrected(ck) == before + 1
 
 
 # ---- memory: a brain's remember ----------------------------------------------------------------------------------------------------
@@ -884,7 +884,7 @@ def _open(state, monkeypatch, *brains):
     import tmk.brains
     monkeypatch.setattr(tmk.brains, "load_brains", lambda f: [])
     ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(state), brains=None, net=False, net_allow=[]))
-    ck.router = FakeRouter(brains)
+    ck.pool = FakePool(brains)
     return ck
 
 
@@ -1049,6 +1049,6 @@ def test_a_line_that_runs_a_tool_that_writes_is_never_learned_and_one_learned_be
     assert [r.line for r in ck.reflexes.list()] == ["how many words are in the notes"]                  # the tool that only reads is a reflex
     assert ck.submit("how many words are in the notes")["ok"] and ck.telemetry()["reflex_hits"] == 1
     rt.writes.add("tally")                                                       # the tool was replaced by one that writes: its reflex is not replayed
-    ck.router.brains[0].replies.append(reply(run("ls")))
+    ck.pool.brains[0].replies.append(reply(run("ls")))
     assert ck.submit("how many words are in the notes")["ok"] and ck.telemetry()["reflex_hits"] == 1 and rt.calls[-1] == "ls"
     assert R.learnable("show the notes", ["cat notes.txt"], rt.reflex_commands()) and not R.learnable("duplicate", ["cp a b"], rt.reflex_commands())

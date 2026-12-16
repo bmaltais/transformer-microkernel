@@ -97,7 +97,7 @@ def test_a_settings_press_changes_the_look_with_no_brain_and_the_accent_loads_ev
     assert wait_for(lambda: w.win(todo)["frame"]["face"]["stamp"] != stamp)      # the face is loaded again with the accent
     w.press(wid, "Default")
     assert wait_for(lambda: w.components.doc.get("accent") is None) and wait_for(lambda: w.win(todo)["frame"]["face"]["stamp"] == stamp)
-    assert wait_for(lambda: not w.ck.telemetry()["busy"]) and w.ck.router.brains[0].calls == [] and texts(w.ck, "error") == []      # (no brain asked, nobody told to type)
+    assert wait_for(lambda: not w.ck.telemetry()["busy"]) and w.ck.pool.brains[0].calls == [] and texts(w.ck, "error") == []      # (no brain asked, nobody told to type)
 
 
 @pytest.mark.parametrize("button", ["Off", "Undo"])
@@ -111,7 +111,7 @@ def test_a_button_runs_the_look_and_the_accent_only_and_says_what_it_refused(wor
     before = (w.style.doc, w.components.doc)
     w.press(wid, button)
     assert wait_for(lambda: texts(w.ck, "error")), "nothing was said"
-    assert wait_for(lambda: not w.ck.telemetry()["busy"]) and (w.style.doc, w.components.doc) == before and w.ck.router.brains[0].calls == []
+    assert wait_for(lambda: not w.ck.telemetry()["busy"]) and (w.style.doc, w.components.doc) == before and w.ck.pool.brains[0].calls == []
 
 
 def test_a_window_that_web_text_shaped_cannot_change_the_look_by_a_press_and_the_press_is_held(world):  # noqa: F811

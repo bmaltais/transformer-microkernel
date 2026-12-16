@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeRouter
+from test_cockpit import FakePool
 from test_desktop import Clock, Sources
 
 from tmk import apps as A
@@ -44,7 +44,7 @@ class Box:
     def __init__(self, root, defs=None):
         self.root = root
         self.rt = Runtime(str(root / "state"))
-        self.ck = C.Cockpit(self.rt, FakeRouter([]), DirStore(root / "docs"))
+        self.ck = C.Cockpit(self.rt, FakePool([]), DirStore(root / "docs"))
         self.desk = D.Desktop(self.ck, UILayer(self.rt.state, H), StyleLayer(self.rt.state, H), ComponentLayer(self.rt.state, H), Sources(), monotonic=Clock(), thread=False, runtime=self.rt)
         self.ck.desktop = self.desk
         for name, defn in (defs or {}).items():

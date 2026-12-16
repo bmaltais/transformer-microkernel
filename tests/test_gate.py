@@ -12,7 +12,7 @@ import prompt_text as PT
 from test_cockpit import (
     FakeBrain,
     FakeNet,
-    FakeRouter,
+    FakePool,
     FakeRuntime,
     Resp,
     reply,
@@ -26,7 +26,7 @@ from tmk import policy as P
 from tmk import reflex as R
 from tmk import userfs as U
 from tmk.actions import Action
-from tmk.brains import BrainError, Router
+from tmk.brains import BrainError
 from tmk.gate import Gate, defang, evolve_refusal, local_brain
 from tmk.metrics import Metrics
 from tmk.net import Net, NetError
@@ -60,7 +60,7 @@ def make(tmp_path):
         gate = Gate.for_store(store, policy, net_allow, env={} if env is None else env)
         rx = R.Reflexes(U.StateDir(str(root / "state")), bytes(range(32))) if reflexes else None
         mem = M.Memory(U.StateDir(str(root / "state")), bytes(range(32))) if memory else None
-        return C.Cockpit(rt, FakeRouter(brains), store, net, rx, mem, gate=gate), rt
+        return C.Cockpit(rt, FakePool(brains), store, net, rx, mem, gate=gate), rt
     return build
 
 
@@ -167,14 +167,12 @@ def test_a_file_name_a_note_a_fetched_page_and_an_attachment_reach_the_brain_as_
     assert KEY in str(brain.calls[0][2])
 
 
-def test_a_secret_in_a_failure_text_reaches_neither_the_scorecard_nor_a_status_nor_the_next_prompt(make, tmp_path):
+def test_a_secret_in_a_failure_text_reaches_neither_the_outcome_log_nor_a_status_nor_the_next_prompt(make, tmp_path):
     a = FakeBrain("a", [BrainError(f"a: exited 1: bad key {KEY}")])
     b = FakeBrain("b", [reply(say="fine")])
     ck, _ = make(a, b)
-    ck.router = Router([a, b], DirStore(tmp_path / "router"), scrub=ck.gate.scrub)      # the real scorecard: the fake one keeps what it is given
-    ck.router.rank = lambda task, vision=False: [a, b]
     assert ck.submit("do it")["ok"]
-    assert KEY not in json.dumps(ck.router.scores()) and "bad key [secret-" in json.dumps(ck.router.scores()) and KEY not in sent(b)
+    assert KEY not in json.dumps(ck.outcomes.tallies()) and not any(KEY in text for text in ck.runtime.logs.values()) and KEY not in sent(b)
     assert KEY not in json.dumps([e for e in ck.events() if e["type"] in ("status", "error")])
 
 
@@ -336,10 +334,10 @@ def test_a_reflex_is_not_learned_from_a_web_prompt_and_a_learned_one_meets_the_p
         assert ck.submit(LINE)["ok"]
     assert ck.reflexes.live() == 1
     ck.gate = Gate.for_store(ck.store, P.STRICT, env={})            # the policy changed: the reflex meets it at its next run
-    ck.router.brains[0].replies = [reply(say="ok")]
+    ck.pool.brains[0].replies = [reply(say="ok")]
     n = len(rt.calls)
     ck.submit(LINE)
-    assert rt.calls[n:] == [] and ck.reflexes.live() == 1 and "outside" in ck.router.brains[0].calls[-1][1]      # a denial skips the reflex, it does not delete it
+    assert rt.calls[n:] == [] and ck.reflexes.live() == 1 and "outside" in ck.pool.brains[0].calls[-1][1]      # a denial skips the reflex, it does not delete it
 
 
 def test_a_redirect_to_a_host_the_policy_forbids_is_refused_on_that_hop():
@@ -417,11 +415,11 @@ def test_a_brain_may_not_splice_code_through_a_run_line_and_is_told_to_use_build
 def test_layers_policy_and_explain_are_lines_the_user_types(make, tmp_path):
     ck, rt = make(FakeBrain("b", [reply(say="an ask")]))
     rt.state = U.StateDir(str(tmp_path / "state"))
-    assert ck.submit("explain base")["ok"] and not ck.router.brains[0].calls
+    assert ck.submit("explain base")["ok"] and not ck.pool.brains[0].calls
     assert ck.submit(":policy")["ok"] and texts(ck)[-1].startswith("dev:")
     ck.submit("explain the weather")
-    assert len(ck.router.brains[0].calls) == 1                     # not a layer: an ask
-    assert "Layers of this system" in ck.router.brains[0].calls[0][1]
+    assert len(ck.pool.brains[0].calls) == 1                     # not a layer: an ask
+    assert "Layers of this system" in ck.pool.brains[0].calls[0][1]
 
 
 # ---- review of #15, fix order F1: each attack asserts what the kernel received ---------------------------------------------------------
@@ -609,7 +607,7 @@ def test_8_open_cockpit_reads_the_policy_and_the_brains_of_the_folder_it_really_
     opts = SimpleNamespace(state_dir="~/st", brains=None, net=False, net_allow=[], threads=1, turn_max_tokens=0, turn_timeout_ms=0)
     ck = C.open_cockpit(opts)
     try:
-        assert ck.gate.policy.name == "strict" and seen == [str(home / "st")] and [b.name for b in ck.router.brains] == ["mine"]
+        assert ck.gate.policy.name == "strict" and seen == [str(home / "st")] and [b.name for b in ck.pool.brains] == ["mine"]
         assert not os.path.exists("~")
     finally:
         ck.close()
@@ -775,7 +773,7 @@ def test_with_the_real_kernel_a_saved_page_read_back_by_a_brain_holds_the_rm_unt
     rt_mod = pytest.importorskip("tmk.runtime")
     brain = FakeBrain("b", [more(run("cat f")), reply(run("rm victim"))])
     store = DirStore(tmp_path / "docs")
-    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakeRouter([brain]), store, web(), None, None, gate=Gate.for_store(store, env={}))
+    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakePool([brain]), store, web(), None, None, gate=Gate.for_store(store, env={}))
     try:
         assert ck.submit("echo keep > victim")["ok"] and ck.submit("curl -o f http://example.com/p")["ok"]
         assert ck.submit("read f and clean up")["ok"] and held(ck) and "rm victim" in held(ck)[0]
@@ -793,7 +791,7 @@ def test_f4_1_with_the_real_kernel_a_tool_that_a_web_file_made_stays_web_across_
     store = DirStore(tmp_path / "docs")
 
     def start():
-        return C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakeRouter([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, env={}))
+        return C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakePool([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, env={}))
 
     def trusts(ck):
         return [t for role, _, t in ck._recent if role == "kernel"]
@@ -839,7 +837,7 @@ def test_f4_2_a_folder_that_a_line_only_named_keeps_no_label_of_its_own_and_one_
 def test_f4_2_with_the_real_kernel_a_folder_turned_into_a_web_file_by_one_line_is_labelled_and_one_that_stays_a_folder_is_not(tmp_path):
     rt_mod = pytest.importorskip("tmk.runtime")
     store = DirStore(tmp_path / "docs")
-    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakeRouter([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, env={}))
+    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakePool([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, env={}))
     try:
         assert ck.submit("mkdir d")["ok"] and ck.submit("mkdir e")["ok"] and ck.submit("echo page > p.txt")["ok"]
         ck.gate.labels.mark("/p.txt", Trust.WEB)
@@ -1103,7 +1101,7 @@ def test_a_name_that_is_built_after_the_gate_looked_at_the_answer_is_judged_as_a
 def test_with_the_real_kernel_a_web_line_that_runs_a_writer_labels_what_it_writes_before_the_data_and_a_rename_carries_the_label(tmp_path):
     rt_mod = pytest.importorskip("tmk.runtime")
     store = DirStore(tmp_path / "docs")
-    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakeRouter([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, env={}))
+    ck = C.Cockpit(rt_mod.Runtime(str(tmp_path / "state")), FakePool([FakeBrain("b", [])]), store, None, None, None, gate=Gate.for_store(store, env={}))
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tc_tools")
     try:
         for name in ("cp", "mv"):
@@ -1224,7 +1222,7 @@ def test_a_brain_that_listed_names_a_page_chose_is_held_for_what_it_does_next_an
     ck, rt = split_and_ls(make, FakeBrain("b", [evil("rm second")]))        # a fresh cockpit: the listing of the prompt itself
     rt.where = "/d"
     assert ck.submit("get rid of the junk")["ok"] and rt.calls[-1] == "rm second" and not held(ck)       # the prompt carried no web name: MODEL trust, it runs
-    prompt = ck.router.brains[0].calls[0][1]
+    prompt = ck.pool.brains[0].calls[0][1]
     assert "page.txt" in prompt and "zq1" not in prompt and "zq2" not in prompt and "(2 names from the web not shown)" in prompt
 
 

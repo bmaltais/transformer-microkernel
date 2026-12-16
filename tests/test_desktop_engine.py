@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeBrain, FakeRouter, reply, run
+from test_cockpit import FakeBrain, FakePool, reply, run
 from test_desktop import Clock, Sources
 from test_gate import more
 
@@ -28,7 +28,7 @@ H = bytes(range(32))
 
 def test_a_quiet_wc_result_reaches_the_state_of_an_app_and_leaves_the_session_alone(tmp_path):
     rt = Runtime(str(tmp_path / "state"))
-    ck = C.Cockpit(rt, FakeRouter([]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([]), DirStore(tmp_path / "docs"))
     try:
         rt.put_files({"/f": b"one two three\nfour\n"})
         clock = Clock()
@@ -53,7 +53,7 @@ def test_a_quiet_wc_result_reaches_the_state_of_an_app_and_leaves_the_session_al
 def test_a_use_reads_quietly_in_the_real_engine_and_names_the_line_that_would_remove_the_file(tmp_path):
     from tmk import appspec
     rt = Runtime(str(tmp_path / "state"))
-    ck = C.Cockpit(rt, FakeRouter([]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([]), DirStore(tmp_path / "docs"))
     try:
         rt.put_files({"/f": b"one two\n"})
         desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
@@ -72,7 +72,7 @@ def test_a_use_reads_quietly_in_the_real_engine_and_names_the_line_that_would_re
 def test_a_use_names_every_visible_line_of_a_handler_and_takes_the_steps_between_them_at_once(tmp_path):
     from tmk import appspec
     rt = Runtime(str(tmp_path / "state"))
-    ck = C.Cockpit(rt, FakeRouter([]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([]), DirStore(tmp_path / "docs"))
     try:
         rt.put_files({"/f": b"one\n"})
         rt.put_files({"/g": b"two\n"})
@@ -93,7 +93,7 @@ def test_a_source_and_a_definition_of_10_kb_reach_a_brain_whole_in_the_real_engi
     src = 'int big() { puts("loud"); return 0; }\n/* ' + "z" * 10000 + " */"
     brain = FakeBrain("b", [more(run("cat /sys/cmd/big"), run("cat /sys/ui/w/definition")), reply(say="ok")])
     rt = Runtime(str(tmp_path / "state"))
-    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([brain]), DirStore(tmp_path / "docs"))
     try:
         ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
         rt.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))
@@ -113,7 +113,7 @@ def test_the_users_line_that_names_no_app_uses_and_reads_the_open_window_in_the_
     file calls, through the mount), then removes a grown command nobody named: nothing is refused, and `:undo` takes the removal back."""
     brain = FakeBrain("b", [reply({"kind": "use", "name": "w", "do": ["[Look] | ~ /f"]}, run("cat /sys/ui/w/screen"), {"kind": "remove_tool", "name": "old"}), reply(say="ok")])
     rt = Runtime(str(tmp_path / "state"))
-    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([brain]), DirStore(tmp_path / "docs"))
     try:
         rt.put_files({"/f": b"one two\n"})
         ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
@@ -135,7 +135,7 @@ def test_an_undo_of_a_group_that_removed_a_name_and_renamed_another_to_it_names_
     """remove old, rename new1 to old: an app that ran new1 follows to old, and one that ran old now runs the other's code. `:undo` cannot tell them apart, so it moves none and says which."""
     brain = FakeBrain("b", [reply({"kind": "remove_tool", "name": "old"}, {"kind": "rename_tool", "name": "new1", "to": "old"}), reply(say="ok")])
     rt = Runtime(str(tmp_path / "state"))
-    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([brain]), DirStore(tmp_path / "docs"))
     try:
         ck.desktop = desk = D.Desktop(ck, UILayer(rt.state, H), StyleLayer(rt.state, H), ComponentLayer(rt.state, H), Sources(), monotonic=Clock(), thread=False)
         for name in ("old", "new1"):
@@ -157,7 +157,7 @@ def test_a_brain_reads_the_source_of_a_command_the_line_does_not_name_before_it_
     new = 'int old() { puts("quieter"); return 0; }'
     brain = FakeBrain("b", [more(run("cat /sys/cmd/old"), run("cat /sys/cmd/webby")), reply({"kind": "build", "name": "old", "source": new, "usage": "old"}), reply(say="ok")])
     rt = Runtime(str(tmp_path / "state"))
-    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([brain]), DirStore(tmp_path / "docs"))
     try:
         rt.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))
         assert rt.build("old", 'int old() { puts("loud"); return 0; }', "old")["ok"] and rt.build("webby", 'int webby() { puts("page"); return 0; }', "webby", tag={"web": True})["ok"]
@@ -188,7 +188,7 @@ def test_a_delete_click_in_files_removes_the_file_at_once_with_no_brain_and_the_
     turn, no question), and the `ls` that follows it in the same handler waits for it, so the folder the app shows no longer holds the file."""
     brain = FakeBrain("b", [])
     rt = Runtime(str(tmp_path / "state"))
-    ck = C.Cockpit(rt, FakeRouter([brain]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([brain]), DirStore(tmp_path / "docs"))
     try:
         rt.run("mkdir /notes")
         rt.put_files({"/notes/a.txt": b"one\n"})
@@ -212,7 +212,7 @@ def test_a_delete_click_in_files_removes_the_file_at_once_with_no_brain_and_the_
 def _files(tmp_path, app=FILES_DELETE, **limits):
     """(the cockpit, the desktop, the Files window, what the page was sent for it): two files in /notes. `limits`: the Runtime's."""
     rt = Runtime(str(tmp_path / "state"), **limits)
-    ck = C.Cockpit(rt, FakeRouter([FakeBrain("b", [])]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(rt, FakePool([FakeBrain("b", [])]), DirStore(tmp_path / "docs"))
     rt.run("mkdir /notes")
     rt.put_files({"/notes/a.txt": b"one\n"})
     rt.put_files({"/notes/b.txt": b"two\n"})

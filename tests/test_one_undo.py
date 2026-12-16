@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from test_cockpit import FakeBrain, FakeRouter
+from test_cockpit import FakeBrain, FakePool
 from test_history import Journal, tool
 from test_uilayer import APP
 
@@ -106,7 +106,7 @@ def test_undo_n_goes_back_to_any_earlier_point_across_tools_and_layers_in_one_co
 
 def test_the_cockpit_undo_and_history_cover_the_layers(world, tmp_path):
     _, rt, ui, _ = world
-    ck = C.Cockpit(rt, FakeRouter([FakeBrain("a", [])]), DirStore(tmp_path / "docs"), None)
+    ck = C.Cockpit(rt, FakePool([FakeBrain("a", [])]), DirStore(tmp_path / "docs"), None)
     try:
         ui.put_app("a1", APP, "brain:claude")
         assert "ui.tmk" in json.dumps(ck.facts.read("changes", False)[0])      # /sys/changes.json

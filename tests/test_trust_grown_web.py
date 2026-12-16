@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_app_line import more
-from test_cockpit import FakeBrain, FakeRouter, reply
+from test_cockpit import FakeBrain, FakePool, reply
 from test_pack_use import pack as pack_file
 
 from tmk import apps as A
@@ -45,7 +45,7 @@ def runs_peek(ck):
 
 
 def ask(ck):
-    ck.router = FakeRouter([FakeBrain("b", [more({"kind": "run", "cmd": "peek /sys/ui/dock/definition x"}), reply(EDIT)])])
+    ck.pool = FakePool([FakeBrain("b", [more({"kind": "run", "cmd": "peek /sys/ui/dock/definition x"}), reply(EDIT)])])
     return ck.submit("Edit the Dock face in /sys/ui/dock/definition: make the shelf lighter, change nothing else.")
 
 
@@ -84,14 +84,14 @@ def test_trust_says_so_when_a_command_has_nothing_to_drop(ck):
 
 def test_a_brain_cannot_trust_a_command(ck):
     web_peek(ck)
-    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "run", "cmd": ":trust /sys/cmd/peek"}, say="x")])])
+    ck.pool = FakePool([FakeBrain("b", [reply({"kind": "run", "cmd": ":trust /sys/cmd/peek"}, say="x")])])
     ck.submit("trust it")
     assert tagged(ck).get("web")
 
 
 def test_a_clean_world_edits_the_shipped_dock_with_no_entry_of_it(ck):
     assert "dock" not in ck.desktop.ui.apps()
-    ck.router = FakeRouter([FakeBrain("b", [reply(EDIT)])])
+    ck.pool = FakePool([FakeBrain("b", [reply(EDIT)])])
     assert ck.submit("Edit the Dock face: make the shelf lighter, change nothing else.")["ok"]
     dock = ck.desktop.ui.apps()["dock"]
     assert not dock.web and ck._causes == [] and ck.desktop.is_panel("dock")
@@ -216,7 +216,7 @@ PEEK2 = PEEK.replace("no such file", "no such file here")
 
 
 def rebuild(ck, source=PEEK2, usage="peek FILE [TEXT]"):
-    ck.router = FakeRouter([FakeBrain("b", [reply({"kind": "build", "name": "peek", "source": source, "usage": usage})])])
+    ck.pool = FakePool([FakeBrain("b", [reply({"kind": "build", "name": "peek", "source": source, "usage": usage})])])
     return ck.submit("Rebuild the tool peek so that it prints the file when there is no text.")
 
 
@@ -236,7 +236,7 @@ def test_an_outside_packs_tool_still_cannot_be_replaced(ck, tmp_path, monkeypatc
     ck.gate.lv = security.LEVELS[security.DEFAULT]
     assert add_pack(ck, pack_file(tmp_path, name="words", tools=(("roll", 'int roll() { puts("ROLLED"); return 0; }'),)))["ok"]
     brain = FakeBrain("b", [reply({"kind": "build", "name": "roll", "source": 'int roll() { puts("MINE"); return 0; }', "usage": "roll"}), reply(say="no")])
-    ck.router = FakeRouter([brain])
+    ck.pool = FakePool([brain])
     ck.submit("Rebuild the tool roll to print MINE.")
     assert tagged(ck, "roll")["pack"] == "words" and tagged(ck, "roll").get("web") and "MINE" not in tagged(ck, "roll")["source"]
     assert "can be removed, not replaced" in str(brain.calls[-1])

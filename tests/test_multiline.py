@@ -216,7 +216,7 @@ def test_a_secret_in_a_text_of_several_lines_reaches_the_brain_as_typed(mk):
 def test_a_multi_paragraph_instruction_can_make_an_app(mk):
     ck, _ = mk(FakeBrain("b", [reply({"kind": "app", "name": "tally", "def": {}}, say="x"), reply(say="y")]))
     ck.submit("here is what I want:\nmake an app\n\nthat counts things")
-    assert not any("only on a line the user typed" in t for t in texts(ck, "error")) and "line the user typed" not in sent(ck.router.brains[0], 1)
+    assert not any("only on a line the user typed" in t for t in texts(ck, "error")) and "line the user typed" not in sent(ck.pool.brains[0], 1)
 
 
 BIG = ("2024-01-01 12:00:00 worker-3 request failed: timeout after 30s\n" * 4000)[:composer.MAX_TEXT]

@@ -523,7 +523,7 @@ def real(tmp_path):
 def _real_at(ck, level, *replies):
     ck.levels.set(level, "user")
     ck._refresh_level()
-    ck.router = TC.FakeRouter([TC.FakeBrain("b", list(replies))])
+    ck.pool = TC.FakePool([TC.FakeBrain("b", list(replies))])
     return ck
 
 

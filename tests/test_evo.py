@@ -19,9 +19,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from tmk import evo as E
 from tmk import layers as L
 from tmk import userfs as U
-from tmk.brains import BrainError, Router
+from tmk.brains import BrainError
 from tmk.history import History
 from tmk.kernel import BUILD, KERNEL_BIN, KERNEL_TXT
+from tmk.outcomes import Outcomes
 from tmk.runner import ENGINE
 from tmk.runtime import Runtime
 from tmk.shadow import Shadow
@@ -204,6 +205,25 @@ INCUMBENT = src("3 lines\n", 1000)
 FILES = {"/home/a": "one\ntwo\nthree\n", "/home/b": "x\n", "/home/sub/c": "y"}
 
 
+class LogFiles:
+    """The two calls of a runtime that the outcome log makes, over a dict."""
+
+    def __init__(self):
+        self.files = {}
+
+    def read_file(self, path, limit, wait=True):
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return self.files[path]
+
+    def put_files(self, files, parents=False):
+        self.files.update(files)
+
+
+def outcome_log():
+    return Outcomes(LogFiles(), lambda text: None)
+
+
 class Arena:
     def __init__(self, tmp_path, monkeypatch, entries=None, files=FILES, uses=True):
         monkeypatch.setattr(E, "Shadow", FakeShadow)
@@ -220,8 +240,8 @@ class Arena:
         self.said = []
 
     def evo(self, *brains):
-        self.router = Router(brains, self.store)
-        self.ev = E.Evolution(self.rt, brains, self.router, self.trace, self.state, ABI, lambda: "TINY C")
+        self.outcomes = outcome_log()
+        self.ev = E.Evolution(self.rt, brains, self.outcomes, self.trace, self.state, ABI, lambda: "TINY C")
         return self.ev
 
     def run(self, text, *brains, new=False):
@@ -460,12 +480,11 @@ def test_a_failed_swap_in_the_trial_copy_is_a_build_verdict(ar):
     assert verdicts(res) == {"a": "build"} and "could not drop the old version" in res.candidates[0]["why"] and not res.promoted
 
 
-def test_scorecard_gets_every_candidate_under_the_task_evolve(ar):
+def test_the_outcome_log_gets_every_candidate_under_the_task_evolve(ar):
     ar.run("lines", Brain("good", fenced(GOOD)), Brain("wrong", fenced(WRONG)), Brain("slow", fenced(SLOW)), Brain("down", error=BrainError("transport: x")))
-    rows = {(s["brain"], s["task"]): s for s in ar.router.scores()}
+    rows = {(s["brain"], s["task"]): s for s in ar.outcomes.tallies()}
     assert {k: (v["tries"], v["passes"]) for k, v in rows.items()} == {("good", "evolve"): (1, 1), ("wrong", "evolve"): (1, 0), ("slow", "evolve"): (1, 1),
                                                                       ("down", "evolve"): (1, 0)}
-    assert rows[("down", "evolve")]["why"].startswith("transport:") and rows[("wrong", "evolve")]["why"].startswith("output differs")
 
 
 # ------------------------------------------------------------------ the cases
@@ -834,7 +853,7 @@ def test_cancel_at_each_stage_stops_everything_and_changes_nothing(ar, stage, wh
     ar.w.hook = lambda kind, rt: ar.cancel.set() if when(kind, rt) else None
     res = ar.run("lines", Brain("a", fenced(GOOD)), Brain("b", fenced(src("3 lines\n", 300))))
     assert not res.promoted and res.why == "cancelled" and "cancelled" in res.text and ar.live() == before, stage
-    assert not os.path.exists(os.path.join(ar.state.path, E.NAME)) and ar.router.scores() == [] and ar.ev.rows() == []
+    assert not os.path.exists(os.path.join(ar.state.path, E.NAME)) and ar.outcomes.tallies() == [] and ar.ev.rows() == []
 
 
 def test_cancel_while_the_brains_think_stops_every_one_of_them(ar):
@@ -914,7 +933,7 @@ def test_rows_list_every_candidate_newest_run_first(ar):
 def test_a_new_evolution_reads_what_the_last_one_saved(tmp_path, monkeypatch):
     a = Arena(tmp_path, monkeypatch)
     a.run("lines", Brain("a", fenced(GOOD)))
-    again = E.Evolution(a.rt, [], a.router, a.trace, a.state, ABI, lambda: "")
+    again = E.Evolution(a.rt, [], a.outcomes, a.trace, a.state, ABI, lambda: "")
     assert again.rows() == a.ev.rows() and again.note == ""
     assert "is back as it was" in again.devolve() and a.live()[0]["source"] == INCUMBENT
 
@@ -947,7 +966,7 @@ def test_a_damaged_evo_tmk_starts_empty_with_a_note_and_the_next_round_works(tmp
     path = os.path.join(a.state.path, E.NAME)
     with open(path, "wb") as f:
         f.write(damage)
-    again = E.Evolution(a.rt, [Brain("b", fenced(src("3 lines\n", 100)))], a.router, a.trace, a.state, ABI, lambda: "")
+    again = E.Evolution(a.rt, [Brain("b", fenced(src("3 lines\n", 100)))], a.outcomes, a.trace, a.state, ABI, lambda: "")
     assert again.note and again.rows() in ([], again.rows())
     res = again.run(E.parse_request("lines"), a.cancel)
     assert res.promoted and again.rows()[0]["brain"] == "b"
@@ -957,7 +976,7 @@ def test_an_evo_tmk_of_the_wrong_shape_is_refused(tmp_path):
     state = U.StateDir(str(tmp_path / "s"))
     layer = E.JsonLayer(state, E.NAME, L.LayerType.EVO, ABI, lambda d: True, E._empty, E.SUMMARY, ())
     layer.save({"runs": [{"run": "one"}]})
-    ev = E.Evolution(FakeRT(World(), [], {}), [], Router([], Store()), None, state, ABI, lambda: "")
+    ev = E.Evolution(FakeRT(World(), [], {}), [], outcome_log(), None, state, ABI, lambda: "")
     assert ev.rows() == [] and ev.note
 
 
@@ -1033,8 +1052,8 @@ class Live:
         self.status = []
 
     def evolution(self, *brains):
-        self.router = Router(brains, self.store)
-        return E.Evolution(self.rt, brains, self.router, self.trace, self.state, L.compute_base_abi_hash(KERNEL_TXT), lambda: "TINY C")
+        self.outcomes = outcome_log()
+        return E.Evolution(self.rt, brains, self.outcomes, self.trace, self.state, L.compute_base_abi_hash(KERNEL_TXT), lambda: "TINY C")
 
     def tokens(self, line):
         res = self.rt.run(line)
@@ -1061,7 +1080,7 @@ def test_a_rejected_round_leaves_every_file_of_the_live_state_as_it_was(live):
     assert "syntax" in res.candidates[1]["why"] or "tc" in res.candidates[1]["why"]
     assert _hashes(live.state.path) == before
     assert os.path.exists(os.path.join(live.state.path, E.NAME)) and not [d for d in os.listdir(live.state.cache) if d.startswith("shadow-")]
-    assert [(s["brain"], s["task"]) for s in live.router.scores()] == [("broken", "evolve"), ("off", "evolve")]
+    assert [(s["brain"], s["task"]) for s in live.outcomes.tallies()] == [("broken", "evolve"), ("off", "evolve")]
 
 
 @real

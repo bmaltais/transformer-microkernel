@@ -279,7 +279,7 @@ def test_nothing_runs_while_no_frontend_is_subscribed_and_a_late_timer_fires_onc
 def test_requests_of_two_apps_are_made_at_once_while_the_users_turn_runs_and_each_answer_reaches_its_own_window(world):
     brain = FakeBrain("b", ["BLOCK"])
     w = world()
-    w.ck.router.brains = [brain]
+    w.ck.pool.brains = [brain]
     w.ui.put_app("a", app(), "user")
     w.ui.put_app("b", app(), "user")
     wa, wb = w.desk.open("a"), w.desk.open("b")

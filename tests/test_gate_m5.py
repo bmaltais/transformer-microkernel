@@ -11,8 +11,7 @@ from dataclasses import replace
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
-from test_cockpit import FakeBrain, FakeNet, Resp, reply, run
+from test_cockpit import FakeBrain, FakeNet, FakePool, Resp, reply, run
 from test_evo import (
     ABI,
     GOOD,
@@ -20,10 +19,11 @@ from test_evo import (
     Arena,
     ar,  # noqa: F401  (a fixture)
     fenced,
+    outcome_log,
     src,
 )
 from test_evo import Brain as EvoBrain
-from test_m5_cockpit import LINE, Router, Runtime, errors, texts
+from test_m5_cockpit import LINE, Runtime, errors, texts
 from test_m5_cockpit import Evolution as FakeEvolution
 
 from tmk import cockpit as C
@@ -38,11 +38,9 @@ from tmk import reflex as R
 from tmk import trace as T
 from tmk import userfs as U
 from tmk.actions import Action
-from tmk.brains import SCORECARD as BrainsScorecard
 from tmk.brains import BrainError
-from tmk.brains import Router as BrainRouter
 from tmk.gate import Gate
-from tmk.security import Trust, Vault
+from tmk.security import Trust
 from tmk.store import DirStore
 
 H = bytes(range(32))
@@ -67,13 +65,13 @@ class Brain(FakeBrain):
 def mk(tmp_path):
     made = []
 
-    def build(*brains, policy=P.DEV, env=None, runtime=None, evolution=None, router=None, net=None):
+    def build(*brains, policy=P.DEV, env=None, runtime=None, evolution=None, pool=None, net=None):
         rt, root = runtime or Runtime(), tmp_path
         st = U.StateDir(str(root / "state"))
         store = DirStore(root / "docs")
         gate = Gate.for_store(store, policy, env=env or {})
         rt.state = st                                        # the prompt lists the layers of the state dir
-        ck = C.Cockpit(rt, router or Router(brains), store, net, R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H),
+        ck = C.Cockpit(rt, pool or FakePool(brains), store, net, R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H),
                        lambda: (R.Reflexes(st, H), M.Memory(st, H)), evolution, gate=gate)
         made.append(ck)
         return ck, rt
@@ -167,7 +165,7 @@ def test_1_sleep_under_a_policy_without_remote_brains_makes_no_call_and_says_not
     off.trace.add("show me files, my editor is vim", "/", ["ls"], "c", True, T.KEYBOARD)
     off.trace.add(LINE, "/", ["ls"], "c", True, T.KEYBOARD)
     assert off.submit(":sleep")["ok"] and texts(off)[-1] == "sleep: nothing learned"
-    assert not off.router.brains[0].calls and len(brain.calls) == calls and off._sleeper.work() is False      # its records wait: no pass is due
+    assert not off.pool.brains[0].calls and len(brain.calls) == calls and off._sleeper.work() is False      # its records wait: no pass is due
 
 
 def test_1_sleep_with_the_days_calls_used_up_ends_quietly(mk):
@@ -218,8 +216,8 @@ def test_11_a_refusal_of_the_gate_is_no_answer_the_reflex_is_neither_confirmed_n
 
 # ---- 1. the arena of :evolve asks through the gate too ---------------------------------------------------------------------------------------
 def evolve(world, gate, *brains, text="lines"):
-    world.router = BrainRouter(brains, world.store)
-    world.ev = E.Evolution(world.rt, brains, world.router, world.trace, world.state, ABI, lambda: "TINY C", gate)
+    world.outcomes = outcome_log()
+    world.ev = E.Evolution(world.rt, brains, world.outcomes, world.trace, world.state, ABI, lambda: "TINY C", gate)
     return world.ev.run(E.parse_request(text), world.cancel, world.said.append)
 
 
@@ -558,8 +556,8 @@ def test_f4_3_evolve_says_web_when_a_typed_example_reads_a_web_file_because_the_
     assert ck.submit(":evolve roll")["ok"] and trusts(ck)[-1] == Trust.LOCAL
 
 
-def test_f4_4_a_failed_live_check_puts_a_constant_on_the_scorecard_not_what_the_tool_printed(ar):  # noqa: F811
-    """The report shows the mismatch to the user; the scorecard (which :brains prints and a prompt quotes) never holds it."""
+def test_f4_4_a_failed_live_check_puts_no_text_in_the_outcome_log_only_what_the_user_is_told(ar):  # noqa: F811
+    """The report shows the mismatch to the user; the outcome log (which an app draws and `pick` reads) holds names and numbers only."""
     def lies(kind, rt):
         if kind == "run" and not rt.is_shadow:
             for e in rt.entries:
@@ -568,16 +566,8 @@ def test_f4_4_a_failed_live_check_puts_a_constant_on_the_scorecard_not_what_the_
     ar.w.hook = lies
     res = ar.run("lines", EvoBrain("a", fenced(GOOD)))
     assert not res.promoted and "garbled" in res.why                                       # the user is told what differed
-    card = ar.store.get(BrainsScorecard).decode()
-    assert "garbled" not in card and "lines /home/a" not in card and "was not installed" in card
-
-
-def test_f4_4_the_router_scrubs_whatever_it_stores_and_a_router_made_without_a_gate_still_hides_a_key(tmp_path):
-    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0" + "K1l2M3n4O5p6"
-    store = DirStore(tmp_path / "docs")
-    for router in (BrainRouter([], store, scrub=Gate(vault=Vault({})).scrub), BrainRouter([], store)):
-        router.record("b", "command", False, 0.1, f"transport: the server said {key}")
-        assert key not in store.get(BrainsScorecard).decode() and "[secret-" in router.scores()[0]["why"]
+    log = "\n".join(v.decode() for v in ar.outcomes.runtime.files.values())
+    assert "garbled" not in log and "lines /home/a" not in log and re.search(r" evolve evolve a - - (ok|fail) ", log)
 
 
 def stored(ck, text):

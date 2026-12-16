@@ -2,7 +2,7 @@
  "name": "brains",
  "def": {
   "title": "Brains",
-  "about": "The brains: how each did on each task, what each is set to, and the conversations open with them.",
+  "about": "The brains: how each did on each task (from the outcome log), what each is set to, and the conversations open with them.",
   "tick": 2000,
   "data": {
    "sc": "tmk.scores"
@@ -10,7 +10,7 @@
   "view": [
    {
     "type": "text",
-    "text": "=\"no scores yet: ask a brain something first\" if len(if_none(sc.scores, [])) == 0 else \"Task and brain: tries, passes and the time a try took\"",
+    "text": "=\"no scores yet: ask a brain something first\" if len(if_none(sc.scores, [])) == 0 else \"Task and brain: tries, passes (a call you undid or called wrong is no pass) and the time a try took\"",
     "tone": "dim"
    },
    {
@@ -21,7 +21,7 @@
      "pass",
      "rate",
      "avg",
-     "last failure"
+     "wrong"
     ],
     "rows": {
      "each": "=if_none(sc.scores, [])",
@@ -31,7 +31,7 @@
       "=it.passes",
       "=pct(100 * it.passes / it.tries, 0) if it.tries else \"-\"",
       "=dur(it.avg_seconds)",
-      "=it.why"
+      "=it.corrected"
      ]
     }
    },

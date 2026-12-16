@@ -12,8 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeRuntime
-from test_m5_cockpit import Router
+from test_cockpit import FakePool, FakeRuntime
 
 from tmk import apps as A
 from tmk import cockpit as C
@@ -81,7 +80,7 @@ class World:
         self.state = U.StateDir(str(root / "state"))
         self.clock, self.sources = Clock(), sources or Sources()
         self.rt = runtime or QRuntime()
-        self.ck = C.Cockpit(self.rt, Router(brains), DirStore(root / "docs"))
+        self.ck = C.Cockpit(self.rt, FakePool(brains), DirStore(root / "docs"))
         self.ui, self.style, self.components = UILayer(self.state, H), StyleLayer(self.state, H), ComponentLayer(self.state, H)
         self.desk = D.Desktop(self.ck, self.ui, self.style, self.components, self.sources, clock=self.clock.wall, monotonic=self.clock, thread=False)
         self.ck.desktop = self.desk

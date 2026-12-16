@@ -5,7 +5,7 @@
  | ~ ask / other
  | ~ 75%
  | ~ 0%
- | ~ timed out
+ | ~ 2
 tick | ~ build / sample
 
 # what each brain is set to, and the conversations

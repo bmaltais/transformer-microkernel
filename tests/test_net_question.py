@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import (
     FakeBrain,
-    FakeRouter,
+    FakePool,
     FakeRuntime,
     Resp,
     draw,
@@ -83,7 +83,7 @@ class W:
         self.state = state or U.StateDir(str(tmp_path / "state"))
         self.trace = T.Trace(self.state, H) if trace else None
         self.brains = brains
-        self.ck = C.Cockpit(self.rt, FakeRouter(brains), self.store, self.net, trace=self.trace, gate=self.gate)
+        self.ck = C.Cockpit(self.rt, FakePool(brains), self.store, self.net, trace=self.trace, gate=self.gate)
         self.ck.access = self.access = NA.NetAccess.open(self.state, H, self.gate, self.net, flag=flag, on=on)
 
     def saved_file(self):
@@ -295,7 +295,7 @@ def test_a_conversation_that_read_a_page_in_an_earlier_turn_is_dropped_and_the_h
     from test_conversation_cockpit import more, say
     fake.script(more(fetch("https://good.example/p")), say("read it"), reply(FETCH), reply(FETCH, say="told"))      # by the line served in all
     w = world()
-    w.ck.router = FakeRouter([fake.brain()])
+    w.ck.pool = FakePool([fake.brain()])
     w.access.allow(["good.example"])
     assert w.ck.submit("summarise it")["ok"]
     old = w.ck._talks["claude"]
@@ -331,7 +331,7 @@ def test_a_page_read_in_this_turn_holds_a_new_host_even_with_a_conversation_to_d
     from test_conversation_cockpit import more, say
     fake.script(more(fetch("https://good.example/p")), reply(FETCH), say("told"))
     w = world()
-    w.ck.router = FakeRouter([fake.brain()])
+    w.ck.pool = FakePool([fake.brain()])
     w.access.allow(["good.example"])
     assert w.ck.submit("summarise it and the weather in Paris")["ok"] and w.asked() == [] and w.ck._net_q is None and len(fake.lines()) == 2 and len(w.ck._held) == 1
     assert WTTR not in [c[0] for c in w.net.calls]
@@ -370,7 +370,7 @@ def test_a_question_is_not_asked_after_net_off_nor_without_an_access_object(worl
     w.ck.submit("weather in Paris")
     assert w.asked() == [] and w.ck._net_q is None and "NOT available now (the network is off)" in brain.calls[0][0]
     assert "only the user can turn it on again, with :net on" in brain.calls[1][1] and w.net.calls == []      # told, not asked
-    bare = C.Cockpit(w.rt, FakeRouter([FakeBrain("b", [reply(FETCH), reply(say="ok")])]), w.store, FakeWeb())
+    bare = C.Cockpit(w.rt, FakePool([FakeBrain("b", [reply(FETCH), reply(say="ok")])]), w.store, FakeWeb())
     bare.submit("weather")
     assert bare._net_q is None and not bare.submit(":net")["ok"] and "cannot be changed" in texts(bare, "error")[-1]
     assert "HTTP GET of a host on the allowlist" in bare._system() and "put to the user" not in bare._system()
@@ -809,8 +809,8 @@ def test_telemetry_says_whether_the_network_is_on_not_whether_a_net_object_exist
     w.ck.submit(":net-allow wttr.in")
     assert w.ck.telemetry()["net"] is True
     assert world(FakeBrain("b", []), on=True).ck.telemetry()["net"] is True
-    bare = C.Cockpit(w.rt, FakeRouter([]), w.store, FakeWeb())      # no access object: as before, a Net is a network
-    assert bare.telemetry()["net"] is True and C.Cockpit(w.rt, FakeRouter([]), w.store, None).telemetry()["net"] is False
+    bare = C.Cockpit(w.rt, FakePool([]), w.store, FakeWeb())      # no access object: as before, a Net is a network
+    assert bare.telemetry()["net"] is True and C.Cockpit(w.rt, FakePool([]), w.store, None).telemetry()["net"] is False
 
 
 def open_real(monkeypatch, tmp_path, policy="dev", **kw):

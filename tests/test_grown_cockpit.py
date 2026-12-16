@@ -10,8 +10,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import prompt_text as PT
-from test_cockpit import FakeBrain, FakeRuntime, reply, run
-from test_m5_cockpit import Router
+from test_cockpit import FakeBrain, FakePool, FakeRuntime, reply, run
 
 from tmk import cockpit as C
 from tmk import grown as G
@@ -95,7 +94,7 @@ def mk(tmp_path):
         rt, root = runtime or Tools("htop", "htop2", "keep"), root or tmp_path
         st = U.StateDir(str(root / "state"))
         rx, mem, tr = (R.Reflexes(st, H), M.Memory(st, H), T.Trace(st, H)) if layers else (None, None, None)
-        ck = C.Cockpit(rt, Router(brains), DirStore(root / "docs"), None, rx, mem, tr)
+        ck = C.Cockpit(rt, FakePool(brains), DirStore(root / "docs"), None, rx, mem, tr)
         made.append(ck)
         return ck, rt
     yield make
@@ -273,7 +272,7 @@ def test_pinned_and_drawn_uis_follow_a_rename_and_a_deleted_command_names_its_pi
     ck.open_pin("heat")
     shown = [e for e in ck.events() if e["type"] == "ui"][-1]["payload"]
     assert run_templates(shown) == want and shown["blocks"][0]["label"] == "htop2"                    # only a command word changes
-    ck2 = C.Cockpit(rt, Router([]), DirStore(tmp_path / "docs"), None)                                  # after a restart
+    ck2 = C.Cockpit(rt, FakePool([]), DirStore(tmp_path / "docs"), None)                                  # after a restart
     ck2.open_pin("keepit")
     assert run_templates([e for e in ck2.events() if e["type"] == "ui"][-1]["payload"]) == want
     assert ck.submit(":rm-cmd htop")["ok"]

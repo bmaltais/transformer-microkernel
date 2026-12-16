@@ -1,8 +1,8 @@
-"""Where the cockpit keeps what must outlive a restart: /ui/<name>.json, /memory/..., /sys/history, /sys/scorecard.json.
+"""Where the cockpit keeps what must outlive a restart: /ui/<name>.json, /memory/..., /sys/history.
 
 DocStore is the whole contract. open_store() keeps /ui and /memory as documents inside user-fs.tmk (the layer of
 Milestone 2, so they are rolled back and backed up with the user's files) and /sys as files in <state-dir>/cockpit:
-history and scorecard are rewritten every turn and would push the rollback slots out."""
+history is rewritten every turn and would push the rollback slots out."""
 
 from __future__ import annotations
 

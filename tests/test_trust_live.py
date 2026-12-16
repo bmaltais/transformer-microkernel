@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeBrain, FakeRouter, reply, run
+from test_cockpit import FakeBrain, FakePool, reply, run
 
 from tmk import cockpit as C
 from tmk import layers as L
@@ -60,7 +60,7 @@ def narrow(st, **kw):
 def cockpit(tmp_path, *replies, state=None):
     store = DirStore(tmp_path / "docs")
     brain = FakeBrain("b", list(replies))
-    return C.Cockpit(Runtime(str(state or tmp_path / "state")), FakeRouter([brain]), store, None, None, None, gate=Gate.for_store(store, env={})), brain
+    return C.Cockpit(Runtime(str(state or tmp_path / "state")), FakePool([brain]), store, None, None, None, gate=Gate.for_store(store, env={})), brain
 
 
 def trusts(ck):

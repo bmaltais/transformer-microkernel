@@ -28,11 +28,11 @@ Different from the sources: upstream solves one MILP over the whole program; we 
 
 | Paper | What it shows | What we take | Status |
 |---|---|---|---|
-| W. R. Thompson, 1933, [On the Likelihood That One Unknown Probability Exceeds Another in View of the Evidence of Two Samples](https://doi.org/10.1093/biomet/25.3-4.285), Biometrika 25(3-4) | Choose between two treatments by drawing from the posterior of each, so the better one is picked more often as evidence grows. | The explore/exploit rule in `Router.rank` (`tmk/brains.py`): sample each brain's pass rate per task type. | Milestone 3 (this branch) |
+| W. R. Thompson, 1933, [On the Likelihood That One Unknown Probability Exceeds Another in View of the Evidence of Two Samples](https://doi.org/10.1093/biomet/25.3-4.285), Biometrika 25(3-4) | Choose between two treatments by drawing from the posterior of each, so the better one is picked more often as evidence grows. | The explore/exploit rule, once `Router.rank` (removed in the brains layer PR 3): the OS tool `pick` now does it from the outcome log (an epsilon rule over the pass rate per task type); this paper is the prior art. | Milestone 3 (this branch) |
 | Russo et al., 2018, [A Tutorial on Thompson Sampling](https://arxiv.org/abs/1707.02038), arXiv 1707.02038 | A practical guide to the method, with Bernoulli bandits as the base case. | The usual pass/fail (Beta) model. Read this, not the 1933 paper, before changing the router. | Milestone 3 (this branch) |
 
 Different from the sources: the reward is a verifier result (`tc` compile, `post` pass, user did not retry), which is
-noisy and can shift when a brain is updated. The scorecard in `/sys/scorecard.json` is the only state.
+noisy and can shift when a brain is updated. The outcome log in `/var/brains/log` is the only state (the host no longer samples: the OS tool `pick` reads the log; the old scorecard is left unread).
 
 ## Milestone 4: reflex and associative memory layers
 

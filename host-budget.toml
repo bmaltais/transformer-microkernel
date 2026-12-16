@@ -125,6 +125,7 @@ why = "the panel key: an OS app that is the Dock (9d). Its tiles are the state o
 "tmk/netaccess.py" = "net"
 "tmk/offload.py" = "net"
 "tmk/osfiles.py" = "files"
+"tmk/outcomes.py" = "brain"      # the outcome log of the brain calls (P6): the host alone sees what a call cost
 "tmk/packs.py" = "files"      # pack files: hostile input, read and written here
 "tmk/panels.py" = "draw"
 "tmk/policy.py" = "gate"

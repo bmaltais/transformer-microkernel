@@ -1,4 +1,4 @@
-"""The multi-brain router: who answers a prompt the local weights cannot, and which brain has earned the next one.
+"""The brains: who answers a prompt the local weights cannot (the choice between them is the tool `pick`, packs/brains, run by the cockpit).
 
 A Brain turns (system, prompt, attachments) into text. It has no tools and no shell: the claude brain runs `claude -p` with
 every tool off, no settings, no project context, no session saved by the CLI and an empty working directory, so what a brain can do is exactly what
@@ -8,7 +8,7 @@ or timeout kills it, and the next question starts a new one from tmk's own recor
 ollama, vLLM, Gemini's OpenAI-compatible endpoint), command (any CLI that reads the prompt on stdin).
 
 API keys are never in the config: `api_key_env` names an environment variable, or `api_key_file` a file that holds the key, read at call time. The key is never
-stored on a Brain and never put in an error, a log, a repr or the scorecard.
+stored on a Brain and never put in an error, a log or a repr.
 
 Registry (TOML, one [[brain]] table per brain; unknown keys are an error). cost is relative, 0 = local and free, a number or a table of models (`cost = {opus = 5.0, sonnet = 1.0}`:
 a call is charged at its model's figure, the dearest when the table lacks it). The person adds brains while tmk runs as files `/etc/brains/NAME` (the lines of one such table, tmk/brainlayer.py:
@@ -41,8 +41,6 @@ brains.tmk): the brains in use are these tables, each replaced by the entry of t
     vision = true
     cost = 0.3
 
-The Router keeps a scorecard per (task type, brain) and ranks by Thompson sampling, so a cheap brain that is as good as an
-expensive one wins, a clearly better brain wins nearly always, and one with few tries still gets probed now and then.
 A brain is remote (the prompt leaves this machine) unless its url is loopback or its entry says `local = true`; a policy may allow
 only local brains (tmk/policy.py remote_brains).
 Every brain also takes `context` (tokens, at least 8000): how big a conversation with it may grow, by tmk's estimate, before the cockpit
@@ -72,7 +70,6 @@ import math
 import mimetypes
 import os
 import queue
-import random
 import re
 import shlex
 import shutil
@@ -94,7 +91,7 @@ from .evolve import (
     chat_completions_url,
     check_http_url,
 )
-from .gate import Gate, local_brain
+from .gate import local_brain
 from .hostos import group_kwargs
 from .shell import DEFAULT_MODEL, MODEL_FILE
 
@@ -102,12 +99,7 @@ MAX_TEXT = 20_000                   # chars of one inlined text attachment
 MAX_IMAGE = 10 * 1024 * 1024
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 TRANSPORT = "transport:"            # BrainError text that starts like this means "could not reach it", not "answered badly"
-SCORECARD = "/sys/scorecard.json"
-KEEP_CALLS = 200
 CONNECT_TIMEOUT = 10.0              # a brain that is switched off should not hold up the prompt
-SIT_OUT = 60.0                      # seconds a brain that failed on transport is left out of rankings
-COST_PENALTY = 0.1                  # per unit of cost, against a Beta sample in 0..1
-LATENCY_PENALTY, LATENCY_CAP = 0.05, 30.0   # at most this much, reached at LATENCY_CAP average seconds
 _POLL = 0.05                        # how often a running call looks at `cancel`
 MAX_ANSWER = 20 * 60.0              # seconds: the most one answer may take however much it keeps sending (a brain's `timeout` above it wins)
 WINDOW_SHARE, WINDOW_CAP = 0.5, 300_000      # a claude brain with no `context` keeps a conversation to this part of its model's window, at most this many tokens (ClaudeBrain._learn)
@@ -157,7 +149,7 @@ def _over(model=None, effort=None) -> dict:
 
 class BrainError(RuntimeError):
     """A brain call or its config failed. The message is safe to show and log: it never holds a key. A message that starts
-    with TRANSPORT ("transport: ...") means the brain could not be reached or ran out of time; Router.record() reads that
+    with TRANSPORT ("transport: ...") means the brain could not be reached or ran out of time; the cockpit reads that (outcome `down`)
     from `why`, so the cockpit just passes str(error)."""
 
     cancelled = False
@@ -1081,117 +1073,39 @@ def read_tables(path=None) -> list[dict]:
     return tables
 
 
-_UI = re.compile(r"\b(table|chart|graph|plot|form|dashboard|button|buttons|ui|page|gauge|widget|visuali[sz]e)\b", re.IGNORECASE)
+_UI = re.compile(r"\b(table|chart|graph|plot|form|dashboard|button|buttons|ui|page|gauge|widget|visuali[sz]e)\b|\b(make|build|create|write|add)\b.*\b(apps?|window)\b", re.IGNORECASE)
 _BUILD = re.compile(r"\b(write|create|add|make|build|implement|code|compile|grow|extend)\b.*\b(command|tool|verb|builtin|function|script|program)\b"
                     r"|\b(new|custom) (command|tool|verb|builtin)\b", re.IGNORECASE)
 
 
 def classify_task(text, attachments=()) -> str:
-    """"vision" | "build" | "ui" | "command": a keyword guess, good enough to keep unlike tasks apart on the scorecard."""
+    """"vision" | "build" | "ui" | "command": a keyword guess, good enough to keep unlike tasks apart in the outcome log (`pick` scores a brain per task type, and the cockpit checks what each type asks: `Cockpit._honest`)."""
     if any(a.mime.startswith("image/") for a in attachments):
         return "vision"
     return "ui" if _UI.search(text) else "build" if _BUILD.search(text) else "command"
 
 
-def _clean(doc):
-    """Check a stored scorecard; raises ValueError, TypeError, KeyError or AttributeError for anything that is not one."""
-    tally = {}
-    for task, per in doc["tally"].items():
-        for name, v in per.items():
-            tries, passes, secs = int(v["tries"]), int(v["passes"]), float(v["seconds"])
-            if not 0 <= passes <= tries or secs < 0:
-                raise ValueError("bad tally")
-            tally.setdefault(str(task), {})[str(name)] = {"tries": tries, "passes": passes, "seconds": secs, "why": str(v["why"])}
-    calls = []
-    for c in doc["calls"][-KEEP_CALLS:]:
-        call = {"time": float(c["time"]), "task": str(c["task"]), "brain": str(c["brain"]), "ok": bool(c["ok"]),
-                "seconds": float(c["seconds"]), "why": str(c["why"])}
-        calls.append(dict(call, corrected=True) if c.get("corrected") else call)
-    return {"tally": tally, "calls": calls}
+def pick_answer(text, left):
+    """(brain, model or None, effort or None) of the line `BRAIN MODEL EFFORT` that the tool `pick` printed (`-` is the brain's own default), or None when it is not such a line:
+    the brain must be one of `left` (the ones the policy allows and that were not tried), the model a model name and the effort a word of the scale."""
+    words = text.split()
+    if len(words) != 3 or not (brain := next((b for b in left if b.name == words[0]), None)):
+        return None
+    model, effort = (None if w == "-" else w for w in words[1:])
+    if (model and not _MODEL_NAME.fullmatch(model)) or (effort and effort not in _EFFORTS):
+        return None
+    return brain, model, effort
 
 
-class Router:
-    """Per (task, brain) tallies plus the last KEEP_CALLS calls, saved to the DocStore after every record.
+class Pool:
+    """The brains in use: the registry's list, read again when its layer changed (a new list, so a thread that reads the old one keeps a whole one)."""
 
-    rank() draws one Beta(passes + 1, fails + 1) sample per brain (Thompson sampling) and subtracts a small cost and latency
-    penalty. A brain whose last call failed on transport (see BrainError) sits out SIT_OUT seconds unless nothing else is left."""
-
-    def __init__(self, brains, store, rng=None, clock=time.time, scrub=None, registry=None):
-        """`scrub(text)`: what hides a secret in a text (the gate's); `record` stores nothing else. Without one a gate of the dev profile is used. `registry`
-        (tmk/brainlayer.py): where `brains` come from when the person changes them while it runs (`sync`)."""
-        self._brains, self.store, self.rng, self.clock = list(brains), store, rng or random.Random(), clock
-        self.registry, self._seen = registry, None
-        self.scrub = scrub or Gate().scrub
-        self._lock, self._sync = threading.Lock(), threading.Lock()
-        self._down = {}     # brain name -> time of its last transport failure; not saved, a restart gives every brain a chance
-        try:
-            self._doc = _clean(json.loads(store.get(SCORECARD) or b""))
-        except (ValueError, TypeError, KeyError, AttributeError):
-            self._doc = {"tally": {}, "calls": []}
-
-    def _score(self, task, b):
-        t = self._doc["tally"].get(task, {}).get(b.name)
-        passes, tries, secs = (t["passes"], t["tries"], t["seconds"]) if t else (0, 0, 0.0)
-        avg = secs / tries if tries else 0.0
-        return (self.rng.betavariate(passes + 1, tries - passes + 1) - COST_PENALTY * b.cost
-                - LATENCY_PENALTY * min(avg, LATENCY_CAP) / LATENCY_CAP)
+    def __init__(self, brains, registry=None):
+        self._brains, self.registry, self._seen, self._sync = list(brains), registry, None, threading.Lock()
 
     @property
     def brains(self) -> list[Brain]:
-        """The brains in use. With a registry (brains.toml and brains.tmk) they are read again when its layer changed: a new list, so a thread that reads the old one keeps a whole list
-        (a holder asks again each time: `Evolution` takes this function)."""
-        if self.registry is not None:
-            with self._sync:      # (the registry keeps what it built: two threads must not read it at once)
-                if (now := self.registry.generation()) != self._seen:
-                    self._seen = now
-                    self._brains = self.registry.brains()
-        return self._brains
-
-    def rank(self, task, vision=False) -> list[Brain]:
-        """Best first; [] when no brain can take it."""
-        pool = [b for b in self.brains if b.vision or not vision]
-        now = self.clock()
-        pool = [b for b in pool if now - self._down.get(b.name, -SIT_OUT) >= SIT_OUT] or pool
-        with self._lock:
-            scored = [(-self._score(task, b), i, b) for i, b in enumerate(pool)]
-        return [b for _, _, b in sorted(scored, key=lambda s: s[:2])]
-
-    def record(self, brain, task, ok, seconds, why=""):
-        """`brain` is a Brain or its name. `why` is str(BrainError) for a failure, so a transport failure is spotted by its prefix."""
-        name, why, now = getattr(brain, "name", brain), self.scrub(why or "")[:200], self.clock()      # scrubbed whole, then clipped
-        with self._lock:
-            t = self._doc["tally"].setdefault(task, {}).setdefault(name, {"tries": 0, "passes": 0, "seconds": 0.0, "why": ""})
-            t["tries"] += 1
-            t["passes"] += bool(ok)
-            t["seconds"] += float(seconds)
-            t["why"] = why
-            self._doc["calls"].append({"time": now, "task": task, "brain": name, "ok": bool(ok), "seconds": float(seconds), "why": why})
-            del self._doc["calls"][:-KEEP_CALLS]
-            if not ok and why.startswith(TRANSPORT):
-                self._down[name] = now
-            else:
-                self._down.pop(name, None)
-            self._save()
-
-    def correct_last(self) -> bool:
-        """The user retried or corrected: if the last call passed, it becomes a fail. Once; False when there is nothing to turn."""
-        with self._lock:
-            c = self._doc["calls"][-1] if self._doc["calls"] else None
-            if not c or not c["ok"]:
-                return False
-            c.update(ok=False, why="corrected by the user", corrected=True)
-            t = self._doc["tally"].get(c["task"], {}).get(c["brain"])
-            if t and t["passes"] > 0:
-                t["passes"] -= 1
-                t["why"] = c["why"]
-            self._save()
-            return True
-
-    def scores(self) -> list[dict]:
-        with self._lock:
-            return [{"task": task, "brain": name, "tries": t["tries"], "passes": t["passes"], "seconds": round(t["seconds"], 3),
-                     "avg_seconds": round(t["seconds"] / t["tries"], 3), "why": t["why"]}
-                    for task, per in sorted(self._doc["tally"].items()) for name, t in sorted(per.items())]
-
-    def _save(self):
-        self.store.put(SCORECARD, json.dumps(self._doc).encode())
+        with self._sync:      # (the registry keeps what it built: two threads must not read it at once)
+            if self.registry is not None and (now := self.registry.generation()) != self._seen:
+                self._seen, self._brains = now, self.registry.brains()
+            return self._brains

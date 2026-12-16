@@ -218,7 +218,7 @@ def texts(ck, kind="output"):
 
 
 def prompt(w, line):
-    brain = w.ck.router.brains[0]
+    brain = w.ck.pool.brains[0]
     assert w.ck.submit(line)["ok"]
     return brain.calls[-1][1]
 

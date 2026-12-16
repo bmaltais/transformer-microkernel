@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from test_cockpit import FakeBrain, FakeRouter
+from test_cockpit import FakeBrain, FakePool
 from test_grown_cockpit import KERNEL, Tools, src
 
 from tmk import cockpit as C
@@ -335,7 +335,7 @@ def cockpit(tmp_path):
         st = U.StateDir(str(tmp_path / "cstate"))
         rt = Journal(H.History(st, ABI), *names)
         rx = R.Reflexes(st, ABI) if layers else None
-        ck = C.Cockpit(rt, FakeRouter([FakeBrain("a", [])]), DirStore(tmp_path / "docs"), None, rx)
+        ck = C.Cockpit(rt, FakePool([FakeBrain("a", [])]), DirStore(tmp_path / "docs"), None, rx)
         made_.append(ck)
         return ck, rt
     yield build
@@ -379,14 +379,14 @@ def test_undo_n_takes_back_change_n_and_every_one_after_it_in_one_swap(cockpit):
 def test_a_change_a_brain_made_on_a_line_that_named_nothing_is_said_and_each_kind_and_a_group_is_taken_back(cockpit):
     from test_grown_cockpit import build, remove, rename
     ck, rt = cockpit("htop", "htop2", "keep")
-    ck.router.brains[0].replies = [json.dumps({"say": "ok", "actions": [a]}) for a in (remove("htop"), rename("htop2", "top"), build("keep", src("keep", "v2"), "keep"))]
+    ck.pool.brains[0].replies = [json.dumps({"say": "ok", "actions": [a]}) for a in (remove("htop"), rename("htop2", "top"), build("keep", src("keep", "v2"), "keep"))]
     for line in ("clean up the tools I don't need", "give them better names", "make it faster"):
         assert ck.submit(line)["ok"] and said(ck)[-1].endswith(":undo takes it back")      # (nothing named: the line changed it, and the answer says how to go back)
     assert [e["name"] for e in rt.entries] == ["top", "keep"] and rt.entries[1]["source"] == src("keep", "v2")
     for back in ("replaced the tool keep", "renamed the tool htop2 to top", "removed the tool htop"):      # the newest first
         assert ck.submit(":undo")["ok"] and back in said(ck)[-1].splitlines()[0]
     assert [e["name"] for e in rt.entries] == ["htop", "htop2", "keep"] and rt.entries[2]["source"] == src("keep", "keep")
-    ck.router.brains[0].replies = [json.dumps({"say": "ok", "actions": [remove("htop"), rename("htop2", "top")]})]      # a group is one change
+    ck.pool.brains[0].replies = [json.dumps({"say": "ok", "actions": [remove("htop"), rename("htop2", "top")]})]      # a group is one change
     assert ck.submit("tidy up")["ok"] and ck.submit(":undo")["ok"] and [e["name"] for e in rt.entries] == ["htop", "htop2", "keep"]
 
 

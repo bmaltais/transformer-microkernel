@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import prompt_text as PT
-from test_cockpit import FakeBrain, reply
+from test_cockpit import FakeBrain, outcomes, reply
 from test_desktop import tiny
 from test_desktop_cockpit import texts, web_page
 from test_see_window import world  # noqa: F401
@@ -309,7 +309,7 @@ def test_a_fake_brain_finds_the_pause_that_does_nothing_in_the_same_answer_and_f
     assert said(w)[-1] == "use life: 1 of 1 as expected" and len(brain.calls) == 2         # the fix is right: no third round
     extra = len(told) + len(fix)
     print(f"characters of the extra round: {extra} (about {extra // 3} tokens)")
-    assert extra // 3 < 300 and w.ck.router.records[-1][2] is True
+    assert extra // 3 < 300 and outcomes(w.ck)[-1][2] == "ok"
 
 
 def test_a_line_with_no_expected_side_tells_what_changed_and_asks_for_a_round_and_all_right_does_not(world):  # noqa: F811

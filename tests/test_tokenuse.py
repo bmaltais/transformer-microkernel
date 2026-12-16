@@ -5,9 +5,8 @@ import sys
 import pytest
 from fake_http import sse
 from test_brain_stream import SYSTEM, Sink, brain
-from test_cockpit import FakeBrain, reply
+from test_cockpit import FakeBrain, FakePool, reply
 from test_desktop import QRuntime
-from test_m5_cockpit import Router
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import prompt_text as PT
@@ -150,7 +149,7 @@ def test_an_openai_server_tells_the_figures_of_its_usage_chunk(server):
 # ---- the source ------------------------------------------------------------------------------------------------------------------------------
 def test_an_app_on_tmk_brains_shows_what_a_brain_call_used(tmp_path):
     state = U.StateDir(str(tmp_path / "state"))
-    ck = C.Cockpit(QRuntime(), Router([Counting("claude", [reply(say="ok")], [("tokens", (4200, 310, 0.02))])]), DirStore(tmp_path / "docs"))
+    ck = C.Cockpit(QRuntime(), FakePool([Counting("claude", [reply(say="ok")], [("tokens", (4200, 310, 0.02))])]), DirStore(tmp_path / "docs"))
     now = [1_700_000_000.0]
     desk = D.Desktop(ck, UILayer(state, bytes(range(32))), StyleLayer(state, bytes(range(32))), ComponentLayer(state, bytes(range(32))), clock=lambda: now[0], monotonic=lambda: now[0], thread=False)
     ck.desktop = desk
