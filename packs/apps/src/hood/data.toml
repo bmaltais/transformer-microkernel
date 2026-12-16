@@ -1,0 +1,5 @@
+tick = 2000
+
+[data]
+cpu = "host.cpu"
+gpu = "host.gpu"

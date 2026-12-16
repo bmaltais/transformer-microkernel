@@ -1,0 +1,125 @@
+[[view]]
+align = "left"
+items = [
+  { label = "Work", on_click = { on = "show", with = [ "work" ] }, tone = "=\"accent\" if tab == \"work\" else \"dim\"" },
+  { label = "Engines", on_click = { on = "show", with = [ "engines" ] }, tone = "=\"accent\" if tab == \"engines\" else \"dim\"" },
+  { label = "=\"Resume\" if paused else \"Pause\"", on_click = { on = "pause" } },
+]
+type = "buttons"
+
+[[view]]
+show = "=paused"
+text = "Paused: tmk figures are frozen at the last read; host CPU and GPU are still sampled."
+tone = "warn"
+type = "text"
+
+[[view]]
+show = "=tab == \"work\""
+span = 7
+type = "pane"
+
+[[view]]
+text = "What you see: what spends kernel tokens, busiest first."
+type = "text"
+
+[[view]]
+text = "In a normal OS: top, a process list ranked by CPU."
+tone = "dim"
+type = "text"
+
+[[view]]
+columns = [ "App", "Tokens/s", "Lane tokens", "Open" ]
+rows = { each = "=sort(json(eng, \"apps\"), \"tok_s\", 1) if startswith(eng, \"{\") else []", item = [ "=it.name", "=\"-\" if paused else it.tok_s", "=it.tokens", "=\"yes\" if it.open else \"no\"" ] }
+type = "table"
+
+[[view]]
+align = "left"
+sub = "=\"kernel tokens of the engines running now; \" + (\"apps on the lane: \" + str(sum(col(json(eng, \"apps\"), \"tokens\"))) if len(json(eng, \"apps\")) > 0 else \"no app has used the lane yet\")"
+text = "=str(sum(col(json(eng, \"engines\"), \"tokens\"))) if len(json(eng, \"engines\")) > 0 else \"-\""
+type = "display"
+
+[[view]]
+show = "=tab == \"work\""
+span = 5
+type = "pane"
+
+[[view]]
+text = "Brains: LLM tokens, not kernel tokens."
+type = "text"
+
+[[view]]
+text = "Counted apart and never added to the table."
+tone = "dim"
+type = "text"
+
+[[view]]
+columns = [ "Brain", "Calls", "In", "Out", "Cost (USD)" ]
+rows = { each = "=json(br, \"brains\") if startswith(br, \"{\") else []", item = [ "=it.brain", "=it.calls", "=it.input", "=it.output", "=\"-\" if it.cost == None else fmt(it.cost, 2)" ] }
+type = "table"
+
+[[view]]
+text = "=\"All brains: \" + str(json(br, \"calls\")) + \" calls, \" + str(json(br, \"input\")) + \" in, \" + str(json(br, \"output\")) + \" out, cost USD \" + (\"-\" if json(br, \"cost\") == None else fmt(json(br, \"cost\"), 2)) if len(json(br, \"brains\")) > 0 else \"No brain calls read yet.\""
+tone = "dim"
+type = "text"
+
+[[view]]
+show = "=tab == \"engines\""
+span = 12
+type = "pane"
+
+[[view]]
+text = "What you see: the processes that run the weights, and the machine under them."
+type = "text"
+
+[[view]]
+text = "In a normal OS: top, a process list with CPU cores and memory."
+tone = "dim"
+type = "text"
+
+[[view]]
+columns = [ "Role", "Device", "Threads", "Tokens/s", "Busy, recent window", "RSS MB" ]
+rows = { each = "=json(eng, \"engines\") if startswith(eng, \"{\") else []", item = [ "=it.role", "=it.device", "=it.threads", "=\"-\" if paused else it.tok_s", "=\"-\" if paused or it.busy == None else fmt(it.busy * 100, 1) + \"%\"", "=it.rss_mb" ] }
+type = "table"
+
+[[view]]
+text = "the live kernel runs on the CPU; the GPU is not used by the live OS"
+tone = "warn"
+type = "text"
+
+[[view]]
+text = "Host CPU cores"
+type = "text"
+
+[[view]]
+items = { each = "=if_none(cpu.cores, [])", item = { label = "=\"core \" + str(i)", text = "=str(round(it)) + \"%\"", value = "=it / 100" } }
+type = "meters"
+
+[[view]]
+text = "Host GPU"
+type = "text"
+
+[[view]]
+items = [
+  { label = "=if_none(gpu.name, \"no GPU found\")", text = "=\"-\" if gpu.percent == None else str(round(gpu.percent)) + \"%\"", value = "=None if gpu.percent == None else gpu.percent / 100" },
+]
+type = "meters"
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
