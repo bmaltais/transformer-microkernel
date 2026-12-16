@@ -256,17 +256,6 @@ def sample(source):
 PATH_SOURCE = re.compile(r"/[^\x00-\x1f\x7f]{1,199}")
 
 
-def _located(e, where, expr=None):
-    """`e` with where it happened ("view.2 (chart) "points"", "handler tick step 1 (set "n")") and the expression when it is short, for the brain that wrote the
-    app: it can fix only what it can find. A budget that ran out (Late) and an error already located are returned as they are."""
-    if isinstance(e, Late) or getattr(e, "located", False):
-        return e
-    shown = expr.strip().lstrip("=").strip() if isinstance(expr, str) else ""
-    out = ExprError(f"{where}: {e}" + (f"; the expression is {shown}" if shown and len(shown) <= 80 else ""))
-    out.located = True
-    return out
-
-
 def _jtype(v):
     return "null" if v is None else "bool" if isinstance(v, bool) else "number" if isinstance(v, (int, float)) else "text" if isinstance(v, str) else \
         "list" if isinstance(v, list) else "object"
@@ -721,20 +710,48 @@ def validate_app(defn, expressions=True) -> dict:
     return defn
 
 
+# What one `check` event carries at most (the engine's tokens and memory for an event are bounded: `applane.LIMIT`). Measured on the lane: an expression costs about 11,000 tokens
+# and 25 to 30 more for each character of it times each name it may use (a name is looked up in the list), a group of names its bytes in memory (past about 60 KB an event is refused).
+CHECK_BYTES = 16_000       # bytes of the expressions and of the names, as the event is sent
+CHECK_UNITS = 300_000      # the cost of an event in units of about 30 tokens: 400 for an expression, and its characters times (its names + 1): about 9M of the 24M tokens
+
+
+def _check_events(exprs):
+    """[(first index, the event's list)] for `exprs` ([expression, names, where]): the list is [[names, [expression, ...]], ...], the names told once for a run of expressions that may use the same ones."""
+    events, cur, size, units, first = [], [], 0, 0, 0
+    for n, (e, names, _) in enumerate(exprs):
+        grown = len(e) + 4 + (0 if cur and cur[-1][0] == names else len(json.dumps(names)))
+        cost = 400 + len(e) * (len(names) + 1)
+        if cur and (size + grown > CHECK_BYTES or units + cost > CHECK_UNITS):
+            events.append((first, cur))
+            cur, size, units, first = [], 0, 0, n
+            grown = len(e) + 4 + len(json.dumps(names))
+        if cur and cur[-1][0] == names:
+            cur[-1][1].append(e)
+        else:
+            cur.append([names, [e]])
+        size, units = size + grown, units + cost
+    if cur:
+        events.append((first, cur))
+    return events
+
+
 def lane_check(exprs):
     """AppError for the first of `exprs` ([expression, names, where]) that is not an expression of the language or uses a name that is not in its `names`: the lane's `check` event reads
-    them all and computes nothing. An install needs the engine up: with it down the app is refused."""
+    them and computes nothing, as many at a time as one event holds (`_check_events`), so a definition of any size up to DEF_MAX is checked. An install needs the engine up: with it down the app is refused."""
     if not exprs:
         return
     # (not at the top: the lane's engine is the runtime, which imports the actions, which import this module)
     from . import applane
-    try:
-        out = applane.lane().run(applane.snapshot("check", "check", {}, {}, {}, 0.0, 0, check=[[e, names] for e, names, _ in exprs]))
-    except applane.LaneError as e:
-        raise AppError(str(e)) from None
-    if out.error:
-        n, _, why = out.error.partition(": ")
-        _fail(exprs[int(n)][2] if n.isdigit() and int(n) < len(exprs) else "definition", why or out.error)
+    for first, groups in _check_events(exprs):
+        try:
+            out = applane.lane().run(applane.snapshot("check", "check", {}, {}, {}, 0.0, 0, check=groups))
+        except applane.LaneError as e:
+            raise AppError(str(e)) from None
+        if out.error:
+            n, _, why = out.error.partition(": ")
+            at = first + int(n) if n.isdigit() else len(exprs)
+            _fail(exprs[at][2] if at < len(exprs) else "definition", why or out.error)
 
 
 # ---- a running app -----------------------------------------------------------------------------------------------------------------
@@ -903,7 +920,7 @@ class Instance:
     the entry in ui.tmk says of the definition (WEB when web text shaped it)."""
 
     def __init__(self, name, defn, clock=time.time, checked=False, trust=Trust.LOCAL):
-        if not checked:      # (the trial and the tests of an app open one it has just validated)
+        if not checked:      # (the trial, the tests, and the desktop open one that was validated when it was installed: the layer holds no other)
             validate_app(defn)
         self.name, self._clock, self._lock = name, clock, threading.RLock()
         self.defn = json.loads(json.dumps(defn))
@@ -1242,7 +1259,7 @@ class Instance:
     def undrawable(self) -> str:
         """The sentence of why the definition cannot draw the state it holds (after a replace and a feed), else ''."""
         error = self.frame()["error"] or ""
-        return error if error.startswith("cannot draw") and not self._late else ""      # a frame that ran out of CPU time says so, but is no reason to go back
+        return error if error.startswith("cannot draw") and not self._late else ""      # a frame that ran out of the engine's tokens or time (`Late`) says so, but is no reason to go back
 
     def feed(self, data, epoch=None) -> None:
         """New readings of the data sources, without running a handler (after a hot reload: an app with no clock would show none)."""
@@ -1413,7 +1430,7 @@ class Instance:
                 self._frames.popitem(last=False)
         if drawn:
             self._good = self._cur["rev"]
-        self._dirty = self._late      # a frame that ran out of CPU is drawn again at the next look: an app with no clock has no other chance
+        self._dirty = self._late      # a frame that ran out of the engine's tokens or time is drawn again at the next look: an app with no clock has no other chance
 
     def _opening(self):
         triggers = self.defn.get("triggers")
@@ -1559,7 +1576,7 @@ def _load(f):
         _only(doc, {"name", "def"}, f.name, ("name", "def"))
         if not isinstance(doc["name"], str) or not NAME.fullmatch(doc["name"]):
             _fail(f.name, "name is not a usable app name")
-        return (doc["name"], validate_app(doc["def"])), ""
+        return (doc["name"], validate_app(doc["def"], expressions=False)), ""      # (the shipped files are checked by tests/test_apps.py and tests.spec; the lane's check is not run for them: a lane that is slow or not up yet must not hide them)
     except (OSError, ValueError) as e:     # a JSON error, an AppError and a bad encoding are all ValueErrors
         return None, f"{f.name}: {str(e)[:150]}"
 

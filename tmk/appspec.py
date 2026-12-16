@@ -249,7 +249,8 @@ def run_tests(defn, text) -> tuple:
         given, expected = _split(line)
         why = _test(defn, given, expected, tokens, over) if expected else "is not `input | expected`"
         if over():
-            problems.append(f"tests.spec line {n}: the tests take more than {TESTS_SECONDS:g} seconds; use fewer or smaller ones")
+            what = f"more than {TESTS_SECONDS:g} seconds of this host's time" if time.thread_time() > end else "more than the app engine's budget for tests"      # (what stopped them)
+            problems.append(f"tests.spec line {n}: the tests take {what}; use fewer or smaller ones")
             break
         if why:
             problems.append(f"tests.spec line {n}: {why}")

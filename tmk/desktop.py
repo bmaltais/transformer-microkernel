@@ -696,7 +696,7 @@ class Desktop:
                 raise ValueError(f"there is no app called {name} (cat /sys/apps.json lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
         self._track(entries)      # a new entry has no state: what a removed app of its name left is erased, queued before the window reads its files
         entry = entries[name]
-        inst = A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
+        inst = A.Instance(name, entry.definition, self._clock, checked=True, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
         saved = self._saved(name)
         win.loading = saved is None
@@ -1140,7 +1140,7 @@ class Desktop:
                 saved = {k: (t, low) for k, t in files.items()}
             elif (saved := self._saved(name)) is None:
                 raise ValueError(f"the saved state of {name} cannot be read now (a run or a build has the files): try again in a moment")
-            w = _Win("app", name, A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL))
+            w = _Win("app", name, A.Instance(name, entry.definition, self._clock, checked=True, trust=Trust.WEB if entry.web else Trust.LOCAL))
             w.test = True
             w.using = use = _Using(self, w, trust, pause)
             effects = self._resumed(w.inst, saved, test=True)

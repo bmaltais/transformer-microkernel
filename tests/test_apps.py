@@ -572,6 +572,58 @@ def test_the_bundled_apps_are_valid_and_pass_the_trial():
     assert not any("host." in json.dumps(b[n]) for n in ("calc", "telemetry"))
 
 
+def _big_definition(last):
+    """A definition of about 60 KB: 60 variables and 20 handlers of 50 steps, each step an expression over four of the variables (1,000 expressions); `last` is the expression of the last step."""
+    names = [f"var_{i:02d}" for i in range(60)]
+    on = {}
+    for h in range(20):
+        steps = [{"set": {names[(h + k) % 60]: f"={names[(h * 3 + k) % 60]} + {names[(h + k * 7) % 60]} * 2 - {names[(h + k * 11) % 60]} + now"}} for k in range(50)]
+        on[f"h{h:02d}"] = {"do": steps}
+    on["h19"]["do"][-1] = {"set": {names[0]: last}}
+    return app(state={n: 0 for n in names}, on=on)
+
+
+def test_a_definition_near_the_size_limit_is_checked_in_pieces_and_an_error_in_its_last_expression_is_found_where_it_is():
+    d = _big_definition("=var_01 + 1")
+    assert apps.DEF_MAX * 0.8 < len(json.dumps(d)) <= apps.DEF_MAX
+    c = apps._Check(d)
+    c.handlers()
+    assert len(c.exprs) == 1000 and len(apps._check_events(c.exprs)) > 1      # (more than one event: one would be too long for the engine)
+    assert validate_app(d) is d
+    with pytest.raises(AppError, match=r"on\.h19\.do\[49\].*unknown name 'nope'"):
+        validate_app(_big_definition("=nope + 1"))
+
+
+def test_a_handler_that_runs_out_of_the_engine_changes_nothing_and_the_next_click_works():
+    heavy = {"set": {"m": "=len(sort(sort(sort(sort(sort(l, 0), 0), 0), 0), 0))"}}
+    d = app(state={"l": list(range(1000)), "n": 0, "m": 0},
+            on={"runaway": {"do": [{"set": {"n": 5}}] + [heavy] * 49}, "inc": {"do": [{"set": {"n": "=n + 1"}}]}},
+            view=[{"type": "text", "text": "=n"}, {"type": "buttons", "items": [{"label": "run", "on_click": {"on": "runaway"}}, {"label": "inc", "on_click": {"on": "inc"}}]}])
+    s = Screen("x", d)
+    s.click("run")
+    assert s.inst.state["n"] == 0 and s.inst.state["m"] == 0 and "too long" in (s.frame["error"] or "")      # (the first step's set is not kept: the event changes nothing)
+    s.click("inc")
+    assert s.inst.state["n"] == 1 and s.frame["error"] is None
+
+
+def test_bundled_never_asks_the_lane_so_a_lane_that_is_down_or_slow_hides_nothing(tmp_path, monkeypatch):
+    for f in apps.PACK_DIR.glob("*.json"):
+        shutil.copy(f, tmp_path / f.name)
+    monkeypatch.setattr(apps, "PACK_DIR", tmp_path)
+    monkeypatch.setattr(apps, "_seen", {})
+    from tmk import applane
+    asked = []
+
+    def down():
+        asked.append(1)
+        raise applane.LaneError("the app engine is not running")
+    monkeypatch.setattr(applane, "lane", down)
+    names = ["brains", "calc", "calls", "layers", "security", "sysmon", "telemetry"]
+    notes = []
+    assert sorted(bundled(notes)) == names and notes == [] and asked == []      # (the lane is down: the shipped apps are listed all the same, and it was never asked)
+    assert sorted(bundled(notes)) == names and notes == []      # (kept: a lane that comes up later changes nothing)
+
+
 def test_bundled_skips_damaged_files_with_a_note_and_rereads_only_changed_ones(tmp_path, monkeypatch):
     for f in apps.PACK_DIR.glob("*.json"):
         shutil.copy(f, tmp_path / f.name)
@@ -625,7 +677,7 @@ def clicks(s, text):
 @pytest.mark.parametrize("keys, shows", [
     ("0", "0"), ("7", "7"), ("007", "7"), ("12345", "12345"), ("1.5", "1.5"), (".5", "0.5"), ("1.2.3", "1.23"), ("12<", "1"), ("1<<<", "0"), ("<", "0"),
     ("1+2=", "3"), ("12+3=", "15"), ("9-4=", "5"), ("3*4=", "12"), ("8/2=", "4"), ("1-5=", "-4"), ("2+3*4=", "20"), ("2+3+4+5=", "14"), ("10/4=", "2.5"),
-    ("0.1+0.2=", "0.3"), ("0.1*3=", "0.3"), ("1/3=", "0.333333333"), ("2/3=", "0.666666666"), ("0.7+0.1=", "0.8"), ("1.1+2.2=", "3.3"),
+    ("0.1+0.2=", "0.3"), ("0.1*3=", "0.3"), ("1/3=", "0.333333333"), ("2/3=", "0.666666667"), ("0.7+0.1=", "0.8"), ("1.1+2.2=", "3.3"),
     ("2+3==", "8"), ("2+3===", "11"), ("2*3==", "18"), ("10-1==", "8"), ("2+3=7=", "10"), ("2+3=+4=", "9"), ("5=", "5"), ("=", "0"),
     ("5+", "5"), ("5+3", "3"), ("5+3+", "8"), ("5+3*", "8"), ("5+*3=", "15"), ("5+-3=", "2"), ("5+=", "10"), ("5*=", "25"), ("9/=", "1"),
     ("200+10%=", "220"), ("200*10%=", "4000"), ("50%", "0.5"), ("5~", "-5"), ("5~~", "5"), ("0~", "0"), ("5~+3=", "-2"), ("5+3~=", "2"), ("12~<", "-1"), ("12~<<", "0"),
