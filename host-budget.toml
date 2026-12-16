@@ -450,7 +450,7 @@ why = "the /etc/brains rule (hiding a brain: a typed line or a click; turning on
 
 [[raise]]
 date = "2026-12-16"
-pr = 212
+pr = 211
 by = 2
 service = "gate"
 why = "appspec.needed skips a path that [permissions] already declares as an exact file, before it adds the file's folder: a declared file is covered, so the export no longer widens it to /sys"
