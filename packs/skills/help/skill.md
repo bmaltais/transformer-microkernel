@@ -28,6 +28,7 @@ Type a command (ls -al, cat f), plain English, or ! to force the kernel and ? to
 rm -r /sys/ui/NAME   remove an app and its keys        :undo-ui   take back the last change of the look, keys or elements
 /etc/keys/KEY   what a key opens (echo app:NAME > /etc/keys/f7; rm puts the default back; ls lists them)    /etc/style/KEY   the look (echo dark > /etc/style/theme; ls /etc/style lists the settings, accent included)
 /etc/desk/layout   how the page lays out the windows (echo desktop > /etc/desk/layout, or split)    /etc/desk/autostart   the apps that open at start (echo "clock pin:notes" > /etc/desk/autostart)
+/etc/brains/NAME   a brain you add, the lines of a [[brain]] table of brains.toml (cat shows the entry in use and its source; rm removes yours; echo NAME >> /etc/brains/off hides one); a new brain or its url, command, key name or cost is written only by a line you type    /etc/model   the model and effort (echo opus high > /etc/model; only your own act, never after web text)
 /components/NAME, /skills/NAME, /sys/ui/NAME/definition   the elements of the look, the skills and the apps as files (ls, cat; echo > f; rm -r NAME; touch NAME/off turns one off, rm NAME/off on; a skill.md starts with name and when: one line of at most 1000 characters, matched by its words outside brackets)
 :pack add FILE   install a pack (a .tmk file) and show its sources; :pack add NAME then builds its tools
 :pack list     the installed packs    :pack remove NAME   delete a pack and the tools built from it

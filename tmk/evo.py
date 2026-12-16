@@ -299,7 +299,7 @@ class Evolution:
     tmk.gate.Gate every brain call goes through (the policy, the day's calls, the secret check)."""
 
     def __init__(self, runtime, brains, router, trace, state, base_abi, system, gate=None):
-        self.rt, self.brains, self.router, self.trace, self._system = runtime, list(brains), router, trace, system
+        self.rt, self.brains, self.router, self.trace, self._system = runtime, brains, router, trace, system
         self.gate = gate or Gate()     # the dev profile: there is no ungated way to ask a brain
         self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty, SUMMARY, CAPABILITIES)
         self._doc, self.note = self._file.load()

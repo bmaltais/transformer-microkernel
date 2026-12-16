@@ -1,4 +1,4 @@
-"""The look, the keys, the desktop, the elements, the skills and the apps as files of the OS: /etc/style/KEY, /etc/keys/KEY, /etc/desk/{layout,autostart}, /components/NAME/{element.md,element.css,element.js}, /skills/NAME/{skill.md,ref/...}
+"""The look, the keys, the desktop, the elements, the skills and the apps as files of the OS: /etc/style/KEY, /etc/keys/KEY, /etc/desk/{layout,autostart}, /components/NAME/{element.md,element.css,element.js}, /skills/NAME/{skill.md,ref/...}, /etc/brains/NAME
 (a file `off` in a folder turns the entry off) and /sys/ui/NAME/definition. `echo dark > /etc/style/theme` restyles, `rm` puts the default back, `rm -r /components/NAME` deletes an element of
 your own (a shipped one is turned off). The layers stay the only copy, so `:undo` needs nothing here. A line writes into a box (`uifiles.Place`); after it the cockpit hands what it wrote to
 `Folder.apply`: one change of the layer for each folder (an undo row, validation) or ValueError with the layer's sentence, and the line fails. Every folder is asked with `dry` first: all or nothing."""
@@ -9,6 +9,7 @@ import json
 from collections.abc import Callable
 from typing import NamedTuple
 
+from . import brainlayer as bl
 from . import components as complib
 from . import skills as skilllib
 from . import style
@@ -122,8 +123,51 @@ def _security(read, write) -> Folder:
     return Folder(lambda: ["level"], lambda name: (read() + "\n", None), write, free=True)
 
 
-def folders(desk, skills, level=None) -> dict[str, Folder]:
-    """{root: its Folder} for the Desktop `desk` and the SkillLayer `skills`; `level`: (read, write, own_rules) of /etc/security and whether the level keeps `core` for the person, when there is a level layer."""
+def _brains(reg, may, secret, say) -> Folder:
+    """/etc/brains/NAME: a brain, the `key = value` lines of a [[brain]] table of brains.toml (`cat` shows the entry in use and where it comes from; `rm` removes your own entry, the one of brains.toml comes back);
+    /etc/brains/off: the names of the brains it hides. `may(endpoint, by)` is the cockpit's rule (why not, or ""), `secret(text)` the vault's, `say(text)` the status line. Free: this folder is its own writer."""
+    def text(name):
+        if name == "off":
+            return "".join(f"{n}\n" for n in reg.layer.doc["off"]), None
+        return bl.show(*reg.tables()[name]), None
+
+    def apply(writes, by, dry, web):
+        now, own, new, off = reg.tables(), reg.layer.doc["brains"], {}, None
+        for name, t in writes.items():
+            if name == "off":
+                off = [] if t is None else t.split()
+            elif t is None:
+                if name not in own:
+                    raise ValueError(f"there is no brain of your own called {name}" + (": one of brains.toml is hidden by putting its name in /etc/brains/off" if name in now else ""))
+                new[name] = None
+            else:
+                new[name] = bl.parse(name, t)
+                if secret(*bl.words(new[name])):
+                    raise ValueError(f"/etc/brains/{name} holds what looks like a secret: name the environment variable that holds the key (api_key_env) or the file (api_key_file), never the key")
+        added = [n for n, t in new.items() if t is not None and (n not in now or bl.endpoint(t) != bl.endpoint(now[n][0]))]
+        if why := may(bool(added), by):      # (before the checks of the entry: a write that may not be made says so, whatever else is wrong with it)
+            raise ValueError(why)
+        for name, t in new.items():
+            if t is not None:
+                bl.entry_table(name, {**t, "by": by})
+
+        def edit(doc):
+            for name, t in new.items():
+                if t is None:
+                    del doc["brains"][name]
+                elif {k: v for k, v in doc["brains"].get(name, {}).items() if k != "by"} != t:
+                    doc["brains"][name] = {**t, "by": by}
+            if off is not None:
+                doc["off"] = off
+        reg.layer.change(edit, by, f"brains: {', '.join(sorted(writes))}", dry=dry)
+        for name in () if dry else added:
+            say(bl.said({"name": name, **new[name]}))
+    return Folder(lambda: ["off", *reg.tables()], text, apply, free=True)
+
+
+def folders(desk, skills, level=None, brains=None) -> dict[str, Folder]:
+    """{root: its Folder} for the Desktop `desk` and the SkillLayer `skills`; `level`: (read, write, own_rules) of /etc/security and whether the level keeps `core` for the person, when there is a level layer;
+    `brains`: (the Registry, may, secret, say) of /etc/brains."""
     own_rules = level[2] if level else (lambda: True)
     def parse_skill(name, files):      # (a skill that a brain read has the list of the elements where its marker was: the marker comes back before the checks)
         return skilllib.parse(name, {**files, "skill.md": complib.unfill(files.get("skill.md", ""), desk.components.elements())})
@@ -133,6 +177,6 @@ def folders(desk, skills, level=None) -> dict[str, Folder]:
         if own_rules() and by.startswith("brain:") and any(p.partition("/")[0] == skilllib.CORE for p in writes):
             raise ValueError(f"/skills/{skilllib.CORE} is the system prompt of every brain: only a line you typed changes it, not a brain's answer")
         skill_folder.apply(writes, by, dry, web)
-    return {**({"/etc/security": _security(*level[:2])} if level else {}), "/etc/style": _style(desk), "/etc/keys": _keys(desk), "/etc/desk": _desk_config(desk), "/sys/ui": _apps(desk),
+    return {**({"/etc/security": _security(*level[:2])} if level else {}), **({"/etc/brains": _brains(*brains)} if brains else {}), "/etc/style": _style(desk), "/etc/keys": _keys(desk), "/etc/desk": _desk_config(desk), "/sys/ui": _apps(desk),
             "/components": _named(lambda: desk.components.elements(only_on=False), desk.components, "elements", "component", complib.parse),
             "/skills": skill_folder._replace(apply=skill_apply)}

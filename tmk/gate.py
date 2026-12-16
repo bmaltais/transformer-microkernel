@@ -218,13 +218,13 @@ class Gate:
                 raise P.SelfLimit("record", str(e)) from None
             raise P.SelfLimit("over", f"the {limit} calls a day that the OS may make to a remote brain by itself are used up for today (UTC); `:budget N` changes it") from None
 
-    def charge(self, brain, own=False):
+    def charge(self, brain, own=False, model=None):
         """Count one brain call before it is made (a call that fails still counts); P.Denied past a cap. `own`: nobody typed it (charge_own first, so a
-        refusal there counts nothing here)."""
+        refusal there counts nothing here). `model`: the call's own, for a brain whose cost is a table of models."""
         if own:
             self.charge_own(brain)
         if self.spend is not None:
-            self.spend.charge(self.policy, getattr(brain, "cost", 0.0))
+            self.spend.charge(self.policy, brain.cost_of(model) if hasattr(brain, "cost_of") else getattr(brain, "cost", 0.0))
 
     def ask(self, brain, system, prompt, parse, attachments=(), cancel=None, conversation=None, label="turn", turn=0, own=False, model=None, effort=None) -> Answer:
         """THE call of a brain: every caller (a turn, a sleep pass, an evolution round) comes through here, so none can skip a step. The policy
@@ -238,7 +238,7 @@ class Gate:
         try:
             if why := self.brain_problem(brain):
                 raise P.Denied(why)
-            self.charge(brain, own)
+            self.charge(brain, own, model)
         except P.Denied as e:
             log.refused(who, label, turn, str(e))
             raise
