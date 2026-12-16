@@ -345,6 +345,12 @@ async function undoLast() {
 async function removeApp(name: string, title: string) {
 	try { await api("/api/desk_remove", { name }); say("note", WORDS.removed(title)); } catch (e) { warn(e as Error); }
 }
+/** What the Dock's tile menu asks (dockstrip.tsx `act`): the same two actions as a window's menu. The app is named by its tile's id, and only an installed one can be removed. */
+export const dockUndo = () => void undoLast();
+export function dockRemove(tile: string) {
+	const app = tmk.apps.find((a) => `tmk-${a.name}` === tile && a.installed);
+	if (app) void removeApp(app.name, app.title);
+}
 /** Added by build (vite.config.ts) to unkernel's window items, before Close Window: for every window, Undo; for an app's, Remove. */
 export function windowActions(id: string): MenuEntry[] {
 	const v = views.get(id.replace(/^tmk-/, "")), app = v && tmk.apps.find((a) => a.name === v.name && a.installed);

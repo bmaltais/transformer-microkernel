@@ -1,14 +1,14 @@
 // Replaces src/components/Dock.tsx. The Dock is the face of the shipped dock app (packs/apps/src/dock: its CSS and script draw the shelf, the tiles, the magnification, the bounce and the menus),
 // so this is only the strip that holds it: a frame over the whole page that takes the pointer where the face says (`hit`, a clip-path), the room the workspace leaves for it (`room`, margins of #desktop),
 // the blur under its shelf (`bar`: a backdrop filter cannot see through a frame, so the page draws it), what the face cannot read itself (the windows and the apps' pictures: `desk`),
-// and the few things a click asks of the windows (`act`: open, show, hide, the launcher). The face's messages are checked here: numbers are clamped and ids must be a window's or an app's of the page.
+// and the few things a click asks of the windows (`act`: open, show, hide, close, undo, remove, the launcher). The face's messages are checked here: numbers are clamped and ids must be a window's or an app's of the page.
 import { useEffect, useRef } from "react";
 import { toggleLauncher } from "@unk/launcher.ts";
 import { desktop, dockHides, wm, wm$ } from "@unk/wm.ts";
 import { setTileRect } from "@unk/wmfx.ts";
 import { faceSay, setHost } from "@tmk/blocks";
 import { APPS } from "@own/apps.ts";
-import { dockEl, dockView, follow, glyph, touched } from "@own/bridge.ts";
+import { dockEl, dockRemove, dockUndo, dockView, follow, glyph, touched } from "@own/bridge.ts";
 import { setLabels } from "@own/dock.ts";
 import { TERMINAL } from "@own/settings.ts";
 
@@ -72,6 +72,9 @@ setHost({
 		else if (d.op === "open") desktop.apps.get(id)?.open?.();      // (an app of the page's own list: the Terminal or one of tmk's)
 		else if (d.op === "show" && wm.get(id)) { wm.focus(id); used(id); }
 		else if (d.op === "min" && wm.get(id)) { wm.minimize(id); used(id); }
+		else if (d.op === "close" && wm.get(id)) wm.close(id);      // (Quit: the face says it once for each window of the app)
+		else if (d.op === "undo") dockUndo();
+		else if (d.op === "remove") dockRemove(id);      // (an app's tile id: only an installed app goes)
 	},
 });
 
