@@ -10,7 +10,7 @@ load() reads a folder, compiles it and checks all of it: what the app does again
 writes nothing and runs nothing outside (the effects of a test are compared, never carried out). `[permissions] hosts` goes into the definition as `hosts`
 only when the app asks (`ask = true`): one that does not has no use for it. A test opens the app with its `at: open` triggers; its input words are [Button], (field=value),
 <answer> (to the last quiet read or request), {click ID} {open ID} {toggle ID} (a table row or a tree item, by its hidden id), {size 60x20} (the body of the window is that many columns and rows: in an open window a temporary size, `resized` runs),
-`fail` (the last request fails), `every` (the timers are due), `tick`, `wait SECONDS` (the clock ticks that long) and a key. A test sends no size unless it says so. A brain's `use` fires the same words at an open window (`play_lines`), and has `fits` too; on the window of a face [Button] and (field=value) press the controls of its page (`_Using.press`), found by their label as `layout` shows it. The typed line `:app DIR` installs the result;
+`fail` (the last request fails), `every` (the timers are due), `tick`, `wait SECONDS` (the clock ticks that long) and a key. A test sends no size unless it says so. A brain's `use` fires the same words at an open window (`play_lines`), and has `fits` too, and `{shot}`, `{shot [Label]}` and `{shot desk}` (a picture of the window, of a control of its face and of the desktop: a brain that can look at images gets it, `_Using.shot`); on the window of a face [Button] and (field=value) press the controls of its page (`_Using.press`), found by their label as `layout` shows it. The typed line `:app DIR` installs the result;
 `python -m tmk.appspec DIR` only checks. The permissions are a reader's summary and an early answer: what a running app does is still judged line
 by line, with the real values, by `Gate.judge`."""
 
@@ -287,6 +287,8 @@ def _play(app, given, effects, wait, data=None, end=float("inf")):
             effects, why = _submit(app, frame, form)
         elif row and row.startswith("size "):
             effects, why = _size(app, row[5:])
+        elif row and (row == "shot" or row.startswith("shot ")):
+            effects, why = app.shot(row[4:]) if hasattr(app, "shot") else ([], "is for a brain's use only (a test cannot take a picture)")
         elif row:
             effects, why = _row(app, frame, row)
         elif answer is not None:
@@ -306,7 +308,7 @@ def _play(app, given, effects, wait, data=None, end=float("inf")):
             failed = _failing_line(effects) or next((e for e in reversed(effects) if e.kind in ("request", "fetch")), None)
             effects, why = (app.refused(failed, "sample problem", None), "") if failed else ([], "no request waits to fail")
         else:
-            why = "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, wait SECONDS, tick, every or fail"
+            why = "is not a key of this app, [Button], (field=value), <answer>, {click ID}, {open ID}, {toggle ID}, {size 60x20}, {shot}, wait SECONDS, tick, every or fail"
         if why:
             return effects, f"{m[0]}: {why}"
         raw = True

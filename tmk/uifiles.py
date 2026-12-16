@@ -75,10 +75,10 @@ FACE_REACH = ("cut", "clipped", "covered")      # what keeps a hand from a contr
 FACE_LABELS = 8      # labels that a failed press names, to say what is there
 
 
-def face_control(face, what, label):
+def face_control(face, what, label, reach=True):
     """((n, control), "") of the control of a face's last measure (`report["face"]`) that a brain's word names, else (None, why): `what` "button" is `[Label]` (a button, link or tmk
     element; `[Label #2]` is the second of that name, as for the buttons of a view), "field" is the name of `(Label=value)` (a field or select, its label in any case; `(Label #2=value)` is the second of that name, as for buttons). `n` is the
-    number of the control in the measure (`face.N+1` in `layout`, the bridge's `lastEls[n]`). One that is cut, clipped, covered or has no size is not pressed: the words say why."""
+    number of the control in the measure (`face.N+1` in `layout`, the bridge's `lastEls[n]`). One that is cut, clipped, covered or has no size is not pressed: the words say why (`reach` off: only one with no size is refused, for a picture shows what is cut or covered)."""
     controls, kinds = face["controls"], ("button", "link") if what == "button" else ("field", "select")
     pressable = [(n, c) for n, c in enumerate(controls) if c["k"] in kinds or what == "button" and c["k"].startswith("tmk-")]
 
@@ -98,7 +98,7 @@ def face_control(face, what, label):
     if len(found) > 1:
         return None, f"there are {len(found)} {word}s with the name {label!r}: write {write(label + ' #1')} to {write(f'{label} #{len(found)}')} for the one you mean, in the order of the face"
     n, c = found[0]
-    wrong = [f"{FACE_PROBLEMS[a]} ({b})" for a, b in c["p"] if a in FACE_REACH]
+    wrong = [f"{FACE_PROBLEMS[a]} ({b})" for a, b in c["p"] if a in FACE_REACH and reach]
     if wrong or not (c["w"] and c["h"]):
         return None, f"{word} {c['l']!r} (face.{n + 1}) cannot be pressed: " + ("; ".join(wrong) or "it has no size")
     return (n, c), ""

@@ -76,6 +76,7 @@ import copy
 import functools
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
@@ -196,6 +197,7 @@ class _Using:
         self.asked, self.hit, self.got, self.heard = None, None, None, False      # the room asked of the frontends (`_room`), the newest report of a window of that size, the newest report of any size since, whether the app was told the size `asked`
         self.blind = False      # a size was told to the app as data only: no frontend drew the window at it, so how it looks is not known
         self.cant = None      # the most a refused size could be (None: no report came, so no limit is known)
+        self.eyes, self.pictures = False, []      # whether the brain of this use can look at images (the cockpit says: `Cockpit._do_use`); the pictures its `{shot}` words made: (PNG, the trust of what is in it, what it shows)
         self._plock, self._press = threading.Lock(), None      # the press that is open (`press`), under its lock: the page's calls come on threads of the web server
 
     def __getattr__(self, name):      # `defn` and `size` are the app's
@@ -325,6 +327,30 @@ class _Using:
                 self._press = None
         return p["effects"], ""
 
+    def shot(self, what):
+        """`{shot}` (this window), `{shot [Label]}` (a control of its face) or `{shot desk}` (the whole desktop): a picture of tmk's own copy of the desk (`Desktop.shoot`), kept in `pictures` for the brain
+        with the lowest trust of what is in it. ([], why not): the brain cannot see images, no chromium, or the control is not in the last look at the face. Waits as a press does (the page of
+        a copy asks the desktop for its state, so the turn lets go of its lock meanwhile, and a cancel ends the wait)."""
+        what = what.strip()
+        label = m[1] if (m := re.fullmatch(r"\[(.+)\]", what)) else None
+        if not self.eyes:
+            return [], "cannot be made: this brain cannot look at images"
+        if what not in ("", "desk") and label is None:
+            return [], "is {shot} (this window), {shot [Label]} (a control of its page) or {shot desk} (the whole desktop)"
+        self.step()
+        frame, got = self.frame(), []
+        report = self._until(lambda: self._desk.seen(self._w, 0, frame["rev"])[0], self._pause) if label else None
+        job = threading.Thread(target=lambda: got.append(self._desk.shoot(self._w, what == "desk", label, report, self.trust)), name="tmk-shot", daemon=True)
+        job.start()
+        while job.is_alive():
+            self._pause(0.05)
+        png, trust, why = got[0]
+        if png is None:
+            return [], f"cannot be made: {why}"
+        self.pictures.append((png, trust, f"{self._w.name}" + (f" {label}" if label else " desk" if what == "desk" else "")))
+        self._low = min(self._low, trust)
+        return [], ""
+
     def hold(self, token, page, epoch):
         """The press that `token` is the token of, for one call or set of the page made during it (`Desktop.call`, `Desktop.store`), and the instance lowered to this turn's trust
         first, as for a click by a brain: ValueError when no press is open for it (none, another's, over, answered, from an older face, from a page that was not told to press, or more calls
@@ -441,6 +467,7 @@ class Desktop:
         self._lock, self._sync_lock, self._mlock = threading.Lock(), threading.RLock(), threading.Lock()
         self._rlock, self._blk, self._bseq = threading.Lock(), threading.Lock(), 0      # the requests of the windows; the busy messages and their number
         self._wins, self._n, self._subs, self._closed, self._gen = {}, 0, [], False, 0
+        self.shooter = None                                # makes a picture of this desktop, `(want, scene) -> (PNG, why)` (`WebUI.start` sets it: tmk/shot.py)
         self._scenes = {}                                  # page -> the account that page gave of its desktop (`scene`), the newest last, in memory only
         self._metrics = None
         self.sources = sources or Sources(clock=monotonic, facts=cockpit.facts, file=cockpit.read_text)
@@ -972,6 +999,30 @@ class Desktop:
         if where is None:
             return f"; the page was asked to raise {name} but its desktop does not list the window"
         return f"; {name} is in front" if where == "in front" else f"; the page was asked to raise {name} but it is {where}"
+
+    def shoot(self, w, whole, label, report, trust):
+        """(PNG, trust, why) of the window `w` (a control of its face when `label` is a word of it, in the face's last measure `report`), or of the whole desktop (`whole`), made by `self.shooter`
+        (`WebUI`: a copy of the page that only reads, tmk/shot.py) at the size and with the windows of the page that spoke last. The trust is the lowest of what is in the picture: the window's
+        (`trust`), or of every window and what the page said of its desktop. None for the PNG and why when there is nothing to shoot with or the control is not there."""
+        if self.shooter is None:
+            return None, 0, "no page serves this desktop, and the picture is made in a copy of the page"
+        scene = self.scene_view(titles=False)
+        with self._lock:
+            wins = list(self._wins.values())
+        gone = {x["id"] for x in (scene or {"wins": []})["wins"] if x["min"]}
+        want = {"wins": [f"tmk-{x.id}" for x in wins if f"tmk-{x.id}" not in gone], "of": None if whole else f"tmk-{w.id}"}
+        if label is not None:
+            face_report = (report or {}).get("face") or {"controls": []}
+            found, why = uifiles.face_control(face_report, "button", label, False)
+            if found is None and "has no button" in why:      # (a field has its label too; when it is neither, the sentence is about the button)
+                found = uifiles.face_control(face_report, "field", label, False)[0] or found
+            if found is None:
+                return None, 0, why
+            want["at"] = [found[1][k] for k in ("x", "y", "w", "h")]
+        if whole:
+            trust = min([trust, uifiles.desktop_trust(scene)[0], *(x.inst.trust if x.kind == "app" else x.trust for x in wins)])
+        png, why = self.shooter(want, scene)
+        return png, trust, why
 
     def scene_view(self, titles=True):
         """What a brain reads of the desktop as a whole (`uifiles.desktop`): the account of the page that spoke last, how many pages have one, seconds since it was given, and what
