@@ -238,28 +238,28 @@ why = "security levels (open, low, moderate, tight): one table in security.py re
 
 [[raise]]
 date = "2026-12-16"
-pr = 176
+pr = 177
 by = 16
 service = "draw"
 why = "the macOS Dock is the dock app's face: a panel app that a bad edit closed opens again when the edit is undone and a close keeps its state (desktop.py), a shot of the desk and a brain's edit of the Dock wait for no window or drawing report that no page makes for a panel; the windows, their closing and the page's reports are the host's, no OS file holds them"
 
 [[raise]]
 date = "2026-12-16"
-pr = 176
+pr = 177
 by = 2
 service = "files"
 why = "/sys/ui/dock/definition reads the shipped Dock (and a line writes it) so a brain can edit the Dock from inside; the shipped definition is a host file, not one of the person's /sys/ui entries (cockpit.py)"
 
 [[raise]]
 date = "2026-12-16"
-pr = 176
+pr = 177
 by = 22
 service = "brain"
 why = "a claude brain sizes its conversation to its model's window and a turn's done event says what the brains used (calls, tokens, cost), so a person editing the Dock from inside sees the price of each turn; the brain's window and its token record are the host's transport to brains (brains.py, tokenuse.py)"
 
 [[raise]]
 date = "2026-12-16"
-pr = 176
+pr = 177
 by = 46
 service = "gate"
 why = "the person's :trust of a grown command (/sys/cmd/NAME, /sys/cmd, /) builds a web-tagged tool again with no tag, typed only and one undoable change; a brain's edit of the shipped Dock needs no ui.tmk entry; a pack of tmk's own repo is not web text (packs.ships). The web tag of a tool is the gate's, and no OS file holds it"
