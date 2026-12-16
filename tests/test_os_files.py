@@ -55,6 +55,7 @@ def settings_app(**kw):
 
 def press(ck, wid, label):
     desk = ck.desktop
+    assert desk.flush(), "the window's saved state did not load"      # (a window that opens loads its state on the writer's thread: a press before that is refused, "loading its saved state")
     snap = next(w for w in desk.snapshot()["windows"] if w["win"] == wid)
     block, item = next((b["id"], None) for b in snap["frame"]["blocks"] if b.get("label") == label)
     desk.event(wid, snap["frame"]["rev"], block=block, item=item)

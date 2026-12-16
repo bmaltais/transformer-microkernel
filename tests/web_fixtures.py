@@ -83,7 +83,7 @@ def opened(page, w, ui, name, size=(1100, 700), front=False):
     desk_page(page, ui, size)
     wid = w.desk.open(name)
     page.wait("document.querySelector('.tmk-app .wbody')", what=f"the window of {name}")
-    page.pump(0.5)      # the window opens with a short animation
+    still(page, f"#win-tmk-{wid}")      # the window opens with a short animation (not `pump(0.5)`: a pump ends once the page has said something and gone quiet, so it can return at once)
     if front:
         page.click_on(f"#win-tmk-{wid} .wm-name")
         page.wait(f"document.querySelector('#win-tmk-{wid}[data-focused]')", what="the window to come to the front")
