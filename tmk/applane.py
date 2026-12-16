@@ -29,7 +29,7 @@ from .runtime import Runtime
 from .uifiles import REQ, Requests, _Dir, _File
 
 LANE = os.path.join(BUILD, "lane")
-LIMIT = 12_000_000         # kernel tokens of one event (about 250 ms; sysmon's tick with sample data takes 5M): an event that runs past it changes nothing
+LIMIT = 24_000_000         # kernel tokens of one event (about 500 ms; sysmon's frame takes 12M, its tick 4.6M, with sample data): an event that runs past it changes nothing
 WAIT = 2.0                 # seconds a caller waits for its event
 KEEP = 86400.0             # seconds a built folder that nobody opened is kept (another checkout's weights make another one)
 START_WAIT = 60.0          # seconds the first event waits for the engine to open (a first start builds the folder that later starts copy)
@@ -41,24 +41,28 @@ class LaneError(Exception):
 
 @dataclass
 class Out:
-    """What one event did, as the builtin prints it (one JSON object whose keys are these): the variables it set (`sets`), the `when` bits after it, the title, the failures of triggers (`soft`), the error that
-    stopped it (`error`, nothing else counts); `reqs` are the request lines it wrote."""
+    """What one event did, as the builtin prints it (one JSON object whose keys are these): the variables it set (`sets`), the `when` bits after it, the title and the blocks of a frame, the failures of triggers (`soft`), the error that
+    stopped it (`error`, nothing else counts); `reqs` are the request lines it wrote; `tokens` what the event cost the engine (not the builtin's: the lane adds it)."""
     sets: dict = field(default_factory=dict)
     when: str | None = None
     title: object = None
+    blocks: list | None = None
     soft: list = field(default_factory=list)
     error: str = ""
     reqs: list = field(default_factory=list)
+    tokens: int = 0
 
 
-def snapshot(name, event, state, data, defn, now, tz, when="") -> dict:
-    """The files of the `/app` tree for one event: a path -> a function that makes its text when the kernel reads it. `event`: `call H [ARGS]`, `resume H PLACE~STEPS [ARGS]`, `fire K...`, `title` or `check`. `state` and `data` are read, never changed, by whoever holds them (a value is never changed in place)."""
-    files = {"ev": lambda: f"app {name}\n{event}\nnow {now:.6f} {tz}\nwhen {when}\n"}
+def snapshot(name, event, state, data, defn, now, tz, when="", frame=False) -> dict:
+    """The files of the `/app` tree for one event: a path -> a function that makes its text when the kernel reads it. `event`: `call H [ARGS]`, `resume H PLACE~STEPS [ARGS]`, `fire K...`, `cb view.N.KEY ENV`, `title`, `check` or `frame`. `state` and `data` are read, never changed, by whoever holds them (a value is never changed in place)."""
+    files = {"ev": lambda: f"app {name}\n{event}\nnow {now:.6f} {tz}\nwhen {when}\n" + ("frame\n" if frame else "")}
     for h, d in (defn.get("on") or {}).items():
         files[f"def/on/{h}"] = lambda d=d: json.dumps(d)
     files["def/triggers"] = lambda: json.dumps(defn.get("triggers", []))
     if "title" in defn:
         files["def/title"] = lambda: json.dumps(defn["title"])
+    if "view" in defn:
+        files["def/view"] = lambda: json.dumps(defn["view"])
     for k, v in state.items():
         files[f"state/{k}"] = lambda v=v: json.dumps(v)
     for k, v in data.items():
@@ -151,7 +155,9 @@ class Lane:
             if not got["ok"]:
                 job.future.set_exception(LaneError("the app took too long" if "limit" in got["error"] or "token" in got["error"] else got["error"] or "the event did not run"))
                 return
-            job.future.set_result(parse(got["text"], self.box.pop(REQ, b"").decode("utf-8", "replace")))
+            out = parse(got["text"], self.box.pop(REQ, b"").decode("utf-8", "replace"))
+            out.tokens = got.get("tokens", 0)
+            job.future.set_result(out)
         except (ValueError, KeyError, TypeError) as e:      # (an answer of the builtin that is not an event)
             job.future.set_exception(LaneError(f"the app engine answered something that is not an event: {e}"))
         finally:

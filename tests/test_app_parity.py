@@ -1,7 +1,7 @@
 """The two engines of an app (tmk/apps.py): the Python `Instance` is the reference, `KernelInstance` runs the same events in the lane (the `app` builtin). Each app is driven
 through the same events on both, in lock step: opened, ticked, sized, every button, row, form and key its frames offer, every handler with a few sample values, every
 timer, every quiet read and request answered (or failed), every visible line run (or failed), two rounds in a row so a state that one round made is the next round's. After each
-event the state, the effects and whether an error shows are equal; numbers are equal after `round(x, 9)` (the kernel holds decimal text where Python holds floats: 0.1 + 0.2 is 0.3).
+event the state, the effects, the frame (blocks and title) and whether an error shows are equal; numbers are equal after `round(x, 9)` (the kernel holds decimal text where Python holds floats: 0.1 + 0.2 is 0.3).
 The apps: the examples of examples/apps, the bundled calc, sysmon and telemetry, and a copy of the owner's own apps made from the real state dir into a scratch one (never written; none
 is skipped when there is no such dir). A definition that fetches or uses json() is for the kernel alone: the Python engine says so."""
 import json
@@ -31,14 +31,19 @@ SAMPLES = (None, "abc", -7.5)      # what a handler's values are, one run each (
 ROUNDS = 2
 
 
-def norm(v):
+def norm(v, places=9):
     if isinstance(v, bool) or v is None or isinstance(v, str):
         return v
     if isinstance(v, (int, float)):
-        return round(float(v), 9)
+        return round(float(v), places)
     if isinstance(v, (list, tuple)):
-        return [norm(x) for x in v]
-    return {k: norm(x) for k, x in v.items()}
+        return [norm(x, places) for x in v]
+    return {k: norm(x, places) for k, x in v.items()}
+
+
+def shown(frame):
+    """A frame as the engines must agree on it (not its rev, nor the words of an error: the engines word some of them alike but not all; a quotient is cut at the ninth digit in the kernel and rounded in python: 7 places)."""
+    return norm({"title": frame["title"], "blocks": [{**b, "text": "cannot draw this app"} if str(b.get("text", "")).startswith("cannot draw this app") else b for b in frame["blocks"]]}, 7)
 
 
 def key(fx):
@@ -60,6 +65,8 @@ class Pair:
         assert norm(self.py.state) == norm(self.kn.state), f"{where}: the state differs\npython {self.py.state}\nkernel {self.kn.state}\nerror {self.py.error!r} / {self.kn.error!r}"
         assert [key(x) for x in a] == [key(x) for x in b], f"{where}: the effects differ\npython {a}\nkernel {b}"
         assert bool(self.py.error) == bool(self.kn.error), f"{where}: an error shows on one engine only: {self.py.error!r} / {self.kn.error!r}"
+        fa, fb = (shown(i.frame()) for i in (self.py, self.kn))
+        assert fa == fb, f"{where}: the frames differ at {next((p for p in zip(fa['blocks'], fb['blocks']) if p[0] != p[1]), (fa, fb))}"
         return a, b
 
     def answer(self, a, b, left=12):
@@ -92,8 +99,17 @@ def runs_on_both(defn):
     return '"fetch"' not in s and "json(" not in s
 
 
+def untied(v):
+    """A sample figure that is exactly half way (4.5 shown with no decimals) is 4 in python's float formatting and 5 in the kernel's decimals, by design: the samples hold none."""
+    if isinstance(v, float):
+        return v + 0.01 if v * 10 % 10 == 5 and v % 1 == 0.5 else v
+    if isinstance(v, list):
+        return [untied(x) for x in v]
+    return {k: untied(x) for k, x in v.items()} if isinstance(v, dict) else v
+
+
 def walk(name, defn, data=None):
-    data = data if data is not None else {n: A.SOURCES[s] for n, s in A.bindings(defn).items()}
+    data = data if data is not None else {n: untied(A.SOURCES[s]) for n, s in A.bindings(defn).items()}
     p = Pair(name, defn, data)
     p.drive("start", lambda i: i.start(data))
     p.drive("opened", lambda i: i.opened())

@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 40546
+lines = 40643
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -214,3 +214,10 @@ pr = 164
 by = 18
 service = "engine"
 why = "a run line cut at the 35M-token limit that runs tc or a grown tool runs once more at the build budget (Runtime.run, _retry_room) and the cockpit says what it used; the limit and the watchdog are the host's, and the OS cannot raise the cap it is held to"
+
+[[raise]]
+date = "2026-12-15"
+pr = 165
+by = 97
+service = "engine"
+why = "step 7b: a window's frame is drawn in the kernel (the `frame` event: the template, `=expr`, each, show, pane) and its table, tree and form callbacks run as `cb`; the host keeps drawing (_tidy, _rows, _tree, the checks) and gains _parts and _tidied in KernelInstance, the computed-callback hook and the lane's view file (apps.py about 30, applane.py 4); 7b speed: a click's event prints the frame with it (Instance._pre, one lane run, about 10); the trial of a kernel app opens it once and forks it for each action (Instance.fork, _try, about 45) and counts the engine's tokens (Out.tokens, run_apart, 7); 7c deletes the Python renderer"

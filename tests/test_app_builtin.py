@@ -723,12 +723,12 @@ def test_a_member_is_read_only_from_an_object():
     assert out == ["=n 1", "when 00001"]
 
 
-def test_a_variable_that_changes_only_its_type_is_printed_and_the_arena_does_not_fill_with_the_old_values():
+def test_every_variable_an_event_sets_is_printed_even_one_that_holds_the_value_it_had():
     out, status, _ = one([{"set": {"f": 1, "l": "=[1, 2]", "g": "=[True]", "same": "=[1]"}}], state={"f": True, "l": [True, 2], "g": [True], "same": [1.0]})
-    assert (out, status) == (["=f 1", "=l [1,2]"], 0)
+    assert (out, status) == (["=f 1", "=l [1,2]", "=g [true]", "=same [1]"], 0)      # (the facade stores the whole state on every event: the files are not read back to compare)
     big = " " * 8000
     steps = [{"set": {f"v{i}": "=1"}} for i in range(8)]
-    out, status, _ = one(steps, state={f"v{i}": big for i in range(8)})                  # eight values of 8 KB read back to compare: the arena holds only one at a time
+    out, status, _ = one(steps, state={f"v{i}": big for i in range(8)})
     assert status == 0 and len(out) == 8
 
 
@@ -779,3 +779,89 @@ def test_a_request_of_a_trigger_says_so_for_the_host_that_judges_it_by_who_asked
 def test_a_number_in_a_state_file_or_a_page_past_the_range_is_null_and_never_the_maximum():
     got = values(["=big", "=big == None", "=abs(big) > 1e99", "=small"], {"big": 1e99, "small": 5})
     assert got == [None, True, False, 5]      # (the file says 1e+99: the app sees nothing there; a literal in the expression still saturates)
+
+
+# ---- 7b: views. The `frame` event renders the view (the blocks in sight, then the title) as one JSON object; `cb view.N.KEY ENV` runs a callback that sees a row, an item or the fields
+def frame(view, state=None, data=None, title="T", on=None, ev="frame"):
+    """(the object `frame` printed, or the error text; the exit status)."""
+    files = ev_files(on or {}, state, data)
+    files["/app/def/view"] = pyjson.dumps(view)
+    if title is not None:
+        files["/app/def/title"] = pyjson.dumps(title)
+    files["/app/ev"] = f"app t\n{ev}\nnow 1700000000.5 0\nwhen \n"
+    files["/sys/req"] = b""
+    [(out, st)] = run(["app"], files)
+    out = out.encode("latin-1").decode("utf-8", "replace").strip()
+    return (pyjson.loads(out) if out.startswith("{") else out), st
+
+
+def test_a_frame_has_the_blocks_with_their_places_in_the_view_and_the_title():
+    got, st = frame([{"type": "text", "text": "=n + 1", "tone": "dim"}, {"type": "text", "text": "hi", "show": "=n > 5"}, {"type": "display", "text": '="a" + str(n)', "sub": None, "n": 2.5, "ok": True}],
+                    {"n": 2}, title='="T" + str(n)')
+    assert st == 0 and got == {"blocks": [{"type": "text", "text": 3, "tone": "dim", "id": 0}, {"type": "display", "text": "a2", "sub": None, "n": 2.5, "ok": True, "id": 2}], "title": "T2"}
+
+
+def test_each_makes_a_list_of_its_item_for_the_first_200_it_and_i():
+    got, st = frame([{"type": "table", "columns": ["a", "b"], "rows": {"each": "=xs", "item": {"id": "=it", "cells": ["=i", "=it * 2"]}}}], {"xs": list(range(250))})
+    rows = got["blocks"][0]["rows"]
+    assert st == 0 and len(rows) == 200 and rows[0] == {"id": 0, "cells": [0, 0]} and rows[199] == {"id": 199, "cells": [199, 398]}
+    got, _ = frame([{"type": "meters", "items": {"each": "=xs", "item": {"label": "=str(i) + str(it)", "value": 0.5}}}, {"type": "chart", "labels": {"each": "=ys", "item": {"each": "=it", "item": "=it + i"}}}], {"xs": ["a", "b"], "ys": [[1, 2], [3]]})
+    assert got["blocks"] == [{"type": "meters", "items": [{"label": "0a", "value": 0.5}, {"label": "1b", "value": 0.5}], "id": 0}, {"type": "chart", "labels": [[1, 3], [3]], "id": 1}]
+    assert frame([{"type": "chart", "labels": {"each": "=n", "item": "=it"}}], {"n": 3})[0]["blocks"][0]["labels"] == []      # (what is not a list gives none)
+
+
+def test_a_tree_holds_a_thousand_items_and_its_callbacks_keep_only_the_handler():
+    view = [{"type": "tree", "items": {"each": "=xs", "item": {"id": "=i", "label": "=it"}}, "on_click": {"on": "pick", "with": ["=id"]}, "on_toggle": {"on": "flip"}},
+            {"type": "table", "columns": ["a"], "rows": [["x"]], "on_row": {"on": "go", "with": ["=row"]}, "on_select": {"on": "s"}, "on_open": {"on": "o"}},
+            {"type": "form", "fields": [], "submit": {"on": "add", "with": ["=text"]}},
+            {"type": "buttons", "items": [{"label": "=l", "on_click": {"on": "press", "with": ["=l", 7, "=n + 1"]}}, {"label": "no", "on_click": {"on": "x"}}]}]
+    got, st = frame(view, {"xs": list(range(1100)), "l": "L", "n": 1})
+    b = got["blocks"]
+    assert st == 0 and len(b[0]["items"]) == 1000 and b[0]["on_click"] == {"on": "pick"} and b[0]["on_toggle"] == {"on": "flip"}
+    assert b[1]["on_row"] == {"on": "go"} and b[1]["on_select"] == {"on": "s"} and b[1]["on_open"] == {"on": "o"} and b[2]["submit"] == {"on": "add"}
+    assert b[3]["items"] == [{"label": "L", "on_click": {"on": "press", "with": ["L", 7, 2]}}, {"label": "no", "on_click": {"on": "x", "with": []}}]
+
+
+def test_a_pane_marker_that_is_shut_hides_the_blocks_behind_it_unevaluated_and_the_next_marker_opens_them():
+    view = [{"type": "text", "text": "a"}, {"type": "pane", "span": 6, "show": "=open"}, {"type": "text", "text": "=1 / 0", "show": "=1 / 0"}, {"type": "text", "text": "=1 / 0"}, {"type": "pane"}, {"type": "text", "text": "b", "show": "=False"}, {"type": "text", "text": "c", "span": "=3 + 4"}]
+    got, st = frame(view, {"open": False})
+    assert st == 0 and [(b["type"], b["id"]) for b in got["blocks"]] == [("text", 0), ("pane", 4), ("text", 6)] and got["blocks"][2]["span"] == 7
+    got, _ = frame(view[:2] + [{"type": "text", "text": "in"}], {"open": True})
+    assert [(b["type"], b["id"]) for b in got["blocks"]] == [("text", 0), ("pane", 1), ("text", 2)] and got["blocks"][1] == {"type": "pane", "span": 6, "id": 1}
+
+
+def test_a_failure_in_the_view_says_which_block_and_key_as_the_python_engine_does():
+    cases = [([{"type": "text", "text": "ok"}, {"type": "chart", "series": [{"name": "x", "values": "=1 / n"}]}], {"n": 0}, 'view.1 (chart) "series.0.values": division by zero; the expression is 1 / n'),
+             ([{"type": "table", "rows": {"each": "=xs", "item": [1, "=it.a.b"]}}], {"xs": [{"a": 1}]}, 'view.0 (table) "rows.item[0].1": '),
+             ([{"type": "table", "rows": {"each": "=nope", "item": []}}], {}, 'view.0 (table) "rows.each": '),
+             ([{"type": "text", "text": "x", "show": "=nope"}], {}, 'view.0 (text) "show": '),
+             ([{"type": "buttons", "items": [{"label": "a", "on_click": {"on": "h", "with": ["=1 / n"]}}]}], {"n": 0}, 'view.0 (buttons) "items.0.on_click.with": division by zero')]
+    for view, state, why in cases:
+        got, st = frame(view, state)
+        assert st == 1 and got["error"].startswith(why), got
+    got, st = frame([{"type": "text", "text": "x"}], {"n": 0}, title="=1 / n")
+    assert st == 1 and got["error"].startswith("the title: division by zero")
+    assert frame([{"type": "text", "text": "x"}], {"n": 0}, title='="a" + 1')[1] == 1
+
+
+def test_a_frame_that_is_too_big_fails_and_prints_nothing_else():
+    got, st = frame([{"type": "text", "text": "=s"}] * 20, {"s": "x" * 8000})
+    assert st == 1 and got == {"error": "this frame is too big"}
+
+
+def test_a_callback_computes_its_with_over_the_names_of_the_host_and_runs_its_handler():
+    view = [{"type": "table", "columns": ["a"], "rows": [], "on_row": {"on": "pick", "with": ["=row", "=i", "=id", "=n + i"]}},
+            {"type": "form", "fields": [], "submit": {"on": "add", "with": ["=text", "=done"]}}]
+    on = {"pick": {"args": ["r", "k", "id", "m"], "do": [{"set": {"got": "=[r, k, id, m]"}}]}, "add": {"args": ["t", "d"], "do": [{"set": {"got": "=[upper(t), d]"}}]}}
+    state = {"n": 10, "got": None}
+    assert go2(view, on, state, 'cb view.0.on_row {"row": ["a", 2.5], "i": 3, "id": "x7"}') == (['=got [["a",2.5],3,"x7",13]'], 0)
+    assert go2(view, on, state, 'cb view.1.submit {"text": "hi", "done": true}') == (['=got ["HI",true]'], 0)
+    out, st = go2(view, on, state, 'cb view.0.on_row {"i": 3}')
+    assert st == 1 and out[0].startswith("! the `with` of view.0.on_row: ") and "row" in out[0]
+    assert go2(view, on, state, 'cb view.1.on_row {}')[1] == 1 and go2(view, on, state, 'cb view.9.submit {}')[1] == 1
+    assert go2(view, {}, state, 'cb view.1.submit {"text": "a", "done": false}') == ([], 0)      # (a handler the app has not: nothing happens, as for a call)
+
+
+def go2(view, on, state, ev):
+    out, st, _ = go(on, state, extra={"/app/def/view": pyjson.dumps(view)}, ev=ev)
+    return out, st

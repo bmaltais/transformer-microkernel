@@ -786,6 +786,13 @@ def _tidy(out, fuel):
     return out
 
 
+def _tidied(v, fuel):
+    """`_tidy` applied to every object of a rendered value, the innermost first (the lane renders; `_render` tidies as it goes)."""
+    if isinstance(v, list):
+        return [_tidied(x, fuel) for x in v]
+    return _tidy({k: _tidied(x, fuel) for k, x in v.items()}, fuel) if isinstance(v, dict) else v
+
+
 def _cleaned(text):
     """The text of a reply as the state stores it: control characters out (not line ends and tabs), cut to TEXT_MAX."""
     return _cleaned_all(text)[:TEXT_MAX]
@@ -843,6 +850,7 @@ class Instance:
         self.started = -1       # the epoch `start` last ran in: a first read of an older epoch that was dropped is not made up for by it
         self._was = {}          # trigger index -> the `when` text last found true there (a reset, or a changed expression, counts as false)
         self.size, self._told = None, None      # the body's (cols, rows) the frontend last said; the size the handler `resized` last ran with (a reset or a new definition forgets it)
+        self._tokens = [0]      # what the app engine spent on this instance's events and frames (the kernel's: `KernelInstance`); a list so that a trial's instances share one count
 
     # -- the host's calls. `epoch` is the one `ticket()` gave when the host asked for what it hands back (None: the present one)
     @property
@@ -1219,6 +1227,15 @@ class Instance:
             walk(h["do"])
         return found
 
+    def fork(self):
+        """A copy at this moment with a state, frames and a lock of its own: what a trial fires one action on, so that each starts from the opened app and `start` runs once. The data, the
+        frame it shows and the count of the engine's tokens are shared: none of them is changed in place."""
+        with self._lock:
+            one = copy.copy(self)
+            one._lock = threading.RLock()
+            one.state, one._frames, one._was = copy.deepcopy(self.state), OrderedDict(self._frames), dict(self._was)
+            return one
+
     def _set_data(self, data):
         data, clean = data if isinstance(data, dict) else {}, {}
         for n in self.data:      # a source bound under a hundred names is cleaned once (the names are the definition's, the source's size is not)
@@ -1457,12 +1474,14 @@ class Instance:
         except ui_schema.UIError:
             return []
         if b["type"] in ("table", "form", "tree"):     # the values are computed now, from the cells, fields or item, not carried by the frame
-            call = tpl["submit" if b["type"] == "form" else which]
-            fuel = self._fuel()
-            args = [evaluate(w, names, fuel) if is_expr(w) else w for w in call.get("with", [])]
-        else:
-            args = cb.get("with", [])
-        return self._call(cb["on"], args, "event")
+            key = "submit" if b["type"] == "form" else which
+            return self._computed(cb["on"], tpl[key], names, f"view.{block}.{key}")
+        return self._call(cb["on"], cb.get("with", []), "event")
+
+    def _computed(self, name, call, names, where):
+        """The handler of a callback whose values see `names` (the row, the item, the fields): its `with` computed now."""
+        fuel = self._fuel()
+        return self._call(name, [evaluate(w, names, fuel) if is_expr(w) else w for w in call.get("with", [])], "event")
 
     def _moved(self, tree, it) -> bool:
         """True when the item `it` of a tree of an older frame is not as the frame now shows it (open or shut another way, a leaf now, or out of sight): a toggle asks to flip
@@ -1527,23 +1546,27 @@ class Instance:
             self._path.pop()
         return _tidy(out, fuel)
 
+    def _parts(self, env, fuel):
+        """(title, blocks) of the view over `env`: the blocks in sight, each with its place in the view as `id`."""
+        d, blocks, closed = self.defn, [], False
+        for n, tpl in enumerate(d.get("view", [])):
+            self._path = [f"view.{n} ({tpl['type']})"]
+            if tpl["type"] == "pane":      # a marker whose `show` is false hides itself and the blocks after it, up to the next marker: they are not even evaluated
+                closed = off = "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
+            else:
+                off = closed or "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
+            if off:
+                continue
+            b = self._render({k: x for k, x in tpl.items() if k != "show"}, env, fuel)
+            blocks.append({**b, "id": n})
+        self._path = []
+        return self._render(d["title"], env, fuel), blocks
+
     def _build(self):
         env, fuel, d = {**self.state, **self.data, "now": self._clock()}, self._fuel(), self.defn
         self._path = []
         try:
-            blocks, closed = [], False
-            for n, tpl in enumerate(d.get("view", [])):
-                self._path = [f"view.{n} ({tpl['type']})"]
-                if tpl["type"] == "pane":      # a marker whose `show` is false hides itself and the blocks after it, up to the next marker: they are not even evaluated
-                    closed = off = "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
-                else:
-                    off = closed or "show" in tpl and not self._eval(tpl["show"], env, fuel, "show")
-                if off:
-                    continue
-                b = self._render({k: x for k, x in tpl.items() if k != "show"}, env, fuel)
-                blocks.append({**b, "id": n})
-            self._path = []
-            title = self._render(d["title"], env, fuel)
+            title, blocks = self._parts(env, fuel)
             if not blocks:
                 blocks = [{"type": "text", "text": NEEDS_DESKTOP if "view" not in d else "(nothing to show)", "id": 0}]
             measure(blocks, FRAME_MAX)
@@ -1579,13 +1602,16 @@ class Instance:
 
 ACTIONS_MAX = 64          # distinct things a trial fires at most: what a definition asks of the layer's lock is bounded by us, not by its size
 TRIAL_SECONDS = 2.0       # a trial that takes longer refuses the app: seconds of this thread's own work, so a loaded machine refuses nobody
-TRIAL_WALL = 5.0          # and of a kernel app (its work is the lane's, not this thread's): seconds of the clock on the wall, so a trial never holds the lane and the turn that installs the app for long
+TRIAL_TOKENS = 150_000_000      # and of a kernel app (its work is the lane's, not this thread's): tokens of the app engine in all (about 3 s of the lane), counted by the lane, so a loaded machine refuses nobody and a trial never holds the lane and the turn that installs the app for long
 
 
 class KernelInstance(Instance):
     """An app whose events run in the kernel (the `app` builtin, in the lane engine: tmk/applane.py) instead of in `_exec`. The host's calls, the state, the epochs, the trust and the
     `Effect`s are the same, so the Desktop does not know which engine it has (`make_instance`): an event is posted as a snapshot of the state and the definition, and what it
-    printed and requested is turned back into the state and the effects here. The expressions of the view and the title still run in Python (`_build`)."""
+    printed and requested is turned back into the state and the effects here. The frame is rendered in the kernel too (the `frame` event, `_parts`); `_tidy`, `_rows` and `_tree` stay here, as does everything that checks the frame."""
+
+    _ahead = True      # a click's event prints the frame that follows it (a trial turns it off: it looks at one frame in all)
+    _pre = None      # (state, data, definition, title, blocks, now): the frame the last click's event printed, good while those three are still the ones it was drawn from
 
     def _opening(self):
         triggers = self.defn.get("triggers")
@@ -1598,15 +1624,39 @@ class KernelInstance(Instance):
         return self._event(f"fire {index}", "tick", False, fire=True)
 
     def _resume(self, rest):
-        return self._event(f"resume {rest.name} {rest.path} {json.dumps(rest.args)}", "event", rest.attended)
+        return self._event(f"resume {rest.name} {rest.path} {json.dumps(rest.args)}", "event", rest.attended, frame=self._ahead)
 
     def _call(self, name, args, origin, until=None, fuel=None):
+        return self._run(name, f"call {name} {json.dumps(args)}", origin)
+
+    def _computed(self, name, call, names, where):
+        return self._run(name, f"cb {where} {json.dumps({k: v for k, v in names.items() if k != 'now'})}", "event")
+
+    def _run(self, name, event, origin):
         if name not in self.defn.get("on", {}) and not self.defn.get("triggers"):
             self._dirty = True
             return []
-        return self._event(f"call {name} {json.dumps(args)}", origin, origin == "event", own=name in self.defn.get("on", {}))
+        return self._event(event, origin, origin == "event", own=name in self.defn.get("on", {}), frame=self._ahead and origin == "event")
 
-    def _event(self, event, origin, attended, fire=False, own=False) -> list:
+    def _parts(self, env, fuel):
+        """The frame is rendered in the lane (`frame`: the template, the expressions and `each`); what drawing needs of it is done here, as `_render` does for each object: `_tidy`. The frame that the
+        event of a click printed with it (`_event`, `frame`) is the one when the state, the data and the definition are still those it was drawn from: one run of the lane for a click."""
+        from . import applane
+        pre, self._pre = self._pre, None
+        if pre and pre[0] is self.state and pre[1] is self.data and pre[2] is self.defn and int(self._clock()) == int(pre[5]):      # (a frame is of its second: `now` is part of what it was drawn from; the same second, not under one: a clock showing seconds)
+            return _tidied(pre[3], fuel), _tidied(pre[4], fuel)
+        now = self._clock()
+        try:
+            out = applane.lane().run(applane.snapshot(self.name, "frame", self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff))
+        except applane.LaneError as e:
+            self._tokens[0] += applane.LIMIT      # (an event that ran past the limit or timed out cost the whole limit: a trial's budget counts it)
+            raise Late(str(e)) from None      # (the engine's time or state is no fault of the definition: the last good frame stays)
+        self._tokens[0] += out.tokens
+        if out.error:
+            raise ExprError(out.error)
+        return _tidied(out.title, fuel), _tidied(out.blocks, fuel)
+
+    def _event(self, event, origin, attended, fire=False, own=False, frame=False) -> list:
         """One event in the lane, as `_call`, `_fire` and `_whens` do it: the variables it set are stored, a failure (its own, or a trigger's) shown, the `when` bits kept, and what it
         asked of the host made into effects. A failed event changes nothing; a failed trigger took back its own work in the kernel. `fire`: the triggers it names run, no handler
         (an `at: open` or an `every`); `own`: the handler it names exists, and its success takes away the error of the origin."""
@@ -1615,9 +1665,11 @@ class KernelInstance(Instance):
         now = self._clock()
         bits = "".join("1" if "when" in t and self._was.get(n) == t["when"] else "0" for n, t in enumerate(triggers))
         try:
-            out = applane.lane().run(applane.snapshot(self.name, event, self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff, bits if "1" in bits else ""))
+            out = applane.lane().run(applane.snapshot(self.name, event, self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff, bits if "1" in bits else "", frame))
         except applane.LaneError as e:
+            self._tokens[0] += applane.LIMIT
             return self._fail(origin, e)
+        self._tokens[0] += out.tokens
         if out.error:
             return self._fail(origin, out.error)
         try:
@@ -1626,6 +1678,8 @@ class KernelInstance(Instance):
                 self._store({**self.state, **out.sets})
         except (ExprError, ui_schema.UIError) as e:
             return self._fail(origin, e)
+        if frame and out.blocks is not None:      # (an event asked for the frame that follows it: it is kept for the next look, while nothing else has changed)
+            self._pre = (self.state, self.data, self.defn, out.title, out.blocks, now)
         rising = False
         for n, t in enumerate(triggers if out.when is not None else ()):
             if "when" in t:
@@ -1730,19 +1784,23 @@ def trial(defn) -> list:
     """Problems (plain sentences; empty = fine) found by opening the app with sample data and with every binding None, drawing it, ticking twice, telling it two body sizes,
     and firing everything a user can click or press (once per distinct handler and arguments) and every `ready`. Runs nothing outside: effects are
     dropped. It runs under a layer's lock, so the work is bounded: TRIAL_SECONDS of the thread's CPU in all (every fuel carries the limit, so no step runs on past it
-    by more than itself), and the app is refused when it takes longer."""
+    by more than itself), and for an app of the kernel engine TRIAL_TOKENS of the engine, and the app is refused when it takes longer. The kernel engine opens the app once for each
+    data and tries each action on a copy of it, as an event alone (its frames are dear: one for each step of the sequence above and one after every action in order)."""
     try:
         validate_app(defn)
     except AppError as e:
         return [str(e)]
-    problems, end = [], time.thread_time() + TRIAL_SECONDS
-    wall = time.monotonic() + TRIAL_WALL if kernel_engine() or needs_kernel(defn) else float("inf")
+    problems, end, tally = [], time.thread_time() + TRIAL_SECONDS, [0]
+    kernel = kernel_engine() or needs_kernel(defn)
     try:
         for label, data in (("with sample data", {n: SOURCES.get(s) for n, s in bindings(defn).items()}), ("with no data", {n: None for n in bindings(defn)})):
-            found = _try(defn, data, end, wall)
+            if kernel and label == "with no data" and not data:      # (an app that binds nothing has one try: the kernel engine's are dear)
+                continue
+            found = _try(defn, data, end, tally, kernel)
             problems += [f"{label}: {p}" for p in found if f"{label}: {p}" not in problems]
     except _TooLong:
-        problems.append(f"trial: it took more than {TRIAL_SECONDS:g} seconds to try, so the app does too much; make its view or its handlers smaller")
+        took = f"{TRIAL_TOKENS // 1_000_000} million steps of the app engine" if tally[0] > TRIAL_TOKENS else f"{TRIAL_SECONDS:g} seconds"
+        problems.append(f"trial: it took more than {took} to try, so the app does too much; make its view or its handlers smaller")
     except Exception as e:  # noqa: BLE001 - a trial must answer, whatever is wrong with the definition
         problems.append(f"trial: failed with {type(e).__name__}: {str(e)[:100]}")
     return problems[:8]
@@ -1756,12 +1814,20 @@ def _shown(inst):
         return inst._cur
 
 
-def _try(defn, data, end, wall):
+def _where(act):
+    return f"key {act['key']}" if "key" in act else f"block {act['block']}" + (f" item {act['item']}" if "item" in act else "")
+
+
+def _try(defn, data, end, tally, kernel):
+    def over():
+        return time.thread_time() > end or tally[0] > TRIAL_TOKENS
+
     def fresh():
         """(a new instance, opened; what it asked for in opening)"""
-        if time.thread_time() > end or time.monotonic() > wall:
+        if over():
             raise _TooLong
         inst = make_instance("trial", defn, clock=lambda: _SAMPLE_NOW, checked=True, cap=end)       # the same limit is in every fuel: no step runs on past it
+        inst._tokens, inst._ahead = tally, False
         return inst, inst.start(data) + inst.opened()
 
     def error(inst):
@@ -1770,9 +1836,17 @@ def _try(defn, data, end, wall):
         got = _shown(inst)["error"]
         if got and inst._late:
             got = _shown(inst)["error"]
-        if got and (time.thread_time() > end or time.monotonic() > wall):
+        if got and over():
             raise _TooLong
         return got
+
+    def judge(inst):
+        """What an event alone did to `inst`: the kernel engine's own failure (it draws no frame here), the others' frame's."""
+        if not kernel:
+            return error(inst)
+        if over():
+            raise _TooLong
+        return inst.error or ""
 
     def answer(inst, effects):
         """Answers every request in `effects` with a sample text (and fails it with a sample sentence when it has a `failed`), and does the same for the requests
@@ -1784,13 +1858,13 @@ def _try(defn, data, end, wall):
                 left -= 1
                 for how in (lambda fx=fx: inst.reply(fx, "sample text", None), lambda fx=fx: inst.refused(fx, "sample problem", None) if fx.failed else []):
                     queue += how()
-                    if why := error(inst):      # (the next call would take the error away)
+                    if why := judge(inst):      # (the next call would take the error away)
                         return why
             elif fx.kind == "run":      # a visible line that ran, and one that did not: what is behind it, and its `failed` handler
                 left -= 1
                 for how in (lambda fx=fx: inst.resume(fx.then, None), lambda fx=fx: inst.refused(fx, "sample problem", None) if fx.failed else []):
                     queue += how()
-                    if why := error(inst):
+                    if why := judge(inst):
                         return why
         return ""
 
@@ -1802,23 +1876,37 @@ def _try(defn, data, end, wall):
             asked = inst.resized(*((120, 40) if step.endswith("wide") else (14, 3)))
         if why := error(inst) or answer(inst, asked):
             return [f"{step}: {why}"]      # one problem is enough: every action below would repeat it
-    found = []
-    for act in _actions(_shown(inst), defn):
-        one, _ = fresh()
+    found, acts = [], _actions(_shown(inst), defn)
+    rev = _shown(inst)["rev"]
+
+    def copy_of():
+        """The app as it was opened (and drawn): a fork of `inst` for the kernel engine, which runs `start` once; a new instance for the others."""
+        if kernel and over():
+            raise _TooLong
+        return inst.fork() if kernel else fresh()[0]
+
+    for act in acts:
+        one = copy_of()
         why = answer(one, one.event(_shown(one)["rev"], **act))
-        one.tick(data)
-        if why or (why := error(one)):
-            where = f"key {act['key']}" if "key" in act else f"block {act['block']}" + (f" item {act['item']}" if "item" in act else "")
-            found.append(f"{where}: {why}")
+        if not kernel:
+            one.tick(data)
+        if why or (why := judge(one)):
+            found.append(f"{_where(act)}: {why}")
     for var in sorted(inst._into())[:ACTIONS_MAX]:
-        one, _ = fresh()
+        one = copy_of()
         one.result(var, "sample text")
-        if why := error(one):
+        if why := judge(one):
             found.append(f"result of {var}: {why}")
     for index, _ in inst.timers():
-        one, _ = fresh()
-        if why := answer(one, one.timer(index)) or error(one):
+        one = copy_of()
+        if why := answer(one, one.timer(index)) or judge(one):
             found.append(f"timer {index}: {why}")
+    if kernel and acts and not found:      # the actions one after the other on one app, drawn once at the end (a state that only they make together)
+        for act in acts:
+            if why := answer(inst, inst.event(rev, **act)) or judge(inst):
+                return [f"{_where(act)}, after the others: {why}"]
+        if why := error(inst):
+            found.append(f"after every action in turn: {why}")
     return found
 
 
