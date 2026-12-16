@@ -222,11 +222,12 @@ def _line_problem(wants, step, tools, writers=(), fills=FILLS) -> str:
     refused = [P.refusal(line) for line in lines]
     if all(refused):      # whatever the app puts in it; `> {path}` is refused for an empty path only, and the shell says so then
         return f"the shell refuses it: sh: {refused[0]}"
+    cwd = ("/",) if "/" in wants.read else ()      # nobody knows where the shell stands when an app runs a line, so a path must be a full one; unless it may read the whole disk (a file manager): then a path that does not start with / is some place inside it, and its writes are still held to `write`
     for line in lines:
-        try:      # cwd=(): nobody knows where the shell stands when an app runs a line, so a path must be a full one
-            fx = P.check_line(wants, line, (), tools, writers=writers)
+        try:
+            fx = P.check_line(wants, line, cwd, tools, writers=writers)
         except P.Denied as e:
-            fx = P.line_effects(line, (), tools, writers=writers)
+            fx = P.line_effects(line, cwd, tools, writers=writers)
             return f"{e}" + ("; write full paths, such as /tmp/notes" if "relative path" in fx.opaque else "" if fx.opaque or fx.splice
                              else "; a command you grew goes in tools under [permissions]" if fx.code else "; say so under [permissions] in app.toml")
         if "into" in step and (why := "it would write files" if fx.writes or fx.writer else P.quiet_problem(line)):

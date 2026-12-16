@@ -1,0 +1,13 @@
+# Viewer: made inside tmk and exported by tools/tmk-export. Comment what is not plain.
+
+[app]
+name = "mdview"
+version = "1.0.0"
+summary = "A file viewer with one tab per file: Markdown rendered, text wrapped, code with line numbers, JSON pretty, CSV as a table. Double-click a file in Files, or type a path."
+title = "Viewer"
+
+[permissions]
+host = false
+ask = false
+# It shows any file the person opens (the path is a state variable), and polls the hand-over file of mdsend.
+read = [ "/" ]

@@ -1,0 +1,15 @@
+# Files: made inside tmk and exported by tools/tmk-export. Comment what is not plain.
+
+[app]
+name = "files"
+version = "1.0.0"
+summary = "A Finder-style file browser: columns, list and icons, sidebar, path bar, search, preview. One click selects (a folder shows its contents in the next column), a double-click opens."
+title = "Files"
+
+[permissions]
+host = false
+ask = false
+# A file manager reads and changes any file the person points it at, so it asks for the whole disk (the gate judges every line it runs all the same).
+read = [ "/" ]
+write = [ "/" ]
+tools = [ "cp", "mdsend", "mv" ]

@@ -1,0 +1,20 @@
+[on.load]
+do = [ { set = { freshp = "=want" } }, { into = "fresh", run = "cat {want}" }, { set = { want = "" } } ]
+
+[on.openp]
+args = [ "path" ]
+do = [ { set = { freshp = "=path" } }, { into = "fresh", run = "cat {path}" } ]
+
+[on.poll]
+do = [ { into = "incoming", run = "cat /tmp/mdq.txt" } ]
+
+[on.tick]
+do = [ { into = "incoming", run = "cat /tmp/mdq.txt" } ]
+
+[[triggers]]
+at = "open"
+on = "poll"
+
+[[triggers]]
+on = "load"
+when = "=want != ''"

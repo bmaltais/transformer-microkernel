@@ -160,6 +160,7 @@ class _Win:
         self.test = False                              # a brain's `use` works this window (`Desktop.using`): a copy of an app's state beside the person's own window of it, never saved, closed when the use ends
         self.lines, self.held = [], []                 # visible lines whose steps wait for them (`Effect.then`), from the click to the end of their turn; the one that the cockpit holds for :approve (both under Desktop._rlock)
         self.kept, self.failed = {}, None              # the text of each state file as last read or written (the state writer's); the state a refused save could not write (told once, not tried again until it changes)
+        self.given = None                              # (what an opener gave while it loaded: `Desktop._give` takes it when the load is done)
         self.loading = False                           # opened while the state writer or a run had the files: its `Load` has not taken them yet; it saves nothing, takes no input and runs no clock before
         self.out, self.fails = [], 0                   # the requests this window has out (`_Out`, oldest first, under Desktop._rlock); failures in a row that were answered by asking again
 
@@ -669,6 +670,19 @@ class Desktop:
                 else:
                     self._save(win)
         return win.id
+
+    def _give(self, w, given, trust):
+        """An app's `{"open": NAME, "with": {...}}` after the open: the text goes to the variables of the opened app's state that hold text, at the trust of the app that gave it (`Instance.given`),
+        and its `when` triggers look. A window that is still loading its saved state takes it after the load (the load would overwrite it). A pin is no app and takes nothing."""
+        if w is None or w.kind != "app":
+            return
+        if w.loading:
+            w.given = (given, trust)
+            return
+        effects, skipped = w.inst.given(dict(given), trust)
+        if skipped:
+            self._note(f"{w.name} has no text variable {', '.join(skipped)}: not set")
+        self._after(w, effects)
 
     def _room(self, name, evict=True):
         """Room for a window of `name`, which is there already or is made now. At the cap the oldest card (a drawn UI or a pin: it opens again from its UI or its pin) closes
@@ -1293,6 +1307,8 @@ class Desktop:
             elif fx.kind == "open":
                 try:
                     self.open(fx.text, install=False, own=own)      # (an app's own click opens a pin that is the user's too)
+                    if fx.given:
+                        self._give(self._named(fx.text), fx.given, fx.trust)
                 except ValueError as e:
                     self._note(f"{w.name}: {e}")
             elif fx.kind == "close":      # what the app asked before is still its own: the last turn's guard closes the window once it passes
@@ -1644,6 +1660,9 @@ class Desktop:
             w.kept, w.loading = {k: t for k, (t, _) in saved.items()}, False
         self._wake.set()      # (its clock and timers were left out while it loaded)
         self._after(w, effects, True)
+        if w.given:
+            given, w.given = w.given, None
+            self._give(w, *given)
 
     def reread(self, names):
         """A line typed in the cockpit wrote, removed or moved state files of these apps: their open windows take them (no handler runs), and the writer's record of the files is theirs."""

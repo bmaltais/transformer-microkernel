@@ -16,7 +16,8 @@ Steps (at most 50 per event, `if` nested 5 deep): {"set": {var: value|"=expr"}} 
   its own to a brain, with any number out at once; the text is up to 2,000 characters over several lines, a value in it keeps any character up to 8,192 and 32,000
   in all; the answer comes back through `reply` (`Instance.reply`: handler h takes the answer's text, then the `with` values as they were when the request
   was made), else `ready` as for run; a failure through `failed` (the reason, then its values), else as an error in the window; a new request with the same
-  into replaces the one out) | {"open": app} | {"close": true}. `{name}` is a state variable or argument; in `run` a value with a space or a shell character (`; | < > &`, a quote, a backslash, `#`) is passed as one quoted word (`ui_schema.resolve_callback`).
+  into replaces the one out) | {"open": app} or {"open": app, "with": {var: "text" or "=expr"}} (up to 8 variables of the opened app's state, each a text of at most 4,096 characters:
+  the host sets only the ones the opened app declares as text, at the trust of this app, then its `when` triggers look; Desktop.give) | {"close": true}. `{name}` is a state variable or argument; in `run` a value with a space or a shell character (`; | < > &`, a quote, a backslash, `#`) is passed as one quoted word (`ui_schema.resolve_callback`).
   In `tick`, `start`, `resized`, a trigger's handler and a reply or failed handler only set, if, run with into and requests; in `ready` (which takes the variable's name,
   or nothing) only set, if and requests. No `ask` and no request in an app that binds host.* data or has a `line` (a visible line is in the next prompt, and host data or a typed line's output must not be there).
   `start` runs at open (else `tick` does). `resized` takes two values, `cols` and `rows`, the room of the window's body in characters (its width in columns and its
@@ -82,7 +83,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import ui_schema
+from . import requests, ui_schema
 from .security import Trust
 
 DEF_MAX = STATE_MAX = 64 * 1024
@@ -184,6 +185,7 @@ class Effect:
     failed: tuple | None = None
     attended: bool = field(default=False, compare=False)
     then: Resume | None = field(default=None, compare=False, repr=False)      # a visible `run`: the steps of its handler behind it, which wait until the line has run (`Instance.resume`)
+    given: tuple = ()      # an open with: ((variable, text), ...) for the opened app's state (`Instance.given`)
 
 
 @dataclass
@@ -405,7 +407,7 @@ class _Check:
             kind = next((k for k in ("set", "if", "run", "ask", "fetch", "open", "close") if k in s), None)
             if kind is None:
                 _fail(w, "a step is set, if, run, ask, fetch, open or close")
-            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into", "failed"}, "ask": {"ask", "into", "reply", "failed", "attach"}, "fetch": {"fetch", "into", "reply", "failed"}}.get(kind, {kind}), w)
+            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into", "failed"}, "ask": {"ask", "into", "reply", "failed", "attach"}, "fetch": {"fetch", "into", "reply", "failed"}, "open": {"open", "with"}}.get(kind, {kind}), w)
             request = kind in ("ask", "fetch") and ("into" in s or "reply" in s)      # else a visible turn of the user's
             if kind == "fetch" and not request:
                 _fail(w, "fetch needs into or reply: where the page goes")
@@ -450,6 +452,16 @@ class _Check:
             elif kind == "open":
                 if not isinstance(s["open"], str) or not NAME.fullmatch(s["open"]):
                     _fail(w, "open needs an app name")
+                if "with" in s:      # the text for variables of the opened app's state: which ones it has is for the host to say when it opens
+                    given = s["with"]
+                    if not isinstance(given, dict) or not 0 < len(given) <= requests.WITH_MAX:
+                        _fail(w, f"with is an object of 1 to {requests.WITH_MAX} variables of the opened app, each a text or an expression")
+                    for var, v in given.items():
+                        if not VAR.fullmatch(var):
+                            _fail(w, f"with: {var!r} is not a variable name")
+                        self.value(v, names, f"{w}.with.{var}")
+                        if not (isinstance(v, str) or is_expr(v)):
+                            _fail(w, f"with.{var}: a text or an expression (a number or a list is not text)")
             elif s["close"] is not True:
                 _fail(w, "close is true")
 
@@ -1134,6 +1146,27 @@ class Instance:
                 raise AppError(f"tmk.set: not plain JSON, or the state would pass {STATE_MAX // 1024} KB") from None
             self._dirty = True
 
+    def given(self, values, trust) -> tuple:
+        """What an opener gave this app (`{"open": app, "with": {variable: text}}`): (the effects of the triggers that looked, the names that were not set). Only a variable the
+        definition declares with a text value (its start value is text) is set, to the text cleaned and cut as a reply's is (at most requests.WITH_TEXT); nothing else runs, no handler
+        is called and the opener names no handler: what this app does with the new value is its own `when` triggers' (they look once after the set). What the opener touched
+        lowers this instance (`lower`), so the reads its triggers then make are judged at the opener's trust."""
+        with self._lock:
+            if self._closed or not isinstance(values, dict):
+                return [], []
+            self.lower(trust)
+            declared = self.defn.get("state", {})
+            put = {k: _cleaned(v)[:requests.WITH_TEXT] for k, v in values.items() if isinstance(k, str) and isinstance(v, str) and isinstance(declared.get(k), str)}
+            skipped = [_sentence(k)[:24] for k in values if k not in put]
+            if not put:
+                return [], skipped
+            try:
+                self._store({**self.state, **put})
+            except ExprError as e:
+                return self._fail("tick", e), skipped
+            self._dirty = True
+            return (self._event("fire ", "tick", False, fire=True) if self.defn.get("triggers") else []), skipped
+
     def line(self, epoch, lifted=False) -> str:
         """The state variable that a line typed in this window's bar goes into (`line_out`), when the window may run one: the app has a `line`, the entry is not web
         (web text never gives a face, so never a line: checked again here, unless the security level lifts it: `lifted`), the instance is open and `epoch` is the one the page was drawn in (a stale page is
@@ -1543,7 +1576,7 @@ class Instance:
             return Effect("ask", text, "", e, t)
         if r.verb in ("ask", "fetch"):
             return Effect("request" if r.verb == "ask" else "fetch", text, a.get("into", ""), e, t, tuple(a.get("attach", ())), call["reply"], call["failed"], attended)
-        return Effect(r.verb, text if r.verb == "open" else "", "", e, t)
+        return Effect(r.verb, text if r.verb == "open" else "", "", e, t, given=tuple(a.get("with", {}).items()))
 
 
 def trial(defn) -> list:

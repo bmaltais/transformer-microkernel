@@ -196,6 +196,15 @@ def test_a_line_the_kernel_refuses_only_for_an_empty_value_is_accepted(counter):
     assert "the shell refuses it" in appspec._line_problem(P.DEV, {"run": "echo {path} | | cat"}, ())
 
 
+def test_an_app_that_may_read_the_whole_disk_may_take_a_path_from_a_slot_but_its_writes_stay_held_to_what_it_says(counter):
+    """A file manager's paths come from its state: with read = ["/"], a path that does not start with / is a place inside it; what it may write is still what [permissions] says."""
+    from dataclasses import replace
+    reader = replace(P.CEILING, name="t", summary="t", read=("/",), write=("/tmp",), build=False)
+    assert appspec._line_problem(reader, {"run": "ls {dir}"}, ()) == "" and appspec._line_problem(reader, {"run": "cat {path}"}, ()) == ""
+    assert "it may write" in appspec._line_problem(reader, {"run": "rm {path}"}, ())
+    assert "write full paths" in appspec._line_problem(replace(reader, read=("/tmp",)), {"run": "ls {dir}"}, ())
+
+
 def test_a_quiet_line_only_reads_and_a_nested_step_is_found_too(counter):
     run(counter, "echo 1 > /tmp/x", into=True)
     assert "a line with into only reads: it would write files" in refused(counter)
