@@ -1,0 +1,30 @@
+# GitHub Copilot CLI 1.0.124 as a brain, measured 2026-12-16 (workbench: agent-cli-probe.md).
+# THE TOOL LOCK: `--available-tools` with no value does NOT turn tools off; an allowlist of a name that does not exist does, with the
+# deny rules as a second line. Offered only after `probe` answers NONE and a request to run `ls` shows no tool event (AgentBrain.check).
+# The system text goes in an agent file of the empty cwd (`tools: []`), the prompt on stdin (no size limit; a word of argv has 128 KB).
+exe = "copilot"
+parser = "copilot-jsonl"               # Copilot's own JSONL: the answer, the model that answered, the output tokens and the credits
+argv = ["{exe}", "--agent", "brain"]
+stdin = true
+files = { ".github/agents/brain.agent.md" = "---\ndescription: tmk brain, no tools\ntools: []\n---\n{system}\n" }
+tools_off = ["--available-tools=nosuchtool", "--deny-tool=shell", "--deny-tool=write", "--deny-tool=read", "--deny-tool=url", "--deny-tool=memory",
+             "--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user", "--disallow-temp-dir", "--no-auto-update"]
+format = ["--output-format", "json"]
+model_argv = ["--model", "{model}"]
+effort_argv = ["--reasoning-effort", "{effort}"]
+env = { COPILOT_AUTO_UPDATE = "false" }
+# `auto` is Copilot Fusion: it picks a model per task from the ones the plan allows, 10% cheaper than naming one, and the JSONL names the one that answered.
+model = "auto"
+models = ["auto", "mai-code-2-flash", "mai-code-2", "gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-5.3-codex", "claude-haiku-5.5", "claude-sonnet-5.5",
+          "claude-sonnet-5", "gemini-4-hydrogen", "grok-4.7", "kimi-k3.1-pro"]      # the catalog of a Pro account (2026-12-16); a CLI lists none itself
+efforts = ["none", "low", "medium", "high", "xhigh", "max"]      # `minimal` is no catalog model's; a model that takes fewer is below
+credit_usd = 0.01                      # one AI credit is one US cent (GitHub's billing page); the JSONL counts nano-credits
+probe = "List the exact names of every tool or function you can call, one per line. If you have none, reply exactly: NONE."
+[model_efforts]
+auto = []                              # not tried with auto: none is sent
+"claude-haiku-4.5" = []
+"mai-code-1.1-flash" = ["low", "medium", "high"]
+"gpt-5.3-codex" = ["low", "medium", "high", "xhigh"]
+"gemini-4-hydrogen" = ["low", "medium", "high", "xhigh"]
+"grok-4.7" = ["low", "medium", "high", "xhigh"]
+"kimi-k3.1-pro" = ["low", "high", "max"]

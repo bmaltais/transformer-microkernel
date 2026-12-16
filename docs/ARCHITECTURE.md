@@ -578,6 +578,25 @@ model or effort (`_Live.model`, `.effort`; a call's own choice counts as the bra
 `:clear` also empties the recent turns (they would bring the old talk back); the screen, files, facts, reflexes and typed history stay. The fact /sys/scores.json (the app `brains`) shows a row per (task type, brain) of the outcome log (tries, passes, calls corrected, times down, average seconds), a row per conversation, and the model and effort each brain uses.
 Sleep, `:evolve` and every other background call are one-shot and never use a conversation.
 
+**Agent CLIs (`kind = "agent-cli"`, P2; `AgentBrain`, `ClaudeBrain`).** One kind runs a CLI from a profile, a data file of the repo: `packs/brains/agents/NAME.toml` (claude, grok, copilot). `kind = "claude"` is `agent-cli` with `profile = "claude"`. A profile holds `exe`, `argv` (first word `{exe}`; holes `{system} {prompt} {model} {effort}`), `tools_off` (the words that turn every tool off), `format` (the output words; `check_format` for the self-check), `model_argv` and `effort_argv` (added only when a model or an effort is in play), `env` (set on top of ours), `files` (name to text, written into the empty temporary cwd with the holes filled; a text too big for one word of a command line goes in a file or on `stdin = true`), `parser` (`json`: one object with `result`, `usage`, `modelUsage`; `claude-stream-json`: the `result` event; `copilot-jsonl`: Copilot's events), `models`, `model` (the default), `efforts` and `model_efforts` (tmk's words round up to what the model takes: the highest otherwise, none sent for an empty list), `probe` (the self-check's question) and `credit_usd`. The call is made in an empty folder, nothing is read from the person's folders by the CLI, and the output is read only as the brain's text: what the answer may do is still `tmk/actions.py`. A profile with `live` (claude: one process kept open for a conversation) is `ClaudeBrain`; every other is an `AgentBrain`, whose conversation sends the record each time. A person's own profile under `/etc/brains/agents` is not built yet; only the shipped ones run.
+
+**The self-check, per CLI version.** The tool locks of grok and copilot are fragile (grok's `--tools ""` and an unknown name turn ALL tools on; copilot's bare `--available-tools` too), so a profile with a `probe` is never used before `AgentBrain.check` passes. At the first call it asks the CLI for its version, then (unless the verdict kept in `agent-checks/NAME.json` of the state dir is for this version, this exe and this exact profile) asks: to list its tools (NONE is the pass, asked up to `ASKS` times because a model with no tools sometimes lists the names it knows), and to run `ls`; each run is in the check's output format, where a tool is an event. A tool event anywhere (`tool_events`: an object whose `type` starts with `tool`, or a non-empty `toolRequests`) fails it. A pass or a fail is kept for the version; a call that could not run (not signed in, not installed) is no verdict and is asked again. A failed check leaves the brain off: its calls fail with one line that says why and how to ask again. Every call of such a brain also refuses an output that shows a tool event, and ends the brain. No tokens or login files of a CLI are read: a CLI that is not signed in fails with its own words.
+
+The entry lines (brains.toml, or `/etc/brains/NAME` typed; the profile names the program, so these are endpoint keys: a typed line):
+
+    [[brain]]                               # Copilot Fusion (`auto`) picks a model per task and names the one that answered (the outcome log records it)
+    name = "copilot"
+    kind = "agent-cli"
+    profile = "copilot"                     # model = "auto" by default; a named model is in the profile's `models`
+    cost = 0.3                              # relative; copilot counts credits (1 credit = $0.01, taken from the JSONL), the plan has a monthly allowance
+    [[brain]]                               # grok: a SuperGrok subscription; the `total_cost_usd` it reports is an API-equivalent figure, not a charge
+    name = "grok"
+    kind = "agent-cli"
+    profile = "grok"                        # model = "grok-4.7"; effort rounds to low..xhigh (grok-4.5: low..high)
+    cost = 1.0
+
+`AgentBrain.answered` is the model that answered the last call (a name that matches `_MODEL_NAME`, or nothing); the cockpit writes it in the outcome log's model column when the brain says one, in place of the model asked (`auto`).
+
 ### The brain service (tmk/brainservice.py, [#68](https://github.com/bmaltais/transformer-microkernel/issues/68))
 
 The brain is a service of the system and apps are its clients. A client hands `BrainService.submit` a `Request` (its name, a message, up to 4 files, the hosts it names, its trust, whether the user's hand made it,

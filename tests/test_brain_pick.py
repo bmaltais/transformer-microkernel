@@ -82,6 +82,13 @@ def test_a_good_answer_is_used_with_its_model_and_effort(make):
     assert outcomes(ck) == [("b", "command", "ok")] and ck.outcomes.files()["log"].split()[4:6] == ["opus", "high"]
 
 
+def test_the_log_names_the_model_that_answered_when_the_brain_says_so(make):
+    a = Brain("a", [reply(say="from a")])
+    a.answered = "mai-code-2-flash"      # an agent CLI (copilot's `auto`) names the model it routed to
+    ck, _ = make("a - -", a)
+    assert ck.submit("tell me a joke")["ok"] and ck.outcomes.files()["log"].split()[4] == "mai-code-2-flash"
+
+
 def test_a_dash_is_the_brains_own_model_and_effort(make):
     a, b = two()
     ck, _ = make("a - -", a, b)

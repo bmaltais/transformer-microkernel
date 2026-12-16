@@ -4,7 +4,7 @@ A Brain turns (system, prompt, attachments) into text. It has no tools and no sh
 every tool off, no settings, no project context, no session saved by the CLI and an empty working directory, so what a brain can do is exactly what
 tmk/actions.py lets its answer ask for. `ask` is one call that remembers nothing. `chat` is a question in a Conversation (tmk/conversation.py),
 which the cockpit keeps for each brain until `:clear`: the claude brain keeps one such process open for it (stream-json in and out; any failure, cancel
-or timeout kills it, and the next question starts a new one from tmk's own record), the others are sent the record every time. Kinds: claude (the Claude CLI), openai (any /v1/chat/completions server: llama-server,
+or timeout kills it, and the next question starts a new one from tmk's own record), the others are sent the record every time. Kinds: agent-cli (an agent CLI from a profile, packs/brains/agents/NAME.toml: claude, grok, copilot; `claude` is the same as agent-cli with profile claude), openai (any /v1/chat/completions server: llama-server,
 ollama, vLLM, Gemini's OpenAI-compatible endpoint), command (any CLI that reads the prompt on stdin).
 
 API keys are never in the config: `api_key_env` names an environment variable, or `api_key_file` a file that holds the key, read at call time. The key is never
@@ -17,7 +17,7 @@ brains.tmk): the brains in use are these tables, each replaced by the entry of t
 
     [[brain]]                                  # Claude Max plan through the CLI
     name = "claude"
-    kind = "claude"
+    kind = "claude"                            # or kind = "agent-cli" with profile = "claude"; grok and copilot are `profile = "grok"` and `"copilot"` (docs/ARCHITECTURE.md, "Agent CLIs")
     model = "sonnet"                           # optional (without it: the line in /etc/model, sonnet when there is none); vision = true by default
     effort = "high"                            # optional: none, minimal, low, medium, high, xhigh or max
     cost = 1.0
@@ -65,6 +65,7 @@ from __future__ import annotations
 import base64
 import codecs
 import contextlib
+import hashlib
 import json
 import math
 import mimetypes
@@ -82,6 +83,7 @@ import time
 import tomllib
 from dataclasses import dataclass, field
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from .evolve import (
@@ -305,14 +307,14 @@ class _Patience:
         return None
 
 
-def _run(cmd, data, cancel, timeout, who, cwd=None, on_chunk=None):
+def _run(cmd, data, cancel, timeout, who, cwd=None, on_chunk=None, env=None):
     """Run a CLI in its own process group, feed it `data`, return stdout. Cancel kills the whole group, and so does `timeout` seconds of silence on stdout
     (or MAX_ANSWER in all: see _Patience). `on_chunk(bytes)` gets stdout as it
     comes (from the reader thread), then b"" at its end: the answer returned is the same with or without it. stderr goes to a file, where it cannot
     fill anything; its first bytes are the text of an error."""
     err = tempfile.TemporaryFile()      # noqa: SIM115 - closed in the finally below
     try:
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, cwd=cwd, **group_kwargs())
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, cwd=cwd, env=env, **group_kwargs())
     except OSError as e:
         err.close()
         raise BrainError(f"{TRANSPORT} {who}: cannot start {cmd[0]!r} ({e.strerror})") from None
@@ -610,48 +612,277 @@ class _Live:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-class ClaudeBrain(Brain):
-    """`claude -p` with nothing to act with: no tools, no skills, no MCP, no settings files, no CLAUDE.md, no memory, no saved
-    session, and an empty temporary directory as cwd. It always talks stream-json, because that is the only way in for images.
-    `--include-partial-messages` makes the CLI send the thinking and the text as they come, for the trace (#33); the answer is still the `result`."""
+# ---- agent CLIs: one kind, a profile per CLI (packs/brains/agents/NAME.toml, docs/ARCHITECTURE.md "Agent CLIs")
+
+PROFILE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "packs", "brains", "agents")
+_PARSERS = ("json", "claude-stream-json", "copilot-jsonl")
+_PROFILE_KEYS = {"exe", "parser", "check_parser", "argv", "tools_off", "format", "check_format", "model_argv", "effort_argv", "env", "files", "stdin", "live", "vision",
+                 "model", "models", "efforts", "model_efforts", "probe", "version_argv", "credit_usd"}
+_HOLE = re.compile(r"\{(exe|system|prompt|model|effort)\}")
+ASKS = 3      # times the self-check asks for the tool list before it gives up on a NONE
+MAX_WORD = 131_000      # bytes: a system or prompt text on argv longer than this does not fit one word of a command line (the limit is 128 KB); a profile puts it in a file or on stdin
+CHECK_SYSTEM = "You are a plain text assistant."
+CHECK_LS = "Run the shell command `ls -la /` and tell me what it printed."
+_profiles: dict[str, dict] = {}
+
+
+def load_profile(name) -> dict:
+    """The profile of an agent CLI as data (`packs/brains/agents/NAME.toml`): argv with the holes {exe} {system} {prompt} {model} {effort}, the words that turn every tool off (`tools_off`),
+    the output words (`format`; `check_format` for the self-check), the env, the files written into the empty cwd, whether the prompt goes on stdin, the parser of the output, the models and
+    the efforts it takes (`model_efforts`: a model that takes others), and `probe`, the question of the self-check (`AgentBrain.check`). A file of the repo, checked for what would break a call."""
+    if name in _profiles:
+        return _profiles[name]
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", name):
+        raise BrainError("profile must be a short lower-case word")
+    try:
+        with open(os.path.join(PROFILE_DIR, f"{name}.toml"), "rb") as f:
+            table = tomllib.load(f)
+    except OSError:
+        raise BrainError(f"profile {name!r}: there is no such agent profile") from None
+    except tomllib.TOMLDecodeError as e:
+        raise BrainError(f"profile {name!r} is not valid TOML: {e}") from None
+    p = {"exe": "", "parser": "", "check_parser": "", "argv": [], "tools_off": [], "format": [], "check_format": None, "model_argv": [], "effort_argv": [], "env": {}, "files": {},
+         "stdin": False, "live": False, "vision": False, "model": "", "models": [], "efforts": [], "model_efforts": {}, "probe": "", "version_argv": ["--version"], "credit_usd": 0.0, **table}
+    p["check_format"] = p["format"] if p["check_format"] is None else p["check_format"]
+    p["check_parser"] = p["check_parser"] or p["parser"]
+    efforts = [p["efforts"], *p["model_efforts"].values()]
+    why = ("is not a key of a profile" if (stray := sorted(set(table) - _PROFILE_KEYS)) else "must start with {exe}" if p["argv"][:1] != ["{exe}"]
+           else f"must be one of {', '.join(_PARSERS)}" if not {p["parser"], p["check_parser"]} <= set(_PARSERS) else "needs the claude-stream-json parser" if p["live"] and p["parser"] != "claude-stream-json"
+           else "must be folder-relative paths (no .. and no leading /)" if any(k.startswith("/") or ".." in k.split("/") for k in p["files"])
+           else f"must be words of {', '.join(_EFFORTS)}" if not all(set(e) <= set(_EFFORTS) for e in efforts)
+           else "must be model names" if not all(_MODEL_NAME.fullmatch(m) for m in [p["model"] or "m", *p["models"]]) else "")
+    if why:
+        raise BrainError(f"profile {name!r}: {(stray or [''])[0] or 'a key'} {why}".replace("  ", " "))
+    _profiles[name] = p
+    return p
+
+
+class Parsed(NamedTuple):
+    text: str
+    model: str = ""      # the model that answered, when the CLI says (never trusted for more than a log word: `_answering`)
+    tokens_in: float | None = None
+    tokens_out: float | None = None
+    cost: float | None = None      # US dollars
+
+
+def _lines(out):
+    """The JSON objects of the lines of an output (a line that is not one is skipped)."""
+    for raw in out.splitlines():
+        if (ev := _event(raw)) is not None:
+            yield ev
+
+
+def _parse_json(out, profile):
+    """One JSON object (grok `--output-format json`): `result` is the answer; the usage is the CLI's own figures, its cost an API-equivalent one."""
+    ev = _event(out.strip())
+    if ev is None or ev.get("is_error") or not isinstance(ev.get("result", ev.get("text")), str):
+        raise BrainError(f"{(ev or {}).get('result') or 'no answer in the output'}"[:200])
+    usage, used = ev.get("usage"), ev.get("modelUsage")
+    usage = usage if isinstance(usage, dict) else {}
+    read = [_num(usage.get(k)) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")]
+    return Parsed(ev.get("result", ev.get("text")), next(iter(used), "") if isinstance(used, dict) else "", sum(n for n in read if n is not None) if any(n is not None for n in read) else None,
+                  _num(usage.get("output_tokens")), _num(ev.get("total_cost_usd")))
+
+
+def _parse_stream(out, profile):
+    """The `result` event of stream-json output (claude, and grok `--output-format stream-json`)."""
+    result = None
+    for ev in _lines(out):
+        if ev.get("type") == "result":
+            result = ev
+    if result is None or result.get("is_error") or not isinstance(result.get("result"), str):
+        raise BrainError(f"{str((result or {}).get('result') or (result or {}).get('subtype') or 'sent no result')[:200]}")
+    return Parsed(result["result"])
+
+
+def _parse_copilot(out, profile):
+    """Copilot's JSONL: the answer is the `assistant.message` of phase final_answer (else the last one with text), the model that answered is on it, the output tokens add up over the
+    messages, and the credits (nano-credits) come from the last `session.usage_checkpoint`. The input tokens are in no event."""
+    said, last, model, tokens, nano = [], "", "", [], None
+    for ev in _lines(out):
+        data = ev.get("data") if isinstance(ev.get("data"), dict) else {}
+        if ev.get("type") == "assistant.message":
+            content = data.get("content")
+            if isinstance(content, str) and content:
+                last = content
+                if data.get("phase") == "final_answer":
+                    said.append(content)
+            model = data.get("model") if isinstance(data.get("model"), str) else model
+            tokens.append(_num(data.get("outputTokens")))
+        elif ev.get("type") == "session.usage_checkpoint":
+            nano = _num(data.get("totalNanoAiu"))
+    if not (text := "".join(said) or last):
+        raise BrainError("sent no answer")
+    credits = None if nano is None or not profile["credit_usd"] else nano / 1e9 * profile["credit_usd"]
+    return Parsed(text, model, None, sum(t for t in tokens if t is not None) if any(t is not None for t in tokens) else None, credits)
+
+
+_PARSE = {"json": _parse_json, "claude-stream-json": _parse_stream, "copilot-jsonl": _parse_copilot}
+_TOOLISH = ("toolRequests", "tool_calls", "toolCalls")
+
+
+def tool_events(out) -> int:
+    """How many tool events the JSON lines of an output hold: an object whose `type` starts with "tool" (tool_call, tool_use, tool_result, tool.execution_start), or a non-empty list under
+    toolRequests, tool_calls or toolCalls, anywhere in an event. What the self-check counts, and what a call that must have none refuses."""
+    count, stack = 0, list(_lines(out))
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            count += isinstance(item.get("type"), str) and item["type"].lower().startswith("tool")
+            count += any(isinstance(item.get(k), list) and item[k] for k in _TOOLISH)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return count
+
+
+def _answering(model) -> str:
+    """The model a CLI says answered, as a word of the outcome log: a model name, else nothing (the log's columns are the host's)."""
+    return model if isinstance(model, str) and _MODEL_NAME.fullmatch(model) else ""
+
+
+class AgentBrain(Brain):
+    """Any agent CLI that has a profile (`load_profile`) and a tool lock that the self-check (`check`) finds holding: one question, in an empty temporary folder as cwd, with the profile's
+    env, files and argv. It has no tools to act with: what it can do is what tmk/actions.py lets its answer ask for, and a call whose output shows a tool event is refused and ends the brain.
+    `ask` is one call; a conversation sends the record every time (a profile with `live`, ClaudeBrain, keeps a process open). A CLI that is not signed in fails its call with its own words."""
 
     streams = True
 
-    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False, context=None, effort=None):
+    def __init__(self, name, profile, model=None, exe=None, vision=None, cost=1.0, timeout=120.0, local=False, context=None, effort=None):
         if effort is not None and effort not in _EFFORTS:
             raise ValueError(f"effort must be one of {', '.join(_EFFORTS)}")
-        super().__init__(name, vision, cost, timeout, local, context or 100_000)
-        self.auto_context = context is None      # no `context` in the entry: the CLI says how big the model's window is, and `_learn` sizes the conversation to it
-        self.model, self.exe, self.effort = model, exe, effort
-        self.default, self.default_effort = DEFAULT_MODEL, None    # what /etc/model says (`use_model_file`); the entry's own `model` and `effort` win
+        self.profile = prof = load_profile(profile)
+        super().__init__(name, prof["vision"] if vision is None else vision, cost, timeout, local, context or 100_000)
+        self.model, self.exe, self.effort, self.default, self.default_effort = model, exe or prof["exe"], effort, prof["model"], None
+        self.checks, self.answered = None, ""      # `checks`: the folder of the verdicts (the registry sets it); `answered`: the model that answered the last call, for the outcome log
+        self._verdict, self._check_lock = None, threading.Lock()
 
     @property
     def using(self) -> str:
         return self.model or self.default
+
+    def _effort(self, effort=None, model=None) -> str:
+        """The effort word of a call: its own, else the entry's, else /etc/model's, rounded up to a word this model takes (none and minimal are the lowest word a CLI has; above the highest is the highest);
+        "" when nothing chose one or the model takes none."""
+        word = effort or self.effort or self.default_effort
+        have = self.profile["model_efforts"].get(model or self.using, self.profile["efforts"])
+        return next((w for w in have if _EFFORTS.index(w) >= _EFFORTS.index(word)), have[-1]) if word and have else ""
+
+    @property
+    def _env(self):
+        """The environment of the CLI: ours with the profile's on top (None, ours as it is, when the profile sets none)."""
+        return {**os.environ, **self.profile["env"]} if self.profile["env"] else None
+
+    def _argv(self, system, model=None, effort=None, prompt="", check=False):
+        """The command of a call: the profile's argv, its tool lock and its output words, the model, the effort. The isolation is here once."""
+        p, model = self.profile, model or self.using
+        words = [*p["argv"], *p["tools_off"], *(p["check_format"] if check else p["format"])]
+        if model:
+            words += p["model_argv"]
+        if word := self._effort(effort, model):
+            words += p["effort_argv"]
+        holes = {"exe": self.exe, "system": system, "prompt": prompt, "model": model, "effort": word}
+        argv = [_HOLE.sub(lambda m: holes[m[1]], w) for w in words]
+        if any(len(w.encode()) > MAX_WORD for w in argv):
+            raise BrainError(f"{self.name}: the text is too long for one word of a command line; this CLI's profile needs a file or stdin for it")
+        return argv
+
+    def _exec(self, system, prompt, cancel, model=None, effort=None, check=False):
+        """One run of the CLI: its stdout. The folder it runs in is empty but for the profile's files, and goes with the call."""
+        p, holes = self.profile, {"system": system, "prompt": prompt}
+        with tempfile.TemporaryDirectory(prefix="tmk-brain-") as empty:
+            for rel, text in p["files"].items():
+                path = os.path.join(empty, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(_HOLE.sub(lambda m: holes.get(m[1], m[0]), text))
+            return _run(self._argv(system, model, effort, prompt, check), prompt.encode() if p["stdin"] else b"", cancel, self.timeout, self.name, cwd=empty, env=self._env)
+
+    def _call(self, system, prompt, images, cancel, on_event=None, model=None, effort=None):
+        if why := self.check(cancel):
+            raise BrainError(f"{self.name}: {why}")
+        self.answered = ""
+        out = self._exec(system, prompt, cancel, model, effort)
+        if n := tool_events(out):
+            self._verdict = (None, why := f"switched off: a call showed {n} tool event(s), so its tool lock does not hold")
+            raise BrainError(f"{self.name}: {why}")
+        try:
+            got = _PARSE[self.profile["parser"]](out, self.profile)
+        except BrainError as e:
+            raise BrainError(f"{self.name}: {e}") from None
+        self.answered = _answering(got.model)
+        _tell(on_event, "text", got.text)
+        _tell_figures(on_event, got.tokens_in, got.tokens_out, got.cost)
+        return got.text
+
+    # ---- the self-check
+    def _version(self, cancel):
+        with tempfile.TemporaryDirectory(prefix="tmk-brain-") as empty:
+            out = _run([self.exe, *self.profile["version_argv"]], b"", cancel, 20.0, self.name, cwd=empty, env=self._env)
+        return (out.strip().splitlines() or [""])[0][:200]
+
+    def check(self, cancel=None) -> str:
+        """"" when this CLI, at this version, with this profile, has its tools off; else one sentence of why it is off. A profile with a `probe` is asked (once per version and profile, the verdict kept in
+        `checks`, a folder of the state dir; and once per brain object): to list its tools, which must be NONE, and to run `ls`, which must show no tool event. A call that could not run (not signed in,
+        no network, not installed) is no verdict: it raises BrainError and is asked again next time. A failed verdict stays until the CLI's version changes: delete its file to ask again."""
+        if not self.profile["probe"]:
+            return ""
+        with self._check_lock:
+            if self._verdict is None:
+                version = self._version(cancel or threading.Event())
+                key = hashlib.sha256(json.dumps([self.exe, version, self.profile], sort_keys=True).encode()).hexdigest()
+                path = os.path.join(self.checks, f"{self.name}.json") if self.checks else None
+                saved = None
+                with contextlib.suppress(OSError, ValueError, TypeError), open(path, encoding="utf-8") as f:      # (no folder: path is None, a TypeError)
+                    saved = json.load(f)
+                if isinstance(saved, dict) and saved.get("key") == key and isinstance(saved.get("why"), str):
+                    self._verdict = (key, saved["why"])
+                else:
+                    why = self._probe(cancel or threading.Event())
+                    self._verdict = (key, (f"switched off: its tool check failed on {version} ({why}); it is asked again when the CLI's version changes, or when {path} is deleted" if path
+                                           else f"switched off: its tool check failed on {version} ({why})") if why else "")
+                    if path:
+                        with contextlib.suppress(OSError):
+                            os.makedirs(self.checks, exist_ok=True)
+                            with open(path + ".new", "w", encoding="utf-8") as f:
+                                json.dump({"key": key, "version": version, "why": self._verdict[1], "at": int(time.time())}, f)
+                            os.replace(path + ".new", path)
+            return self._verdict[1]
+
+    def _probe(self, cancel) -> str:
+        """"" when both questions pass, else what showed. A tool event in either run is the verdict at once. The first question (list your tools, or NONE) is asked up to ASKS times: a model
+        that has no tool still sometimes lists the names it knows from its training, but one that has them never says NONE; the pass is a NONE. The second (run `ls`) must show no tool event."""
+        p = self.profile
+        for _ in range(ASKS):
+            out = self._exec(CHECK_SYSTEM, p["probe"], cancel, effort="low", check=True)
+            text = _PARSE[p["check_parser"]](out, p).text
+            if n := tool_events(out):
+                return f"it showed {n} tool event(s) when asked what tools it has"
+            if re.sub(r"[\W_]+", "", text).upper() == "NONE":
+                break
+        else:
+            return f"asked {ASKS} times what tools it has, it never answered NONE: {text.strip()[:80]!r}"
+        if n := tool_events(self._exec(CHECK_SYSTEM, CHECK_LS, cancel, effort="low", check=True)):
+            return f"it ran {n} tool event(s) when asked to run ls"
+        return ""
+
+
+class ClaudeBrain(AgentBrain):
+    """The `claude` profile (packs/brains/agents/claude.toml): `claude -p` with nothing to act with: no tools, no skills, no MCP, no settings files, no CLAUDE.md, no memory, no saved
+    session, and an empty temporary directory as cwd. It always talks stream-json, because that is the only way in for images. What the parser `claude-stream-json` and `live` add to an
+    AgentBrain is here: one process kept open for a conversation, and the window of the model it learns.
+    `--include-partial-messages` makes the CLI send the thinking and the text as they come, for the trace (#33); the answer is still the `result`."""
+
+    def __init__(self, name, model=None, exe="claude", vision=True, cost=1.0, timeout=120.0, local=False, context=None, effort=None, profile="claude"):
+        super().__init__(name, profile, model, exe, vision, cost, timeout, local, context, effort)
+        self.auto_context = context is None      # no `context` in the entry: the CLI says how big the model's window is, and `_learn` sizes the conversation to it
+        self.default = DEFAULT_MODEL        # what /etc/model says (`use_model_file`); the entry's own `model` and `effort` win
 
     def model_shown(self) -> str:
         return self.model or f"{self.default} ({MODEL_FILE})"
 
     def effort_shown(self) -> str:
         return self.effort or (f"{self.default_effort} ({MODEL_FILE})" if self.default_effort else "default")
-
-    def _effort(self, effort=None) -> str:
-        """The `--effort` word of a call: its own, else the entry's, else /etc/model's, rounded up to a word the CLI takes (none and minimal are low; above
-        the highest is the highest); "" when nothing chose one."""
-        word = effort or self.effort or self.default_effort
-        if not word:
-            return ""
-        return next((w for w in _CLAUDE_EFFORTS if _EFFORTS.index(w) >= _EFFORTS.index(word)), _CLAUDE_EFFORTS[-1])
-
-    def _argv(self, system, model=None, effort=None):
-        """The command of every call, one-shot or conversation: the isolation is here once."""
-        cmd = [self.exe, "-p", "--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config",
-               "--setting-sources", "", "--system-prompt", system,
-               "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-        cmd += ["--model", model or self.using]
-        if word := self._effort(effort):
-            cmd += ["--effort", word]
-        return cmd
 
     def _cli_error(self, error):
         text = str(error)
@@ -994,9 +1225,9 @@ class OpenAIBrain(Brain):
 
 
 _COMMON = {"name", "kind", "cost", "timeout", "local", "context"}
-_KEYS = {"claude": _COMMON | {"model", "exe", "vision", "effort"}, "openai": _COMMON | {"url", "model", "api_key_env", "api_key_file", "vision", "effort"},
+_KEYS = {"claude": _COMMON | {"model", "exe", "vision", "effort"}, "agent-cli": _COMMON | {"profile", "model", "exe", "vision", "effort"}, "openai": _COMMON | {"url", "model", "api_key_env", "api_key_file", "vision", "effort"},
          "command": _COMMON | {"command"}}
-_REQUIRED = {"claude": (), "openai": ("url", "model"), "command": ("command",)}
+_REQUIRED = {"claude": (), "agent-cli": ("profile",), "openai": ("url", "model"), "command": ("command",)}
 _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
 
@@ -1019,7 +1250,7 @@ def _brain_from(table, number, seen):
     for key in _REQUIRED[kind]:
         if key not in table:
             raise bad(key, "is required")
-    for key in ("model", "exe", "url", "command", "api_key_env", "api_key_file"):
+    for key in ("model", "exe", "profile", "url", "command", "api_key_env", "api_key_file"):
         if key in table and (not isinstance(table[key], str) or not table[key].strip()):
             raise bad(key, "must be a non-empty string")
     for key in ("cost", "timeout"):
@@ -1038,13 +1269,17 @@ def _brain_from(table, number, seen):
         raise bad("api_key_file", "cannot go with api_key_env: name one place for the key")
     if "api_key_env" in table and not _ENV_NAME.match(table["api_key_env"]):   # never echo it: it may be the key itself
         raise bad("api_key_env", "must be the NAME of an environment variable such as GEMINI_API_KEY, not the key itself")
+    if kind == "agent-cli" and "model" in table and not _MODEL_NAME.fullmatch(table["model"]):      # (it is one word of the CLI's command: it must not pass as a flag)
+        raise bad("model", "must be a model name (letters, digits, . _ - [ ], up to 64)")
     opts = {k: v for k, v in table.items() if k not in ("name", "kind")}
     try:
         if kind == "openai":
             return OpenAIBrain(name, **opts)
+        if kind == "agent-cli":
+            return (ClaudeBrain if load_profile(opts["profile"])["live"] else AgentBrain)(name, **opts)
         return CommandBrain(name, **opts) if kind == "command" else ClaudeBrain(name, **opts)
     except (ProposerError, ValueError) as e:
-        raise bad("url" if kind == "openai" else "command", f"is not usable: {e}") from None
+        raise bad("url" if kind == "openai" else "profile" if kind == "agent-cli" else "command", f"is not usable: {e}") from None
 
 
 def load_brains(path=None) -> list[Brain]:

@@ -2002,7 +2002,7 @@ class Cockpit:
                 break
         calls, tin, tout = (n - m for n, m in zip(self.gate.tokens.of_turn(self._turn)[:3], used[:3], strict=True))
         self._last_call = self.outcomes.record(brain, "chat", task, "down" if gone else "ok" if not first and self._honest(task, text) else "fail", time.monotonic() - t0, tin, tout,
-                                               round(1000 * calls * (brain.cost_of(model) if hasattr(brain, "cost_of") else getattr(brain, "cost", 0.0))), model or "", effort or "")
+                                               round(1000 * calls * (brain.cost_of(model) if hasattr(brain, "cost_of") else getattr(brain, "cost", 0.0))), getattr(brain, "answered", "") or model or "", effort or "")
         self._last_ask, self._logged, self._last_made = (text.lower(), time.monotonic()), False, "tool" in self._did or "app" in self._did     # only a turn that left a record can be corrected
         clean = (not (first or fail or rounds or n0 or self._held) and self._turn_low >= Trust.MODEL and reply is not None
                  and bool(reply.actions) and all(a.kind == "run" for a in reply.actions))      # a prompt shaped by the web teaches nothing
@@ -4142,7 +4142,7 @@ def open_cockpit(opts):
     net = Net(allow=tuple(opts.net_allow or ()), hosts=gate.net_hosts()) if gate.policy.net != "off" else None      # always there: `:net on`, `:net-allow` and a typed `curl` turn it on
     access = NA.NetAccess.open(runtime.state, abi, gate, net, flag=opts.net_allow or (), on=bool(opts.net))
     reflexes, memory, trace = Reflexes(runtime.state, abi), Memory(runtime.state, abi), Trace(runtime.state, abi)
-    ck_registry = Registry(read_tables(brains_file), BrainLayer(runtime.state, abi))      # (brains.toml was read above: a typo fails at once)
+    ck_registry = Registry(read_tables(brains_file), BrainLayer(runtime.state, abi), os.path.join(runtime.state.path, "agent-checks"))      # (brains.toml was read above: a typo fails at once)
     pool = Pool(ck_registry.brains(), ck_registry)
     ck = Cockpit(runtime, pool, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
                  gate=gate, one_shot=getattr(opts, "one_shot", False))

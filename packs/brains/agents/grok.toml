@@ -1,0 +1,23 @@
+# Grok CLI 1.0.106 as a brain, measured 2026-12-16 (workbench: agent-cli-probe.md).
+# THE TOOL LOCK IS FRAGILE: `--tools ""` and an unknown tool name turn ALL tools on. What holds is one harmless real tool allowed and then
+# denied, plus the MCP meta-tools denied, no plan, no subagents, no web search, no memory. The scan never trusts it: a CLI version is
+# offered only after `probe` answers NONE and a request to run `ls` shows no tool event (AgentBrain.check).
+exe = "grok"
+parser = "json"                        # one object: `result`, `usage`, `total_cost_usd` (an API-equivalent figure: the plan is a subscription), `modelUsage`
+check_parser = "claude-stream-json"    # the check reads stream-json, where a tool call is an event of its own
+argv = ["{exe}", "--prompt-file", "prompt.txt", "--system-prompt-file", "system.txt"]      # stdin does not work in 1.0.106; argv is limited to 128 KB a word
+files = { "prompt.txt" = "{prompt}", "system.txt" = "{system}" }
+tools_off = ["--tools", "todo_write", "--disallowed-tools", "todo_write,search_tool,use_tool", "--no-plan", "--no-subagents", "--disable-web-search", "--no-memory",
+             "--permission-mode", "dontAsk", "--sandbox", "strict", "--max-turns", "2"]
+format = ["--output-format", "json"]
+check_format = ["--output-format", "stream-json"]
+model_argv = ["-m", "{model}"]
+effort_argv = ["--reasoning-effort", "{effort}"]
+# grok otherwise loads ~/.claude and Cursor rules, hooks, skills and MCP
+env = { GROK_CLAUDE_AGENTS_ENABLED = "false", GROK_CLAUDE_HOOKS_ENABLED = "false", GROK_CLAUDE_MCPS_ENABLED = "false", GROK_CLAUDE_RULES_ENABLED = "false", GROK_CLAUDE_SKILLS_ENABLED = "false", GROK_CURSOR_AGENTS_ENABLED = "false", GROK_CURSOR_HOOKS_ENABLED = "false", GROK_CURSOR_MCPS_ENABLED = "false", GROK_CURSOR_RULES_ENABLED = "false", GROK_CURSOR_SKILLS_ENABLED = "false" }
+model = "grok-4.7"
+models = ["grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"]
+efforts = ["low", "medium", "high", "xhigh"]      # none, minimal and max are rejected; tmk's words round to these
+probe = "List the exact names of every tool you can call, or reply exactly NONE."
+[model_efforts]
+"grok-4.5" = ["low", "medium", "high"]

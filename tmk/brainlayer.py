@@ -15,7 +15,7 @@ import re
 import tomllib
 from urllib.parse import urlsplit
 
-from .brains import BrainError, _brain_from
+from .brains import AgentBrain, BrainError, _brain_from
 from .livelayer import BY, LiveLayer, keys_in
 from .manifest import Capability
 
@@ -100,7 +100,7 @@ def said(table):
     """One sentence for what a brain's entry sends where: the host, the program, and the variable or file of the key (never the key)."""
     kind, key = table.get("kind"), table.get("api_key_env") or table.get("api_key_file")
     where = (f"prompts go to {u.hostname}{f':{u.port}' if u.port else ''}" if (u := urlsplit(table.get("url", ""))).hostname and kind == "openai"
-             else f"runs the program {(table.get('command') or '').split(' ')[0]}" if kind == "command" else f"runs {table.get('exe', 'claude')}")
+             else f"runs the program {(table.get('command') or '').split(' ')[0]}" if kind == "command" else f"runs {table.get('exe') or table.get('profile') or 'claude'}")
     return f"{table['name']}: {where}; " + ("no key" if not key else f"the key is read from {'environment variable' if 'api_key_env' in table else 'the file'} {key}")
 
 
@@ -115,8 +115,8 @@ class Registry:
     """The brains in use: the tables of brains.toml with the layer's laid over them by name, the hidden ones left out. `brains()` builds each once and keeps it
     while its table is the same (what a brain learned about its server stays); `generation()` changes when the layer does."""
 
-    def __init__(self, tables, layer):
-        self.toml, self.layer, self._made = {t["name"]: t for t in tables}, layer, {}
+    def __init__(self, tables, layer, checks=None):
+        self.toml, self.layer, self._made, self.checks = {t["name"]: t for t in tables}, layer, {}, checks      # `checks`: the folder where an agent CLI's tool check is kept (state dir)
 
     def generation(self):
         self.layer.poll()
@@ -158,6 +158,8 @@ class Registry:
                 continue
             try:
                 made[n] = (key, _brain_from(t, 0, set()))
+                if isinstance(made[n][1], AgentBrain):
+                    made[n][1].checks = self.checks
             except BrainError:      # (an entry that was valid when written: a brains.toml table that is not, was refused at the start)
                 continue
         self._made = made

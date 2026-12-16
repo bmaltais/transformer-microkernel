@@ -1,0 +1,14 @@
+# The claude CLI as a brain (kind = "agent-cli", profile = "claude"; `kind = "claude"` is the same thing).
+# Nothing to act with: no tools, no skills, no MCP, no settings, no CLAUDE.md, no memory, no saved session, an empty folder as cwd.
+# It talks stream-json both ways (the only way in for pictures) and one process may stay open for a conversation (live).
+exe = "claude"
+parser = "claude-stream-json"
+live = true
+vision = true
+argv = ["{exe}", "-p", "--system-prompt", "{system}"]
+tools_off = ["--tools", "", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config", "--setting-sources", ""]
+format = ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+model_argv = ["--model", "{model}"]
+effort_argv = ["--effort", "{effort}"]
+efforts = ["low", "medium", "high", "xhigh", "max"]      # CLI 2.1.345; none and minimal become low
+models = ["sonnet", "opus", "haiku"]
