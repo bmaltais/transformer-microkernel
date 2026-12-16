@@ -1311,3 +1311,22 @@ def test_a_boot_file_the_user_removed_comes_back_last_in_its_folder(store):
     after = _order(again)
     assert after["/"] == order["/"] == ["tmp", "home", "src", "etc", "bin", "a1"]
     assert after["/etc"] == ["zz", "motd"] and after["/src"] == order["/src"] and after["/bin"] == order["/bin"]
+
+
+def test_a_displacing_mount_moves_what_was_there_aside_and_loses_nothing(store):
+    fs = U.UserFS()
+    fs.set_file("/var/brains/notes", b"mine\n")
+    fs.set_file("/var/brains.old/x", b"older\n")
+    fs.set_file("/var/plain", b"a file\n")
+    v = V.VFS(fs, store)
+
+    class Empty(V.MemDir):
+        pass
+
+    with pytest.raises(ValueError, match="not an empty folder"):
+        v.mount("/var/brains", Empty(v))
+    assert v.mount("/var/brains", Empty(v), displace=True) == "/var/brains.old2"
+    assert v.read_file("/var/brains.old2/notes") == b"mine\n" and v.read_file("/var/brains.old/x") == b"older\n"
+    assert K(v).names(K(v).stat("/var/brains")[0]) == [] and K(v).unlink("/var/brains", rec=1) == -1      # a mount now
+    assert v.mount("/var/plain", Empty(v), displace=True) == "/var/plain.old" and v.read_file("/var/plain.old") == b"a file\n"
+    assert v.mount("/var/fresh", Empty(v), displace=True) is None

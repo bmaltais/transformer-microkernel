@@ -823,25 +823,32 @@ class VFS:
             RENAME: _rename, PIPE: _pipe}
 
     # -------------------------------------------------------------- mounts
-    def mount(self, path, node):
+    def mount(self, path, node, displace=False):
         """Graft `node` (made with this VFS) at `path`: the folder there, which must be empty, is replaced, or a new one is made. Done
-        once, before any turn: it is not in the undo log."""
+        once, before any turn: it is not in the undo log. `displace`: what is there when it is not an empty folder is moved to a free name beside it (`NAME.old`,
+        `NAME.old2` ..., nothing of it lost) instead of refusing the mount; returns the path it was moved to, else None."""
         names = self._split(path)
         if not names:
             raise ValueError("cannot mount at the root")
         parent = self._mkdirs("/" + "/".join(names[:-1]))
         if parent is None:
             raise ValueError(f"{path} is under a file")
-        old = parent.lookup(names[-1])
+        old, moved = parent.lookup(names[-1]), None
         if old is not None:
             if old.kind != DIR or next(iter(old.names(0)), None) is not None:
-                raise ValueError(f"{path} is not an empty folder")
-            parent.remove(names[-1])
-            self.count -= old.counted
-            self._forget(old)
+                if not displace:
+                    raise ValueError(f"{path} is not an empty folder")
+                free = next(n for n in (f"{names[-1]}.old", *(f"{names[-1]}.old{i}" for i in range(2, 1000))) if parent.lookup(n) is None)
+                parent.create(free, old.kind, parent.remove(names[-1]))
+                moved = "/" + "/".join((*names[:-1], free))
+            else:
+                parent.remove(names[-1])
+                self.count -= old.counted
+                self._forget(old)
         parent.create(names[-1], node.kind, node)
         node.mount = True
         self._mounts.append("/" + "/".join(names))
+        return moved
 
     @staticmethod
     def _split(path):

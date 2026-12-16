@@ -2598,6 +2598,7 @@ class Cockpit:
         if text.strip() or not (payload or bad):
             self._emit("output", trust=self._res, text=text, cmd=cmd, tokens=(res or {}).get("tokens", 0), seconds=(res or {}).get("seconds", 0))
         if payload:
+            self._did["ui"] = True      # a UI a grown tool drew counts for `_honest` as one a brain drew
             self._emit_ui(payload, trust=self._res)
         return bad
 
@@ -4165,7 +4166,7 @@ def open_cockpit(opts):
     for name in ck.facts.names:      # the OS facts (`cat /sys/telemetry.json`): read-only, at the trust of the text they quote
         where = f"/sys/{name}.json"
         runtime.mount(where, lambda vfs, name=name, where=where: uifiles.fact(vfs, ck.facts, name, lambda low: ck._window_note(low, where), (lambda: ck._reading(where)) if name in PRIVATE_FACTS else None))
-    runtime.mount("/var/brains", lambda vfs: uifiles.brain_log(vfs, ck.outcomes.files))      # the outcome log: read-only to lines, the host's alone
+    runtime.mount("/var/brains", lambda vfs: uifiles.brain_log(vfs, ck.outcomes.files), displace=True)      # the outcome log: read-only to lines, the host's alone
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)
     runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition, ck._desk_file, ck._outbox, live, ck.desktop.picture))      # what a brain reads of every open window on the user's own act (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust

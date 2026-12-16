@@ -40,7 +40,7 @@ class FakeRuntime:
         self.unreadable = set()                                        # folders the policy does not let a line read: a brain is shown none of their names
         self.data = {}                                                 # path -> bytes: what Runtime.read_file gives (the files an app may attach)
 
-    def mount(self, path, make):
+    def mount(self, path, make, displace=False):
         self.mounted = {**getattr(self, "mounted", {}), path: make}
 
     def check_line(self, cmd):

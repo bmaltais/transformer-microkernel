@@ -1093,14 +1093,15 @@ def _own_models(brain):
 
 def pick_answer(text, left):
     """(brain, model or None, effort or None) of the line `BRAIN MODEL EFFORT` that the tool `pick` printed (`-` is the brain's own default), or None when it is not such a line:
-    the brain must be one of `left` (the ones the policy allows and that were not tried), the model one the person gave it (`_own_models`) and the effort a word of the scale, never
-    `xhigh` or `max` unless that is the entry's own: a tool a brain grew cannot spend more than the person set."""
+    the brain must be one of `left` (the ones the policy allows and that were not tried), the model one the person gave it (`_own_models`) and the effort a word of the scale at or below
+    the entry's own (`high` when it sets none): a tool a brain grew may choose lower, never more than the person set."""
     words = text.split()
     if len(words) != 3 or not (brain := next((b for b in left if b.name == words[0]), None)):
         return None
     model, effort = (None if w == "-" else w for w in words[1:])
     own = getattr(brain, "effort", None) or getattr(brain, "default_effort", None)
-    if (model and (not _MODEL_NAME.fullmatch(model) or model not in _own_models(brain))) or (effort and (effort not in _EFFORTS or (effort in _EFFORTS[-2:] and effort != own))):
+    top = _EFFORTS.index(own) if own in _EFFORTS else _EFFORTS.index("high")
+    if (model and (not _MODEL_NAME.fullmatch(model) or model not in _own_models(brain))) or (effort and (effort not in _EFFORTS or _EFFORTS.index(effort) > top)):
         return None
     return brain, model, effort
 

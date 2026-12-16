@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tmk import layers as L
 from tmk import runtime as RT
+from tmk import uifiles
 from tmk import userfs as U
 from tmk.kernel import BUILD, KERNEL_BIN, ROOT
 from tmk.runner import ENGINE
@@ -966,3 +967,19 @@ def test_a_tool_is_built_when_the_temp_dir_is_another_filesystem(tmp_path, monke
         assert r["ok"] and rt.run("xdev")["text"] == "ok\n", r
     with Runtime(str(tmp_path / "state")) as rt:
         assert rt.run("xdev")["text"] == "ok\n"
+
+
+def test_a_state_from_before_the_host_folder_has_its_files_moved_aside_and_the_folder_is_the_hosts(tmp_path):
+    st = U.StateDir(str(tmp_path / "s"))
+    fs = U.UserFS(cwd="/home/u")
+    for d in ("/home", "/home/u"):
+        fs.set_dir(d)
+    fs.set_file("/var/brains/notes", b"mine\n")
+    U.save_userfs(st, fs, L.compute_base_abi_hash(os.path.join(BUILD, "microkernel.txt")))
+    r = Runtime(st.path)
+    try:
+        r.mount("/var/brains", lambda vfs: uifiles.brain_log(vfs, lambda: {"log": ""}), displace=True)
+        assert r.run("cat /var/brains.old/notes")["text"] == "mine\n" and r.run("ls /var/brains")["text"].split() == ["days/", "log"]
+        assert "/var/brains" not in r.unmounted and any("/var/brains.old" in n for n in r.notes)
+    finally:
+        r.close()

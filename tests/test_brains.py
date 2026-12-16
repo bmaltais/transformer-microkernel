@@ -376,6 +376,17 @@ def test_pick_answer_takes_no_model_the_person_did_not_price_and_no_dear_effort_
     assert pick_answer("b opus xhigh", [plain]) is None and pick_answer("b opus high", [plain]) == (plain, "opus", "high")
 
 
+def test_pick_answer_never_spends_more_effort_than_the_entry_sets():
+    low = Fake("a")
+    low.effort = "low"
+    assert pick_answer("a opus low", [low]) == (low, "opus", "low") and pick_answer("a opus minimal", [low]) == (low, "opus", "minimal")
+    for text in ("a opus medium", "a opus high", "a - xhigh"):
+        assert pick_answer(text, [low]) is None, text
+    top = Fake("b")
+    top.effort = "xhigh"
+    assert pick_answer("b opus high", [top]) == (top, "opus", "high") and pick_answer("b - xhigh", [top]) == (top, None, "xhigh") and pick_answer("b - max", [top]) is None
+
+
 @pytest.mark.parametrize("text", ["", "-", "c - -", "a", "a - - -", "a --foo -", "a $(id) -", "a x" * 40 + " -", "a opus extreme", "a - HIGH", "a ../x -"])
 def test_pick_answer_refuses_what_is_not_a_brain_of_the_list_a_model_name_and_an_effort_of_the_scale(text):
     assert pick_answer(text, [Fake("a"), Fake("b")]) is None
