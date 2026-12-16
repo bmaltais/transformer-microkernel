@@ -740,7 +740,13 @@ static int ap_name(const char *name) {                /* the value of a name; ap
 
 /* ---- the expression: one pass, with ap_ev saying whether to compute */
 static void ap_sk(void) { ap_p = js_ws(ap_p); }
-static int ap_isid(int c) { return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+static int ap_isid(int c) {      /* a letter, a digit or _ (lower case first: most names) */
+    if (c > 'z') return 0;
+    if (c >= 'a') return 1;
+    if (c > 'Z') return c == '_';
+    if (c >= 'A') return 1;
+    return c >= '0' && c <= '9';
+}
 static int ap_kw(const char *w) {
     int n = 0;
     while (w[n]) { if (byte_at(ap_p + n) != byte_at(w + n)) return 0; n++; }
