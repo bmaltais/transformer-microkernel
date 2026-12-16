@@ -213,7 +213,7 @@ def test_the_calculator_takes_clicks_and_declared_keys_and_a_click_keeps_the_win
             assert app.desk.has_focus(pane(app, "calc")) and not isinstance(app.focused, tui_blocks.Tile)
             await pilot.press("plus", "5", "enter")                   # declared keys: + 5 enter
             await until(pilot, lambda: w.text(wid).startswith("12"), "12")
-            assert app.query_one(tui_blocks.Display).b["text"] == "12"
+            await until(pilot, lambda: app.query_one(tui_blocks.Display).b["text"] == "12", "the 12 drawn")      # (the desktop has it before the screen has drawn it)
     run(go())
 
 
