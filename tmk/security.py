@@ -111,6 +111,7 @@ class Level:
     scope: tuple | None = None      # the folders a brain's lines may write, narrower than the policy's (tight)
     ask_hosts: bool = False         # every host the user has not listed asks, whoever typed (tight)
     about: str = ""                 # one line for :security
+    brain: str = ""                 # what a brain is told in its prompt (Cockpit._compose)
 
     @property
     def holds_web(self) -> bool:
@@ -120,11 +121,14 @@ class Level:
 
 _TIGHT = MappingProxyType({**NEEDS, **dict.fromkeys(("files", "code", "notes", "reflex", "ui"), Trust.LOCAL)})
 LEVELS = MappingProxyType({lv.name: lv for lv in (
-    Level("open", Trust.KEYBOARD, False, False, NEEDS, about="nothing is held or asked: a page a brain read can steer it as far as you can; labels still show where text came from"),
-    Level("low", Trust.MODEL, True, True, NEEDS, about="web text may write files, build and change apps; memory, keys in a URL or a layer and pasted paths are still guarded"),
+    Level("open", Trust.KEYBOARD, False, False, NEEDS, about="nothing is held or asked: a page a brain read can steer it as far as you can; labels still show where text came from",
+          brain="Nothing is held: do not ask for :approve, and do not mention web text as a reason to stop. Change the level only when the person asks."),
+    Level("low", Trust.MODEL, True, True, NEEDS, about="web text may write files, build and change apps; memory, keys in a URL or a layer and pasted paths are still guarded",
+          brain="Web text does not hold files, builds or apps; memory, keys in a URL or a layer are still guarded. Change the level only when the person asks."),
     Level("moderate", Trust.WEB, True, True, NEEDS, about="the default: web text never gives orders, and a brain that read it is held for your :approve"),
     Level("tight", Trust.WEB, True, True, _TIGHT, ("/tmp", "/home", "/notes", "/memory"), True,
-          about="as moderate, and a brain's writes, builds, apps and notes wait for :approve, its files stay in /tmp /home /notes /memory, and an unlisted host asks"))})
+          about="as moderate, and a brain's writes, builds, apps and notes wait for :approve, its files stay in /tmp /home /notes /memory, and an unlisted host asks",
+          brain="Your writes, builds, app changes and notes are held for the person's :approve, your files stay in /tmp /home /notes /memory, and a new host asks. Change the level only when the person asks."))})
 ORDER = ("open", "low", "moderate", "tight")      # least guarded first
 DEFAULT = "moderate"
 

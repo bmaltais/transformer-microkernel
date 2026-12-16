@@ -131,3 +131,72 @@ def test_the_policys_build_switch_and_network_stay_at_every_level_and_only_open_
         assert g.judge(Action("fetch", {"url": "https://a.example/"}), Trust.KEYBOARD, "/", (), ()).kind == "deny", level      # (strict: only --net-allow hosts)
     echo = Action("run", {"cmd": "echo x > /etc/foo"})
     assert gate_at("moderate", P.STRICT).judge(echo, Trust.MODEL, "/", (), ()).kind == "deny" and gate_at("open", P.STRICT).judge(echo, Trust.MODEL, "/", (), ()).kind == "ok"
+
+
+# ---- the cockpit: every route --------------------------------------------------------------------------------------------------------
+from test_desktop import World
+
+from tmk import osfiles
+
+
+@pytest.fixture
+def world(tmp_path):
+    made = []
+
+    def make(*brains, level=None):
+        w = World(tmp_path, brains)
+        w.ck.levels = SL.LevelLayer(w.state, H)
+        w.ck._os_folders = osfiles.folders(w.desk, None, w.ck.level_files())
+        if level:
+            w.ck.levels.set(level, "user")
+        w.ck._refresh_level()
+        made.append(w)
+        return w
+    yield make
+    for w in made:
+        w.ck.close()
+
+
+def out(ck):
+    return [e["text"] for e in ck.events() if e["type"] in ("output", "status", "error")]
+
+
+def test_a_typed_line_changes_the_level_from_the_next_line_and_undo_puts_it_back(world):
+    w = world()
+    ck = w.ck
+    ck.submit(":security open")
+    assert ck.levels.level == "open" and any("moderate -> open" in t for t in out(ck)) and ck.telemetry()["level"] == "moderate"      # (a lowering reaches the gate from the next line)
+    ck.submit(":security")
+    assert ck.telemetry()["level"] == "open" and any(t.startswith("security level: open") for t in out(ck))
+    ck.levels.undo("user")      # (`:undo` of a real runtime goes through the same history rows: a LiveLayer)
+    ck.submit(":security")
+    assert ck.levels.level == "moderate" and ck.telemetry()["level"] == "moderate"
+    ck.submit(":security off")
+    ck.submit(":security tight")
+    assert ck.levels.level == "tight" and ck.gate.lv.name == "tight"      # (a raise is at once)
+    ck.submit(":security loose")
+    assert ck.levels.level == "tight" and any("level is one of" in t for t in out(ck))
+
+
+def test_the_file_route_reads_writes_and_rm_is_moderate(world):
+    w = world(level="low")
+    ck = w.ck
+    assert ck._level_file({"level": "tight"}, "user", False) is None and ck.levels.level == "tight"
+    ck._refresh_level()
+    ck._hand, ck._turn_thread = True, __import__("threading").get_ident()
+    ck._level_file({"level": None}, "user", False)      # rm: moderate (a lowering by a hand on a clean turn)
+    assert ck.levels.level == "moderate"
+    with pytest.raises(ValueError, match="has the file level"):
+        ck._level_file({"x": "open"}, "user", False)
+
+
+def test_a_marker_and_the_fact_and_the_prompt_line_tell_the_level(world):
+    w = world(level="open")
+    ck = w.ck
+    assert ck.telemetry()["level"] == "open"
+    assert json.loads(ck.facts.text("security")[0])["level"] == "open"
+    prompt, _, _ = ck._compose("hi", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())
+    assert "Security level: open." in prompt
+    ck.levels.set("moderate", "user")
+    ck._refresh_level()
+    assert "Security level" not in ck._compose("hi", (), (), "", None, [], [], [], Trust.KEYBOARD, frozenset())[0]

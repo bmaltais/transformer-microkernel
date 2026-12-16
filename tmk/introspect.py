@@ -20,7 +20,7 @@ from .manifest import Capability, Entry, Manifest, ManifestError, body_digest
 # state dir file -> layer name, bottom to top (the base kernel comes first, packs/*.tmk last)
 FILES = (("security", "security.tmk"), ("policy", "policy.tmk"), ("user-code", "user-code.tmk"), ("user-fs", "user-fs.tmk"),
          ("reflex", "reflex.tmk"), ("memory", "memory.tmk"), ("context", "context.tmk"), ("trace", "trace.tmk"), ("evo", "evo.tmk"), ("history", "history.tmk"),
-         ("net", "net.tmk"), ("ui", "ui.tmk"), ("style", "style.tmk"), ("skills", "skills.tmk"), ("components", "components.tmk"))
+         ("net", "net.tmk"), ("ui", "ui.tmk"), ("style", "style.tmk"), ("skills", "skills.tmk"), ("components", "components.tmk"), ("level", "level.tmk"))
 EXPECTED = {"security": LayerType.SECURITY, "policy": LayerType.POLICY, "user-code": LayerType.USER_CODE, "user-fs": LayerType.USER_FS,
             "reflex": LayerType.REFLEX, "memory": LayerType.MEMORY, "context": LayerType.CONTEXT, "trace": LayerType.TRACE,
             "evo": LayerType.EVO, "history": LayerType.HISTORY, "net": LayerType.PACK, "ui": LayerType.PACK, "style": LayerType.PACK,
