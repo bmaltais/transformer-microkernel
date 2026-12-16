@@ -830,6 +830,48 @@ def test_a_question_is_written_out_once_and_not_after_it_is_over(live, page):
     assert "run rm x" not in page.eval(LOG) and "tmk asks" not in page.eval(LOG)
 
 
+def _approved_from_the_terminal(live, page, how):
+    """A held list is answered from this page (`how`: a typed line or the button): it runs, and the page does not say that the question is over."""
+    w, ui = live
+    desk_page(page, ui)
+    hold(w, "echo A")
+    page.wait(f"{LOG}.includes('echo A')", what="list A")
+    page.pump(0.7)      # (the question counts as shown after its half second)
+    how(page)
+    for _ in range(50):
+        if "echo A" in w.rt.calls:
+            break
+        page.pump(0.1)
+    page.pump(0.5)
+    assert w.rt.calls.count("echo A") == 1 and not w.ck._held and "That question is over" not in page.eval(LOG)
+
+
+def test_a_question_the_terminal_approved_by_typing_does_not_end_with_that_question_is_over(live, page):
+    _approved_from_the_terminal(live, page, lambda p: send_line(p, ":approve"))
+
+
+def test_a_question_the_terminal_approved_by_its_button_does_not_end_with_that_question_is_over(live, page):
+    _approved_from_the_terminal(live, page, lambda p: p.eval("document.querySelector('.tmk-answer').click()"))
+
+
+def test_the_status_of_the_desk_marks_the_security_level_unless_it_is_the_default(live, page):
+    from tmk import seclevel as SL
+    w, ui = live
+    w.ck.levels = SL.LevelLayer(w.state, bytes(range(32)))
+    w.ck._refresh_level()
+    desk_page(page, ui)
+    mark = "(() => { const e = document.querySelector('.tmk-level'); return e && !e.hidden ? e.textContent : ''; })()"
+    assert page.eval(mark) == ""      # (low: the default has no mark)
+    w.ck.levels.set("open", "user")
+    w.ck._refresh_level()
+    page.wait(f"{mark} === '[open]'", what="the mark of the level")
+    reconnect(page, ui)      # a snapshot says it too
+    page.wait(f"{mark} === '[open]'", what="the mark after a reconnect")
+    w.ck.levels.set("low", "user")
+    w.ck._refresh_level()
+    page.wait(f"{mark} === ''", what="no mark at the default")
+
+
 def test_approve_is_not_sent_for_what_the_page_does_not_show(live, page):
     w, ui = live
     desk_page(page, ui)

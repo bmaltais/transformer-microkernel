@@ -10,7 +10,7 @@ import icons from "@own/icons.ts";
 import { atRest, reportSize, room, type Drawn } from "@own/reports.ts";
 import { watchScene } from "@own/scene.ts";
 import { makePrompt, folded } from "@own/prompt.ts";
-import { ASK_ARM_MS, LOG_MAX, SYNC_MS, TERMINAL, TEST_TITLE, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
+import { ASK_ARM_MS, DEFAULT_LEVEL, LOG_MAX, SYNC_MS, TERMINAL, TEST_TITLE, WEB_LABEL, WORDS, appId } from "@own/settings.ts";
 
 export interface TmkApp { name: string; title: string; about: string; icon: string; installed: boolean; open: boolean; web?: boolean }
 interface Frame { rev: number; title?: string; blocks: any[]; error?: string | null; keys?: string[]; line?: { hint: string }; face?: { stamp: string; view: boolean; state: object; data: object; epoch: number } }
@@ -264,6 +264,7 @@ function onDesk(msg: any) {
 		case "press": { const v = views.get(msg.win); if (v && performance.now() - msg.at < (Number(msg.wait) || 2) * 1000) facePress(v, msg); break; }      // a brain's `use` presses a control of a face (blocks.js `facePress`)
 		case "close": closeRec(msg.win); break;
 		case "busy": busyIn(msg, false); break;
+		case "level": markLevel(msg.level); break;
 		case "note": say("note", String(msg.text)); break;
 		case "look": look(msg); break;
 		case "config": fkeys = msg.config?.keys ?? fkeys; tmk.apps = msg.apps ?? tmk.apps; tmk.onApps(tmk.apps); break;
@@ -341,6 +342,7 @@ export async function sync(): Promise<void> {
 		tmk.apps = d.apps ?? [];
 		fkeys = d.config?.keys ?? {};
 		busyIn(d.busy, true);
+		markLevel(d.level);
 		look(d.look);
 		try { tmk.onApps(tmk.apps); } catch (e) { warn(e as Error); }      // the windows below do not wait for a list that went wrong
 		tellScene();      // (the Dock's tiles follow the list, and the titles of the windows are the server's)
@@ -382,10 +384,17 @@ async function card(ev: { ui: unknown; view?: unknown; own?: unknown }) {
 const TITLE = document.title;
 const log = h("div", { class: "tmk-log", role: "log" });
 const prompt = makePrompt({ api, say: (cls, text) => say(cls, text), busy: () => busy, stop: () => { api("/api/cancel", {}).catch(warn); },
-	submit: (line, files) => api("/api/submit", { line, q: shownQ, ...(files.length ? { attachments: files } : {}) }),
+	submit: (line, files) => { if (asking) answered = asking.q; return api("/api/submit", { line, q: shownQ, ...(files.length ? { attachments: files } : {}) }); },
 	refuse: (line) => (line === ":approve" && !asking ? WORDS.nothingAsked : null) });      // (what it would run must be on the page first)
 const input = prompt.input;
 const stopBtn = h("button", { type: "button", class: "tmk-stop", text: "Stop", hidden: true, onclick: () => api("/api/cancel", {}).catch(warn) }) as HTMLButtonElement;
+/** The security level, as the status of the desk says it: `[open]` and the like, nothing at the default (as the terminal's status bar does). */
+const levelMark = h("div", { class: "tmk-level", role: "status", hidden: true });
+function markLevel(level: unknown) {
+	const word = typeof level === "string" && level !== DEFAULT_LEVEL ? level.replace(/[^a-z]/g, "").slice(0, 12) : "";
+	levelMark.textContent = word ? `[${word}]` : "";
+	levelMark.hidden = !word;
+}
 const working = h("div", { class: "tmk-working", role: "status", hidden: true }, h("span", { class: "tmk-working-text" }), h("span", { class: "tmk-working-time" }));
 let ready = false;      // the replay of what was said is over: before it a line does not scroll the log, after it one does when the reader is at the end
 export const say = (cls: string, text: string, ...more: (string | Node)[]) => {
@@ -397,6 +406,7 @@ export const say = (cls: string, text: string, ...more: (string | Node)[]) => {
 	return row;
 };
 let busy = false, asking: any = null, held: any = null;
+let answered = 0;      // the question that this page answered (a button, or a line typed while it was open): its end says nothing, the note is for a question that ended with no answer from here
 let shownQ = 0, armTimer: ReturnType<typeof setTimeout> | undefined;      // the number of the question that counts as shown: the one before it, until the new one has been on screen ASK_ARM_MS (a person typing `:approve` when it comes is not answering it)
 // While a turn runs (a brain's several rounds, a fetch, a build) what it is doing now and a clock stay above the prompt, in the placeholder and in the title; they go with the `done` event.
 let busySince = 0, workText: string = WORDS.working, workTimer: ReturnType<typeof setInterval> | undefined;
@@ -417,7 +427,7 @@ function setBusy(on: boolean) {
 	wm.update(CONSOLE, { status: on ? "busy" : undefined });
 }
 say("note", WORDS.greeting, h("a", { href: "/desk/licenses.md", target: "_blank", rel: "noopener" }, WORDS.licences), WORDS.licencesAfter);
-const consoleEl = h("div", { class: "tmk-host tmk-console" }, log, working, prompt.hints, prompt.chips, prompt.build(h("label", { class: "tmk-ps", text: TERMINAL.prompt }), stopBtn));
+const consoleEl = h("div", { class: "tmk-host tmk-console" }, log, levelMark, working, prompt.hints, prompt.chips, prompt.build(h("label", { class: "tmk-ps", text: TERMINAL.prompt }), stopBtn));
 consoleEl.addEventListener("click", (e) => { if (!getSelection()?.toString() && e.target === log) input.focus(); });
 
 export function openConsole(keys = true) {
@@ -444,6 +454,7 @@ let answerButtons: HTMLButtonElement[] = [];
 function endAnswers() { for (const b of answerButtons) b.disabled = true; answerButtons = []; }
 async function answer(q: number, text: string) {
 	if (shownQ !== q) return;
+	answered = q;
 	const mine = answerButtons;
 	endAnswers();      // (one answer to a question)
 	try { await api("/api/submit", { line: text, q }); } catch (e) { if (asking?.q === q) { answerButtons = mine; for (const b of mine) b.disabled = false; } warn(e as Error); }      // (not sent: the question is still open, and they work again)
@@ -453,7 +464,7 @@ async function answer(q: number, text: string) {
 let raisedQ = 0;      // the question whose window was brought to the front: the same one said again (the server restates what is open) does not bring it back over what a person put in front
 function ask(ev: any) {
 	endAnswers();
-	if (!ev.q) { if (asking) say("note", WORDS.askOver); asking = null; shownQ = 0; raisedQ = 0; clearTimeout(armTimer); return; }
+	if (!ev.q) { if (asking && answered !== asking.q) say("note", WORDS.askOver); asking = null; shownQ = 0; raisedQ = 0; clearTimeout(armTimer); return; }
 	asking = ev;
 	clearTimeout(armTimer);      // a question that replaces another waits its own half second, and the old one's number stays meanwhile (the server refuses it)
 	const buttons = (ev.answers || []).map(([label, text]: string[]) => h("button", { type: "button", class: "tmk-answer", text: label, disabled: true, onclick: () => void answer(ev.q, text) })) as HTMLButtonElement[];

@@ -549,7 +549,7 @@ class Desktop:
             todo = self._sync()
             with self._lock:
                 wins, gen = list(self._wins.values()), self._gen
-            out = {"gen": gen, "windows": [self._public(w) for w in wins], "config": self.ui.config, "apps": self._apps(wins), "busy": self._busy()}
+            out = {"gen": gen, "windows": [self._public(w) for w in wins], "config": self.ui.config, "apps": self._apps(wins), "busy": self._busy(), "level": self.cockpit.gate.lv.name}
         self._finish(todo)
         return safe(out)
 
@@ -583,7 +583,9 @@ class Desktop:
         return "" if self._quiet() else _mark(trust)
 
     def level_changed(self):
-        """The level's quiet came or went: every window says its mark again (a change of the mark alone is a message, `_draw`), a card too, and the apps list is sent anew."""
+        """The security level changed: the page marks its status with it, and where quiet came or went every window says its mark again (a change of the mark alone is a message, `_draw`),
+        a card too, and the apps list is sent anew."""
+        self._send({"type": "level", "level": self.cockpit.gate.lv.name})
         for w in self._windows():
             if w.kind == "app":
                 self._draw(w)

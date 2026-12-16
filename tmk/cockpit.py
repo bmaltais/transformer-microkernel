@@ -1326,7 +1326,7 @@ class Cockpit:
         was, self.gate.lv = self.gate.lv, LEVELS[word]
         if self.desktop is not None:
             self.desktop.ui.set_web_faces(self.gate.lv.web_faces)
-        if was.quiet != self.gate.lv.quiet and self.desktop is not None:
+        if was is not self.gate.lv and self.desktop is not None:
             self.desktop.level_changed()
 
     def _ask_net(self, asked):
