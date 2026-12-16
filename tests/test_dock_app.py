@@ -242,3 +242,20 @@ def test_a_panel_that_web_text_shaped_does_not_start_and_the_dock_is_no_window_o
     with pytest.raises(ValueError, match="16 windows are open"):
         w.desk.ui.put_app("extra", {"title": "E", "view": [{"type": "text", "text": "x"}]}, "user")
         w.desk.open("extra")
+
+
+def test_a_dock_edit_that_cannot_be_drawn_closes_it_and_its_undo_brings_the_shipped_dock_back_with_its_tiles(tmp_path):
+    """The Dock is a face the person edits: an edit that cannot be drawn, with no earlier definition to go back to, closes its window; the `:undo` of that edit opens it again (a sync that finds
+    a panel app with no window and no entry of the person's), with the tiles it had."""
+    ck = session(tmp_path)
+    try:
+        ck.submit(f'echo ["{TERM}","tmk-calc"] > /apps/dock/state/tiles')
+        assert ck.desktop.flush()
+        ck.desktop.ui.put_app("dock", {"title": "Dock", "panel": "dock", "state": {"tiles": ["tmk-x"]}, "data": {"apps": "tmk.apps"}, "view": [{"type": "text", "text": '=1 / sum(col(apps, "installed"))'}]}, "user")      # (the sample of the apps has one installed; this session has none: the trial passes, the draw does not)
+        ck.desktop.sync()
+        assert ck.desktop._named("dock") is None
+        ck.submit(":undo")
+        assert (dock := ck.desktop._named("dock")) is not None and dock.panel == "dock" and "dock" not in ck.desktop.ui.apps() and "face" in dock.defn
+        assert dock.inst.state["tiles"] == [TERM, "tmk-calc"] and json.loads(ck.runtime.run("cat /apps/dock/state/tiles")["text"]) == [TERM, "tmk-calc"]
+    finally:
+        ck.close()

@@ -492,6 +492,7 @@ class Desktop:
         self._seen = (ui.generation, style.generation, components.generation)
         self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
+        self._reopen = False                                              # a sync found a panel app with no window: `_finish` opens it
         self._removed = {}                                                # app -> (definition, web) it had when `remove_app` took it out (an entry that comes back as it was, web tag included, keeps its state)
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
@@ -1549,6 +1550,9 @@ class Desktop:
         """The reads a sync asked for, with the sync lock let go."""
         for w, effects in todo:
             self._after(w, effects, True)
+        if self._reopen:
+            self._reopen = False
+            self.panels()
 
     def _read_state(self, name, wait=True):
         """{variable: (text, label)} of the files of /apps/NAME/state: only a variable's name (`A.VAR`) of an app's (`A.NAME`) counts, and a file that is not text of at most
@@ -1805,6 +1809,7 @@ class Desktop:
                         self._reload(w, entries.get(w.name) or self._shipped_panels().get(w.name), todo)
                 self._cards()
                 self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows())})
+                self._reopen = self._reopen or (not self._closed and any(n not in entries for n in self._unopened_panels()))      # (a panel app that a bad edit closed comes back when the edit is gone, `:undo`: `_finish`; while the person's own entry stands it stays closed)
             if gen == (self.ui.generation, self.style.generation, self.components.generation):
                 break
         return todo
@@ -1834,6 +1839,7 @@ class Desktop:
             inst.retrust(trust)
             return self._draw(w)      # the trust alone may have changed: the window's mark with it
         gone, w.gone = w.gone + self._drop_requests(w) + self._drop_lines(w), []      # the replace below grows the epoch: nothing asked of the old definition is wanted
+        files = inst.keep()[0]      # (what the window holds, as its files: a definition that cannot be drawn must not take it)
         try:
             fresh, epoch, data = self._fit(w, entry.definition, trust, True)
             if inst.undrawable():      # the state this window holds does not fit the new definition: a good change is not refused for that
@@ -1846,6 +1852,7 @@ class Desktop:
             self._note(f"{w.name}: its new definition could not be drawn ({bad}); " + ("it went back to the previous one" if back else "its window closed"))
             w.gone = gone      # the definition it goes back to is told (the next `_reload`)
             if not back:
+                inst.restore(files)      # (the close saves the state: the one the person had, not the one a start anew made of it)
                 self._close(w)
         else:
             w.due = self._mono()
@@ -1936,12 +1943,15 @@ class Desktop:
             except Exception as e:   # noqa: BLE001 - an app that cannot start must not stop the cockpit from starting
                 self._note(f"autostart {ref}: {type(e).__name__}: {e}")
 
+    def _unopened_panels(self):
+        """The shipped panel apps that have no window and should have one: not one that web text shaped, and not a person's own edit that is a plain app now."""
+        entries = self.ui.apps()
+        return [n for n in sorted(self._shipped_panels()) if self._named(n) is None
+                and not ((entry := entries.get(n)) is not None and (entry.web or not entry.definition.get("panel")))]
+
     def panels(self):
         """Open the panel apps (tmk/apps.py `PANELS`) from their shipped definition, or the person's own edit of one, first of all at start."""
-        entries = self.ui.apps()
-        for name in sorted(self._shipped_panels()):
-            if (entry := entries.get(name)) is not None and (entry.web or not entry.definition.get("panel")):      # (web text starts nothing at start; the person's own edit of a panel app that is not one any more stays a plain app)
-                continue
+        for name in self._unopened_panels():
             try:
                 self.open(name, install=False)
             except Exception as e:   # noqa: BLE001 - an app that cannot start must not stop the cockpit from starting
