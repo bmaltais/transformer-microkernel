@@ -487,7 +487,7 @@ class Desktop:
         self._seen = (ui.generation, style.generation, components.generation)
         self._known = {n: e.definition for n, e in ui.apps().items()}      # app -> its definition at the last sync
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
-        self._removed = {}                                                # app -> the definition it had when `remove_app` took it out (an entry that comes back as it was keeps its state)
+        self._removed = {}                                                # app -> (definition, web) it had when `remove_app` took it out (an entry that comes back as it was, web tag included, keeps its state)
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
@@ -1777,11 +1777,11 @@ class Desktop:
     def _track(self, entries, undone=False):
         """Which apps this session changed: those whose definition is not the one the last sync saw (a new one too; one that is gone is forgotten). An
         undo is no change: it puts back a definition that was there before, which a fault must not take back again. A new entry starts with no state
-        (`_erase`), unless an undo brought it back: `undone`, or its definition is the one `remove_app` took out (a sync between the undo's write and its note)."""
+        (`_erase`), unless an undo brought it back: `undone`, or its definition and web tag are the ones `remove_app` took out (a sync between the undo's write and its note)."""
         now = {n: e.definition for n, e in entries.items()}
         for n in now.keys() - self._known.keys():
             back = self._removed.pop(n, None)
-            if not undone and self.runtime is not None and (back is None or not same_json(back, now[n])) and self._left_state(n):
+            if not undone and self.runtime is not None and (back is None or not same_json(back[0], now[n]) or back[1] != entries[n].web) and self._left_state(n):      # (a web-shaped copy of the same definition does not inherit the state)
                 self._writer.put(_Job("erase", arg=n))
         moved = {n for n, d in now.items() if n not in self._known or not same_json(self._known[n], d)}
         self._changed = ({*self._changed} - moved if undone else {*self._changed} | moved) & now.keys()
@@ -1848,7 +1848,7 @@ class Desktop:
     def remove_app(self, name, by):
         """Remove an app and every key, pane and autostart entry that pointed at it: one change, so :undo (or :undo-ui) brings it all back."""
         if name in (entries := self.ui.apps()):      # (before the change: a sync that sees the app gone finds what it was)
-            self._removed[name] = entries[name].definition
+            self._removed[name] = (entries[name].definition, entries[name].web)
         def edit(doc):
             if name not in doc["apps"]:
                 raise self.ui.Error(f"there is no app called {name}")

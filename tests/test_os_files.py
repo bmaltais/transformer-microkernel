@@ -400,6 +400,18 @@ def test_an_app_that_takes_the_name_of_a_removed_one_starts_with_empty_state(ck)
     assert ck.runtime.run("cat /apps/tally/state/n")["text"].strip() == "0"
 
 
+def test_a_web_shaped_copy_of_a_removed_app_does_not_inherit_its_state(ck):
+    defn = {"title": "Tally", "state": {"n": 0}, "view": [{"type": "text", "text": "=n"}]}
+    ck.desktop.ui.put_app("tally", defn, "user")
+    ck.desktop.sync()
+    ck.runtime.put_files({"/apps/tally/state/n": b"7"}, parents=True)
+    say(ck, "rm -r /sys/ui/tally")
+    assert ck.desktop.flush() and ck.runtime.run("cat /apps/tally/state/n")["text"] == "7"
+    ck.desktop.ui.put_app("tally", defn, "brain:x", web=True)      # the same definition, written by a line that web text shaped
+    ck.desktop.sync()
+    assert ck.desktop.flush() and "no such file" in ck.runtime.run("cat /apps/tally/state/n")["text"]
+
+
 def test_a_rm_that_a_restart_replays_writes_nothing(ck):
     ck.submit("echo app:sysmon > /etc/keys/f7")
     ck.runtime.replaying = True
