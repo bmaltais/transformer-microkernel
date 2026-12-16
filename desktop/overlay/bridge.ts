@@ -120,7 +120,7 @@ function place(w: number, hgt: number) {
 // A click on a title bar or a dock tile gives the manager's focus and leaves the browser's in the window before (the Terminal's prompt), so both are made one: when the
 // manager's focus changes, and after every click, when the browser's is on nothing or on the chrome or another window. A field of the launcher or a menu keeps its own.
 let keep: Element | null = null;      // the keys stay where they are (a question that comes while a person types in another window raises the Terminal and does not take them): the element that has them, until the focus is elsewhere or the person presses or types in the page
-function follow(force = false) {
+export function follow(force = false) {
 	if (keep) { if (document.activeElement === keep) return; keep = null; }      // (not a flag that a call clears: the manager's own focus change may come after it, and takes nothing meanwhile)
 	const id = wm.focused(), root = id === CONSOLE ? consoleEl : id ? views.get(id.slice(4))?.el : undefined, at = document.activeElement;
 	if (!root || root.contains(at)) return;
@@ -172,12 +172,12 @@ function openRec(rec: Rec, take = false) {
 // "The app" for a brain is the window a person last used: a click or a focus in it, its title bar and its Dock tile included. The manager's own focus (a window that closes gives it
 // to the next, `follow` moves the keys to it) is not a person's act, so it says nothing.
 let following = false;
-const touched = (win: string | undefined) => { if (win && views.has(win)) api("/api/desk_focus", { win }).catch(() => {}); };
+export const touched = (win: string | undefined) => { if (win && views.has(win)) api("/api/desk_focus", { win }).catch(() => {}); };
 const inWindow = (t: EventTarget | null) => (t as Element | null)?.closest?.(".wm-win")?.id.replace(/^win-tmk-/, "");
 document.addEventListener("pointerdown", (e) => touched(inWindow(e.target)), true);
 // A face's frame is not heard: a script in it can take the focus for itself (a browser that fires `focusin` on the iframe for it, or after a press in it), and that is no person's act. Only a press on the window is.
 document.addEventListener("focusin", (e) => { if (!following && !(e.target as Element | null)?.closest?.("iframe.face")) touched(inWindow(e.target)); });
-document.addEventListener("click", (e) => touched(((e.target as Element | null)?.closest?.("#dock [data-win]") as HTMLElement | null)?.dataset.win?.replace(/^tmk-/, "")), true);      // a Dock tile, by mouse or key
+// (A Dock tile is in the Dock's frame, which the page does not hear: dockstrip.tsx says `touched` and `follow` when the face asks to show or hide a window.)
 
 function closeRec(win: string) {
 	if (win === dockWin) { dockWin = ""; dockRev = 0; unfeedDock(); return; }
@@ -530,11 +530,16 @@ function takeToken(changed: boolean) {
 	token = next;
 	sessionStorage.setItem("tmk-token", token);
 	if (!changed) return;      // at load there is nothing of an old server yet
+	forgetServer();
+	void stream();      // a no-op while the loop runs: it picks the new token up itself
+}
+/** What this page knows of a server that is gone (a new token is a new server): its windows, its Dock (a panel is in no `views`, and a new server counts its frames from 1: the old number would make every new frame of the Dock look old), its counters. */
+function forgetServer() {
 	last = 0; gen = 0; queue = []; ready = false; held = asking = null; shownQ = raisedQ = 0; clearTimeout(armTimer);
 	for (const win of [...views.keys()]) closeRec(win);
+	if (dockWin) closeRec(dockWin);
 	log.replaceChildren();
 	setBusy(false);
-	void stream();      // a no-op while the loop runs: it picks the new token up itself
 }
 takeToken(false);
 window.addEventListener("hashchange", () => takeToken(true));
@@ -567,7 +572,7 @@ async function streamLoop() {
 					sessionStorage.removeItem("tmk-token");
 					await bootstrapToken();
 					renewed = true;
-					last = 0;
+					forgetServer();      // (a token that is refused is a server that restarted: the page asked it for the new one by itself)
 					continue;
 				}
 				setBusy(false); say("err", WORDS.noAccess); return;

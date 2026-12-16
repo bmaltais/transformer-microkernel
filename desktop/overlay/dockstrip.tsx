@@ -8,7 +8,7 @@ import { desktop, dockHides, wm, wm$ } from "@unk/wm.ts";
 import { setTileRect } from "@unk/wmfx.ts";
 import { faceSay, setHost } from "@tmk/blocks";
 import { APPS } from "@own/apps.ts";
-import { dockEl, dockView, glyph } from "@own/bridge.ts";
+import { dockEl, dockView, follow, glyph, touched } from "@own/bridge.ts";
 import { setLabels } from "@own/dock.ts";
 import { TERMINAL } from "@own/settings.ts";
 
@@ -37,6 +37,8 @@ wm$.subscribe(tell);
 desktop.apps.state$.subscribe(tell);
 
 const app = () => document.getElementById("app");
+/** A person used the window by its tile: the brain's "app" is this one, and the keys go to the window that has the focus now (the frame of the Dock holds them after the click). */
+const used = (id: string) => { touched(id.replace(/^tmk-/, "")); setTimeout(() => follow(), 0); };
 setHost({
 	dock(w: unknown, d: any) {
 		if (w !== dockView) return;
@@ -68,8 +70,8 @@ setHost({
 		if (typeof d.app === "string" && box) rects.set(d.app, new DOMRect(box[0], box[1], box[2], box[3]));
 		if (d.op === "launcher") toggleLauncher();
 		else if (d.op === "open") desktop.apps.get(id)?.open?.();      // (an app of the page's own list: the Terminal or one of tmk's)
-		else if (d.op === "show" && wm.get(id)) wm.focus(id);
-		else if (d.op === "min" && wm.get(id)) wm.minimize(id);
+		else if (d.op === "show" && wm.get(id)) { wm.focus(id); used(id); }
+		else if (d.op === "min" && wm.get(id)) { wm.minimize(id); used(id); }
 	},
 });
 
