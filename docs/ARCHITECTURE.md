@@ -897,7 +897,7 @@ Limits: a pack is not signed and its tools are not sandboxed: they can read ever
 - New code passes `tc`, the `tas` verifier, the dry-run gate and POST before it stays. `tas` checks structure, not memory
   safety; a tool compiled by `tc` is held in its 128 KiB of tool RAM because `tc` stores only with `tool.store8`/`tool.store` (see Tools grown
   in Tiny C). Hand-written `tas` is trusted code inside the kernel, not a sandbox.
-- A UI can only fire callbacks its payload declared. A value that goes into a `run` command with a space or shell characters (`; | < > & " \\ #`) is passed as one quoted word, as the kernel reads one (`resolve_callback`: the slot must be a word of its own or inside quotes, else it is refused; so is an empty value at the start of a word that is followed by more of the template, since the next `"` would open a quote), so it can never be a second command, a redirect or a comment.
+- A UI can only fire callbacks its payload declared. A value that goes into a `run` command with a space or shell characters (`; | < > & " ' \\ #`) is passed as one quoted word, as the kernel reads one (`resolve_callback`: the slot must be a word of its own or inside quotes, else it is refused; so is an empty value at the start of a word that is followed by more of the template, since the next `"` would open a quote), so it can never be a second command, a redirect or a comment.
 - A tool draws a UI by printing a `UI1 {json}` line. It only counts when the last stage of the line is a grown tool; what `cat` or
   `curl` prints is somebody else's text and stays text.
 - `html` blocks run in a sandboxed iframe with no network and no access to the page. Two policies hold together: the frame's own CSP

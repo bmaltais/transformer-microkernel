@@ -55,6 +55,12 @@ def test_typed_line_as_the_live_shell_keeps_it():
     ('echo a"b c"', [["echo", 'a"b', 'c"']]),                                 # a quote opens only at a word start
     ('echo "a"b', [["echo", "a", "b"]]),                                      # and a closing quote ends the word
     ('echo "a \\" \\\\ \\n"', [["echo", 'a " \\ \\n']]),
+    ("echo 'a b' c", [["echo", "a b", "c"]]),                                 # single quotes: one word, every byte literal until the next one
+    ("echo 'a\\n \\\\ \" ;|&<>#' x", [["echo", 'a\\n \\\\ " ;|&<>#', "x"]]),
+    ("echo a'b c' ''", [["echo", "a'b", "c'", ""]]),                           # opens only at a word start, as `"` does; an empty pair is an empty word
+    ("echo 'a' | cat 'b | c'", [["echo", "a"], ["cat", "b | c"]]),
+    ("echo 'open > f", [["echo", "open > f"]]),
+    ('echo "it\'s" \'say "hi"\'', [["echo", "it's", 'say "hi"']]),
     ('echo "open', [["echo", "open"]]),
     ("echo a#b #c d", [["echo", "a#b"]]),
     ("echo a & b && c", [["echo", "a", "b", "c"]]),                           # '&' is a blank
@@ -208,9 +214,9 @@ def test_splice_is_what_the_kernel_or_the_host_reads_as_tas_or_persist():
     """`splice` = a frame in the output may be spliced: the kernel runs tas or persist (quotes included), or EvolvingShell._segment_cmds
     reads one. A typo or a grown tool is `code` (the evolver may grow it) but cannot splice a frame."""
     for line in ("tas x.s", "persist f", "cat a | tas x", "echo a; tas", '"tas" x', 'echo "| tas y"', "echo a|persist f", "cat f; echo a | persist",
-                 'echo x ;tas', "echo a | tas | cat", "tas x > o", "cat f > g; persist g", 'cat "a;b"; persist f'):
+                 'echo x ;tas', "echo a | tas | cat", "tas x > o", "cat f > g; persist g", 'cat "a;b"; persist f', "'tas' x", "echo 'a;b'; 'persist' f"):
         assert fx(line).splice, line
-    for line in ("nosuch", "cat a | nosuch", "echo tas", "ls; pwd", "cat tas", "echo persist > f", "grow x", "'tas' x", "cat\ttas", "x\x0btas"):
+    for line in ("nosuch", "cat a | nosuch", "echo tas", "ls; pwd", "cat tas", "echo persist > f", "grow x", "cat\ttas", "x\x0btas"):
         assert not fx(line, tools=["grow"]).splice, line
     assert fx("nosuch").code and not fx("nosuch").splice and fx("tas x").code and not fx("cat a | wc").code
 

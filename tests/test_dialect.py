@@ -51,6 +51,16 @@ def test_flags_the_kernel_would_read_as_paths_are_never_run_as_typed(line):
     assert got(line) == (ASK, line)
 
 
+def test_a_single_quoted_word_is_one_word_for_the_host_as_it_is_for_the_kernel():
+    """The kernel keeps what is inside `'...'` as one word, `;` `|` `&&` and all: the host must not find a second command in it."""
+    known = KNOWN | {"printf", "sort"}
+    for line in ("echo 'a b'", r"printf 'x%sy\n' 1", r"printf 'b\na\nb\n' | sort", "echo 'a; rm b' > f"):
+        assert interpret(line, known) == Intent("run", line, "native")
+    assert [w for *_, w in command_spans("echo 'a; rm b || rm c' && ls 'x y' | wc")] == ["echo", "ls", "wc"]
+    assert not calls(["echo 'a; rm b | rm c'", "echo 'rm' > 'x | rm'"], "rm") and calls(["echo 'x'; 'rm' a"], "rm")
+    assert [(a, b, w) for a, b, w in command_spans("'my tool' 'a b'")] == [(0, 9, "my tool")]
+
+
 @pytest.mark.parametrize("line", ["ls | | wc", "| ls", "cat a | wc >", "cat a > b > c", "cat < a < b", "ls; ls | | wc"])
 def test_a_line_the_kernel_refuses_is_never_run_as_typed(line):
     """Issue #59: such a line is a line the kernel refuses whole (policy.refusal), so it is no "run": the brain is asked, and `calls` and

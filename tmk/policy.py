@@ -426,15 +426,15 @@ def _parse(seg):
             if ch == ">" and s < e and seg[s] == ">":
                 s, pending = s + 1, 2
         else:
-            w, quoted = [], ch == '"'
-            s += quoted
+            w, quoted = [], ch if ch in "\"'" else ""      # the quote that opened the word: '"' has \" and \\ escapes, "'" has none
+            s += bool(quoted)
             while s < e:
                 d = seg[s]
                 if quoted:
-                    if d == '"':
+                    if d == quoted:
                         s += 1
                         break
-                    if d == "\\" and s + 1 < e and seg[s + 1] in '"\\':
+                    if d == "\\" and quoted == '"' and s + 1 < e and seg[s + 1] in '"\\':
                         s += 1
                         d = seg[s]
                 elif d in " |><&\t":

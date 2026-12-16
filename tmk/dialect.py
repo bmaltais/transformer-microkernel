@@ -153,12 +153,12 @@ def calls(cmds, tool):
 
 
 def _word(seg, i):
-    """One kernel word starting at i (a double-quoted word may hold spaces; backslash escapes only '"' and '\\')."""
+    """One kernel word starting at i (a quoted word may hold spaces; in double quotes backslash escapes only '"' and '\\', in single quotes nothing)."""
     n, out = len(seg), []
-    if seg[i:i + 1] == '"':
+    if (q := seg[i:i + 1]) in ('"', "'"):
         i += 1
-        while i < n and seg[i] != '"':
-            if seg[i] == "\\" and seg[i + 1:i + 2] in ('"', "\\"):
+        while i < n and seg[i] != q:
+            if seg[i] == "\\" and q == '"' and seg[i + 1:i + 2] in ('"', "\\"):
                 i += 1
             out.append(seg[i]); i += 1
         return "".join(out), i + 1
