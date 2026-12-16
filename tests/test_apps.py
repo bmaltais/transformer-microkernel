@@ -565,7 +565,7 @@ def test_the_bundled_apps_are_valid_and_pass_the_trial():
     assert sorted(b) == ["brains", "calc", "calls", "dock", "layers", "security", "sysmon", "telemetry"] and notes == []
     for name, d in b.items():
         assert validate_app(d) is d and trial(d) == [], name
-        assert len(json.dumps(d)) < 20_000 and d["title"] and d["about"] and d["window"]
+        assert len(json.dumps(d)) < 40_000 and d["title"] and d["about"] and d["window"]      # (the dock is a whole page: its face is the Dock)
     assert bindings(b["calc"]) == {} and "tick" not in b["calc"] and b["sysmon"]["tick"] == 1000
     assert set(bindings(b["sysmon"]).values()) == {"host.cpu", "host.mem", "host.disk", "host.net", "host.procs", "host.gpu", "host.info"}
     assert set(bindings(b["telemetry"]).values()) == {"tmk.telemetry", "tmk.stats"} and set(bindings(b["security"]).values()) == {"/etc/security/level"}
