@@ -1,0 +1,35 @@
+[on.model]
+args = [ "line" ]
+do = [
+  { failed = { on = "nope", with = [ "='Changing /etc/model'" ] }, run = "echo {line} > /etc/model" },
+]
+
+[on.nope]
+args = [ "why", "what" ]
+do = [ { set = { err = "=what + ' was refused: ' + str(why)" } } ]
+
+[on.setoff]
+args = [ "a0", "a1", "a2", "a3", "a4", "a5" ]
+do = [
+  { else = [ { failed = { on = "nope", with = [ "='Turning a brain on or off'" ] }, run = "echo {a0} > /etc/brains/off" } ], if = "=a0 == ''", then = [ { failed = { on = "nope", with = [ "='Turning a brain on or off'" ] }, run = "echo > /etc/brains/off" } ] },
+  { if = "=a1 != ''", then = [ { failed = { on = "nope", with = [ "='Turning a brain on or off'" ] }, run = "echo {a1} >> /etc/brains/off" } ] },
+  { if = "=a2 != ''", then = [ { failed = { on = "nope", with = [ "='Turning a brain on or off'" ] }, run = "echo {a2} >> /etc/brains/off" } ] },
+  { if = "=a3 != ''", then = [ { failed = { on = "nope", with = [ "='Turning a brain on or off'" ] }, run = "echo {a3} >> /etc/brains/off" } ] },
+  { if = "=a4 != ''", then = [ { failed = { on = "nope", with = [ "='Turning a brain on or off'" ] }, run = "echo {a4} >> /etc/brains/off" } ] },
+  { if = "=a5 != ''", then = [ { failed = { on = "nope", with = [ "='Turning a brain on or off'" ] }, run = "echo {a5} >> /etc/brains/off" } ] },
+]
+
+[on.tick]
+do = [
+  { set = { ix = "=(ix + 1) % max(1, len(lst))" } },
+  { set = { rn = "=lst[ix] if ix < len(lst) else ''", rt = "" } },
+  { if = "=rn != ''", then = [ { into = "rt", run = "cat /etc/brains/{rn}" } ] },
+  { into = "names", run = "ls /etc/brains" },
+]
+
+
+
+
+[[triggers]]
+at = "open"
+on = "tick"
