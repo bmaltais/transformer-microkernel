@@ -162,7 +162,7 @@ _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # the cockpit assigns a field that is neither here nor named there as shared.
 _TURN_FIELDS = ("_acted", "_answering", "_asked", "_atts", "_unfree", "_beside", "_brain", "_cancel", "_causes", "_context", "_cur", "_fx", "_had", "_ran_low", "_rec",
                 "_res", "_said_q", "_see", "_again", "_window_read", "_trust", "_turn", "_turn_low", "_turn_thread", "_typed", "_own",
-                "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
+                "_last_ask", "_last_rx", "_logged", "_exit", "_write_gate", "_req_depth", "_via")      # `_last_ask` .. `_exit`: what the next line's correction looks at; a line beside must not change them
 _APP_HIDDEN = {"/sys/ui": "the windows", "/sys/cmd": "the sources of the commands", "/apps": "the state of the apps", **{f"/sys/{n}.json": what for n, what in PRIVATE_FACTS.items()}}      # what only a reader of the user's own act sees (`Cockpit._reading`): an app that web text shaped is told it is denied
 _BESIDE_LOOKS = frozenset({"stats", "brains", "help", "layers", "memory", "reflexes", "pins", "notes", "apps"})      # the `:` lines (with no argument) that look and change nothing
 _LOOKS = _BESIDE_LOOKS | {"explain", "recall", "history", "app"}      # the `:` lines the input bar may offer as ghost text: a new command is not one until somebody says it only looks
@@ -449,6 +449,7 @@ class Cockpit:
         self._changed = threading.Condition(self._admit)      # woken when a turn, a line beside it or the line of waiting lines changes (`_bump`)
         self._epoch = 0                        # counts those changes: a waiting line sleeps until it moves
         self._stops = 0                        # counts the Stops (`cancel`): a line that was sent before one and joins the line after it is dropped (`submit`)
+        self._via = None                       # the app whose bar this turn's line was typed in: every event of the turn says so (`in_window`)
         self._beside = False                   # this turn is a line beside the one that waits (`_beside_why`): its events say so, and it drops and asks nothing
         self._unshown = []                     # the `_recent` entries a line beside made while a turn waited: that turn's brain was never shown them
         self._turn_n = 0                       # turns begun (`_turn` is the id of the one that holds the fields: a line beside takes the next, the waiting turn gets its own back)
@@ -491,6 +492,20 @@ class Cockpit:
         """The trace of the last brain calls (tmk/brainlog.py), for the terminal cockpit's `:trace` panel."""
         return self.gate.brainlog
 
+    @staticmethod
+    def in_window(ev):
+        """Words, results and errors of a turn started from an app's bar (its events say `via`) belong to that window (`Desktop.line`): the terminal's frontends do not print them.
+        What they still get: the `input` and `done` that bracket the turn, a "working" note, a question, a held list (`q`) and a card."""
+        return bool(ev.get("via")) and (ev["type"] in ("say", "error") or ev["type"] == "output" and not ev.get("q") or ev["type"] == "status" and not ev.get("working"))
+
+    @classmethod
+    def for_terminal(cls, ev):
+        """What a terminal frontend shows of `ev`: None for what belongs to a window (`in_window`), and the end of a turn of a window's bar that failed told as neither a success nor a failure:
+        the window says it did not finish cleanly (`Desktop.line`), the main terminal does not report the failure of a turn that is not its own."""
+        if cls.in_window(ev):
+            return None
+        return {**ev, "ok": None} if ev.get("via") and ev["type"] == "done" and ev.get("ok") is False else ev
+
     def events(self, since=0):
         with self._lock:
             return [e for e in self._events if e["id"] > since]
@@ -508,9 +523,13 @@ class Cockpit:
         beside = mine and self._beside                         # a line beside the waiting turn: a frontend must not take its `input` and `done` for that turn's
         parked = self._parked
         turn = self._turn if mine or parked is None else parked["_turn"]      # any other thread speaks for the turn that waits (the asking thread among them), not for the line beside it
+        own = parked is not None and parked.get("_turn_thread") == threading.get_ident()      # the thread of the turn that waits: another thread (a line of the main terminal, `cancel`, a service) is not that window's
+        via = fields.pop("via") if "via" in fields else self._via if mine else parked.get("_via") if own else None      # (a note that is not the window's says `via=None`)
+        if via and mine:      # the window takes each piece as it comes (`Desktop.line`): the least trusted of everything the turn ran and was shown so far, and of this piece (an output's result, a brain's words: `trust`)
+            fields["turn_low"] = int(min(self._ran_low, self._turn_low, Trust.KEYBOARD if trust is None else trust))
         with self._lock:
             self._seq += 1
-            ev = {"id": self._seq, "turn": turn, "type": type_, **({"beside": True} if beside else {}), **fields}
+            ev = {"id": self._seq, "turn": turn, "type": type_, **({"beside": True} if beside else {}), **({"via": via} if via else {}), **fields}
             self._events.append(ev)
             subs = list(self._subs)
         if type_ == "say" and fields.get("brain") != "memory":
@@ -884,7 +903,7 @@ class Cockpit:
             self._exit = 0
             self._see, self._again = False, False
             self._trust, self._ran_low, self._turn_low, self._causes, self._acted = trust, Trust.KEYBOARD, Trust.KEYBOARD, [], False
-            self._beside = aside
+            self._beside, self._via = aside, via
             if aside:      # a turn of its own beside the one that waits: nothing of that one is dropped, answered or corrected
                 self._cur = self._res = trust      # (`_cancel` is its own since `_take_the_lock`)
                 self._asked = self._said_q = False
@@ -903,11 +922,11 @@ class Cockpit:
             if trust < Trust.MODEL:
                 self._cause("a mini-app asked" if app else "this button belongs to a UI that web text drew")
             self._emit("input", trust=trust, text=label, attachments=names, record=not _NET_LINES.match(sanitize(label)),
-                       **({"app": True} if app and not own else {}), **({"via": via} if via else {}))      # (the user's own click is not what a mini-app said: the recent turns do not count it as web)
+                       **({"app": True} if app and not own else {}))      # (the user's own click is not what a mini-app said: the recent turns do not count it as web)
             if held:
-                self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved")
+                self._status(f"dropped {len(held)} held action{'s' * (len(held) != 1)}: they were not approved", via=None)      # (the main terminal held that list, and its question)
             if asked is not None and self._answering is None and not asked.requested:      # (a request that waits asks again, `_need_host`)
-                self._status("dropped the question about allowing a host: it was not answered (the line that followed was no answer)")
+                self._status("dropped the question about allowing a host: it was not answered (the line that followed was no answer)", via=None)
             if remember is not None:
                 self._remember(remember)
             try:
@@ -925,7 +944,7 @@ class Cockpit:
                 self._record_turn(ok, via)
             return self._emit("done", ok=ok and not cancelled, cancelled=cancelled, seconds=round(time.monotonic() - t0, 3), low=int(min(self._ran_low, self._turn_low)), held=bool(self._held), exit=self._exit)
         finally:
-            self._turn_thread, self._rec, self._answering, self._beside = None, None, None, False
+            self._turn_thread, self._rec, self._answering, self._beside, self._via = None, None, None, False, None
             if not aside and self.access is not None:      # the hosts a brain reached on this turn's own request go with it
                 self.access.end_once()
             with self._admit:      # the end is told before the lock goes: a newer turn can only start after it, and it clears `_turn_over` then

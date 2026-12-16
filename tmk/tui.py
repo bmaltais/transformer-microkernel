@@ -43,7 +43,7 @@ from textual.widgets.text_area import Selection
 
 from . import composer, panels, tui_blocks, tui_prompt, tui_windows
 from .bar import Bar
-from .cockpit import Busy
+from .cockpit import Busy, Cockpit
 from .metrics import Metrics
 from .panels import CANVAS_MAX, AppsPanel, Canvas, TextPanel, clean, fmt
 from .style import Look
@@ -519,6 +519,9 @@ class Tui(App):
         self.add(Static(Content(clip(clean(text))), markup=False, classes=kind))
 
     def show(self, ev: dict):
+        ev = Cockpit.for_terminal(ev)      # a turn of an app's bar speaks in that window (`follow` still sees its brackets)
+        if ev is None or ev["type"] == "input" and ev.get("via"):
+            return
         kind, text = ev.get("type"), ev.get("text", "")
         if kind == "input":
             names = ev.get("attachments") or []
@@ -789,10 +792,10 @@ class Tui(App):
     @staticmethod
     def cockpit_help() -> str:
         try:
-            from .cockpit import (
-                HELP as typed,  # lazy: the cockpit module is heavy and the panel is rarely opened
+            from .skills import (
+                shipped,  # lazy: the panel is rarely opened. The typed commands are the shipped skill `help` (a person's own copy is for the brain, not this panel)
             )
-            return typed
+            return shipped()["help"].text
         except Exception:   # noqa: BLE001
             return ""
 

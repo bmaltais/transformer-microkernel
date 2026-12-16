@@ -1062,7 +1062,7 @@ class Instance:
     def line_out(self, text, epoch, trust) -> bool:
         """The output of a line that the person typed in the bar: appended to the `into` variable (the oldest characters go past LINE_MAX), and the window's trust
         lowered by `trust` (what the line read, as for `result`), in one step with the epoch check. False when the instance is not the one the line was typed
-        in (replaced, reset, forgotten or closed meanwhile): the output is dropped, the Terminal log still has it. It runs no handler."""
+        in (replaced, reset, forgotten or closed meanwhile): the output is dropped, the cockpit's event log still has it. It runs no handler."""
         with self._lock:
             if not self.live(epoch) or "line" not in self.defn or not isinstance(text, str):
                 return False

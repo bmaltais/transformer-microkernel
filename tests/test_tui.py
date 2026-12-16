@@ -1240,6 +1240,38 @@ def test_a_line_refused_after_it_left_the_prompt_is_never_lost_whether_the_promp
     run(go())
 
 
+def test_a_turn_of_an_apps_bar_is_busy_here_but_prints_nothing_the_window_has_it():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.emit("input", text="?mine", attachments=[], via="term")
+            await until(pilot, lambda: app.turn is tui.OTHER_TURN, "the bar busy for the window's turn")
+            for kind, kw in (("say", {"text": "first round", "brain": "b"}), ("output", {"text": "app mk made"}), ("error", {"text": "it failed"}), ("status", {"text": "waiting: x"})):
+                fc.emit(kind, via="term", **kw)
+            fc.emit("status", text="b is working", working=True, via="term")      # (a "working" note is the bar's status, as in any turn)
+            fc.emit("output", text="what a plain turn of the terminal prints", cmd="ls")
+            fc.emit("done", ok=True, cancelled=False, seconds=0.1, via="term")
+            await until(pilot, lambda: app.turn is None and "a plain turn" in shown(app), "the end of the turn")
+            text = shown(app)
+            assert "first round" not in text and "app mk made" not in text and "it failed" not in text and "waiting: x" not in text and "?mine" not in text
+    run(go())
+
+
+def test_a_turn_of_an_apps_bar_that_failed_is_not_reported_as_a_failure_of_the_terminal_while_a_plain_turn_is():
+    async def go():
+        fc = FakeCockpit()
+        async with session(fc) as (app, pilot):
+            fc.emit("input", text="?mine", attachments=[], via="term")
+            await until(pilot, lambda: app.turn is tui.OTHER_TURN, "the bar busy for the window's turn")
+            fc.emit("done", ok=False, cancelled=False, seconds=0.1, via="term")
+            await until(pilot, lambda: app.turn is None, "the end of the turn")
+            fc.emit("input", text="?plain", attachments=[])
+            fc.emit("done", ok=False, cancelled=False, seconds=0.1)
+            await until(pilot, lambda: shown(app).count("turn failed") >= 1, "the failure of the plain turn")
+            assert shown(app).count("turn failed") == 1
+    run(go())
+
+
 def test_a_line_refused_because_an_app_turn_began_unseen_gives_the_line_back_and_the_bar_follows_that_turn():
     async def go():
         fc = FakeCockpit()
