@@ -144,7 +144,7 @@ function hoverLabel(){const id=drag?drag.id:hover,el=id&&els.get(id),b=el&&slots
   if(drag){const r=el.getBoundingClientRect();x=r.left+r.width/2-w/2;y=r.top-h-8}
   else if(cf.pos==="bottom"){x=c-w/2;y=H-off-h}else if(cf.pos==="left"){x=off;y=c-h/2}else{x=W-off-w;y=c-h/2}
   label.style.transform="translate("+Math.round(clamp(x,4,W-w-4))+"px,"+Math.round(clamp(y,4,H-h-4))+"px)";label.classList.add("on")}
-// ---- a tile: a click opens or shows it (hides it when it has the focus), a press and a pull drags it, a right click opens its menu
+// ---- a tile: a click opens or shows it (macOS: it never hides the front app; the menu's Hide does), a press and a pull drags it, a right click opens its menu
 function bindTile(el){
   el.addEventListener("pointerdown",e=>{if(e.button!==0)return;closeMenu();const it=el._it;drag={id:it.id,el,x0:e.clientX,y0:e.clientY,moved:false,away:false,can:it.pin&&it.kind==="app"&&!cf.compact,pid:e.pointerId,to:-1,from:0}});
   el.addEventListener("pointerup",e=>{if(e.button!==0)return;const d=drag;if(!d||d.id!==el._it.id)return;if(d.moved)endDrag();else{drag=null;click(el)}});
@@ -154,7 +154,7 @@ const rectOf=el=>{const r=el.getBoundingClientRect();return[Math.round(r.left),M
 function click(el){const it=el._it;
   if(it.kind==="launcher"){post({tmk:"act",op:"launcher"});return}
   const w=it.w;
-  if(w)post({tmk:"act",op:w.f&&!w.m&&!cf.compact?"min":"show",id:w.id,app:it.id,rect:rectOf(el)});
+  if(w)post({tmk:"act",op:"show",id:w.id,app:it.id,rect:rectOf(el)});
   else{post({tmk:"act",op:"open",id:it.id});startBounce(it.id)}}
 document.addEventListener("pointermove",e=>{const d=drag;if(!d||d.moved)return;
   if(!d.can||Math.hypot(e.clientX-d.x0,e.clientY-d.y0)<6)return;
