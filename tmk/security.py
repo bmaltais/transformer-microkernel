@@ -765,7 +765,7 @@ class Labels:
 # ------------------------------------------------------------------------------------------------------------------ security.tmk
 SECURITY_NAME = "security.tmk"
 # newest first; a change to the rules adds a line here, and the rules' body (which holds a digest of the detectors) changes with it
-HISTORY = (("2026-12-15T18:00:00Z", "four security levels (open, low, moderate, tight): how far the author of an act is trusted, one table; moderate is the rules as they were"),
+HISTORY = (("2026-12-15T18:00:00Z", "four security levels (open, low, moderate, tight): how far the author of an act is trusted, one table; moderate is the earlier rules, except that a refusal that came after the person's approval is now the approval's to decide (a web-shaped app with a face installs after one :approve)"),
            ("2026-12-15T12:00:00Z", "brains see raw text, like Claude Code: nothing is hidden or put back; traces, logs, packs and app data hide secrets; a hard credential in a web-shaped brain's URL or app is refused"),
            ("2026-12-13T20:00:00Z", "names a tool chose from web text are marked (name_provenance): ls, ll and pwd that print one are web, a prompt leaves it out"),
            ("2026-12-13T18:00:00Z", "a new effect: ui (the apps, the function keys and the look) needs model trust, so a brain that web text shaped is held"),
@@ -776,7 +776,7 @@ SUMMARY = ("The rules that keep secrets on this machine and untrusted text from 
 GROUPS = (
     ("trust", "Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of all it had read."),
     ("effects", "Each effect needs a least trust: read, show, fetch web; files, code, notes, reflex, ui model; memory, policy, pack keyboard."),
-    ("levels", "open, low, moderate (the default) and tight: how far an author is trusted at each gate (:security LEVEL). Labels, the vault, the policy and this file stay at every level."),
+    ("levels", "open, low (the default), moderate and tight: how far an author is trusted at each gate (:security LEVEL). Labels, the vault, the policy and this file stay at every level."),
     ("secrets", "A brain sees your text as it is, like Claude Code. Brain traces, trace files, exports and what apps read keep no secret; a vendor key, PEM or env secret in a web-shaped URL or app is refused."),
     ("provenance", "Files carry a label (/sys/provenance.json); a file written from the web is web, and its readers are web too. So is a name a tool chose from web text."),
     ("export", "A pack is exported only when no secret is found in it; a hidden source would be a broken tool, so it is refused."),
