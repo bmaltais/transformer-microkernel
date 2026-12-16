@@ -1,8 +1,14 @@
 # tiles: the Dock's tiles in order. offered: the ids that got a tile once, so a tile the person took off stays off (an app that is gone leaves it).
-# c, d: where the clock is in its walk over the apps (upwards) and over the tiles and the offers (downwards, -1: done). sig: the apps as the last walk saw them.
+# sig: the apps as the last walk saw them (which are installed). walking: a walk is on (go: its trigger); c, d, e: its places over the apps (upwards), the tiles and the offers (downwards; -1 done, e -2 not yet);
+# n, names: the installed apps (first) and the rest, as the walk started.
 [state]
 tiles = [ "tmk-os-terminal" ]
 offered = [ "tmk-os-terminal" ]
 c = 0
 d = -1
+e = -1
 sig = ""
+walking = false
+go = false
+n = 0
+names = []

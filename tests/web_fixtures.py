@@ -41,7 +41,7 @@ def dock_ticks(w, n=4):
     w.desk.panels()
     for _ in range(n):
         w.sources.values["tmk.apps"] = w.desk.listing()      # (the World has no files of /sys: the fact of the apps is what the desktop lists)
-        w.tick(0.3)
+        w.tick(2.1)
 
 
 @pytest.fixture

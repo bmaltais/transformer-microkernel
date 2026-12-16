@@ -380,7 +380,7 @@ def test_rm_r_of_an_app_removes_it_with_its_keys_and_state_and_undo_brings_it_ba
     assert "tally" not in ck.desktop.ui.apps() and ck.desktop.ui.keys()["f7"] == "none" and ck.desktop.ui.config.get("autostart", []) == []
     ck.submit(":undo")
     assert ck.desktop.ui.apps()["tally"].definition == defn and ck.desktop.ui.keys()["f7"] == "app:tally"
-    assert ck.desktop.flush() and ck.runtime.run("cat /apps/tally/state/n")["text"] == "7"      # the state is not erased by the removal: an undo brings it back whole
+    assert ck.desktop.flush() and ck.runtime.run("cat /apps/tally/state/n")["text"].strip() == "7"      # the state is not erased by the removal: an undo brings it back whole
     line(ck, "rm -r /sys/ui/nosuch")
     assert "no such file" in texts(ck)[-1]
     ck.submit("rm /sys/ui/tally/definition")      # the file is the app

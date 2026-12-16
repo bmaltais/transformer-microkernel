@@ -1,14 +1,20 @@
 """The Dock's list is the shipped panel app `dock` (9d): its handlers and its clock, the `panel` key, and what the desktop does with a panel app. No page: tests/test_desk_dock.py draws it."""
+import json
 import os
 import sys
+import time
+import types
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from test_desktop import world  # noqa: F401 - the fixture of a desktop with no cockpit around it
+
 from tmk import apps as A
 from tmk.security import Trust
+from tmk.uilayer import UILayerError
 
 TERM = "tmk-os-terminal"
 
@@ -43,7 +49,7 @@ def test_the_panel_key_is_dock_and_nothing_else():
 def test_pin_unpin_and_move_change_the_list_and_nothing_else():
     inst = dock([], tiles=[TERM, "tmk-a", "tmk-b"])
     call(inst, "pin", id="tmk-c", at=-1)
-    assert inst.state["tiles"] == [TERM, "tmk-a", "tmk-b", "tmk-c"] and "tmk-c" in inst.state["offered"]
+    assert inst.state["tiles"] == [TERM, "tmk-a", "tmk-b", "tmk-c"] and inst.state["offered"] == [TERM]      # a pin is the person's: it offers nothing
     call(inst, "pin", id="tmk-d", at=1)
     assert inst.state["tiles"] == [TERM, "tmk-d", "tmk-a", "tmk-b", "tmk-c"]
     call(inst, "pin", id="tmk-d", at=0)      # a tile that is there stays where it is
@@ -82,10 +88,45 @@ def test_the_installed_apps_are_found_among_the_ones_that_are_not_and_in_the_ord
     apps = [row("a", False), row("calc"), row("b", False), row("c", False), row("zed"), row("zz", False)]
     inst = dock(apps)
     walk(inst, apps, 12)
-    assert inst.state["tiles"] == [TERM, "tmk-calc", "tmk-zed"] and inst.state["c"] == 2 and inst.state["d"] == -1
+    assert inst.state["tiles"] == [TERM, "tmk-calc", "tmk-zed"] and not inst.state["walking"]
     before = dict(inst.state)
     walk(inst, apps, 4)      # quiet: nothing changes, so no frame goes out
     assert inst.state == before
+
+
+def test_a_tile_the_person_pinned_for_an_app_that_is_listed_and_not_installed_stays_and_is_not_given_twice():
+    apps = [row("calc"), row("sysmon", False)]
+    inst = dock(apps)
+    walk(inst, apps, 6)
+    call(inst, "pin", id="tmk-sysmon", at=-1)      # the launcher lets the person pin an app that ships and is not installed
+    apps = [*apps, row("zed")]      # another app is installed: the walk starts
+    walk(inst, apps, 12)
+    assert inst.state["tiles"] == [TERM, "tmk-calc", "tmk-sysmon", "tmk-zed"] and inst.state["offered"] == [TERM, "tmk-calc", "tmk-zed"]
+    apps = [row("calc"), row("sysmon"), row("zed")]      # now it is installed: its tile is there, so it gets no second one
+    walk(inst, apps, 12)
+    assert inst.state["tiles"] == [TERM, "tmk-calc", "tmk-sysmon", "tmk-zed"] and inst.state["offered"] == [TERM, "tmk-calc", "tmk-zed", "tmk-sysmon"]
+    apps = [row("calc"), row("sysmon", False), row("zed")]      # uninstalled: it was offered, so its tile and its offer go
+    walk(inst, apps, 12)
+    assert inst.state["tiles"] == [TERM, "tmk-calc", "tmk-zed"] and inst.state["offered"] == [TERM, "tmk-calc", "tmk-zed"]
+
+
+def test_one_app_installed_as_another_is_removed_in_the_same_look_is_seen():
+    apps = [row("a"), row("b", False), row("c", False)]
+    inst = dock(apps)
+    walk(inst, apps, 6)
+    assert inst.state["tiles"] == [TERM, "tmk-a"]
+    apps = [row("a", False), row("b"), row("c", False)]      # the same number of installed apps
+    walk(inst, apps, 6)
+    assert inst.state["tiles"] == [TERM, "tmk-b"]
+
+
+def test_a_quiet_tick_changes_nothing_and_reads_the_apps_once():
+    apps = [row("calc"), row("zed", False)]
+    inst = dock(apps)
+    walk(inst, apps, 8)
+    before = json.dumps(inst.state, sort_keys=True)
+    walk(inst, apps, 3)
+    assert json.dumps(inst.state, sort_keys=True) == before and not inst.state["walking"]
 
 
 def test_a_tile_and_an_offer_of_an_app_that_is_gone_leave_but_an_empty_list_of_apps_is_no_news():
@@ -108,8 +149,25 @@ def test_a_file_that_names_what_is_no_app_is_cleaned_out_by_the_clock():
     assert inst.state["tiles"] == [TERM, "tmk-calc"]
 
 
+def dock_open(ck):
+    """The panel apps open at start on a thread of their own: wait for the dock and for its first state files."""
+    for _ in range(500):
+        if ck.desktop._named("dock") is not None and ck.desktop.flush() and "no such file" not in ck.runtime.run("cat /apps/dock/state/tiles")["text"]:
+            return ck.desktop._named("dock")
+        time.sleep(0.02)
+    raise AssertionError("the dock did not open")
+
+
+def session(tmp_path):
+    from tmk import cockpit as C
+    (tmp_path / "brains.toml").write_text("")
+    ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=str(tmp_path / "brains.toml"), net=False, net_allow=[]))
+    dock_open(ck)
+    return ck
+
+
 def test_the_state_of_the_dock_is_the_files_a_line_reads_and_writes(ck):
-    assert ck.desktop.flush()
+    dock_open(ck)
     assert ck.runtime.run("cat /apps/dock/state/tiles")["text"].strip() == f'["{TERM}"]'
     ck.submit(f'echo ["{TERM}","tmk-calc"] > /apps/dock/state/tiles')
     assert ck.desktop.flush()
@@ -117,7 +175,9 @@ def test_the_state_of_the_dock_is_the_files_a_line_reads_and_writes(ck):
 
 
 def test_a_line_that_read_web_text_writes_the_dock_as_it_writes_any_state_and_the_dock_goes_web(ck):
-    """Not held, whatever the level: an app's state is written, labelled web, and the app that reads it is lowered (the rule of every /apps state). The page draws only ids it knows (tests/test_desk_dock.py)."""
+    """A line the person typed that read web text and then wrote the tiles: the write goes through (the person's own act) but is labelled web, and the dock that reads it is lowered (the rule of every
+    /apps state); the page draws only ids it knows (tests/test_desk_dock.py). It does not say what a line a brain wrote from web text may do: that is the gate's rule for /apps state, not the dock's."""
+    dock_open(ck)
     ck.runtime.put_files({"/notes/page.txt": b"hello"}, parents=True)
     ck.gate.labels.mark("/notes/page.txt", Trust.WEB)
     ck.submit('cat /notes/page.txt; echo ["tmk-evil"] > /apps/dock/state/tiles')
@@ -127,8 +187,58 @@ def test_a_line_that_read_web_text_writes_the_dock_as_it_writes_any_state_and_th
     assert ck.desktop._named("dock").panel == "dock"      # (what web text wrote into its state does not make it a window)
 
 
-def test_web_text_never_makes_a_panel(ck):
-    ck.desktop.ui.put_app("fake", {"title": "Fake", "panel": "dock", "view": [{"type": "text", "text": "x"}]}, "brain:x", web=True)
-    ck.desktop.open("fake")
-    assert "fake" in ck.desktop.names() and any(a["name"] == "fake" for a in ck.desktop.apps())      # a window like any other, in the list
-    assert ck.desktop.close("fake") and "fake" not in ck.desktop.names()
+def test_only_the_shipped_dock_has_a_panel_and_web_text_does_not_keep_it(ck):
+    dock_open(ck)
+    with pytest.raises(UILayerError, match="only the apps that ship"):
+        ck.desktop.ui.put_app("fake", {"title": "Fake", "panel": "dock", "view": [{"type": "text", "text": "x"}]}, "user")
+    with pytest.raises(UILayerError, match="only the apps that ship"):
+        ck.desktop.ui.put_app("fake", {"title": "Fake", "panel": "dock", "view": [{"type": "text", "text": "x"}]}, "brain:x", web=True)
+    assert "fake" not in ck.desktop.ui.apps() and ck.desktop._named("fake") is None
+    assert ck.desktop._named("dock").panel == "dock"
+    ck.desktop.ui.put_app("dock", {**A.bundled()["dock"]}, "brain:x", web=True)      # web text shaped the dock itself: it is a window like any other
+    ck.desktop.sync()
+    assert ck.desktop._named("dock").panel == "" and "dock" in ck.desktop.names()
+
+
+def test_the_dock_is_in_no_history_so_undo_takes_back_the_persons_last_change_and_a_restart_keeps_the_tiles(tmp_path):
+    ck = session(tmp_path)
+    try:
+        assert "dock" not in ck.desktop.ui.apps()      # it runs from its shipped definition: nothing was installed, so nothing is in the history
+        ck.submit("echo app:sysmon > /etc/keys/f7")
+        ck.submit(f'echo ["{TERM}","tmk-calc"] > /apps/dock/state/tiles')
+        assert ck.desktop.flush() and ck.desktop._named("dock").inst.state["tiles"] == [TERM, "tmk-calc"]
+    finally:
+        ck.close()
+    ck = session(tmp_path)      # a start on a state that holds the person's changes
+    try:
+        assert json.loads(ck.runtime.run("cat /apps/dock/state/tiles")["text"]) == [TERM, "tmk-calc"]
+        assert ck.desktop.ui.keys().get("f7") == "app:sysmon"
+        ck.submit(":undo")
+        assert ck.desktop.flush()
+        assert ck.desktop.ui.keys().get("f7") != "app:sysmon"      # the person's last change is what went
+        dock = ck.desktop._named("dock")
+        assert dock is not None and dock.panel == "dock" and dock.inst.state["tiles"] == [TERM, "tmk-calc"]
+    finally:
+        ck.close()
+    ck = session(tmp_path)      # and a restart keeps the tiles
+    try:
+        assert json.loads(ck.runtime.run("cat /apps/dock/state/tiles")["text"]) == [TERM, "tmk-calc"]
+    finally:
+        ck.close()
+
+
+def test_a_panel_that_web_text_shaped_does_not_start_and_the_dock_is_no_window_of_the_cap(world):  # noqa: F811
+    w = world()
+    w.desk.ui.put_app("dock", {"title": "Dock", "panel": "dock", "view": [{"type": "text", "text": "x"}]}, "brain:x", web=True)      # a dock that web text made: no start of its own
+    w.desk.panels()
+    assert w.desk._named("dock") is None
+    w.desk.ui.remove_app("dock", "user")
+    w.desk.sync()
+    w.desk.panels()
+    assert w.desk._named("dock") is not None and w.desk.names() == frozenset()      # the shipped dock, and not a window
+    for n in range(16):      # MAX_WINDOWS of the person's own
+        w.desk.ui.put_app(f"a{n}", {"title": f"A{n}", "view": [{"type": "text", "text": "x"}]}, "user")
+        w.desk.open(f"a{n}")
+    with pytest.raises(ValueError, match="16 windows are open"):
+        w.desk.ui.put_app("extra", {"title": "E", "view": [{"type": "text", "text": "x"}]}, "user")
+        w.desk.open("extra")

@@ -1,10 +1,8 @@
-# pin(id, at): a tile at place `at` (the end for a negative `at`); unpin(id); move(id, to): to place `to` of the list without it. The desktop calls them from a tile's menu.
+# pin(id, at): a tile at place `at` (the end for a negative `at`), unless it has one; unpin(id); move(id, to): to place `to` of the list without it. The desktop calls them from a tile's menu.
+# `pin` leaves `offered` alone: an app that is pinned and not installed keeps its tile, and gets no second one when it is installed.
 [on.pin]
 args = [ "id", "at" ]
-do = [
-  { if = "=not (id in tiles)", then = [ { set = { tiles = '=tiles + [id] if at < 0 else slice(tiles, 0, at) + [id] + slice(tiles, at)' } } ] },
-  { if = "=not (id in offered)", then = [ { set = { offered = "=offered + [id]" } } ] },
-]
+do = [ { if = "=not (id in tiles)", then = [ { set = { tiles = '=tiles + [id] if at < 0 else slice(tiles, 0, at) + [id] + slice(tiles, at)' } } ] } ]
 
 [on.unpin]
 args = [ "id" ]
@@ -14,14 +12,43 @@ do = [ { if = "=id in tiles", then = [ { set = { tiles = "=toggle(tiles, id)" } 
 args = [ "id", "to" ]
 do = [ { if = "=id in tiles", then = [ { set = { tiles = '=toggle(tiles, id) + [id] if to < 0 else slice(toggle(tiles, id), 0, to) + [id] + slice(toggle(tiles, id), to)' } } ] } ]
 
-# When the list of apps changes (which are there, which are installed) the clock walks the lists once, one place of each in every tick (the language has no loop). Upwards over the apps: an installed
-# app that was never offered gets a tile (the end of the list, once). Downwards over the tiles and the offers (`d`), so that taking one out moves no place that is still to come: a tile or an offer
-# of an app that is gone leaves. Then it is quiet: no state changes, so no frame goes out. An empty list of apps means they are not known yet (the apps that ship are always there), so nothing leaves then.
+# The clock looks at the apps only through `sig` (which apps there are, and which are installed): a quiet tick computes that and nothing else (the walk is a handler of its own that a trigger runs, so a quiet tick does not carry its steps: what an event costs follows the size of its handler). When it changes, a walk starts (`walking`, and `go`, which the
+# clock flips in each tick of a walk: the trigger runs on a rise, so every other tick), six places of each list in every run (the language has no loop): upwards over the installed apps (`names`, `n` of them, from `c`): one that was never offered gets a tile at the end unless it has one, and is offered, once.
+# Then downwards over the tiles (`d`, -1: done) and, when those are done, over the offers (`e`, -2: not yet, -1: done), so that taking one out moves no place still to come: a tile leaves when its app is not
+# in the list, or it was offered and is not installed (a pinned app that is listed and not installed keeps its tile), and its offer goes with it, so an app that comes back gets a tile; an offer with no tile leaves when its app is not installed. An empty list of apps means they are not
+# known yet (the apps that ship are always there), so nothing is walked then.
 [on.tick]
 do = [
-  { if = '=sig != join(col(if_none(apps, []), "name"), " ") + str(sum(col(if_none(apps, []), "installed")))', then = [ { set = { sig = '=join(col(if_none(apps, []), "name"), " ") + str(sum(col(if_none(apps, []), "installed")))', c = 0, d = "=max(len(tiles), len(offered)) - 1" } } ] },
-  { if = '=c < sum(col(if_none(apps, []), "installed")) and not ("tmk-" + get(get(sort(apps, "installed", True), c), "name", "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(get(sort(apps, "installed", True), c), "name", "")]', offered = '=offered + ["tmk-" + get(get(sort(apps, "installed", True), c), "name", "")]' } } ] },
-  { if = '=d >= 0 and len(if_none(apps, [])) > 0 and get(tiles, d, "") != "" and get(tiles, d, "") != "tmk-os-terminal" and not (startswith(get(tiles, d, ""), "tmk-") and get(find(apps, "name", slice(get(tiles, d, ""), 4)), "installed", False))', then = [ { set = { tiles = '=toggle(tiles, get(tiles, d, ""))' } } ] },
-  { if = '=d >= 0 and len(if_none(apps, [])) > 0 and get(offered, d, "") != "" and get(offered, d, "") != "tmk-os-terminal" and not (startswith(get(offered, d, ""), "tmk-") and get(find(apps, "name", slice(get(offered, d, ""), 4)), "installed", False))', then = [ { set = { offered = '=toggle(offered, get(offered, d, ""))' } } ] },
-  { if = "=c < sum(col(if_none(apps, []), \"installed\")) or d >= 0", then = [ { set = { c = "=c + 1", d = "=max(d - 1, -1)" } } ] },
+  { if = '=sig != join(col(if_none(apps, []), "name"), " ") + join(col(if_none(apps, []), "installed"), " ")', then = [ { set = { sig = '=join(col(if_none(apps, []), "name"), " ") + join(col(if_none(apps, []), "installed"), " ")', n = '=sum(col(if_none(apps, []), "installed"))', names = '=col(sort(if_none(apps, []), "installed", True), "name")', c = 0, d = "=len(tiles) - 1", e = -2, walking = "=len(if_none(apps, [])) > 0", go = false } } ] },
+  { if = "=walking", then = [ { set = { go = "=not go" } } ] },
 ]
+
+[on.walk]
+do = [
+  { if = '=c + 0 < n and not ("tmk-" + get(names, c + 0, "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(names, c + 0, "")] if not ("tmk-" + get(names, c + 0, "") in tiles) else tiles', offered = '=offered + ["tmk-" + get(names, c + 0, "")]' } } ] },
+  { if = '=c + 1 < n and not ("tmk-" + get(names, c + 1, "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(names, c + 1, "")] if not ("tmk-" + get(names, c + 1, "") in tiles) else tiles', offered = '=offered + ["tmk-" + get(names, c + 1, "")]' } } ] },
+  { if = '=c + 2 < n and not ("tmk-" + get(names, c + 2, "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(names, c + 2, "")] if not ("tmk-" + get(names, c + 2, "") in tiles) else tiles', offered = '=offered + ["tmk-" + get(names, c + 2, "")]' } } ] },
+  { if = '=c + 3 < n and not ("tmk-" + get(names, c + 3, "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(names, c + 3, "")] if not ("tmk-" + get(names, c + 3, "") in tiles) else tiles', offered = '=offered + ["tmk-" + get(names, c + 3, "")]' } } ] },
+  { if = '=c + 4 < n and not ("tmk-" + get(names, c + 4, "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(names, c + 4, "")] if not ("tmk-" + get(names, c + 4, "") in tiles) else tiles', offered = '=offered + ["tmk-" + get(names, c + 4, "")]' } } ] },
+  { if = '=c + 5 < n and not ("tmk-" + get(names, c + 5, "") in offered)', then = [ { set = { tiles = '=tiles + ["tmk-" + get(names, c + 5, "")] if not ("tmk-" + get(names, c + 5, "") in tiles) else tiles', offered = '=offered + ["tmk-" + get(names, c + 5, "")]' } } ] },
+  { if = '=d - 0 >= 0 and get(tiles, d - 0, "") != "" and get(tiles, d - 0, "") != "tmk-os-terminal" and (not startswith(get(tiles, d - 0, ""), "tmk-") or get(find(apps, "name", slice(get(tiles, d - 0, ""), 4)), "installed", "gone") == "gone" or (not get(find(apps, "name", slice(get(tiles, d - 0, ""), 4)), "installed", False) and get(tiles, d - 0, "") in offered))', then = [ { set = { tiles = '=toggle(tiles, get(tiles, d - 0, ""))', offered = '=toggle(offered, get(tiles, d - 0, "")) if get(tiles, d - 0, "") in offered else offered' } } ] },
+  { if = '=d - 1 >= 0 and get(tiles, d - 1, "") != "" and get(tiles, d - 1, "") != "tmk-os-terminal" and (not startswith(get(tiles, d - 1, ""), "tmk-") or get(find(apps, "name", slice(get(tiles, d - 1, ""), 4)), "installed", "gone") == "gone" or (not get(find(apps, "name", slice(get(tiles, d - 1, ""), 4)), "installed", False) and get(tiles, d - 1, "") in offered))', then = [ { set = { tiles = '=toggle(tiles, get(tiles, d - 1, ""))', offered = '=toggle(offered, get(tiles, d - 1, "")) if get(tiles, d - 1, "") in offered else offered' } } ] },
+  { if = '=d - 2 >= 0 and get(tiles, d - 2, "") != "" and get(tiles, d - 2, "") != "tmk-os-terminal" and (not startswith(get(tiles, d - 2, ""), "tmk-") or get(find(apps, "name", slice(get(tiles, d - 2, ""), 4)), "installed", "gone") == "gone" or (not get(find(apps, "name", slice(get(tiles, d - 2, ""), 4)), "installed", False) and get(tiles, d - 2, "") in offered))', then = [ { set = { tiles = '=toggle(tiles, get(tiles, d - 2, ""))', offered = '=toggle(offered, get(tiles, d - 2, "")) if get(tiles, d - 2, "") in offered else offered' } } ] },
+  { if = '=d - 3 >= 0 and get(tiles, d - 3, "") != "" and get(tiles, d - 3, "") != "tmk-os-terminal" and (not startswith(get(tiles, d - 3, ""), "tmk-") or get(find(apps, "name", slice(get(tiles, d - 3, ""), 4)), "installed", "gone") == "gone" or (not get(find(apps, "name", slice(get(tiles, d - 3, ""), 4)), "installed", False) and get(tiles, d - 3, "") in offered))', then = [ { set = { tiles = '=toggle(tiles, get(tiles, d - 3, ""))', offered = '=toggle(offered, get(tiles, d - 3, "")) if get(tiles, d - 3, "") in offered else offered' } } ] },
+  { if = '=d - 4 >= 0 and get(tiles, d - 4, "") != "" and get(tiles, d - 4, "") != "tmk-os-terminal" and (not startswith(get(tiles, d - 4, ""), "tmk-") or get(find(apps, "name", slice(get(tiles, d - 4, ""), 4)), "installed", "gone") == "gone" or (not get(find(apps, "name", slice(get(tiles, d - 4, ""), 4)), "installed", False) and get(tiles, d - 4, "") in offered))', then = [ { set = { tiles = '=toggle(tiles, get(tiles, d - 4, ""))', offered = '=toggle(offered, get(tiles, d - 4, "")) if get(tiles, d - 4, "") in offered else offered' } } ] },
+  { if = '=d - 5 >= 0 and get(tiles, d - 5, "") != "" and get(tiles, d - 5, "") != "tmk-os-terminal" and (not startswith(get(tiles, d - 5, ""), "tmk-") or get(find(apps, "name", slice(get(tiles, d - 5, ""), 4)), "installed", "gone") == "gone" or (not get(find(apps, "name", slice(get(tiles, d - 5, ""), 4)), "installed", False) and get(tiles, d - 5, "") in offered))', then = [ { set = { tiles = '=toggle(tiles, get(tiles, d - 5, ""))', offered = '=toggle(offered, get(tiles, d - 5, "")) if get(tiles, d - 5, "") in offered else offered' } } ] },
+  { set = { c = "=c + 6", d = "=max(d - 6, -1)" } },
+  { if = "=d < 0 and e == -2", then = [ { set = { e = "=len(offered) - 1" } } ] },
+  { if = '=e - 0 >= 0 and get(offered, e - 0, "") != "" and get(offered, e - 0, "") != "tmk-os-terminal" and (not startswith(get(offered, e - 0, ""), "tmk-") or not get(find(apps, "name", slice(get(offered, e - 0, ""), 4)), "installed", False))', then = [ { set = { offered = '=toggle(offered, get(offered, e - 0, ""))' } } ] },
+  { if = '=e - 1 >= 0 and get(offered, e - 1, "") != "" and get(offered, e - 1, "") != "tmk-os-terminal" and (not startswith(get(offered, e - 1, ""), "tmk-") or not get(find(apps, "name", slice(get(offered, e - 1, ""), 4)), "installed", False))', then = [ { set = { offered = '=toggle(offered, get(offered, e - 1, ""))' } } ] },
+  { if = '=e - 2 >= 0 and get(offered, e - 2, "") != "" and get(offered, e - 2, "") != "tmk-os-terminal" and (not startswith(get(offered, e - 2, ""), "tmk-") or not get(find(apps, "name", slice(get(offered, e - 2, ""), 4)), "installed", False))', then = [ { set = { offered = '=toggle(offered, get(offered, e - 2, ""))' } } ] },
+  { if = '=e - 3 >= 0 and get(offered, e - 3, "") != "" and get(offered, e - 3, "") != "tmk-os-terminal" and (not startswith(get(offered, e - 3, ""), "tmk-") or not get(find(apps, "name", slice(get(offered, e - 3, ""), 4)), "installed", False))', then = [ { set = { offered = '=toggle(offered, get(offered, e - 3, ""))' } } ] },
+  { if = '=e - 4 >= 0 and get(offered, e - 4, "") != "" and get(offered, e - 4, "") != "tmk-os-terminal" and (not startswith(get(offered, e - 4, ""), "tmk-") or not get(find(apps, "name", slice(get(offered, e - 4, ""), 4)), "installed", False))', then = [ { set = { offered = '=toggle(offered, get(offered, e - 4, ""))' } } ] },
+  { if = '=e - 5 >= 0 and get(offered, e - 5, "") != "" and get(offered, e - 5, "") != "tmk-os-terminal" and (not startswith(get(offered, e - 5, ""), "tmk-") or not get(find(apps, "name", slice(get(offered, e - 5, ""), 4)), "installed", False))', then = [ { set = { offered = '=toggle(offered, get(offered, e - 5, ""))' } } ] },
+  { set = { e = "=max(e - 6, -1) if e >= 0 else e" } },
+  { if = "=c >= n and d < 0 and e == -1", then = [ { set = { walking = false } } ] },
+]
+
+[[triggers]]
+when = "=walking and go"
+on = "walk"

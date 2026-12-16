@@ -96,6 +96,7 @@ from .runtime import Held
 from .security import Trust
 from .sources import Sources
 from .ui_schema import UIError
+from .uilayer import Entry
 from .userfs import quote
 
 MAX_WINDOWS = 16
@@ -173,7 +174,7 @@ class _Win:
     @property
     def panel(self) -> str:
         """The `panel` of an app's definition (tmk/apps.py): part of the desktop, in no window of any frontend. Web text never makes one (a web-shaped app is a window)."""
-        return self.inst.defn.get("panel", "") if self.inst and not self.inst.shaped else ""
+        return self.inst.defn.get("panel", "") if self.inst and not self.inst.shaped and self.name in A.PANELS else ""
 
     @property
     def trust(self):
@@ -573,7 +574,7 @@ class Desktop:
         out = []
         for n in sorted({*entries, *shipped}):
             d = entries[n].definition if n in entries else shipped[n]
-            if d.get("panel") and not (n in entries and entries[n].web):      # not an app of the launcher or the lists (web text never makes one: it stays in them)
+            if n in A.PANELS and d.get("panel") and not (n in entries and entries[n].web):      # not an app of the launcher or the lists (web text never makes one: it stays in them)
                 continue
             title = d["title"]
             out.append({"name": n, "title": n if A.is_expr(title) else title, "about": d.get("about", ""), "icon": d.get("icon", ""),
@@ -660,7 +661,7 @@ class Desktop:
         for it, so cards can never fill the cap and keep an app, a launcher or a key from opening; an app is never closed for room. `evict=False` only asks."""
         if self._named(name) is not None:
             return
-        wins = self._windows()
+        wins = [w for w in self._windows() if not w.panel]      # (a panel app is not a window of the person's)
         if len(wins) < MAX_WINDOWS:
             return
         cards = [w for w in wins if w.kind == "card"]
@@ -697,14 +698,14 @@ class Desktop:
 
     def _app(self, name, install):
         entries = self.ui.apps()
-        if name not in entries:
+        if name not in entries and name not in self._shipped_panels():
             if install and name in A.bundled():
                 self._install(name)
                 entries = self.ui.apps()
             if name not in entries:
                 raise ValueError(f"there is no app called {name} (cat /sys/apps.json lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
         self._track(entries)      # a new entry has no state: what a removed app of its name left is erased, queued before the window reads its files
-        entry = entries[name]
+        entry = entries.get(name) or self._shipped_panels()[name]
         inst = A.Instance(name, entry.definition, self._clock, checked=True, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
         saved = self._saved(name)
@@ -753,6 +754,12 @@ class Desktop:
         """The `every` triggers of the window's definition, the first of each one interval from now."""
         now = self._mono()
         w.timers = [[n, seconds, now + seconds] for n, seconds in w.inst.timers()]
+
+    @staticmethod
+    def _shipped_panels():
+        """name -> Entry of the panel apps as they ship (tmk/apps.py `PANELS`): part of the desktop, run from the shipped definition with no entry in ui.tmk (so no history row, and `:undo` never takes
+        them away). An entry the person made of the same name (edited or web-shaped) is used instead."""
+        return {n: Entry(d, "host", False) for n, d in A.bundled().items() if n in A.PANELS and d.get("panel")}
 
     def _install(self, name):
         """An app that ships, installed by "host" with its suggested key in one change (the layer maps the key only when nobody has said anything of it)."""
@@ -1142,7 +1149,7 @@ class Desktop:
             with self._lock:
                 if any(x.test and x.name == name for x in self._wins.values()):
                     raise ValueError(f"{name} is being tested already")
-                if len(self._wins) >= MAX_WINDOWS:
+                if sum(1 for x in self._wins.values() if not x.panel) >= MAX_WINDOWS:
                     raise ValueError(f"{MAX_WINDOWS} windows are open: close one first")
                 live = next((x for x in self._wins.values() if x.name == name and not x.test and not x.loading), None)
             if live is not None:
@@ -1795,7 +1802,7 @@ class Desktop:
                 self._track(entries)
                 for w in self._windows():
                     if w.kind == "app":
-                        self._reload(w, entries.get(w.name), todo)
+                        self._reload(w, entries.get(w.name) or self._shipped_panels().get(w.name), todo)
                 self._cards()
                 self._send({"type": "config", "gen": self._next_gen(), "config": self.ui.config, "apps": self._apps(self._windows())})
             if gen == (self.ui.generation, self.style.generation, self.components.generation):
@@ -1809,7 +1816,7 @@ class Desktop:
         now = {n: e.definition for n, e in entries.items()}
         for n in now.keys() - self._known.keys():
             back = self._removed.pop(n, None)
-            if not undone and self.runtime is not None and (back is None or not same_json(back[0], now[n]) or back[1] != entries[n].web) and self._left_state(n):      # (a web-shaped copy of the same definition does not inherit the state)
+            if not undone and n not in A.PANELS and self.runtime is not None and (back is None or not same_json(back[0], now[n]) or back[1] != entries[n].web) and self._left_state(n):      # (a web-shaped copy of the same definition does not inherit the state)
                 self._writer.put(_Job("erase", arg=n))
         moved = {n for n, d in now.items() if n not in self._known or not same_json(self._known[n], d)}
         self._changed = ({*self._changed} - moved if undone else {*self._changed} | moved) & now.keys()
@@ -1930,11 +1937,13 @@ class Desktop:
                 self._note(f"autostart {ref}: {type(e).__name__}: {e}")
 
     def panels(self):
-        """Open the panel apps (tmk/apps.py `panel`): the apps that ship and the installed ones, first of all at start."""
-        shipped, entries = A.bundled(), self.ui.apps()
-        for name in sorted(n for n in {*shipped, *entries} if (entries[n].definition if n in entries else shipped[n]).get("panel")):
+        """Open the panel apps (tmk/apps.py `PANELS`) from their shipped definition, or the person's own edit of one, first of all at start."""
+        entries = self.ui.apps()
+        for name in sorted(self._shipped_panels()):
+            if (entry := entries.get(name)) is not None and (entry.web or not entry.definition.get("panel")):      # (web text starts nothing at start; the person's own edit of a panel app that is not one any more stays a plain app)
+                continue
             try:
-                self.open(name)
+                self.open(name, install=False)
             except Exception as e:   # noqa: BLE001 - an app that cannot start must not stop the cockpit from starting
                 self._note(f"panel {name}: {type(e).__name__}: {e}")
 

@@ -265,6 +265,10 @@ class UILayer(LiveLayer):
             raise UILayerError("an app name is a lowercase letter and up to 15 letters, digits or _")
         if name == DESKTOP:
             raise UILayerError(f"{DESKTOP} is the name of the file /sys/ui/{DESKTOP}, not of an app")
+        if isinstance(defn, dict) and "panel" in defn:
+            from . import apps
+            if name not in apps.PANELS:
+                raise UILayerError(f"only the apps that ship with a part of the desktop to draw ({', '.join(apps.PANELS)}) can have a panel, not {name}")
 
         def edit(d):
             d["apps"][name] = {"def": copy.deepcopy(defn), "by": by, "web": bool(web)}

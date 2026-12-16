@@ -1,7 +1,7 @@
-# input | expected, each line on a fresh window with the sample apps of apps.FACT_SAMPLES (calc is installed, sysmon is not). A tick looks at one place of each list.
+# input | expected, each line on a fresh window with the sample apps of apps.FACT_SAMPLES (calc is installed, sysmon is not). A tick that finds the apps changed walks four places of each list.
 
  | ~ Dock: tmk-os-terminal
-# the first tick finds calc, which was never offered: it gets a tile, once
+# the first tick finds the apps and calc, which was never offered: it gets a tile, once
 tick | ~ Dock: tmk-os-terminal tmk-calc
 tick tick | ~ Dock: tmk-os-terminal tmk-calc
 tick tick tick tick | ~ Dock: tmk-os-terminal tmk-calc

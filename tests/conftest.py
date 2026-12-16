@@ -179,17 +179,10 @@ def ck(tmp_path):
     from tmk import security
     (tmp_path / "brains.toml").write_text("")
     ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=str(tmp_path / "brains.toml"), net=False, net_allow=[]))
-    for _ in range(500):      # (the panel apps open at start, on a thread of their own: the dock app is installed in ui.tmk and open before a test looks at the layers)
-        if ck.desktop._named("dock") is not None:
+    for _ in range(500):      # (the panel apps open at start, on a thread of their own, and read and write the files of their state: a test starts after that, not in the middle of it)
+        if ck.desktop._named("dock") is not None and ck.desktop.flush():
             break
         time.sleep(0.02)
-    for _ in range(250):      # (and its first state files are written: the runtime is the test's)
-        if ck.desktop.flush() and "no such file" not in ck.runtime.run("cat /apps/dock/state/tiles")["text"]:
-            break
-        time.sleep(0.02)
-    if (dock := ck.desktop._named("dock")) is not None:
-        dock.due = float("inf")      # (its clock reads a fact each 0.25 s, which takes the runtime for a moment: a line of a test would meet it, and `_left_state` says "held" and erases the state of a new app)
-    ck.desktop._synced = ck.desktop._mono()      # (the clock looks at the files once a second: the test starts a whole second before the next look, as it did when no app opened at start)
     ck.levels, ck.gate.lv = None, security.LEVELS[security.BARE]      # these tests are about the rules as written (moderate); tests/test_seclevel.py runs the levels
     ck.got = []
     ck.desktop.subscribe(ck.got.append)
