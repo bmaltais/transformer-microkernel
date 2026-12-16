@@ -202,3 +202,95 @@ def test_the_gate_holds_a_build_from_to_the_read_scope_and_the_deny_points_to_it
     splice = Gate().judge(Action("run", {"cmd": "tas /b.tas"}), Trust.MODEL)
     assert splice.kind == "deny" and "from, usage" in splice.why and "for a brain" not in splice.why
     assert "/home/b.tas" in Gate.describe(Action("build", {"name": "up", "from": "/home/b.tas", "usage": "up"}))
+
+
+# ---- 2. what a grown tool really opens, not "/" ---------------------------------------------------------------------------------------------------
+
+def held(ck, since=0):
+    return [e for e in ck.events(since) if e.get("cmd") == "held"]
+
+
+def web_state(ck):
+    """A tool that reads (`up`, built by the brain on a local turn), and a file from the web that nothing has read."""
+    rt = ck.runtime
+    assert rt.build("cp", tool("cp"))["ok"]
+    rt.put_files({"/dl/page.txt": b"from the web\n", "/mine.txt": b"mine\n"}, parents=True)
+    ck.gate.labels.mark("/dl/page.txt", Trust.WEB)
+
+
+def test_b3_a_web_file_nobody_read_no_longer_holds_the_next_build_of_a_turn_that_ran_a_tool(tmp_path):
+    ck, brain = cockpit(tmp_path)
+    try:
+        web_state(ck)
+        brain.replies += [more(build_c("up", UP), run("up a")), reply(build_c("up2", UP.replace("up", "up2")))]
+        assert ck.submit("build two tools")["ok"]
+        assert not held(ck) and {"up", "up2"} <= ck.runtime.tools(), [e.get("text") for e in held(ck)]
+    finally:
+        ck.close()
+
+
+def test_b3_reading_that_web_file_in_the_tool_does_hold_the_next_build_and_says_which_file(tmp_path):
+    ck, brain = cockpit(tmp_path)
+    try:
+        web_state(ck)
+        brain.replies += [more(run("cp /dl/page.txt /copy.txt")), reply(build_c("up", UP))]
+        assert ck.submit("copy it, then build")["ok"]
+        assert "up" not in ck.runtime.tools() and held(ck)
+        assert "/dl/page.txt" in "\n".join(e["text"] for e in held(ck)) and ck.gate.labels.of("/copy.txt") == Trust.WEB
+    finally:
+        ck.close()
+
+
+def test_b4_an_open_window_with_fetched_data_no_longer_holds_a_tool_run_or_the_next_build(tmp_path):
+    ck, brain = cockpit(tmp_path)
+    try:
+        web_state(ck)
+        ck.gate.windows = lambda path: (Trust.WEB, "wx") if path == "/" or path.startswith("/sys") else (Trust.KEYBOARD, "")   # the window of the app wx shows fetched text
+        brain.replies += [more(build_c("up", UP), run("up a")), reply(build_c("up2", UP.replace("up", "up2")))]
+        assert ck.submit("build two tools")["ok"]
+        assert not held(ck) and {"up", "up2"} <= ck.runtime.tools()
+        brain.replies += [reply(run("cat /sys/ui/wx"))]      # naming the window in the line is a read of it, as ever
+        ck.submit("what does wx show")
+        assert ck.gate.read_trust(C.P.line_effects("cat /sys/ui/wx")) == Trust.WEB
+    finally:
+        ck.close()
+
+
+def test_b5_a_writer_tool_typed_by_the_person_labels_its_file_web_only_when_it_really_read_the_web_file(tmp_path):
+    ck, _brain = cockpit(tmp_path)
+    try:
+        web_state(ck)
+        assert ck.submit("cp /mine.txt /m1.txt")["ok"] and ck.gate.labels.of("/m1.txt") == Trust.LOCAL       # a web file elsewhere is none of its business
+        assert ck.submit("cp /dl/page.txt /m2.txt")["ok"] and ck.gate.labels.of("/m2.txt") == Trust.WEB
+    finally:
+        ck.close()
+
+
+def test_the_scopes_still_hold_a_grown_tool_to_the_files_it_may_read_for_a_brain(tmp_path):
+    import dataclasses
+
+    from tmk import policy as P
+    fx = P.line_effects("up x", tools=["up"])
+    assert fx.reads == () and fx.opens and fx.used == ("up",)
+    narrow = dataclasses.replace(P.DEV, read=("/pub",))
+    with pytest.raises(P.Denied):
+        P.check_line(narrow, "up x", tools=["up"])
+    assert not P.check_line(P.DEV, "up x", tools=["up"]).writes
+
+
+def test_the_watch_hears_a_file_and_a_listing_that_web_text_made_and_taints_the_line_once(tmp_path):
+    from tmk.gate import Watch
+    from tmk.security import Labels
+    store = DirStore(tmp_path / "w")
+    labels, names = Labels(store), Labels(store, "/sys/names.json")
+    labels.mark("/dl/page.txt", Trust.WEB)
+    names.mark("/d/zq1", Trust.WEB)
+    labels.mark("/dl/page.txt", Trust.WEB)
+    w = Watch(labels, False, names=names)
+    w.read("/mine.txt"), w.read("/e", True)
+    assert not w.tainted and not w.web_read
+    w.write("/out")
+    w.read("/d", True)
+    assert w.tainted and w.web_read == "/d" and labels.of("/out") == Trust.WEB      # what it wrote before it read is web too
+    w.read("/dl/page.txt")
+    assert w.web_read == "/d"

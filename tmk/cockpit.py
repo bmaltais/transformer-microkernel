@@ -786,7 +786,7 @@ class Cockpit:
                 return found.append(Quiet(None, trust, f"an app's line only reads: what it does is not known ({fx.opaque})"))
             if why or (why := P.quiet_problem(cmd)):
                 return found.append(Quiet(None, trust, f"an app's line only reads ({why}; what a person types in the app goes to a brain with an ask step)"))
-            low = min(trust, self.gate.read_trust(fx))
+            low = min(trust, self.gate.read_trust(fx, deep=True))      # (no watch hears what a quiet read opens: a tool may have read any file)
             try:
                 self.runtime.refresh(QUIET_TOKENS)      # (a new engine's replay and scan are none of the line's reads)
                 self._app_hits = set()      # from here on, what the line itself reads (`_app_read`): the judgement above asks of the windows too
@@ -2345,6 +2345,8 @@ class Cockpit:
             self._outbox.clear()
             if states and self.desktop is not None:      # (whatever the line did next, even one that printed a rejected line: what it wrote is in the files)
                 self.desktop.reread(states)
+        if began.watch is not None and began.watch.web_read:      # a grown tool really opened a file that web text wrote
+            read, why = min(read, Trust.WEB), why or self.gate.opened_cause(began.watch.web_read)
         self._res = min(self._cur, read, self._res)      # its output is as trusted as the files it read, and the windows it read
         if self._res < Trust.MODEL and why:
             self._cause(why)
@@ -2772,7 +2774,7 @@ class Cockpit:
         """The state of the apps is real files, so what an app that web text shaped may not read of it (as of /sys/ui) is decided on the paths the line names: any under /apps, or
         "/" (a grown tool or a recursive read may open them) when it reads; a listing (`ls`, `stat`) of /apps or below it shows the names and sizes of the state, so it is denied as well (`ls /` is not)."""
         if self._app_hits is not None and self._app_reader == (threading.get_ident(), False) and fx and (
-                fx.opaque or any(p in ("/", "/apps") or p.startswith("/apps/") for p in fx.reads) or any(p == "/apps" or p.startswith("/apps/") for p in fx.listed)):
+                fx.opaque or fx.opens or any(p in ("/", "/apps") or p.startswith("/apps/") for p in fx.reads) or any(p == "/apps" or p.startswith("/apps/") for p in fx.listed)):
             self._app_hits.add("/apps")
 
     @contextlib.contextmanager
@@ -3477,7 +3479,7 @@ class Cockpit:
         self._brain_calls += len(res.candidates)
         cwd, tools = self.runtime.cwd(), {*self.runtime.tools(), request.name}      # a typed example runs the tool, installed or not
         failed = any(c.get("verdict") == "brain" and c.get("why") for c in res.candidates)       # a brain's error can quote a server
-        read = any(self.gate.read_trust(P.line_effects(cmd, cwd, tools)) < Trust.MODEL for cmd, _ in request.examples)     # a mismatch quotes what a typed case printed
+        read = any(self.gate.read_trust(P.line_effects(cmd, cwd, tools), deep=True) < Trust.MODEL for cmd, _ in request.examples)     # a mismatch quotes what a typed case printed
         outsider = Trust.WEB if failed or read else None
         self._say_out(res.text, ":evolve", outsider)
         if res.candidates:

@@ -458,8 +458,8 @@ class Evolution:
         tools = tuple(self.rt.tools())
         for line in lines:
             fx = P.line_effects(line, cwd if cwd.startswith("/") else "/", tools)
-            if self.gate.read_trust(fx) < Trust.MODEL:
-                return self.gate.read_cause(fx) or "a page was read"
+            if self.gate.read_trust(fx, deep=True) < Trust.MODEL:      # (no watch hears what the tool opens in a case: it may have read any file)
+                return self.gate.read_cause(fx, deep=True) or "a page was read"
         return ""
 
     def _own_cases(self, rt, name, cases):

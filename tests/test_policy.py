@@ -184,7 +184,7 @@ def test_a_builtin_nobody_modelled_is_opaque(monkeypatch):
 def test_code_tools_and_unknown_commands():
     assert fx("tas x.s").code and fx("persist f").code and fx("cat a | tas x").code and fx("echo a; tas").code
     assert fx("nosuch").code and fx("cat a | nosuch").code and not fx("cat a | wc").code
-    assert not fx("grow", tools=["grow"]).code and reads("grow x", tools=["grow"]) == {"/"} and not writes("grow x", tools=["grow"])
+    assert not fx("grow", tools=["grow"]).code and fx("grow x", tools=["grow"]).opens and not reads("grow x", tools=["grow"]) and not writes("grow x", tools=["grow"])
     assert writes("grow x > o", tools=["grow"]) == {"/o"}
     assert not fx("cat", tools=["cat"]).code and reads("cat", tools=["cat"]) == set()      # a builtin comes first
     assert fx('"tas" x').code                                                    # quoted, the host does not see it; the kernel runs it
@@ -824,7 +824,7 @@ def test_a_line_that_runs_a_writer_is_a_write_to_anywhere_and_only_a_writer_is()
     assert fx("cp a b", **both).writer and not fx("grow a b", **both).writer and not fx("cp a b", tools=["cp"]).writer
     for line in ("echo x | cp a b", "ls; cp a b", '"cp" a b', "cd /tmp; cp a b", "cat a | grow | cp a b", "ls > o; cp a b", "echo cp"):
         assert fx(line, **both).writer == ("echo cp" != line), line
-    assert writes("cp a b", **both) == set() and reads("cp a b", **both) == {"/"} and fx("cp a b", **both).used == ("cp",)   # no `writes`: nothing to label
+    assert writes("cp a b", **both) == set() and fx("cp a b", **both).opens and not reads("cp a b", **both) and fx("cp a b", **both).used == ("cp",)   # no `writes`: nothing to label
     strict, free = P.effective(P.STRICT), P.effective(P.DEV)
     assert P.check_line(free, "cp a b", tools=["cp"], writers=["cp"]).writer
     with pytest.raises(P.Denied, match="write anywhere"):

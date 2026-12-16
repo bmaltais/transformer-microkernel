@@ -94,15 +94,16 @@ class Watch:
     def __init__(self, labels, tainted, line="", temp=(), names=None):
         self.labels, self.tainted, self.touched, self.removed = labels, tainted, [], []
         self.temp, self.names, self.literal, self.exists = set(temp), names, _literal(line), None
+        self.web_read = ""      # the first path the line really opened that web text wrote (or whose names web text chose): the line is web from then on
 
     @contextmanager
     def hooked(self, vfs):
-        """The VFS calls `write` and `move` while the block runs."""
-        vfs.on_write, vfs.on_move, vfs.on_remove, self.exists = self.write, self.move, self.remove, vfs.exists
+        """The VFS calls `write`, `move`, `remove` and `read` while the block runs."""
+        vfs.on_write, vfs.on_move, vfs.on_remove, vfs.on_read, self.exists = self.write, self.move, self.remove, self.read, vfs.exists
         try:
             yield self
         finally:
-            vfs.on_write = vfs.on_move = vfs.on_remove = None
+            vfs.on_write = vfs.on_move = vfs.on_remove = vfs.on_read = None
 
     def write(self, path):
         self.labels.check(path)      # a path that cannot be labelled is not changed: nothing would say where its text came from
@@ -117,6 +118,15 @@ class Watch:
     def remove(self, path):
         self.labels.check(path)
         self.removed.append(path)
+
+    def read(self, path, listing=False):
+        """A file is about to be opened for reading (or a folder's names read): what a grown tool really opens, which no one can know before the line runs.
+        Web text in it (the file's label, or names that web text chose in the folder) makes the line web from now on (`taint`) and is told to the cockpit
+        (`web_read`), which lowers the trust of what the line prints."""
+        if (self.names is not None and self.names.has(path)) if listing else self.labels.of(path) < Trust.LOCAL:
+            self.web_read = self.web_read or path
+            if not self.tainted:
+                self.taint()
 
     def taint(self):
         """The line read web text after it began (a window turned web): what it wrote already, and will write, is web."""
@@ -301,7 +311,7 @@ class Gate:
                 if fx.splice and not typed:
                     raise P.Denied("a line that splices code (tas, persist) is only for a person's typed line: to install any .tas file, from any tool, use "
                                    "the build action {name, from, usage}, which checks it like Tiny C and needs a usage")
-                need = [e for e, on in (("read", fx.reads), ("files", fx.writes or fx.opaque or fx.writer), ("code", fx.code)) if on]
+                need = [e for e, on in (("read", fx.reads or fx.opens), ("files", fx.writes or fx.opaque or fx.writer), ("code", fx.code)) if on]
             elif k in ("build", "remove_tool", "rename_tool"):    # a brain that removes or renames a command changes the code as well as one that builds
                 if not self.policy.build:
                     raise P.Denied(f"{pol.name}: this profile may not build code")
@@ -367,26 +377,27 @@ class Gate:
         hidden = len(names) - len(kept)
         return kept[:limit] + ([f"({hidden} name{'s' * (hidden != 1)} from the web not shown)"] if hidden else [])
 
-    def read_trust(self, fx) -> Trust:
-        """The lowest label of the files a line read (a grown tool reads "/", and a line whose effects are not known may read anything: the
-        lowest label there is), and WEB when it runs a tool that web text shaped or prints names that web text chose."""
+    def read_trust(self, fx, deep=False) -> Trust:
+        """The lowest label of the files a line names to read (a line whose effects are not known may read anything: the lowest label there is), and
+        WEB when it runs a tool that web text shaped or prints names that web text chose. A grown tool opens what it likes: the line's watch hears
+        of each file it really opens (`Watch.read`), so by default it counts for nothing here; `deep` (a read nothing watches) counts it as a read of "/"."""
         if self._web_tool(fx) or self._named(fx):
             return Trust.WEB
         if not fx:
             return Trust.KEYBOARD
-        lows = [self.labels.lowest(p) for p in self._reads(fx)] if self.labels else []
-        return min([*lows, self._window(fx)[0]])
+        lows = [self.labels.lowest(p) for p in self._reads(fx, deep)] if self.labels else []
+        return min([*lows, self._window(fx, deep)[0], *([Trust.LOCAL] * fx.opens)])      # (what a tool prints is files' text, never the person's own words)
 
     @staticmethod
-    def _reads(fx):
-        """The paths a line may read: everything when its effects are not known."""
-        return ("/",) if fx.opaque else fx.reads
+    def _reads(fx, deep=False):
+        """The paths a line may read: everything when its effects are not known, or when `deep` and a grown tool runs."""
+        return ("/",) if fx.opaque or (deep and fx.opens) else fx.reads
 
-    def _window(self, fx):
+    def _window(self, fx, deep=False):
         """(the lowest trust of the windows a line may read, the name of that window)."""
         if not (self.windows and fx):
             return Trust.KEYBOARD, ""
-        return min((self.windows(p) for p in (("/",) if fx.opaque else fx.reads)), default=(Trust.KEYBOARD, ""))
+        return min((self.windows(p) for p in self._reads(fx, deep)), default=(Trust.KEYBOARD, ""))
 
     @staticmethod
     def window_cause(app) -> str:
@@ -396,20 +407,25 @@ class Gate:
             return "the desktop file names a window or a Dock tile that shows text from the web (close it, or change the app)"
         return f"the window of the app {app} shows text from the web (close it, or change the app)"
 
-    def read_cause(self, fx) -> str:
-        """Why `read_trust(fx)` is below LOCAL, in words ("/page.txt is from the web ..."), or ''. A path is quoted and cut when it is not
+    def read_cause(self, fx, deep=False) -> str:
+        """Why `read_trust(fx, deep)` is below LOCAL, in words ("/page.txt is from the web ..."), or ''. A path is quoted and cut when it is not
         plain: it can be 255 bytes a name, and the user reads this before :approve."""
         if tool := self._web_tool(fx):
             return f"the tool {tool} was built from web text"
         if self.labels and fx:
-            for p in self._reads(fx):
+            for p in self._reads(fx, deep):
                 if (bad := self.labels.culprit(p)) is not None:
                     return f"{_path(bad)} is from the web ({_trust_hint(bad)} ends that, or rm it)"
-        if (low := self._window(fx))[0] < Trust.LOCAL:
+        if (low := self._window(fx, deep))[0] < Trust.LOCAL:
             return self.window_cause(low[1])
         if bad := self._named(fx):
             return f"names in {_path(bad)} were chosen by web text ({_trust_hint(bad)} ends that)"
         return ""
+
+    @staticmethod
+    def opened_cause(path) -> str:
+        """Why a line is web after it ran: the path a grown tool really opened (`Watch.web_read`)."""
+        return f"the tool opened {_path(path)}, which is from the web ({_trust_hint(path)} ends that, or rm it)"
 
     def claim(self, fx, trust, folders=()) -> tuple:
         """Before a line runs: label every path it will write (not one it only removes) WEB when its author or anything it reads is WEB. The label is stored first, so a

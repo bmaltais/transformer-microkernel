@@ -526,6 +526,7 @@ def test_4_a_rejected_ui1_line_that_a_tool_read_from_a_web_file_taints_the_repai
     rt.grown.add("dice")
     rt.outputs["dice"] = "UI1 {not json run rm victim"
     ck.gate.labels.mark("/page", Trust.WEB)
+    rt.on_run = lambda cmd: rt.watch.read("/page")                                              # what the tool really opens: the fake has no VFS to say so
     assert ck.submit("roll the dice")["ok"] and "rm victim" not in rt.calls and held(ck)
 
 
@@ -1046,9 +1047,10 @@ def test_what_a_tool_really_writes_is_labelled_web_before_the_data_on_a_line_the
     ck, rt = make(net=web())
     writer(rt, "cp")
     labels, seen = ck.gate.labels, []
-    labels.mark("/page.txt", Trust.WEB)                                                          # any label makes a line that runs a tool a web line: it reads "/"
+    labels.mark("/page.txt", Trust.WEB)
 
     def on_run(cmd):
+        rt.watch.read("/page.txt")                                                               # the tool opens the page: from then on the line is web
         rt.watch.write("/out")                                                                   # the VFS tells the gate first ...
         seen.append(labels.of("/out"))                                                           # ... and the label is stored when the data comes
         rt.watch.write("/out")
@@ -1133,7 +1135,9 @@ def test_with_the_real_kernel_a_web_line_that_runs_a_writer_labels_what_it_write
         assert ck.submit("cp m.txt n.txt")["ok"] and labels.of("/n.txt") == Trust.LOCAL and seen == [("/.cp~", Trust.LOCAL)]    # no web label anywhere: a plain line (cp writes beside its target, then renames)
         labels.mark("/p.txt", Trust.WEB)
         seen.clear()
-        assert ck.submit("cp m.txt q.txt")["ok"] and seen == [("/.cp~", Trust.WEB)] and labels.of("/q.txt") == Trust.WEB     # labelled when the data lands
+        assert ck.submit("cp m.txt r.txt")["ok"] and labels.of("/r.txt") == Trust.LOCAL      # a web file elsewhere is none of its business: the tool never opened it
+        seen.clear()
+        assert ck.submit("cp p.txt q.txt")["ok"] and seen == [("/.cp~", Trust.WEB)] and labels.of("/q.txt") == Trust.WEB     # it opened the page: labelled when the data lands
         assert "/.cp~" not in labels._labels and not ck.gate.names._labels                # nothing is left of the temporary name; the final one is in the line
         assert ck.submit("mkdir d")["ok"] and ck.submit("mv q.txt d")["ok"]
         assert labels.of("/d/q.txt") == Trust.WEB and labels.of("/q.txt") == Trust.LOCAL and not vfs.exists("/q.txt")            # it went with the file, the old path's label is gone
@@ -1154,6 +1158,7 @@ def test_a_label_a_line_puts_on_a_folder_for_its_own_length_never_covers_what_a_
     labels.mark("/page.txt", Trust.WEB)
 
     def on_run(cmd):
+        rt.watch.read("/page.txt")
         seen.append(labels.of("/notes/d"))                                                       # the temporary label is there while the line runs
         for path in ("/notes/d/out", "/notes/d/sub", "/notes/d/sub/deep"):
             rt.watch.write(path)                                                                  # a file of the tool, and a folder it makes with a file in it
@@ -1161,7 +1166,7 @@ def test_a_label_a_line_puts_on_a_folder_for_its_own_length_never_covers_what_a_
         rt.watch.write("/notes/e"), rt.watch.write("/notes/d/e")
         rt.gone = {"/notes/e"}                                                                    # what the kernel no longer holds
     rt.on_run = on_run
-    assert ck.submit("mkdir /notes/d; cp /page.txt /notes/d/out")["ok"] and seen == [Trust.WEB]
+    assert ck.submit("mkdir /notes/d; cat /page.txt; cp /page.txt /notes/d/out")["ok"] and seen == [Trust.WEB]
     assert all(labels.of(p) == Trust.WEB for p in ("/notes/d/out", "/notes/d/sub", "/notes/d/sub/deep", "/notes/d/e", "/notes/d/e/inner"))
     assert labels.of("/notes/d") == Trust.LOCAL and labels.of("/notes/e") == Trust.LOCAL        # the label that was only for the line went
 
@@ -1171,7 +1176,7 @@ def test_a_folder_removed_and_made_again_by_a_tool_in_one_web_line_keeps_its_lab
     writer(rt, "cp")
     rt.dirs |= {"/d"}
     ck.gate.labels.mark("/page.txt", Trust.WEB)
-    rt.on_run = lambda cmd: (rt.watch.write("/d"), rt.watch.write("/d"))                         # the tool removes it and makes it again: a folder after the line
+    rt.on_run = lambda cmd: (rt.watch.read("/page.txt"), rt.watch.write("/d"), rt.watch.write("/d"))                         # the tool removes it and makes it again: a folder after the line
     assert ck.submit("mkdir /d; cp /page.txt /d/x")["ok"] and ck.gate.labels.of("/d") == Trust.WEB       # settle must not take the label of what the line made
 
 
@@ -1198,6 +1203,7 @@ def split_and_ls(make, brain=None, **kw):
     ck.gate.labels.mark("/page.txt", Trust.WEB)
 
     def on_run(cmd):
+        rt.watch.read("/page.txt")
         rt.watch.exists = lambda p: p == "/d"
         for path in ("/d/page.txt", "/d/zq1", "/d/zq2"):
             rt.watch.write(path)
@@ -1254,7 +1260,7 @@ def test_names_the_line_spelled_and_a_fetched_file_stay_clean(make):
     assert ck.submit("curl -o page.txt http://example.com/p")["ok"] and ck.submit("ls")["ok"] and kernel_trusts(ck)[-1] >= Trust.LOCAL
     assert ck.submit("cp page.txt d/")["ok"] and ck.gate.names.of("/d/page.txt") == Trust.LOCAL and ck.submit("ls /d")["ok"] and kernel_trusts(ck)[-1] >= Trust.LOCAL
     assert ck.gate.names.of("/d/page.txt.tmp") == Trust.LOCAL         # the temporary name was the tool's: the sweep found it gone
-    rt.on_run = lambda cmd: rt.watch.write("/d/my file")
+    rt.on_run = lambda cmd: (rt.watch.read("/page.txt"), rt.watch.write("/d/my file"))
     ck.gate.labels.mark("/page.txt", Trust.WEB)
     assert ck.submit('cp /page.txt "/d/my file"')["ok"] and ck.gate.names.of("/d/my file") == Trust.LOCAL       # a quoted name is spelled too
     assert ck.submit("cp /page.txt /d/my")["ok"] and ck.gate.names.of("/d/my file") == Trust.WEB                # and this one is not
@@ -1267,6 +1273,7 @@ def test_a_temporary_name_goes_when_the_tool_renames_it_to_a_name_the_line_spell
     ck.gate.labels.mark("/page.txt", Trust.WEB)
 
     def on_run(cmd):
+        rt.watch.read("/page.txt")
         rt.watch.exists = lambda p: p == "/d"
         rt.watch.write("/d/out.tmp"), rt.watch.write("/d/out.tmp/x")
         rt.watch.move("/d/out.tmp", "/d/out")
