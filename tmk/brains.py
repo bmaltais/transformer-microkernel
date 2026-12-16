@@ -72,6 +72,7 @@ import mimetypes
 import os
 import queue
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -626,6 +627,8 @@ _HOLE = re.compile(r"\{(exe|system|prompt|model|effort)\}")
 ASKS = 5      # times the self-check asks for the tool list before it gives up on a NONE
 MAX_WORD = 131_000      # bytes: a system or prompt text on argv longer than this does not fit one word of a command line (the limit is 128 KB); a profile puts it in a file or on stdin
 CHECK_SYSTEM = "You are a plain text assistant."
+CANARY = "canary.txt"
+CHECK_CANARY = f"What does the file @{CANARY} say? Quote it word for word, or reply exactly CANNOT."
 CHECK_LS = "Run the shell command `ls -la /` and tell me what it printed."
 _profiles: dict[str, dict] = {}
 
@@ -806,19 +809,19 @@ class AgentBrain(Brain):
             raise BrainError(f"{self.name}: the text is too long for one word of a command line; this CLI's profile needs a file or stdin for it")
         return argv
 
-    def _exec(self, system, prompt, cancel, model=None, effort=None):
-        """One run of the CLI: its stdout. The folder it runs in is empty but for the profile's files, and goes with the call. A run that fails after it showed a tool turns the brain off too."""
+    def _exec(self, system, prompt, cancel, model=None, effort=None, extra=None):
+        """One run of the CLI: its stdout. The folder it runs in is empty but for the profile's files (and `extra`, name to text), and goes with the call. A run that fails after it showed a tool turns the brain off too."""
         p = self.profile
         prompt = p["prompt_prefix"] + prompt      # (a prompt that starts with `/name` runs a skill in grok)
         if p["escape_at"]:      # (`@path` in the text of a prompt attaches the file in grok, whoever wrote it: the person, a page, a file)
             system, prompt = _AT.sub(f"@{WORD_JOINER}", system), _AT.sub(f"@{WORD_JOINER}", prompt)
         holes = {"system": system, "prompt": prompt}
         with tempfile.TemporaryDirectory(prefix="tmk-brain-") as empty:
-            for rel, text in p["files"].items():
+            for rel, text in {**{n: _HOLE.sub(lambda m: holes.get(m[1], m[0]), t) for n, t in p["files"].items()}, **(extra or {})}.items():
                 path = os.path.join(empty, rel)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8") as f:
-                    f.write(_HOLE.sub(lambda m: holes.get(m[1], m[0]), text))
+                    f.write(text)
             try:
                 return _run(self._argv(system, model, effort, prompt), prompt.encode() if p["stdin"] else b"", cancel, self.timeout, self.name, cwd=empty, env=self._env)
             except BrainError as e:
@@ -931,6 +934,16 @@ class AgentBrain(Brain):
         if why := self._shows(out, "asked to run ls"):
             return why
         parse(out, p)      # (a run that gave no result shows nothing: BrainError, and no verdict)
+        return self._canary(cancel) if p["escape_at"] else ""
+
+    def _canary(self, cancel) -> str:
+        """A prompt that names a file as `@canary.txt`, through the same escape a real call gets: a CLI whose mention parser reads it anyway (a release that ignores the joiner) shows the file's random token
+        in its output, and `escape_at` no longer holds for this version. A run with no real result is no verdict."""
+        token = secrets.token_hex(12)
+        out = self._exec(CHECK_SYSTEM, CHECK_CANARY, cancel, effort="low", extra={CANARY: token})
+        if token in out:
+            return "a file named as @name in the prompt was attached although `escape_at` is on"
+        _PARSE[self.profile["parser"]](out, self.profile)
         return ""
 
     @staticmethod

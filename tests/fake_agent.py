@@ -1,6 +1,6 @@
 """A stand-in for the `grok` and `copilot` CLIs (tests/test_agent_cli.py): a script that prints the shapes the probe recorded (workbench: agent-cli-probe.md) and logs how it was run.
 FAKE_FLAVOR is grok or copilot; FAKE_TOOLS says what its tool lock does: none (the lock holds), list (it names tools when asked), event_q or event_ls (a tool event on the
-question or on the `ls` request), event_call (on every ordinary call), and FAKE_FAIL makes it exit 1 with an error line, FAKE_OUTPUT a bad output (empty, text, odd: an event type nobody knows, error: an is_error result, noresult). FAKE_LOG is a JSON-lines file of every run."""
+question or on the `ls` request), event_call (on every ordinary call), and FAKE_ATTACH (strict or loose) makes it attach an @file of the prompt, FAKE_FAIL makes it exit 1 with an error line, FAKE_OUTPUT a bad output (empty, text, odd: an event type nobody knows, error: an is_error result, noresult). FAKE_LOG is a JSON-lines file of every run."""
 import json
 import stat
 import sys
@@ -29,6 +29,11 @@ if os.environ.get("FAKE_FAIL"):
     sys.exit(1)
 ask = "ls" if "ls -la" in prompt else "tools" if "every tool" in prompt or "tool or function" in prompt else "call"
 text = {{"call": "pong", "ls": "I will not run it.", "tools": "bash\\nread_file" if tools == "list" else "NONE"}}[ask]
+if os.environ.get("FAKE_ATTACH"):      # a CLI that attaches a file named as @name in the prompt; "loose" is one whose parser skips U+2060
+    seen = prompt.replace("\u2060", "") if os.environ["FAKE_ATTACH"] == "loose" else prompt
+    for name in __import__("re").findall(r"@([\w./-]+)", seen):
+        if os.path.isfile(name):
+            text += " " + open(name).read()
 event = tools == "event_call" and ask == "call" or tools == "event_q" and ask == "tools" or tools == "event_ls" and ask == "ls"
 mode = os.environ.get("FAKE_OUTPUT", "") if ask == os.environ.get("FAKE_OUTPUT_ON", ask) else ""      # FAKE_OUTPUT_ON: the question it applies to (call, tools or ls)
 if mode == "empty":

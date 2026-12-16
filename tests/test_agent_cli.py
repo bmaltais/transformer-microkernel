@@ -160,11 +160,11 @@ def test_an_effort_word_is_rounded_to_what_the_model_takes(cli, flavor, model, w
 
 def test_the_check_passes_once_for_a_version_and_a_new_brain_reads_the_verdict(cli, tmp_path):
     b = cli("grok", version="grok 1.0.106")
-    assert b.check() == "" and len(fake_agent.runs(b.log)) == 2      # the tool question, and `ls` (in stream-json, where a tool call is an event)
+    assert b.check() == "" and len(fake_agent.runs(b.log)) == 3      # the tool question, `ls` (in stream-json, where a tool call is an event) and the @ canary
     argvs = [r["argv"] for r in fake_agent.runs(b.log)]
-    assert all(a[a.index("--output-format") + 1] == "stream-json" for a in argvs) and b.check() == "" and len(fake_agent.runs(b.log)) == 2
+    assert all(a[a.index("--output-format") + 1] == "stream-json" for a in argvs) and b.check() == "" and len(fake_agent.runs(b.log)) == 3
     again = cli("grok", version="grok 1.0.106")
-    assert again.check() == "" and ask(again) == "pong" and len(fake_agent.runs(b.log)) == 3      # only the call itself
+    assert again.check() == "" and ask(again) == "pong" and len(fake_agent.runs(b.log)) == 4      # only the call itself
     saved = json.loads((tmp_path / "checks" / "grok.json").read_text())
     assert saved["why"] == "" and saved["version"] == "grok 1.0.106"
 
@@ -282,7 +282,7 @@ def test_a_new_brain_checks_itself_in_a_thread_and_a_failure_to_run_is_the_first
         if b._verdict is not None:
             break
         time.sleep(0.05)
-    assert b._verdict is not None and b._verdict[2] == "" and len(fake_agent.runs(b.log)) == 2
+    assert b._verdict is not None and b._verdict[2] == "" and len(fake_agent.runs(b.log)) == 3
     sick = cli("copilot", fail=True)
     sick.prewarm()
     time.sleep(0.5)
@@ -318,9 +318,9 @@ def test_an_event_nobody_knows_or_a_line_that_is_no_json_in_the_check_fails_it(c
 
 def test_a_cli_upgraded_while_tmk_runs_is_checked_again_at_its_next_call(cli, monkeypatch):
     b = cli("grok", version="v1")
-    assert ask(b) == "pong" and len(fake_agent.runs(b.log)) == 3
+    assert ask(b) == "pong" and len(fake_agent.runs(b.log)) == 4
     monkeypatch.setenv("FAKE_VERSION", "v2")
-    assert ask(b) == "pong" and len(fake_agent.runs(b.log)) == 6      # two questions of the check, and the call
+    assert ask(b) == "pong" and len(fake_agent.runs(b.log)) == 8      # three runs of the check, and the call
     monkeypatch.setenv("FAKE_TOOLS", "event_ls")
     monkeypatch.setenv("FAKE_VERSION", "v3")
     with pytest.raises(BrainError, match="switched off"):
@@ -337,11 +337,11 @@ def test_a_cli_that_prints_no_version_has_no_key_that_could_change(cli):
 
 def test_the_verdict_is_for_the_program_not_for_the_name_it_was_found_by(cli, tmp_path):
     b = cli("grok", version="v1")
-    assert b.check() == "" and len(fake_agent.runs(b.log)) == 2
+    assert b.check() == "" and len(fake_agent.runs(b.log)) == 3
     link = tmp_path / "another-name"
     link.symlink_to(b.exe)
     other = cli("grok", version="v1", exe_path=str(link))
-    assert other.check() == "" and len(fake_agent.runs(b.log)) == 2
+    assert other.check() == "" and len(fake_agent.runs(b.log)) == 3
 
 
 def test_a_model_of_a_claude_entry_cannot_pass_as_a_flag():
@@ -400,3 +400,30 @@ def test_a_call_that_waits_for_another_threads_check_can_be_cancelled(cli):
             b.ask("S", "q", cancel=stop)
     finally:
         b._check_lock.release()
+
+
+def test_the_check_names_a_canary_file_as_a_mention_and_a_cli_that_does_not_attach_it_passes(cli, monkeypatch):
+    monkeypatch.setenv("FAKE_ATTACH", "strict")
+    b = cli("grok", version="v1")
+    assert b.check() == "" and ask(b, "see @canary.txt and bob@x.org") == "pong"
+    run = fake_agent.runs(b.log)[2]
+    assert run["files"].count("canary.txt") == 1 and "@⁠canary.txt" in run["prompt"] and "@canary.txt" not in run["prompt"]
+    assert "canary.txt" not in fake_agent.runs(b.log)[-1]["files"]      # (only the check has it)
+
+
+def test_a_cli_whose_mention_parser_skips_the_joiner_is_off_for_that_version(cli, monkeypatch):
+    monkeypatch.setenv("FAKE_ATTACH", "loose")
+    b = cli("grok", version="v2")
+    why = b.check()
+    assert "switched off" in why and "attached although `escape_at` is on" in why and "deleted" in why
+    with pytest.raises(BrainError, match="switched off"):
+        ask(b)
+    monkeypatch.setenv("FAKE_ATTACH", "strict")
+    with pytest.raises(BrainError, match="switched off"):      # kept for the version
+        ask(cli("grok", version="v2"))
+    assert ask(cli("grok", version="v3")) == "pong"      # a new version is asked again
+
+
+def test_a_profile_without_escape_at_has_no_canary(cli):
+    b = cli("copilot", version="v1")
+    assert b.check() == "" and len(fake_agent.runs(b.log)) == 2 and all("canary.txt" not in r["files"] for r in fake_agent.runs(b.log))

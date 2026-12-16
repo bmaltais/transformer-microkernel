@@ -9,7 +9,7 @@ parser = "claude-stream-json"          # a tool call is an event of its own here
 # first line that is not a slash), `--sandbox strict` (a file in the home folder was not read with it, was without it), and `clean_env` (what `@/proc/self/environ` would read is only the few names it keeps).
 # The prompt is a file (stdin does not work in 1.0.106; argv is 128 KB a word).
 prompt_prefix = "Input:\n"
-escape_at = true                       # `@` gets U+2060 after it, in the prompt and the system text (a real call: `@note.txt`, `@/etc/hostname` attach without it, not with it; email and `@property` read as before)
+escape_at = true                       # `@` gets U+2060 after it, in the prompt and the system text (a real call: `@note.txt`, `@/etc/hostname` attach without it, not with it; email and `@property` read as before; the self-check names a canary file as a mention at every new version, so a release that stops honouring it is caught)
 clean_env = true
 env_pass = ["XAI_API_KEY", "GROK_HOME"]
 argv = ["{exe}", "--prompt-file", "prompt.txt", "--system-prompt-file", "system.txt"]
