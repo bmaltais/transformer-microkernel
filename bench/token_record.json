@@ -5,12 +5,12 @@
   "compile": 622001,
   "tools": 1255334,
   "short": 70782,
-  "click_calc_digit": 379997,
-  "click_calc_equals": 2194695,
-  "click_todo_add": 889713,
-  "reply_weather": 4962372,
-  "frame_calc": 1838113,
-  "frame_todo": 578924,
-  "frame_sysmon": 12129608
+  "click_calc_digit": 289864,
+  "click_calc_equals": 1417534,
+  "click_todo_add": 500411,
+  "reply_weather": 2754804,
+  "frame_calc": 1222820,
+  "frame_todo": 401677,
+  "frame_sysmon": 8778236
  }
 }

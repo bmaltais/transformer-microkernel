@@ -120,7 +120,7 @@ def _frame_of(name, defn, data=None, ticks=0):
 
 
 def _sysmon_frame(inst_of):
-    """The bundled sysmon over the sample sources (4 processes), after two ticks (the history charts hold two points). With 200 processes the frame is 37M tokens: the data's 800 numbers are the cost."""
+    """The bundled sysmon over the sample sources (4 processes), after two ticks (the history charts hold two points). With 200 processes the frame is 16.5M tokens and a tick 7.3M (it was 35M and 23M before 7b speed): the data's 800 numbers are the cost."""
     from tmk.apps import SOURCES, bindings, bundled
     defn = bundled()["sysmon"]
     return _frame_of("sysmon", defn, {n: SOURCES[s] for n, s in bindings(defn).items()}, 2)(inst_of)
