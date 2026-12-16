@@ -190,6 +190,13 @@ def test_what_an_apps_permissions_already_say_is_kept_as_it_is(world, repo, caps
     assert toml.read_text() == before and X.ADDED not in out      # read and write "/" cover both lines: nothing is added, no byte changes
 
 
+def test_files_an_app_declares_are_not_widened_to_their_folder():
+    defn = {"state": {}, "on": {"go": {"do": [{"run": "cat /sys/brains.json /sys/engines.json"}]}}}
+    asked = {"read": ["/sys/brains.json", "/sys/engines.json"]}
+    assert appspec.needed(defn, asked)["read"] == asked["read"]
+    assert appspec.needed(defn, {"read": ["/sys/brains.json"]})["read"] == ["/sys/brains.json", "/sys"]      # a file not declared still asks for its folder
+
+
 def test_a_new_apps_derived_permissions_are_marked_too(world, repo, capsys):
     inside = {"title": "Brains", "about": "turns brains on", **BRAINS, "view": [{"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "turnon"}}]}]}
     put_app(world, "turner", inside)
@@ -377,6 +384,21 @@ def test_the_patcher_puts_a_new_root_key_before_the_tables_and_a_new_table_at_th
     assert out.endswith("h = 5\n\n[state]\nn = 1\n") and tomllib.loads(out)["state"] == {"n": 1}
     out, lost = T.set_blocks(TEXT, "window", {"w": 1})
     assert out.endswith("[window]\nw = 1\n") and "# the window" in out and lost == 0      # the comment above a table is not the table's
+
+
+def test_replacing_or_deleting_blocks_leaves_no_extra_blank_lines():
+    three = "[[view]]\ntype = \"a\"\n\n[[view]]\ntype = \"b\"\n\n[[view]]\ntype = \"c\"\n"
+    out, _ = T.set_blocks(three, "view", [{"type": "x"}, {"type": "y"}])
+    assert out == "[[view]]\ntype = \"x\"\n\n[[view]]\ntype = \"y\"\n"
+    out, _ = T.set_blocks(three, "view", [{"type": "x"}])
+    assert out == "[[view]]\ntype = \"x\"\n"
+    out, _ = T.set_blocks(three + "\n[state]\nn = 1\n", "view", [{"type": "x"}])
+    assert out == "[[view]]\ntype = \"x\"\n\n[state]\nn = 1\n"
+    out, _ = T.set_blocks(three, "view", T.DELETE)
+    assert out == ""
+    last = "[[view]]\ntype = \"a\"\n\n[[view]]\ntype = \"b\"\n"
+    out, _ = T.set_blocks(last, "view", [{"type": "a"}])
+    assert out == "[[view]]\ntype = \"a\"\n"
 
 
 def test_every_text_the_writer_makes_reads_back_exactly():

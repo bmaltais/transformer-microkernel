@@ -209,7 +209,13 @@ def _splice(lines, units, new, root):
     lost = sum(_comments(lines, u["start"], u["end"]) for u in units)
     same = bool(units) and (not units[0]["header"]) == root
     for u in reversed(units[1:] if same and new else units):
-        del lines[u["start"]:u["end"]]
+        a, b = u["start"], u["end"]
+        while b < len(lines) and not lines[b].strip():      # the blank lines after it go with it, so the ones that were between two units stay one
+            b += 1
+        if b == len(lines):                                 # nothing follows (end of file): the blank lines before it go instead
+            while a > 0 and not lines[a - 1].strip():
+                a -= 1
+        del lines[a:b]
     if same and new:
         lines[units[0]["start"]:units[0]["end"]] = [new if new.endswith("\n") else new + "\n"]
     elif new:

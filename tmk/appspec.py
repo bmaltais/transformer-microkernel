@@ -266,6 +266,8 @@ def needed(defn, asked=None, writers=()) -> dict:
 
     def add(key, path, looked=False):
         folder = folder_of(path, looked)
+        if P.in_scope(P.norm(path), out[key]):
+            return      # a file that is declared is covered: its folder is not wanted too
         if folder != "/" and not P.in_scope(folder, out[key]):
             out[key].append(folder)
     for handler in defn.get("on", {}).values():
