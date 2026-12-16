@@ -175,8 +175,10 @@ def ck(tmp_path):
     import types
 
     from tmk import cockpit as C
+    from tmk import security
     (tmp_path / "brains.toml").write_text("")
     ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=str(tmp_path / "brains.toml"), net=False, net_allow=[]))
+    ck.levels, ck.gate.lv = None, security.LEVELS[security.BARE]      # these tests are about the rules as written (moderate); tests/test_seclevel.py runs the levels
     ck.got = []
     ck.desktop.subscribe(ck.got.append)
     yield ck
