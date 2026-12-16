@@ -50,7 +50,7 @@ import posixpath
 import re
 import secrets
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import IntEnum
 from hashlib import sha256
@@ -87,14 +87,51 @@ NEEDS = MappingProxyType({
 })
 
 
-def allowed(effect, trust) -> bool:
-    """May an action with this trust cause this effect? False for an effect that is in no row, and for anything that is no trust."""
-    if not isinstance(effect, str) or effect not in NEEDS:
+def allowed(effect, trust, needs=NEEDS) -> bool:
+    """May an action with this trust cause this effect (`needs`: a level's table; the rows of NEEDS by default)? False for an effect that is in no row, and for anything that is no trust."""
+    if not isinstance(effect, str) or effect not in needs:
         return False
     try:
-        return Trust(trust) >= NEEDS[effect]
+        return Trust(trust) >= needs[effect]
     except ValueError:
         return False
+
+
+# ------------------------------------------------------------------------------------------------------------------ levels
+@dataclass(frozen=True)
+class Level:
+    """How far tmk trusts the author of an act: THE table of the four security levels (read by `lift`, `Gate.judge` and the cockpit; no `if level ==` anywhere).
+    It never touches integrity: the Base ROM, security.tmk, this switch's own rule, `:undo`, the labels (computed and shown at every level), the webui's origin checks, the vault's scrub and the owner's
+    policy, `:net`, `--lan` and `:budget`."""
+    name: str
+    floor: Trust                    # an author's trust is read as at least this where a gate decides; the labels keep the real one
+    own_rules: bool                 # the layers, apps, look, skills, elements, `core` and tool renames only on the person's own act
+    web_limits: bool                # even lifted, a turn that web text shaped may not: put a credential in a URL or a layer, remember a fact
+    needs: Mapping                  # effect -> the least trust (the rows of NEEDS)
+    scope: tuple | None = None      # the folders a brain's lines may write, narrower than the policy's (tight)
+    ask_hosts: bool = False         # every host the user has not listed asks, whoever typed (tight)
+    about: str = ""                 # one line for :security
+
+    @property
+    def holds_web(self) -> bool:
+        """Does text from the web still lower what a turn may do? Not when the floor is MODEL or more."""
+        return self.floor < Trust.MODEL
+
+
+_TIGHT = MappingProxyType({**NEEDS, **dict.fromkeys(("files", "code", "notes", "reflex", "ui"), Trust.LOCAL)})
+LEVELS = MappingProxyType({lv.name: lv for lv in (
+    Level("open", Trust.KEYBOARD, False, False, NEEDS, about="nothing is held or asked: a page a brain read can steer it as far as you can; labels still show where text came from"),
+    Level("low", Trust.MODEL, True, True, NEEDS, about="web text may write files, build and change apps; memory, keys in a URL or a layer and pasted paths are still guarded"),
+    Level("moderate", Trust.WEB, True, True, NEEDS, about="the default: web text never gives orders, and a brain that read it is held for your :approve"),
+    Level("tight", Trust.WEB, True, True, _TIGHT, ("/tmp", "/home", "/notes", "/memory"), True,
+          about="as moderate, and a brain's writes, builds, apps and notes wait for :approve, its files stay in /tmp /home /notes /memory, and an unlisted host asks"))})
+ORDER = ("open", "low", "moderate", "tight")      # least guarded first
+DEFAULT = "moderate"
+
+
+def lift(trust, level) -> Trust:
+    """The trust a gate reads for an author of `trust` at `level`: never lower than the level's floor."""
+    return max(Trust(trust), level.floor)
 
 
 # ------------------------------------------------------------------------------------------------------------------ detectors
@@ -721,7 +758,8 @@ class Labels:
 # ------------------------------------------------------------------------------------------------------------------ security.tmk
 SECURITY_NAME = "security.tmk"
 # newest first; a change to the rules adds a line here, and the rules' body (which holds a digest of the detectors) changes with it
-HISTORY = (("2026-12-15T12:00:00Z", "brains see raw text, like Claude Code: nothing is hidden or put back; traces, logs, packs and app data hide secrets; a hard credential in a web-shaped brain's URL or app is refused"),
+HISTORY = (("2026-12-15T18:00:00Z", "four security levels (open, low, moderate, tight): how far the author of an act is trusted, one table; moderate is the rules as they were"),
+           ("2026-12-15T12:00:00Z", "brains see raw text, like Claude Code: nothing is hidden or put back; traces, logs, packs and app data hide secrets; a hard credential in a web-shaped brain's URL or app is refused"),
            ("2026-12-13T20:00:00Z", "names a tool chose from web text are marked (name_provenance): ls, ll and pwd that print one are web, a prompt leaves it out"),
            ("2026-12-13T18:00:00Z", "a new effect: ui (the apps, the function keys and the look) needs model trust, so a brain that web text shaped is held"),
            ("2026-12-13T12:00:00Z", "a query credential is its own kind (a typed curl may send its own), URL-escaped forms in both cases, curl -uNAME:SECRET"),
@@ -731,6 +769,7 @@ SUMMARY = ("The rules that keep secrets on this machine and untrusted text from 
 GROUPS = (
     ("trust", "Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of all it had read."),
     ("effects", "Each effect needs a least trust: read, show, fetch web; files, code, notes, reflex, ui model; memory, policy, pack keyboard."),
+    ("levels", "open, low, moderate (the default) and tight: how far an author is trusted at each gate (:security LEVEL). Labels, the vault, the policy and this file stay at every level."),
     ("secrets", "A brain sees your text as it is, like Claude Code. Brain traces, trace files, exports and what apps read keep no secret; a vendor key, PEM or env secret in a web-shaped URL or app is refused."),
     ("provenance", "Files carry a label (/sys/provenance.json); a file written from the web is web, and its readers are web too. So is a name a tool chose from web text."),
     ("export", "A pack is exported only when no secret is found in it; a hidden source would be a broken tool, so it is refused."),
@@ -741,6 +780,8 @@ GROUPS = (
 def body() -> bytes:
     """The rules as canonical JSON: what security.tmk holds. It is a copy to read, never loaded back: the code above is what is enforced."""
     rules = {"v": 1, "trust": {t.name.lower(): int(t) for t in Trust}, "needs": {e: int(t) for e, t in sorted(NEEDS.items())},
+             "levels": {n: {"floor": int(lv.floor), "own_rules": lv.own_rules, "web_limits": lv.web_limits, "scope": list(lv.scope) if lv.scope else None,
+                            "ask_hosts": lv.ask_hosts, "needs": {e: int(t) for e, t in sorted(lv.needs.items())}} for n, lv in LEVELS.items()}, "default_level": DEFAULT,
              "kinds": list(KINDS), "env_suffixes": ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIALS"], "env_min": ENV_MIN,
              "placeholder": "[secret-<tag>:<n>:<kind>]", "provenance": PROVENANCE, "name_provenance": NAME_PROVENANCE,
              "detectors": sha256("\n".join(f"{d.kind} {d.pattern.pattern} {d.pattern.flags}" for d in DETECTORS).encode()).hexdigest()}
