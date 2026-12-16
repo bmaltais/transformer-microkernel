@@ -180,7 +180,7 @@ why = "a turn started from an app's bar belongs to that window: the cockpit stam
 
 [[raise]]
 date = "2026-12-15"
-pr = 0      # TODO: the number of this PR (feat/desk-look), when it is opened
+pr = 162
 by = 39
 service = "draw"
 why = "the look slice: the page's measure of how its windows, the desk and a face look is checked field by field before a brain reads it (webui._win_look, _desk_look, _face_look: the same strict keys as _scene and _seen) and worded in one line each (uifiles._win_look, _face_look)"
