@@ -2329,7 +2329,7 @@ class Cockpit:
         self._window_read = lambda low, app: self._read_window(low, app, began.watch)
         try:
             try:
-                res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch)    # what a grown tool writes is labelled by the VFS, before the data lands
+                res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch, self._outbox.clear)    # (a rerun at the larger limit starts from an empty outbox: its OS writes and requests come once) # what a grown tool writes is labelled by the VFS, before the data lands
             except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
                 self._check_cancel()
                 raise _Fail(str(e)) from None
@@ -2486,7 +2486,7 @@ class Cockpit:
     def _tas_text(self, name, path):
         """The text of the .tas file of a `build {name, from}`, read under the session's scopes as a `cat` is (the gate judged it). _Fail when it cannot be read."""
         try:
-            return self.runtime.read_file(P.norm(path, self.runtime.cwd()), FILE_MAX).decode("ascii")
+            text = self.runtime.read_file(P.norm(path, self.runtime.cwd()), FILE_MAX).decode("ascii")
         except FileNotFoundError:
             raise _Fail(f"build {name}: {path} is not a file") from None
         except IsADirectoryError:
@@ -2495,6 +2495,9 @@ class Cockpit:
             raise _Fail(f"build {name}: {path} may not be read under this policy") from None
         except (ValueError, UnicodeDecodeError):
             raise _Fail(f"build {name}: {path} is not assembly text (ASCII, at most {FILE_MAX} bytes)") from None
+        if not text.strip():
+            raise _Fail(f"build {name}: {path} is empty: there is no assembly to install")
+        return text
 
     def _from_trust(self, group, trust):
         """`trust`, lowered to the label of every .tas file a build of `group` installs from (a file from the web holds the build for :approve, as web text read

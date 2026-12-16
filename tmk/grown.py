@@ -117,8 +117,8 @@ def plan(entries, edits, base):
                 return None, f"{name} is a tool of the pack {e['pack']}: it can be removed, not replaced"
             if not TOOL_NAME.fullmatch(name):
                 return None, f"{name!r} is not a tool name: [a-z][a-z0-9_]{{0,11}}"
-            _, source, usage, tag, asm = (*names, "", None, "")[:5]
-            new = {"kind": "tas", "name": name, **({"source": source} if source is not None else {}), **({"asm": asm} if asm else {}),
+            _, source, usage, tag, asm = (*names, *(None,) * 5)[:5]
+            new = {"kind": "tas", "name": name, **({"source": source} if source is not None else {}), **({"asm": asm} if asm is not None else {}),
                    **({"usage": usage} if usage else {}), **(tag or {})}
             cur = _put(cur, name, new) if e is not None else [*cur, new]
             continue

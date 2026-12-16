@@ -599,11 +599,14 @@ class Runtime:
         if (n := len(sanitize(cmd).encode())) > LINE_MAX:
             raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and refuses a longer one: shorten the line ({n} bytes)")
 
-    def run(self, cmd, tag=None, watch=None):
+    def run(self, cmd, tag=None, watch=None, before_retry=None):
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ..., "exit": the line's exit status}.
         An aborted line was rolled back: it never happened. ValueError for a line the kernel would refuse (over LINE_MAX bytes).
         `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True}).
-        `watch` (gate.Watch): its write(path) and move(old, new) are called by the VFS before a file changes; an exception refuses the change."""
+        `watch` (gate.Watch): its write(path) and move(old, new) are called by the VFS before a file changes; an exception refuses the change.
+        `before_retry`: a line cut off at the usual limit that runs tc or a grown tool runs once more with a build step's budget, but only for a caller that gives this: it
+        is called before the second run and must put back whatever the line changed outside the VFS (which the abort rolled back itself), so the line happens once. A caller
+        with no such state to reset, or one that must not pay twice (an :evolve case), runs the line once."""
         self.check_line(cmd)
         cmd = sanitize(cmd)
         with self._op("run"):
@@ -612,7 +615,8 @@ class Runtime:
             retried = 0
             with (watch.hooked(self.shell.sh.vfs) if watch is not None else contextlib.nullcontext()), self._cancellable_turns():
                 step = self.shell.run(cmd, tag)
-                if step.get("aborted") == "max_tokens" and self._retry_room(cmd):
+                if step.get("aborted") == "max_tokens" and before_retry is not None and self._retry_room(cmd):
+                    before_retry()
                     retried = self._budget(BUILD_TURN_TOKENS)      # the line was rolled back: it runs again from the same state, with what a build step may use
                     self.shell.turn_max_tokens = retried
                     step = self.shell.run(cmd, tag)
@@ -709,7 +713,7 @@ class Runtime:
         if bad := _tag_problem(tag := tag or {}):
             return _fail("tag", bad)
         try:
-            usage = check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage, by)
+            usage = check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage or "", by)
         except ValueError as e:
             return _fail("name", str(e))
         with self._op("build"):
@@ -1072,10 +1076,10 @@ class Runtime:
 
     def _checked_build(self, edit, by):
         """The build edit with its usage and tag as build() checks them (ValueError says what to fix): ("build", name, source, usage, tag, asm)."""
-        _, name, source, usage, tag, asm = (*edit, "", None, "")[:6]     # a shorter tuple has no usage, no tag, no assembly
+        _, name, source, usage, tag, asm = (*edit, *(None,) * 6)[:6]     # a shorter tuple has no usage, no tag, no assembly
         if bad := _tag_problem(tag := tag or {}):
             raise ValueError(f"{name}: {bad}")
-        return ("build", name, source, check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage, by), tag, *([asm] if asm else []))
+        return ("build", name, source, check_tool(os.path.join(self.live.out_dir, "ext_tools.json"), name, usage or "", by), tag, *([asm] if asm is not None else []))
 
     def snapshot(self, dest):
         """A copy of the state that a new Runtime(dest) opens with the same files, cwd and tools: the saved files (after a sync) and their

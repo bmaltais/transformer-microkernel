@@ -325,7 +325,8 @@ def test_the_retry_is_for_tc_and_tools_only_and_never_when_a_limit_was_set(tmp_p
         rt.turn_max = 10_000_000                                                      # the person or the policy set one
         assert not rt._retry_room("burn 5")
         rt.turn_max = 35_000_000
-        r = rt.run("burn 5000000")                                                    # 235M: past the build budget too
+        assert rt.run("burn 1200000")["aborted"] == "max_tokens"                      # the caller did not say it can take the line twice (:evolve, a quiet read): no second run
+        r = rt.run("burn 5000000", before_retry=lambda: None)                         # 235M: past the build budget too
         assert r["aborted"] == "max_tokens" and r["retried"] == 150_000_000 and rt.run("burn 3")["text"].strip() == "3"      # rolled back, and the next line runs
     finally:
         ck.close()
@@ -351,3 +352,72 @@ def test_the_shipped_tiny_c_skill_teaches_build_from_for_any_tas_file_and_names_
         text = f.read()
     line = next(ln for ln in text.splitlines() if '"from"' in ln)
     assert "Any .tas file, from any tool" in line and "run tas" in line and not any(w in line for w in ("topt", "tcpp", "tclint"))
+
+
+# ---- 5. review fixes ----------------------------------------------------------------------------------------------------------------------------
+def test_a_retried_line_serves_its_os_request_and_writes_its_os_file_once(ck):
+    """The outbox (/sys/req, /etc/style, skills) is not the VFS: the aborted first run left its writes there, so the rerun must start from an empty one."""
+    assert ck.runtime.build("burn", BURN, "burn N")["ok"]
+    applied = []
+    real = ck._apply_files
+    ck._apply_files = lambda wrote: (applied.append(dict(wrote)), real(wrote))[1]
+    ck.submit('echo "@run echo hi >> /home/a" > /sys/req; echo x >> /skills/note.md; burn 1200000')
+    assert ck.runtime.run("cat /home/a")["text"] == "hi\n"                               # the request was served once
+    assert applied and applied[0].get("/skills/note.md") == b"x\n", applied             # and so was the write to the OS file: one `>>`, not two
+
+
+def test_the_retry_is_only_for_a_caller_that_asks_for_it_and_an_evolve_case_runs_once(tmp_path):
+    import threading
+
+    from tmk import evo
+    ck, _brain = cockpit(tmp_path)
+    try:
+        rt = ck.runtime
+        assert rt.build("burn", BURN, "burn N")["ok"]
+        calls = []
+        r = rt.run("burn 1200000", before_retry=lambda: calls.append(1))
+        assert r["retried"] and r["aborted"] is None and calls == [1]
+        r = evo._step(rt, "burn 1200000", threading.Event())                            # a looping candidate of :evolve costs 35M, not 185M
+        assert r["aborted"] == "max_tokens" and "retried" not in r
+    finally:
+        ck.close()
+
+
+def test_a_tas_that_calls_a_boot_only_extern_is_refused_and_so_is_the_materializer(tmp_path):
+    ck, brain = cockpit(tmp_path)
+    try:
+        rt = ck.runtime
+        for call, args in (("tmk_wfs_open", "i32.const 0\ni32.const 0\n"), ("tmk_wbuf", "")):
+            rt.put_files({f"/{call}.tas": f".tool bad\n{args}call {call}\nreturn\n".encode()})
+        brain.replies += [reply(build_from("bad", "/tmk_wfs_open.tas")), reply(build_from("bad", "/tmk_wbuf.tas"))]
+        for _ in range(2):
+            ck.submit("make bad")
+        said = " ".join(e["text"] for e in ck.events() if e["type"] in ("status", "error"))
+        assert "bad" not in rt.tools() and "unknown extern tmk_wfs_open" in said and "unknown extern tmk_wbuf" in said, said
+        assert rt.run("tas /tmk_wfs_open.tas")["text"].startswith("TMKS1 bad")           # the person's typed tas is theirs, as ever
+    finally:
+        ck.close()
+
+
+def test_the_externs_of_a_tool_without_raw_stores_come_from_tcs_own_source():
+    from tmk.tas import tc_externs
+    ext = tc_externs()
+    assert {"tmk_putc", "tmk_puti", "tmk_puts", "tmk_getc", "tmk_open", "tmk_read", "tmk_close", "tmk_strlen", "tmk_strcmp", "tmk_atoi", "tmk_fopen", "tmk_write",
+            "tmk_unlink", "tmk_mkdir", "tmk_rename", "tmk_opendir", "tmk_readdir", "tmk_hash", "tmk_ram", "tmk_seek", "tmk_lit", "tmk_p4", "tmk_ix", "tmk_mul",
+            "tmk_div", "tmk_mod", "tmk_argc", "tmk_argv"} <= ext
+    assert not {"tmk_wfs_open", "tmk_wbuf", "ext_dispatch"} & ext
+
+
+def test_an_empty_tas_file_is_refused_in_a_sentence_and_the_tool_it_would_replace_stays(tmp_path):
+    ck, brain = cockpit(tmp_path)
+    try:
+        rt = ck.runtime
+        assert rt.build("hi", HI, "hi")["ok"]
+        rt.put_files({"/e.tas": b""})
+        brain.replies += [reply(build_from("hi", "/e.tas")), reply(run("hi"))]
+        ck.submit("replace hi")
+        said = " ".join(e["text"] for e in ck.events() if e["type"] in ("status", "error"))
+        assert "/e.tas is empty" in said and "internal" not in said.lower(), said
+        assert rt.run("hi")["text"].strip() == "hello"
+    finally:
+        ck.close()

@@ -76,7 +76,7 @@ class Rt(FakeRuntime):
         self.apart_hold, self.apart_in = None, threading.Event()      # a quiet read of an app that waits (an Event) until the test lets it go
         self.lock = threading.Lock()
 
-    def run(self, cmd, tag=None, watch=None):
+    def run(self, cmd, tag=None, watch=None, before_retry=None):
         with self.lock:
             self.busy += 1
             self.most = max(self.most, self.busy)
