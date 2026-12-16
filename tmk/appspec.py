@@ -212,17 +212,28 @@ def _permitted(defn, asked, policy, writers=(), host_problem=None) -> list:
     return problems
 
 
-def _line_problem(wants, step, tools, writers=(), fills=FILLS) -> str:
+def _filled(step, fills=FILLS) -> list:
+    """The lines a `run` step may become, each {slot} replaced by each of `fills`."""
     lines = []
     for fill in fills:
         line = step["run"]
         for slot in slots(line):
             line = line.replace(f"{{{slot}}}", fill)
         lines.append(line)
+    return lines
+
+
+def _cwd(wants, step) -> tuple:
+    """Where the shell may stand: nobody knows where it stands when an app runs a line, so a path must be a full one; unless the line is a quiet read of an app that may read the whole disk, or the app may write the whole disk too (a file manager): a path that does not start with / is some place inside it."""
+    return ("/",) if "/" in wants.read and ("/" in wants.write or "into" in step) else ()
+
+
+def _line_problem(wants, step, tools, writers=(), fills=FILLS) -> str:
+    lines = _filled(step, fills)
     refused = [P.refusal(line) for line in lines]
     if all(refused):      # whatever the app puts in it; `> {path}` is refused for an empty path only, and the shell says so then
         return f"the shell refuses it: sh: {refused[0]}"
-    cwd = ("/",) if "/" in wants.read and ("/" in wants.write or "into" in step) else ()      # nobody knows where the shell stands when an app runs a line, so a path must be a full one; unless the line is a quiet read of an app that may read the whole disk, or the app may write the whole disk too (a file manager): a path that does not start with / is some place inside it
+    cwd = _cwd(wants, step)
     for line in lines:
         try:
             fx = P.check_line(wants, line, cwd, tools, writers=writers)
@@ -233,6 +244,49 @@ def _line_problem(wants, step, tools, writers=(), fills=FILLS) -> str:
         if "into" in step and (why := "it would write files" if fx.writes or fx.writer else P.quiet_problem(line)):
             return f"a line with into only reads: {why}"
     return ""
+
+
+def folder_of(path, looked=False) -> str:
+    """The folder that [permissions] says for a path a line names. A path a line reads or writes is a file as far as anyone can tell, so its folder is the one it lies in (/tmp/boff: /tmp), which is how scopes are judged (a folder covers all beneath it) and how apps declare; a path a line only lists (`looked`: ls, stat, cd) is a folder already. A file at the top of the disk keeps its own path: its folder would be the whole disk."""
+    path = P.norm(path)
+    parent = path.rsplit("/", 1)[0] or "/"
+    return path if looked or parent == "/" else parent
+
+
+def needed(defn, asked=None, writers=()) -> dict:
+    """The [permissions] an app needs: `asked` (as `_manifest` reads them, or none) with what its steps do added, by the same reading of a line that `_permitted` judges them with: `host` and `ask` when it uses them, the folders (`folder_of`) its lines read and write,
+    the commands they run that no builtin answers to (grown tools: `tools`), and the folder of each static path a brain reads (`attach`). It never adds the whole disk, a path a {slot} may be anything of, or a host: those are for a person to say, and `_permitted` still refuses the app until they do."""
+    got = {"host": False, "ask": False, "read": [], "write": [], "tools": [], "hosts": [], **(asked or {})}
+    try:
+        wants = replace(P.CEILING, name="[permissions]", summary="what the app says it needs", read=tuple(got["read"]), write=tuple(got["write"]), build=False)
+    except P.PolicyError:
+        return got      # `_permitted` says what is wrong with them
+    out = {k: list(v) if isinstance(v, list) else v for k, v in got.items()}
+    out["host"] = got["host"] or any(s.startswith("host.") for s in A.bindings(defn).values())
+
+    def add(key, path, looked=False):
+        folder = folder_of(path, looked)
+        if folder != "/" and not P.in_scope(folder, out[key]):
+            out[key].append(folder)
+    for handler in defn.get("on", {}).values():
+        for _, step in _steps(handler["do"], ""):
+            out["ask"] = out["ask"] or "ask" in step
+            for path in step.get("attach", ()):
+                if not A.is_expr(path):
+                    add("read", path)
+            for line in _filled(step) if "run" in step else ():
+                cwd, tools = _cwd(wants, step), tuple(out["tools"])
+                fx = P.line_effects(line, cwd, tools, writers=writers)
+                if new := [w for w in fx.unknown if w not in out["tools"]]:
+                    out["tools"] += sorted(new)
+                    fx = P.line_effects(line, cwd, tuple(out["tools"]), writers=writers)
+                for path in fx.reads:
+                    add("read", path)
+                for path in fx.listed:
+                    add("read", path, looked=True)
+                for path in fx.writes:
+                    add("write", path)
+    return {k: v[:len(got[k])] + sorted(v[len(got[k]):]) if isinstance(v, list) else v for k, v in out.items()}      # what was asked keeps its place; what was added follows, sorted
 
 
 # ---- tests.spec ---------------------------------------------------------------------------------------------------------------------------

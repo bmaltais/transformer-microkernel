@@ -143,7 +143,87 @@ def test_a_new_app_that_runs_a_command_and_asks_a_brain_says_so_in_its_permissio
     inside = {"title": "Ask", "about": "asks", "state": {"q": ""}, "view": [{"type": "button", "label": "Go", "on": "go"}],
               "on": {"go": {"do": [{"run": "cat /sys/apps.json"}, {"ask": "hello"}]}}}
     perm = X.infer_permissions(inside)
-    assert perm["ask"] is True and perm["read"] == ["/sys/apps.json"] and perm["host"] is False
+    assert perm["ask"] is True and perm["read"] == ["/sys"] and perm["host"] is False      # the folder of the file: how a scope is judged
+
+
+# ---- the permissions the run lines need ----------------------------------------------------------------------------------------------------
+
+BRAINS = {"state": {"name": ""}, "on": {"turnon": {"do": [{"run": "grep -v off /etc/brains/off > /tmp/boff"}, {"run": "echo x > /tmp/x"}, {"run": "echo on > /etc/brains/off"}]}}}
+
+
+def with_brains(**more):
+    inside = dock()
+    return {**inside, "state": {**inside["state"], **BRAINS["state"]}, "on": {**inside["on"], **BRAINS["on"]}, **more}
+
+
+def test_the_folders_a_changed_apps_run_lines_use_are_added_to_its_permissions_under_one_comment(world, repo, capsys):
+    inside = with_brains()
+    put_app(world, "dock", inside)
+    code, out, err = run(capsys, *args(world, repo), "--no-build")
+    assert code == 0, out + err
+    src = repo[1] / "packs/apps/src/dock"
+    perms = __import__("tomllib").loads((src / "app.toml").read_text())["permissions"]
+    assert perms["read"] == ["/etc/brains"] and perms["write"] == ["/etc/brains", "/tmp"]      # a file's folder, not the file
+    assert (src / "app.toml").read_text().count(X.ADDED) == 1 and "[permissions] write gets /etc/brains /tmp" in out
+    assert same_json(appspec.load(src, P.DEV).definition, inside)
+
+
+def test_the_line_a_brain_wrote_in_the_brains_app_exports_when_the_whole_disk_is_read(world, repo, capsys):
+    src = repo[1] / "packs/apps/src/mdview"      # declares read = ["/"], which the {name} of the line asks for (it may be a word and a path)
+    inside = appspec.load(src, P.DEV).definition
+    inside = {**inside, "state": {**inside["state"], "name": ""}, "on": {**inside["on"], "turnon": {"do": [{"run": "grep -v {name} /etc/brains/off > /tmp/boff"}]}}}
+    put_app(world, "mdview", inside)
+    code, out, err = run(capsys, *args(world, repo), "--no-build")
+    assert code == 0, out + err
+    perms = __import__("tomllib").loads((src / "app.toml").read_text())["permissions"]
+    assert perms["read"] == ["/"] and perms["write"] == ["/tmp"] and (src / "app.toml").read_text().count(X.ADDED) == 1
+
+
+def test_what_an_apps_permissions_already_say_is_kept_as_it_is(world, repo, capsys):
+    toml = repo[1] / "packs/apps/src/files/app.toml"
+    inside = appspec.load(repo[1] / "packs/apps/src/files", P.DEV).definition
+    inside = {**inside, "on": {**inside["on"], **BRAINS["on"]}, "state": {**inside["state"], **BRAINS["state"]}}
+    before = toml.read_text()
+    put_app(world, "files", inside)
+    code, out, err = run(capsys, *args(world, repo), "--no-build")
+    assert code == 0, out + err
+    assert toml.read_text() == before and X.ADDED not in out      # read and write "/" cover both lines: nothing is added, no byte changes
+
+
+def test_a_new_apps_derived_permissions_are_marked_too(world, repo, capsys):
+    inside = {"title": "Brains", "about": "turns brains on", **BRAINS, "view": [{"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "turnon"}}]}]}
+    put_app(world, "turner", inside)
+    code, out, err = run(capsys, *args(world, repo), "--no-build")
+    assert code == 0, out + err
+    text = (repo[1] / "packs/apps/src/turner/app.toml").read_text()
+    assert text.count(X.ADDED) == 1 and text.index(X.ADDED) < text.index("read = ") and 'write = [ "/etc/brains", "/tmp" ]' in text
+
+
+def test_a_line_that_fails_for_another_reason_than_a_missing_permission_is_refused_and_nothing_stays(world, repo, capsys):
+    inside = with_brains()
+    inside["on"] = {**inside["on"], "turnon": {"do": [{"run": "grep -v {name} etc/brains/off > /tmp/boff"}]}}      # a relative path: no permission makes it right
+    put_app(world, "dock", inside)
+    before = (repo[1] / "packs/apps/src/dock/app.toml").read_text()
+    code, out, _ = run(capsys, *args(world, repo), "--no-build")
+    assert code == 1 and "FAILED" in out and "relative path" in out
+    assert (repo[1] / "packs/apps/src/dock/app.toml").read_text() == before and git(repo[1], "status", "--short") == ""
+
+
+def test_a_line_that_may_touch_the_whole_disk_is_not_given_it(world, repo, capsys):
+    inside = with_brains()
+    inside["on"] = {**inside["on"], "turnon": {"do": [{"run": "cat /tmp/{name}"}]}}      # {name} may be a way up to the root
+    put_app(world, "dock", inside)
+    code, out, _ = run(capsys, *args(world, repo), "--no-build")
+    assert code == 1 and "FAILED" in out and git(repo[1], "status", "--short") == ""
+
+
+def test_the_permissions_are_not_in_the_compiled_definition(world, repo, capsys):
+    inside = with_brains()
+    put_app(world, "dock", inside)
+    code, out, err = run(capsys, *args(world, repo), "--no-build")
+    assert code == 0, out + err
+    shipped = json.loads((repo[1] / "packs/apps/dock.json").read_text())["def"]
+    assert same_json(shipped, inside) and "permissions" not in shipped and "read" not in shipped and "write" not in shipped
 
 
 # ---- the other kinds -----------------------------------------------------------------------------------------------------------------------

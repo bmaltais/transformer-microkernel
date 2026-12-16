@@ -271,22 +271,36 @@ def compiled(folder: Path, tests=False):
         return appspec.load(folder, P.DEV)
 
 
+ADDED = "# added by export from the run lines: review"
+
+
 def infer_permissions(defn) -> dict:
-    """What [permissions] of a new app has to say for the app to load: host, ask, the hosts, and the folders and tools its `run` lines use (read as the shell reads them)."""
-    ask, reads, writes, tools = bool(defn.get("hosts")), set(), set(), set()
-    for handler in defn.get("on", {}).values():
-        for _, step in appspec._steps(handler.get("do", []), ""):
-            ask |= "ask" in step
-            for line in ([step["run"]] if isinstance(step.get("run"), str) else []):
-                for slot in appspec.slots(line):
-                    line = line.replace(f"{{{slot}}}", "")
-                fx = P.line_effects(line, ())
-                reads |= {*fx.reads, *fx.listed}
-                writes |= set(fx.writes)
-                tools |= {*fx.used, *fx.unknown}      # a word the shell has no builtin for is a grown tool the app runs
-    out = {"host": any(s.startswith("host.") for s in A.bindings(defn).values()), "ask": ask}
-    out |= {k: sorted(v) for k, v in (("read", reads), ("write", writes), ("tools", tools)) if v}
-    return out | ({"hosts": list(defn["hosts"])} if defn.get("hosts") else {})
+    """What [permissions] of a new app says: `appspec.needed` (the rule `appspec.load` judges the app by), with the folder and tool lists left out when empty."""
+    got = appspec.needed(defn)
+    return {k: v for k, v in got.items() if v or k in ("host", "ask")}
+
+
+def _mark_added(text, changed) -> str:
+    """`text` with ADDED on the line above the first of the entries of `changed` ({key: list}) in it: the diff of app.toml is where the person reviews them."""
+    at = [i for k, v in changed.items() if (i := text.find(T.entry(k, v))) >= 0]
+    return text if not at else text[:min(at)] + ADDED + "\n" + text[min(at):]
+
+
+def add_permissions(folder: Path, defn) -> list:
+    """Say in app.toml of the spec `folder` what its run lines need and it does not: kept what is declared, added what `appspec.needed` finds, marked with ADDED. Returns the sentences for what was added."""
+    path = folder / "app.toml"
+    asked = appspec._manifest(folder)[1]
+    need = appspec.needed(defn, asked)
+    changes = {k: v for k, v in need.items() if v != asked[k] and k != "hosts"}      # hosts are the app's own key: patch_app_folder wrote them
+    if not changes:
+        return []
+    text = path.read_text(encoding="utf-8")
+    try:
+        text, _ = T.set_table(text, "permissions", changes)
+    except T.TomlError:      # no [permissions] yet
+        text, _ = T.set_blocks(text, "permissions", {"host": need["host"], "ask": need["ask"], **{k: need[k] for k in ("read", "write", "tools") if need[k]}})
+    path.write_text(_mark_added(text, {k: v for k, v in changes.items() if isinstance(v, list)}), encoding="utf-8")
+    return [f"{folder.name}/app.toml: [permissions] {k} gets {' '.join(sorted(set(v) - set(asked[k]))) or v}" for k, v in changes.items() if isinstance(v, list)]
 
 
 def opened_title(defn) -> str:
@@ -304,7 +318,8 @@ def split_app(name, defn, version="1.0.0") -> dict:
     """{file: text} of a whole spec folder for a new app."""
     head = f"# {defn.get('title', name)}: made inside tmk and exported by tools/tmk-export. Comment what is not plain.\n"
     app = {"name": name, "version": version, "summary": defn["about"], "title": defn["title"], **({"key": defn["key"]} if "key" in defn else {})}
-    files = {"app.toml": head + "\n" + T.emit_file({"app": app, "permissions": infer_permissions(defn)}),
+    perms = infer_permissions(defn)
+    files = {"app.toml": head + "\n" + _mark_added(T.emit_file({"app": app, "permissions": perms}), {k: v for k, v in perms.items() if isinstance(v, list) and k != "hosts"}),
              "tests.spec": f"# one test that the app opens: add the ones that say what it does (`input | expected`)\n | ~ {opened_title(defn)}\n",
              "CHANGELOG.md": f"# Changelog of {name}\n\n## {version}\n\n- First version, made inside tmk.\n"}
     for file, keys in appspec.PARTS.items():
@@ -344,7 +359,7 @@ def _patch_manifest(text, key, v, new):
         try:
             return T.set_table(text, "permissions", {"ask": True, "hosts": v})
         except T.TomlError:
-            return T.set_blocks(text, "permissions", {"ask": True, "hosts": v}), 0
+            return T.set_blocks(text, "permissions", {"ask": True, "hosts": v})
     field_ = {"about": "summary"}.get(key, key)
     return T.set_table(text, "app", {field_: v})
 
@@ -375,6 +390,8 @@ def write_app(it: Item, into: Path, notes: list) -> list:
         keep = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()} if folder.is_dir() else {}
         if folder.is_dir():
             notes += patch_app_folder(folder, base or {}, defn)
+            with contextlib.suppress(appspec.SpecError):      # a folder that cannot be read is what `compiled` says next
+                notes += add_permissions(folder, defn)
         else:
             for file, text in split_app(name, defn).items():
                 _put(into, f"packs/apps/src/{name}/{file}", text)
