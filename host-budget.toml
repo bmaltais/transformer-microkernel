@@ -166,7 +166,7 @@ why = "step 7a: apps' events run in the kernel (the `app` builtin), so the host 
 
 [[raise]]
 date = "2026-12-15"
-pr = 0      # TODO: the PR number of fix/style-keys-reach
+pr = 160
 by = 35
 service = "draw"
 why = "style keys reach the desk and the faces: the values that /etc/style holds are carried to the page's stylesheet and to every face's last style (style.py desk_props, face_css; the drawing is glass.css)"
