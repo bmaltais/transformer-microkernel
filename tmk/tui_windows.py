@@ -392,7 +392,10 @@ class Pane(Vertical):
 
     def refit(self):
         """The tallest buttons (`Tiles.tight`) with which the window does not scroll, a list that fills at its `floor`. One that scrolls with any, for a long table, keeps the look's own.
-        Then the lists that fill share what their column has left. True when that gave one another height."""
+        Then the lists that fill share what their column has left. True when that gave one another height. False at once for a pane that is gone (a refit queued
+        by `call_after_refresh` runs after the pane was removed)."""
+        if not self.is_attached or self.grid.parent is None:
+            return False
         tiles, room = [w for w in self.widgets.values() if isinstance(w, Tiles) and w.is_mounted], self.grid.parent.size.height
 
         def rows(w):

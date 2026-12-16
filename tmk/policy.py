@@ -11,8 +11,8 @@ may grow tools, and what a turn and a day may cost. policy.tmk (layer POLICY, wr
 The check is static and runs before the kernel sees the line, so the parser below is a port of the kernel's, not of bash: run_script
 splits at ';' and newline and run_chain at `&&` and `||` (the host cannot know a status: every part is judged as if it ran, and the one after an operator
 may not, so the shell may still be where the part before it left it), run_line makes words (a '"' opens a quote only at a word start, '#' starts a comment
-only at a word start and hides an operator after it, a single '&' is a blank), '>' '>>' '<' take the next word, every word reaches its command (a line is at most LINE_MAX bytes), at most MAXSTAGE
-stages run one after another so a `cd` in stage 1 moves stage 2. A part of a segment (between `&&` and `||`) that the kernel cannot hold (a fifth stage, more than
+only at a word start and hides an operator after it, a single '&' is a blank), '>' '>>' '<' take the next word, every word reaches its command (a line is at most LINE_MAX bytes, and that is the only bound on its stages: the kernel has room for as many as a line holds),
+stages run one after another so a `cd` in stage 1 moves stage 2. A part of a segment (between `&&` and `||`) that the kernel cannot hold (more than
 LINE_MAX bytes) or cannot carry out as written (an empty stage, a redirect with no file name, or a second `>` or `<`) it refuses when its turn comes,
 before any of that part's stages runs or opens (the parts before it have run): `_parse` says so (`refused`, the kernel's message) and the part has no effects. A typed line over LINE_MAX bytes is refused whole;
 `line_effects` still calls it opaque, since only the host's count of its bytes says it is too long.
@@ -62,7 +62,7 @@ NETS = ("off", "allowlist", "public")     # narrowest first
 SELF_CALLS_MAX = 1000         # calls a UTC day that `self_calls` may be (and the ceiling of this build): more is a typing mistake
 
 _K = kernel_defines()
-ARGCAP, MAXSTAGE = _K["ARGCAP"], _K["MAXSTAGE"]
+ARGCAP = _K["ARGCAP"]
 NO_FILE, EMPTY_STAGE = "redirect with no file name", "empty pipe stage"      # the kernel's words (run_line)
 LINE_MAX = ARGCAP - 1                     # bytes of a line the kernel reads whole (lbuf, run_line); a longer one it refuses
 TOO_LONG = f"line too long ({LINE_MAX} bytes at most)"
@@ -396,7 +396,7 @@ def _parse(seg):
     """kernel run_line on one segment: (stages, redir_in, redir_out, refused). stages = the argv of each stage (every word). refused: the
     message after "sh: " when the kernel refuses the segment before anything runs ("" when it does not); whatever else is returned is then
     not what happens. The kernel's checks, in its order: more than LINE_MAX bytes; at each `|` and each redirect, from the left, a redirect
-    still waiting for its file name, a second `>` or `<`, an empty stage, a fifth stage."""
+    still waiting for its file name, a second `>` or `<`, an empty stage."""
     words, first = [], [0]       # first: where each stage starts in words
     pending, redir_in, redir_out = 0, None, None
     s, e = 0, len(seg)
@@ -414,8 +414,6 @@ def _parse(seg):
                 return *nothing, NO_FILE
             if len(words) == first[-1]:
                 return *nothing, EMPTY_STAGE
-            if len(first) == MAXSTAGE:
-                return *nothing, f"too many pipes ({MAXSTAGE} stages at most)"
             first.append(len(words))
             s += 1
         elif ch in "<>":
@@ -492,13 +490,23 @@ def _rm(a):
     return ((), a[1:] if a[:1] == ["-r"] else a)
 
 
+def grep_flags(a):
+    """How many leading words of grep's operands are flags: a dash and then only v, i and c (kernel/builtins/grep.c); the pattern follows them."""
+    n = 0
+    while n < len(a) and len(a[n]) > 1 and a[n][0] == "-" and set(a[n][1:]) <= set("vic"):
+        n += 1
+    return n
+
+
 _NONE = ((), ())
 _LISTS = {"ls": lambda a: a or ["."], "stat": lambda a: a}    # builtin -> operands -> the paths it only looks at: names, kinds and sizes, no content
 _OPS = {   # builtin -> operands (argv[1:]) -> (files read, files written): what the C of each builtin opens
     **{c: lambda a: _NONE for c in ("echo", "pwd", "uname", "help", "wait", "ps", "post", "cd", *_LISTS)},
     "cat": lambda a: (a, ()), "persist": lambda a: (a, ()),
-    "wc": lambda a: (a[:1], ()), "grep": lambda a: (a[1:2], ()), "tr": lambda a: (a[2:3], ()), "tas": lambda a: (a[:1], ()),
-    "head": lambda a: (a[2:3] if len(a) > 1 and a[0] == "-n" else a[:1], ()),
+    "wc": lambda a: (a[1:2] if a[:1] in (["-l"], ["-w"], ["-c"]) else a[:1], ()), "grep": lambda a: (a[grep_flags(a) + 1:grep_flags(a) + 2], ()),
+    "tr": lambda a: (a[2:3], ()), "tas": lambda a: (a[:1], ()),
+    "head": lambda a: (a[2:3] if len(a) > 1 and a[0] in ("-n", "-c") else a[:1], ()),
+    "tail": lambda a: _OPS["head"](a),
     "json": lambda a: ([p for p in a[:1] if p != "-"], ()),      # (`-` is its standard input)
     "mkdir": lambda a: ((), a), "rm": _rm, "touch": lambda a: ((), a), "tc": _tc, "write": _write,
 }

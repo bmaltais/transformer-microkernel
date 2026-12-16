@@ -1609,10 +1609,10 @@ def test_a_click_on_a_blurred_list_selects_the_row_under_the_pointer_wherever_th
 def test_a_table_wider_than_its_place_is_as_high_as_its_rows_and_its_horizontal_scrollbar(world):
     w = world()
     wide = lists_app()
-    wide["state"]["text"] = "long text " * 6
+    wide["state"]["text"] = "long text " * 2
     wide["on"]["shorter"] = {"do": [{"set": {"text": "x"}}]}
     wide["keys"] = {"s": ["shorter"]}
-    wide["view"] = [{"type": "table", "columns": ["a", "b", "c"], "rows": {"each": "=[1, 2, 3, 4]", "item": ["=it", "=text", "=text"]}}]
+    wide["view"] = [{"type": "table", "columns": ["a", "b", "c", "d", "e", "f"], "rows": {"each": "=[1, 2, 3, 4]", "item": ["=it", "=text", "=text", "=text", "=text", "=text"]}}]
     w.ui.put_app("wide", wide, "user")
     wid = w.desk.open("wide")
 
@@ -1630,6 +1630,42 @@ def test_a_table_wider_than_its_place_is_as_high_as_its_rows_and_its_horizontal_
             await until(pilot, lambda: not t.show_horizontal_scrollbar, "no scrollbar")
             await settle(pilot, 0.1)
             assert t.size.height == t.row_count + 1
+    run(go())
+
+
+def test_a_long_cell_wraps_in_a_table_and_its_row_is_as_tall_as_it_needs(world):
+    """A review in a table: a sentence in a cell is read in full, wrapped in the room the other columns leave (the widest column gives up what is over, 20 cells at the
+    least), not cut at the pane's edge. The table is as high as its wrapped rows."""
+    w = world()
+    said = "Pause does not stop reads. Clicking pause only stops the writes to the log"
+    app = {"title": "Review", "view": [{"type": "table", "columns": ["Finding", "Detail"], "rows": [["Pause", said], ["Short", "ok"]]}]}
+    w.ui.put_app("review", app, "user")
+    w.desk.open("review")
+
+    async def go():
+        async with desktop(w, size=(60, 30)) as (app_, pilot):
+            t = pane(app_, "review").query_one(tui_blocks.Rows)
+            await until(pilot, lambda: t.virtual_size.height > t.row_count + 1 and not t.show_horizontal_scrollbar and t.size.height == t.virtual_size.height, "the sentence to wrap")
+            assert next(iter(t.columns.values())).width == 7                       # nothing to scroll to: it all fits
+            rows = [r.height for r in t.rows.values()]
+            assert rows[0] > 1 and rows[1] == 1 and t.size.height == 1 + sum(rows), (rows, t.size)
+            shown = " ".join(t.render_line(y).text for y in range(t.size.height)).split()
+            assert said in " ".join(shown)                 # every word, in order, wrapped over the lines of its row
+    run(go())
+
+
+def test_a_refit_queued_for_a_pane_that_is_then_removed_does_nothing(world):
+    """`call_after_refresh(self.refit)` runs after the window was closed: it must not read the size of a parent that is gone (it crashed the terminal)."""
+    w = world("calc")
+
+    async def go():
+        async with desktop(w, size=(140, 40)) as (app, pilot):
+            calc = pane(app, "calc")
+            calc.call_after_refresh(calc.refit)
+            app.desk.drop(calc.wid)
+            await settle(pilot, 0.2)                                      # the queued one runs now, and the app does not fail
+            assert calc.wid not in app.desk.panes and not calc.is_attached
+            assert calc.refit() is False                                  # gone: no parent to measure
     run(go())
 
 

@@ -178,6 +178,7 @@ function cell(v, num) {
 // otherwise) for the row the first click was on, with the rev it saw (extra: {act: "click" or "open", rev}); Enter runs on_open if there is one, else the one-click
 // callback, Space the other way round. The row `selected` has the class `sel` and aria-current. The rows that run something are one tab stop with the arrows, Home and End
 // between them (`roving`).
+const LONG = 24;      // a cell of more characters than this wraps (a name, a number or a date is shorter and stays on one line)
 function table(b, onRow, opt = {}) {
   const head = h("thead"), body = h("tbody"), wrap = h("div", { class: "tablewrap" }, h("table", { class: "data" }, head, body));
   let cols = null, seen = null;
@@ -228,10 +229,11 @@ function table(b, onRow, opt = {}) {
     if (tr.classList.contains("sel") !== on) { tr.classList.toggle("sel", on); if (on) tr.setAttribute("aria-current", "true"); else tr.removeAttribute("aria-current"); }
     while (tr.children.length > r.length) tr.lastChild.remove();
     r.forEach((v, c) => {
-      const text = v == null ? "" : String(v), cls = typeof v === "number" || isNum(c) ? "num" : text.length > 40 && text.includes(" ") ? "long" : "";
+      const text = v == null ? "" : String(v), cls = typeof v === "number" || isNum(c) ? "num" : text.length > LONG ? "long" : "";
       const td = tr.children[c] || tr.appendChild(h("td"));
       if (td.textContent !== text) td.textContent = text;
       if (td.className !== cls) td.className = cls;
+      if (cls === "long") { if (td.title !== text) td.title = text; } else if (td.title) td.removeAttribute("title");      // (a long cell wraps in the room the window has; whatever still hides, the pointer reads in full)
     });
   };
   wrap._patch = (nb) => {

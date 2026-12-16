@@ -164,6 +164,21 @@ def test_files_over_128_kib_and_pipes_are_not_cut():
     sh.close()
 
 
+def test_tail_of_a_file_past_its_window_keeps_the_end_and_starts_on_a_whole_line():
+    big = lines_of(9, 7000, 8)             # about 150 KiB: more than the 128 KiB window of tail
+    assert len(big) > 131072 * 1.1
+    h, sh = new(max_gen=300_000_000)
+    h.put("/big", big)
+    last3 = b"".join(x + b"\n" for x in big.split(b"\n")[-4:-1])
+    assert out(sh, "tail -n 3 /big") == last3.decode() and out(sh, "tail -c 11 /big") == big[-11:].decode()
+    assert out(sh, "cat /big | tail -n 3") == last3.decode()
+    assert out(sh, "tail -n 1000000 /big > /t") == ""
+    kept = data_of(h, "/t")
+    assert big.endswith(kept) and 65536 <= len(kept) <= 131072 and big[len(big) - len(kept) - 1:][:1] == b"\n"    # a suffix that starts after a newline
+    assert out(sh, "wc -l /big") == f"{big.count(chr(10).encode())} /big\n"
+    sh.close()
+
+
 def test_a_line_over_128_kib_is_refused_by_grep_not_cut_and_tools_that_need_a_buffer_say_so():
     h, sh = new(max_gen=300_000_000)
     h.put("/long", b"x" * 140000 + b"\nfoo\n")
