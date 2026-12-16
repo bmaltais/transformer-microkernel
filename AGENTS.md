@@ -12,11 +12,26 @@ spending has a limit the user sets; nothing outside its own folder changes witho
 Do not add a rule that stops the OS from changing itself unless one of the five needs it. The older rules below that go further are being replaced step
 by step in #82, undo first: each stands until its step lands, so do not drop one in passing.
 
+## First principles
+Every design, fix, review and plan starts from what the goal needs and what is known to be true (the code, measurements, primary sources), not from analogy, habit or what an earlier design or doc says. Name the assumptions a step rests on and check each; drop what the goal does not need.
+
+## Develop tmk from inside tmk
+Full method and tools: [docs/DEVELOPING-INSIDE.md](docs/DEVELOPING-INSIDE.md), `tools/tmk-drive/`.
+- Act as a person using tmk to build tmk's features from inside it. Fix outside only when it is absolutely necessary, because the problem is outside what tmk controls.
+- Every friction you meet is noted and fixed so the next use is smoother. Examples: a slow step, a brain that does not notice an error shown in the terminal and react to it, overlapping fields, text hidden in the terminal, a window that draws badly. Remedies: new tmk tools built inside, skills, a layer for specialised work, or research (papers, prior art, the best apps).
+- Work inside tmk: apps, faces, skills, components, styles, keys and OS files are written, tested and looked at through a running scratch tmk (`run.py --tui --ui --state-dir DIR`), driven with `tools/tmk-drive`.
+- tmk's own brain does the work from your prompts; you write the prompts. When it fails, it is a prompt to improve or a gap in tmk to fix.
+- Outside fixes (host Python, kernel C, the page build) only for a blocker to working inside: name the blocker, keep it quick, one focused test.
+- A limit that protects nothing is raised. Nanny rules go; the web-text gate, secrets, the user's money and unrecoverable loss stay (`Security:` commit, a test that the protection holds, a review).
+- Every improvement is a line in the improvement log of the doc.
+- Nothing built inside is lost: copy it out into `packs/apps`, `packs/skills` or `packs/devkit` before you stop.
+- Friction is measured: the 6-task bench, the score and the log are in the doc.
+
 ## Layers first, minimal host
 Behaviour goes into the OS (kernel code, grown tools, layers, files). The host is a fixed list of services; the list, the felt
 100 ms limit and what stays host on purpose are in [docs/HOST-BOUNDARY.md](docs/HOST-BOUNDARY.md). Only the five limits above stay in
 the host, and a layer must not be able to loosen them. Before adding host code, ask whether a layer or grown tool can do it; if not,
-offer the smallest general primitive and leave the judgement to the layer.
+offer the smallest general primitive and leave the judgement to the layer. The host is kept as small, light and fast as possible, with language-neutral seams, so it can later be rewritten as a single binary (HOST-BOUNDARY.md, "Where the host is going").
 
 `tests/test_host_budget.py` fails when `tmk/**/*.py` grows past `host-budget.toml` (or sits more than its slack under it). A new
 service changes the doc and the toml in the same PR, a raise adds a `[[raise]]` to the toml, and the PR states its host line delta and the OS route it considered.
