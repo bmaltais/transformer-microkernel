@@ -310,14 +310,7 @@ expression; the server takes the callback from its own copy of the frame (the la
 cannot draw a frame calls `Desktop.fault`, which puts the app's previous definition back (`UILayer.revert`, from a rollback slot, so without a new trial) once for each change made in
 this session; a revert that cannot be made closes the window.
 
-**What a definition may make the host do is bounded where it is done.** One `Fuel` pays for an event or a frame, whatever evaluates, renders or copies in it: 20,000 units, where a
-step is one and a call that walks a value is charged by what it walks (a compare spends a step for each pair of values, a sort one for each row; a unit is a few microseconds), and a
-value an expression makes holds at most 20,000 values counted as a tree, so sharing parts cannot make a walk that never ends. Besides the units the fuel has a CPU budget
-(`CPU_SECONDS`, 0.25: the thread's own CPU, never the wall clock, looked at every 256 units and after a costly step), which holds whatever a charge missed: no step runs on past it,
-and a frame that runs out says so in its window (a frame that ran out of *time* is never a reason to send an installed app back). The quiet reads of one call share one budget;
-the trial's own limit (2 s) is checked through the same fuel. `tests/test_apps_bound.py` measures every function, operator and block at the size limits, hidden from the trial, and
-holds each event, frame, `open` and `snapshot` under about 0.5 s of CPU and 100 MB. The bundled apps use under a hundredth of the budget. What stays unbounded by the budget: the trial
-holds the layer's lock for up to its 2 s, and `:forget` and `snapshot` hold the sync lock for as long as the windows they walk take to draw.
+**What a definition may make the host do is bounded where it is done.** Every event, frame and `check` of an app runs in the kernel's `app` builtin on the lane (`tmk/applane.py`), and the lane stops one that spends more than `LIMIT` kernel tokens (24 million, about 500 ms): it changes nothing and the window says "the app took too long" (a frame that ran out is never a reason to send an installed app back). A value an expression makes holds at most 20,000 values counted as a tree, so sharing parts cannot make a walk that never ends, and the arena of an event is small and fixed. A caller waits at most `WAIT` (2 s) for its event, so a lock held across one (the desktop's sync lock) is held for that long at most. A definition's `check` is split into events of at most 16 KB and about 9 million tokens (`apps.lane_check`), so one of any size up to 64 KB is checked in pieces; the desktop opens an installed app without checking it again. The bounds are tested in `tests/test_app_builtin.py` (the tokens of each kind of event, the sizes of the values) and, at the host, in `tests/test_apps.py` (a runaway handler, a definition near its size limit). The bundled apps use under a tenth of the limit. What stays outside it: `:forget` and `snapshot` hold the sync lock for as long as the windows they walk take to draw.
 
 ### The new desktop (`/desk/`, `desktop/`, `tmk/web/desk/`)
 
