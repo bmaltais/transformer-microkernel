@@ -405,3 +405,28 @@ def test_every_shipped_spec_folder_compiles_to_its_json_and_a_face_goes_whole_in
         for f, text in files.items():
             (folder / f).write_text(text, encoding="utf-8")
         assert X.compiled(folder).definition["face"] == face
+
+
+def test_an_app_that_loses_its_view_and_gets_one_again_round_trips_and_keeps_the_comment(tmp_path):
+    folder = tmp_path / "dock"
+    shutil.copytree(ROOT / "packs/apps/src/dock", folder)
+    full = appspec.load(folder, P.DEV).definition
+    gone = {k: v for k, v in full.items() if k != "view"}
+    X.patch_app_folder(folder, full, gone)      # the view goes: a file of one comment is left
+    assert (folder / "view.toml").read_text().lstrip().startswith("#") and "[[view]]" not in (folder / "view.toml").read_text()
+    X.patch_app_folder(folder, gone, full)      # and comes back, as a list of tables written after the comment
+    text = (folder / "view.toml").read_text()
+    assert text.count("[[view]]") == len(full["view"]) and text.lstrip().startswith("#")
+    assert same_json(X.compiled(folder).definition, full)
+    X.patch_app_folder(folder, full, gone)      # and goes once more
+    assert same_json(X.compiled(folder).definition, gone)
+
+
+def test_a_folder_that_says_no_view_gets_the_view_the_json_of_the_repo_still_holds(tmp_path):
+    folder = tmp_path / "dock"
+    shutil.copytree(ROOT / "packs/apps/src/dock", folder)
+    full = appspec.load(folder, P.DEV).definition
+    (folder / "view.toml").write_text("# the app has no view: its face is all of it\n")
+    X.patch_app_folder(folder, full, full)      # old and new agree (the JSON), the folder does not
+    assert (folder / "view.toml").read_text().count("[[view]]") == len(full["view"])
+    assert same_json(X.compiled(folder).definition, full)

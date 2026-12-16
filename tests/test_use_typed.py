@@ -206,13 +206,13 @@ def test_reading_the_definition_of_an_app_that_web_text_made_lowers_the_turn_ope
 
 
 def test_a_definition_that_fits_the_cap_reaches_the_brain_whole_and_a_longer_one_says_it_is_cut(world):  # noqa: F811
-    for size, whole in ((10000, True), (13000, False)):
+    for ch, size, whole in (("x", 10000, True), ("\x01", 12000, False)):      # (a definition is at most 64 KB of data; a control character is six in its JSON: that is how one grows past APP_CHARS)
         brain = FakeBrain("b", [more(run("cat /sys/ui/big/definition")), reply(say="ok")])
         w = reads_files(with_files(life_world(world, brain)))
-        w.ui.put_app("big", {**tiny("Big"), "state": {"s": "x" * size}}, "user")
+        w.ui.put_app("big", {**tiny("Big"), "state": {"s": ch * size}}, "user")
         assert w.ck.submit("change big")["ok"]
         seen = calls(brain)[1]
-        assert ("x" * size in seen) == whole and ("more characters]" in seen) != whole
+        assert (ch * size in seen or "\\u0001" * size in seen) == whole and ("more characters]" in seen) != whole
 
 
 def test_a_reflex_asked_again_in_sleep_gets_the_prompt_an_awake_typed_line_got_with_the_windows_open(world):  # noqa: F811
