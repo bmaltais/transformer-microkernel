@@ -2292,6 +2292,8 @@ class Cockpit:
             self._write_gate = ok, self._by() if explicit and self._brain else "user", web, approved, bool(fx and fx.writer) or (self._req_depth > 0 and self._write_gate[4])      # (last: a grown tool ran in this line, or in the line whose request this is)
             if any(self._touches(w, code=True) for w in writes) and (web or (self.gate.lv.own_rules and not self._typed)):
                 raise _Denied(_CODE_RULE + ": nothing was changed")
+            if any(w == MODEL_FILE or MODEL_FILE.startswith(w.rstrip("/") + "/") for w in writes) and (low < Trust.MODEL or self._web_raw() or not self._hand):
+                raise _Denied(f"{MODEL_FILE} chooses what a brain is paid for: only your own act changes it, never a line or an app that web text shaped, at any security level: nothing was changed")
             if not ok and any(map(self._touches, writes)):
                 raise _Hold(action, trust, "it would change the look, the keys, an element, a skill or an app, which only your own typed line or click does (or what you approve)")
         if action.kind == "security":
