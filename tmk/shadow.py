@@ -47,7 +47,7 @@ class Shadow:
         try:
             self.runtime.snapshot(path)
             rt = Runtime(path, threads=self.runtime.threads, turn_max_tokens=turn_max_tokens or self.runtime.turn_max,
-                         turn_timeout_ms=self.runtime.turn_ms)
+                         turn_timeout_ms=self.runtime.turn_ms, role="shadow")
         except BaseException:
             self._drop(path)
             raise

@@ -92,7 +92,7 @@ from .cockpit import DRAW_WAIT, Busy
 from .gate import defang
 from .jsonlayer import same_json
 from .policy import Denied
-from .runtime import Held
+from .runtime import Held, Rate
 from .security import Trust
 from .sources import Sources
 from .ui_schema import UIError
@@ -487,6 +487,7 @@ class Desktop:
         self._pics = {}                                    # window name ('' the desktop) -> (PNG, trust) of the newest picture of it (`shoot`)
         self._scenes = {}                                  # page -> the account that page gave of its desktop (`scene`), the newest last, in memory only
         self._metrics = None
+        self._lane, self._lane_rates = {}, {}              # app name -> kernel tokens of the windows it had that are closed; app name -> its `runtime.Rate` (`lane_tokens`)
         self.sources = sources or Sources(clock=monotonic, facts=cockpit.facts, file=cockpit.read_text)
         self.notes = []
         self._seen = (ui.generation, style.generation, components.generation)
@@ -583,6 +584,17 @@ class Desktop:
                         "key": mapped.get(f"app:{n}") if n in entries else d.get("key"),      # an installed app: the key that really opens it, else the one it suggests
                         "installed": n in entries, "open": n in open_, "by": entries[n].by if n in entries else "host", "web": n in entries and entries[n].web and not self._quiet()})
         return out
+
+    def lane_tokens(self):
+        """What each app has cost the app lane since tmk started, for the fact `engines`: its name, kernel tokens (those of its closed windows too), tokens a second over the last seconds and whether it is open. Only apps that cost something."""
+        live = {}
+        with self._lock:
+            shut, wins = dict(self._lane), list(self._wins.values())
+        for w in wins:
+            if w.kind == "app" and not w.test:
+                live[w.name] = live.get(w.name, 0) + w.inst.tokens
+        total = {n: shut.get(n, 0) + live.get(n, 0) for n in {*shut, *live}}
+        return [{"name": n, "tokens": k, "tok_s": self._lane_rates.setdefault(n, Rate()).add(k, 0)[0], "open": n in live} for n, k in sorted(total.items()) if k]
 
     def _quiet(self) -> bool:
         """The security level shows no trust text (`Level.quiet`, open): no `[web]` on a title, the Dock or a listing. The labels themselves are still made and kept."""
@@ -830,6 +842,8 @@ class Desktop:
         with self._sync_lock:      # a close is one step with an `open` and a sync: the window is out of the table, its instance dead and its message sent
             with self._lock:
                 gone = self._wins.pop(win.id, None)
+                if gone is not None and gone.inst is not None and not gone.test:
+                    self._lane[gone.name] = self._lane.get(gone.name, 0) + gone.inst.tokens      # (in the same step as the pop: the app's total never dips)
             if gone is not None:
                 if gone.inst is not None:
                     self._save(gone, True)

@@ -231,11 +231,14 @@ SOURCES = {
 
 
 # The OS facts (tmk/cockpit.py `_fact_producers`, a test holds the two together): `tmk.NAME` reads the file /sys/NAME.json, as a line does. `"/PATH"` is the text of any file.
-FACT_SOURCES = tuple(f"tmk.{n}" for n in ("apps", "brains", "calls", "changes", "evolution", "layers", "net", "requests", "scores", "security", "stats", "telemetry"))
+FACT_SOURCES = tuple(f"tmk.{n}" for n in ("apps", "brains", "calls", "changes", "engines", "evolution", "layers", "net", "requests", "scores", "security", "stats", "telemetry"))
 PRIVATE_FACTS = {"calls": "the brain trace", "net": "the hosts the user allowed", "requests": "what the apps asked the brains"}      # an app that web text shaped is given none, a line only on the user's own act
-# What the OS facts that the shipped panel apps draw (packs/apps: brains, layers, calls, dock) look like, for their tests and trials: not in SOURCES, so a brain is not told their shapes (it reads the file
+# What the OS facts that the shipped panel apps draw (packs/apps: brains, layers, calls, dock) and `engines` (the next app) look like, for their tests and trials: not in SOURCES, so a brain is not told their shapes (it reads the file
 # /sys/NAME.json for them). The other facts have none: an app of theirs is tried with no reading.
 FACT_SAMPLES = {
+    "tmk.engines": {"engines": [{"role": "live", "pid": 4242, "device": "cpu", "threads": 1, "tokens": 90_000_000, "busy_s": 12.5, "tok_s": 0, "busy": 0.0, "window_s": 5.0, "rss_mb": 1900.0},
+                                {"role": "lane", "pid": 4243, "device": "cpu", "threads": 1, "tokens": 600_000_000, "busy_s": 31.0, "tok_s": 9_000_000, "busy": 0.2, "window_s": 5.0, "rss_mb": 1700.0}],
+                    "apps": [{"name": "sysmon", "tokens": 120_000_000, "tok_s": 9_000_000, "open": True}]},
     "tmk.scores": {"scores": [{"task": "build", "brain": "sample", "tries": 4, "passes": 3, "seconds": 8.0, "avg_seconds": 2.0, "why": ""},
                               {"task": "ask", "brain": "other", "tries": 2, "passes": 0, "seconds": 1.0, "avg_seconds": 0.5, "why": "timed out"}],
                    "settings": [{"brain": "sample", "model": "default", "effort": "default"}],
@@ -1197,6 +1200,11 @@ class Instance:
                 self.epoch += 1
                 self._dirty = True      # (a face drawn at the old epoch is told)
             return found
+
+    @property
+    def tokens(self) -> int:
+        """Kernel tokens the app lane spent on this instance's events and frames; an event the lane gave up on is booked as the whole `applane.LIMIT` (charged, not measured)."""
+        return self._tokens[0]
 
     def close(self) -> None:
         """The window is gone: nothing made or asked for before is applied."""

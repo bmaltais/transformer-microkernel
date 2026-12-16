@@ -186,8 +186,10 @@ class LiveShell:
         with open(self.tok, "w") as f:
             f.write(" ".join(input_tokens("")))  # empty prompt = boot the live shell
         t0 = time.time()
+        flags = engine_args(batch=False)
+        self.device = flags[flags.index("--device") + 1] if "--device" in flags else "auto"      # what the engine was told (a live shell is always "cpu")
         self.p = subprocess.Popen(
-            [engine, model, "--threads", str(threads), *engine_args(batch=False), *extra_args, *gen_args, "--program", program, "--interactive", self.tok, self.trace_path],
+            [engine, model, "--threads", str(threads), *flags, *extra_args, *gen_args, "--program", program, "--interactive", self.tok, self.trace_path],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **engine_kwargs(),
         )
         self.history: list[str] = []

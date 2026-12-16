@@ -49,7 +49,7 @@ def test_a_line_reads_a_fact_as_json_and_json_picks_a_field(ck):
     assert float(say(ck, "cat /sys/telemetry.json | json - idle")) >= 0
     for name in ck.facts.names:
         text = say(ck, f"cat /sys/{name}.json")
-        assert text.startswith(("{", "[")) and (json.loads(text) == ck.facts.read(name, False)[0] or name in ("telemetry", "stats", "layers", "apps")), (name, text[:80])
+        assert text.startswith(("{", "[")) and (json.loads(text) == ck.facts.read(name, False)[0] or name in ("telemetry", "stats", "layers", "apps", "engines")), (name, text[:80])
     assert "telemetry.json" in say(ck, "ls /sys").split()
 
 
@@ -277,3 +277,44 @@ def test_the_shipped_brains_app_draws_the_scores_fact_and_is_lowered_to_the_trus
     assert wait_for(lambda: "a page said" in drawn() and "command / slow" in drawn(), 5), drawn()
     assert ck.desktop._wins[next(w for w in ck.desktop.snapshot()["windows"] if w["name"] == "brains")["win"]].inst.trust == Trust.WEB      # (a failure quotes a server)
     assert ck.facts.read("scores", False)[0]["scores"][0]["brain"] == "slow"
+
+
+def engines(ck):
+    return {r["role"]: r for r in ck.facts.read("engines", False)[0]["engines"]}
+
+
+def test_the_engines_fact_lists_every_running_engine_with_its_role_and_device(ck):
+    rows = engines(ck)
+    assert {"live", "lane"} <= set(rows), rows      # (the panel apps run in the app lane from the start)
+    for role, r in rows.items():
+        assert r["device"] == "cpu" and isinstance(r["pid"], int) and r["threads"] >= 1 and r["tokens"] >= 0, (role, r)
+    assert rows["live"]["pid"] != rows["lane"]["pid"] and rows["lane"]["tokens"] > 0      # (the panel apps ran in the lane before this test; the live engine's boot is not a line, so it is not counted)
+    assert next(iter(engines(ck))) == "live"
+
+
+def test_the_tokens_of_an_engine_grow_after_work_and_the_rate_is_zero_at_rest(ck):
+    before = engines(ck)["live"]
+    assert engines(ck)["live"]["tok_s"] == 0 and engines(ck)["live"]["busy"] == 0.0      # (nothing ran between the readings)
+    ck.submit("ls /")
+    after = engines(ck)["live"]
+    assert after["tokens"] > before["tokens"] and after["busy_s"] > before["busy_s"]
+    assert after["tok_s"] > 0 and 0 < after["busy"] <= 1 and after["window_s"] > 0
+
+
+def test_an_apps_lane_tokens_appear_and_stay_after_it_closes(ck):
+    wid = shown(ck, "tele", "=str(t.tools)", {"t": "tmk.telemetry"})
+    assert wait_for(lambda: window_text(ck, wid)[0] not in (None, ""), 3)
+    row = next(a for a in ck.facts.read("engines", False)[0]["apps"] if a["name"] == "tele")
+    assert row["tokens"] > 0 and row["open"] is True
+    ck.desktop.close("tele")
+    again = next(a for a in ck.facts.read("engines", False)[0]["apps"] if a["name"] == "tele")
+    assert again["tokens"] >= row["tokens"] and again["open"] is False
+
+
+def test_the_rate_is_over_the_last_seconds_and_zero_at_rest():
+    from tmk.runtime import Rate
+    r = Rate()
+    assert r.add(0, 0.0, now=100.0) == (0, 0.0, 0.0)
+    assert r.add(1000, 1.0, now=102.0) == (500, 0.5, 2.0)
+    assert r.add(1000, 1.0, now=110.0)[:2] == (0, 0.0)      # (the work is past the window)
+    assert r.add(1000, 1.0, now=111.0)[:2] == (0, 0.0)

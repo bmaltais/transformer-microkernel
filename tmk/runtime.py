@@ -26,6 +26,7 @@ import shutil
 import threading
 import time
 import types
+import weakref
 from dataclasses import replace
 
 from . import dma, grown, userfs
@@ -200,6 +201,33 @@ def _with_files(new, journal):
     return [*new, *files]
 
 
+class Rate:
+    """Tokens a second and the share of the time busy over the last `WINDOW` seconds, from readings of two running totals: no timer, a reading is the sample (the first one after a quiet gap averages the gap, and says how long it was)."""
+    WINDOW = 5.0
+
+    def __init__(self):
+        self._s, self._lock = collections.deque(), threading.Lock()
+
+    def add(self, tokens, busy, now=None):
+        """(tokens a second, busy share 0 to 1, seconds measured) as of the totals `tokens` and `busy` (seconds); 0, 0, 0 for the first reading."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            self._s.append((now, tokens, busy))
+            while len(self._s) > 2 and now - self._s[1][0] >= self.WINDOW:
+                self._s.popleft()
+            t0, k0, b0 = self._s[0]
+        dt = now - t0
+        return (round((tokens - k0) / dt), round(min(1.0, (busy - b0) / dt), 3), round(dt, 3)) if dt > 0 else (0, 0.0, 0.0)
+
+
+ENGINES = weakref.WeakSet()      # the engines of this process that have a role (`Runtime(role=)`): what `engines()` lists
+
+
+def engines():
+    """One row of each open engine of the process (live, lane, bar, shadow), the live one first: role, pid, device, threads, tokens run, busy seconds, tokens a second and busy share over the last seconds."""
+    return [r.engine() for r in sorted((r for r in ENGINES if not r._closed), key=lambda r: (r.role != "live", r.role, id(r)))]
+
+
 def link_or_copy(src, dst):
     """A hard link when the filesystem has them (the weights are 180 MB, and files of code/ are only ever replaced, never
     written in place), else a copy."""
@@ -210,7 +238,11 @@ def link_or_copy(src, dst):
 
 
 class Runtime:
-    def __init__(self, state_dir, threads=1, turn_max_tokens=HARD_TOKENS, turn_timeout_ms=0, fall_back=True, base=BUILD):
+    def __init__(self, state_dir, threads=1, turn_max_tokens=HARD_TOKENS, turn_timeout_ms=0, fall_back=True, base=BUILD, role=""):
+        self.role = role                    # what this engine is for (live, lane, bar, shadow): the ones with a role are listed by `engines()`
+        self._spent, self._rate = [0, 0.0], Rate()      # kernel tokens the engine generated and seconds it was busy, since it opened (`_spend`; a reopen for a refresh counts on)
+        if role:
+            ENGINES.add(self)
         self.base = base                    # the folder of the Base ROM this engine runs (the lane's is build-out/lane: the base plus the app builtin)
         self.state = StateDir(state_dir)
         self.notes: list[str] = []          # things the user should know (a damaged file, a failed upgrade)
@@ -529,6 +561,7 @@ class Runtime:
     def _raw(self, sh, line):
         """One kernel line outside the session: not in the history or the ledger."""
         st = sh.run(line)
+        self._spend(st)
         if st.get("aborted"):
             raise Aborted(st["aborted"])
         if sh.halted is not None:   # the engine ended the session (its --max-gen): what the turn printed is cut short
@@ -537,6 +570,21 @@ class Runtime:
         sh.steps.pop()
         self._ctx = st["context_tokens"]
         return st
+
+    def _spend(self, step):
+        """What one line cost the engine, as the session measured it (an aborted line says 0 tokens: it was taken back; its time still counts)."""
+        with self._st:
+            self._spent[0] += step["generated_tokens"]
+            self._spent[1] += step["wall_seconds"]
+
+    def engine(self):
+        """This engine as a row of `engines()`: all of it measured (the pid and device the process was started with, the counters of `_spend`), none estimated."""
+        with self._st:
+            tokens, busy = self._spent
+        p = getattr(self.shell.sh, "p", None)
+        tok_s, share, seconds = self._rate.add(tokens, busy)
+        return {"role": self.role, "pid": p.pid if p is not None and p.poll() is None else None, "device": getattr(self.shell.sh, "device", ""), "threads": self.threads,
+                "tokens": tokens, "busy_s": round(busy, 3), "tok_s": tok_s, "busy": share, "window_s": seconds, "rss_mb": self._engine_mb()}
 
     def _peek(self, sh, line):
         """A read-only line whose turn is undone afterwards (restore): no tokens stay in the context, no pid is used."""
@@ -616,11 +664,13 @@ class Runtime:
             retried = 0
             with (watch.hooked(self.shell.sh.vfs) if watch is not None else contextlib.nullcontext()), self._cancellable_turns():
                 step = self.shell.run(cmd, tag)
+                self._spend(step)
                 if step.get("aborted") == "max_tokens" and before_retry is not None and self._retry_room(cmd):
                     before_retry()
                     retried = self._budget(BUILD_TURN_TOKENS)      # the line was rolled back: it runs again from the same state, with what a build step may use
                     self.shell.turn_max_tokens = retried
                     step = self.shell.run(cmd, tag)
+                    self._spend(step)
             miss = missing_commands(step["stdout"])
             self._ctx = step["context_tokens"]
             if not step.get("aborted"):

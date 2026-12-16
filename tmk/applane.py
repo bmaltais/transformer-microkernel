@@ -186,7 +186,7 @@ class Lane:
         os.utime(built)      # (opened now: the sweep of another start keeps it)
         self.folder = folder = str(tempfile.mkdtemp(prefix=f"lane-{os.getpid()}-", dir=root))
         copy_state(built, folder)
-        rt = self.rt = Runtime(folder, fall_back=False, base=self.base)
+        rt = self.rt = Runtime(folder, fall_back=False, base=self.base, role="lane")
         rt.mount("/app", lambda vfs: self._dir(vfs, ""))
         rt.mount(REQ, lambda vfs: Requests(vfs, self.box, lambda: True))
 

@@ -531,7 +531,7 @@ def test_f4_1_a_line_that_runs_a_tool_built_from_web_text_is_web_in_its_output_i
     assert ck.submit("roll > o")["ok"] and ck.gate.labels.of("/o") == Trust.WEB
     assert ck.submit("echo x | roll")["ok"] and trusts(ck)[-1] == Trust.WEB
     assert ck.submit("clean up")["ok"] and "rm victim" not in rt.calls
-    assert held_texts(ck) and ck.gate.read_cause(P.line_effects("roll", "/", ("roll",))) == "the tool roll was built from web text"
+    assert held_texts(ck) and ck.gate.read_cause(P.line_effects("roll", "/", ("roll",))).startswith("the tool roll was built from web text")
 
 
 def test_f4_1_a_typed_line_that_splices_a_frame_from_a_web_file_tags_the_tool_it_makes(mk):
