@@ -116,7 +116,7 @@ def test_the_calc_folder_compiles_into_exactly_the_bundled_calculator():
     ("handlers.toml", 's = ["save"]', 's = ["sav"]', "handlers.toml: keys.s"),
     ("view.toml", 'type = "form"', 'type = "froms"', "view.toml: view[2]: type must be one of"),
     ("style.toml", "w = 320", "w = 32", "style.toml: window"),
-    ("view.toml", "text = \"=str(n)\"", 'text = "=1 / n"', "view.toml or handlers.toml: opened and clicked through, the app failed with sample data"),
+    ("view.toml", "text = \"=str(n)\"", 'text = "=1 / n"', "view.toml or handlers.toml: opened, the app failed with sample data"),
 ])
 def test_a_mistake_is_one_sentence_that_names_the_file(counter, file, old, new, says):
     edit(counter, file, old, new)

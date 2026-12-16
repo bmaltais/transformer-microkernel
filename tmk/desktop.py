@@ -96,7 +96,6 @@ from .runtime import Held
 from .security import Trust
 from .sources import Sources
 from .ui_schema import UIError
-from .uiexpr import deadline
 from .userfs import quote
 
 MAX_WINDOWS = 16
@@ -494,7 +493,7 @@ class Desktop:
         self._writer = _Writer({"save": lambda j: self._write(j.win, j.arg or j.win.inst.keep()), "load": lambda j: self._load(j.win), "reread": lambda j: self._reread(j.win), "forget": lambda j: self._remove(j.arg), "erase": lambda j: self._erase(j.arg)},
                                self._note) if runtime is not None else None      # (what each kind of job does, on the writer's thread)
         cockpit.brain_service.on_change = self._busy_changed
-        if A.kernel_engine() or any(A.needs_kernel(e.definition) for e in ui.apps().values()):      # the lane opens now, not at the first click (making it starts its engine)
+        if ui.apps():      # the lane opens now, not at the first click (making it starts its engine)
             applane.lane()
         if thread:
             self._thread = threading.Thread(target=self._loop, name="tmk-desktop", daemon=True)
@@ -615,7 +614,7 @@ class Desktop:
         if not isinstance(name, str):
             raise ValueError("open needs the name of an app")  # noqa: TRY004 - a ValueError is the sentence for the user
         effects = ()
-        if A.kernel_engine() or (entry := self.ui.apps().get(name)) and A.needs_kernel(entry.definition):      # the first event waits for the engine to open: not under the sync lock
+        if not name.startswith(("pin:", "ui:")):      # the first event waits for the engine to open: not under the sync lock
             applane.lane().up.wait(applane.START_WAIT)
         with self._sync_lock:
             win = self._named(name)
@@ -697,7 +696,7 @@ class Desktop:
                 raise ValueError(f"there is no app called {name} (cat /sys/apps.json lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
         self._track(entries)      # a new entry has no state: what a removed app of its name left is erased, queued before the window reads its files
         entry = entries[name]
-        inst = A.make_instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
+        inst = A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL)
         win = _Win("app", name, inst)
         saved = self._saved(name)
         win.loading = saved is None
@@ -1141,7 +1140,7 @@ class Desktop:
                 saved = {k: (t, low) for k, t in files.items()}
             elif (saved := self._saved(name)) is None:
                 raise ValueError(f"the saved state of {name} cannot be read now (a run or a build has the files): try again in a moment")
-            w = _Win("app", name, A.make_instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL))
+            w = _Win("app", name, A.Instance(name, entry.definition, self._clock, trust=Trust.WEB if entry.web else Trust.LOCAL))
             w.test = True
             w.using = use = _Using(self, w, trust, pause)
             effects = self._resumed(w.inst, saved, test=True)
@@ -1228,10 +1227,10 @@ class Desktop:
         """What an app asked for, in order. Reads run at once and their text goes back to the app; `run` and `ask` are visible turns. An effect made
         before the app was replaced, forgotten or closed is dropped: it asked of a state that is gone. `first`: these are the reads of a `start`, which
         an app with no clock has no other chance to make: one that was dropped is made up for (`_later`). `budget`: what is left for the quiet reads
-        of this call, shared with the calls their answers lead to: [reads (READS_MAX), the end of the CPU time]. `named` (a list: a brain's `use`, `_Using`): what is not a
+        of this call, shared with the calls their answers lead to: [reads (READS_MAX)]. `named` (a list: a brain's `use`, `_Using`): what is not a
         quiet read is put in it and not made; the steps behind a visible line (`Effect.then`) are then taken at once, for a line that is not run has nothing to wait for. `own`: the effects are the user's own click, key or
         form in this window (`event`, `call`), not a clock's or an answer's: their turns are the user's own act (`Cockpit.app_event`). The steps behind a visible `run` wait for it (`_line`)."""
-        visible, budget, queue = [], budget or [READS_MAX, deadline()], list(effects)      # eight reads are not eight events
+        visible, budget, queue = [], budget or [READS_MAX], list(effects)      # eight reads are not eight events
         while queue:
             fx = queue.pop(0)
             if not w.inst.live(fx.epoch):
@@ -1273,7 +1272,7 @@ class Desktop:
             inst.refuse(q.problem, fx.epoch, q.trust)
         elif q.text is not None:
             w.tries = RETRIES
-            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust, budget[1]), budget=budget, named=named)
+            self._apply(w, inst.result(fx.into, q.text, fx.epoch, q.trust), budget=budget, named=named)
         elif first:
             self._later(w, fx, q.busy)       # skipped: a turn is on, or the app was replaced or forgotten while it waited
 
@@ -1338,8 +1337,6 @@ class Desktop:
                     w.held = [(fx, self.cockpit._held)]      # the cockpit holds one list: the newest held line is the one `:approve` can run, and only an approval of that very list
             last = next((ln.strip()[:200] for ln in reversed("\n".join(shown).splitlines()) if ln.strip()), "")   # the kernel prints its error last
             effects = w.inst.refused(fx, ("held: it needs :approve" if mine else "its requests wait for :approve, and the steps behind the line do not run after it") if done["held"] else " ".join(said) or (last or f"the line gave exit status {done['exit']}" if done["exit"] else "the line did not run"), Trust(done["low"]))
-        if budget is not None:
-            budget[1] = deadline()      # (the CPU time of this thread; the reads left are the click's)
         self._after(w, effects, hand=True, budget=budget)
         return done
 
