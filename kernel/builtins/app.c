@@ -972,24 +972,29 @@ static int ap_run(const char *s) {
 /* ---- the functions of the language: name, fewest and most arguments, in the order of ap_fcall's numbers */
 static const char ap_ft[] = "abs11 floor11 ceil11 round12 clamp33 int11 num11 min18 max18 sum11 len11 str11 fmt12 bytes11 pct12 dur11 clock12 upper11 lower11 strip11 "
     "replace33 split22 join12 contains22 startswith22 slice23 pad22 push33 col22 sort23 filter33 toggle22 find33 get23 keys11 if_none22 json12";
+static int ap_fo[40], ap_nfn;                               /* where each name starts in ap_ft (made on the first lookup, so a lookup does not walk the 400 bytes) */
+static void ap_fomk(void) {
+    int p = 0;
+    ap_nfn = 0;
+    while (ap_ft[p]) { ap_fo[ap_nfn] = p; ap_nfn++; while (ap_ft[p] && ap_ft[p] != ' ') p++; if (ap_ft[p]) p++; }
+}
 static const char *ap_fname(int id) {
     static char nm[16];
-    const char *p = ap_ft;
-    int k = 0, n;
-    while (k < id) { while (*p != ' ') p++; p++; k++; }
-    for (n = 0; *p > '9'; n++) { nm[n] = *p; p++; }
+    int p, n;
+    if (!ap_nfn) ap_fomk();
+    p = ap_fo[id];
+    for (n = 0; ap_ft[p] > '9'; n++) { nm[n] = ap_ft[p]; p++; }
     nm[n] = 0;
     return nm;
 }
 static int ap_fn(const char *name) {
-    const char *p = ap_ft;
-    int k = 0, n;
-    while (*p) {
-        for (n = 0; *p > '9' && name[n] == *p; n++) p++;
-        if (*p <= '9' && *p >= '0' && !name[n]) { ap_lo = p[0] - '0'; ap_hi = p[1] - '0'; return k; }
-        while (*p != ' ' && *p) p++;
-        if (*p) p++;
-        k++;
+    int k, n, p, c0 = byte_at(name);
+    if (!ap_nfn) ap_fomk();
+    for (k = 0; k < ap_nfn; k++) {
+        p = ap_fo[k];
+        if (ap_ft[p] != c0) continue;                         /* (the first letter tells most names apart) */
+        for (n = 0; name[n] && ap_ft[p + n] == name[n]; n++) ;
+        if (!name[n] && ap_ft[p + n] >= '0' && ap_ft[p + n] <= '9') { ap_lo = ap_ft[p + n] - '0'; ap_hi = ap_ft[p + n + 1] - '0'; return k; }
     }
     ap_lo = ap_hi = 0;
     return -1;
