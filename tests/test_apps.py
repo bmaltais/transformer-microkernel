@@ -1761,6 +1761,16 @@ def test_the_conditions_are_all_looked_at_once_and_a_trigger_that_changes_one_wa
     assert inst.state["log"] == "ab"
 
 
+def test_a_trigger_whose_handler_makes_its_own_when_false_runs_each_time_it_rises_again():
+    d = app(state={"a": False, "hits": 0}, tick=500, on={"start": {"do": []}, "tick": {"do": [{"set": {"a": True}}]}, "h": {"do": [{"set": {"a": False, "hits": "=hits + 1"}}]}},
+            triggers=[{"when": "=a", "on": "h"}])
+    inst = Instance("x", d)
+    inst.start({})
+    for k in range(1, 5):
+        inst.tick({})
+        assert inst.state["hits"] == k                                                      # the handler put its own condition out: the next tick makes it rise again
+
+
 def test_the_effects_of_triggers_count_in_the_cap_of_the_call_and_the_error_of_one_is_not_hidden_by_the_next():
     ask = {"ask": "q", "into": "seen"}
     d = triggered({"when": "=n >= 2", "on": "many"}, {"when": "=n >= 2", "on": "one"}, {"when": "=n >= 2", "on": "hit", "with": [1]})

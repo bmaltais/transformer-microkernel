@@ -570,6 +570,15 @@ def test_the_conditions_are_all_looked_at_once_and_a_trigger_that_changes_one_wa
     assert out == ['=log "ab"', "when 11"]
 
 
+def test_a_trigger_whose_handler_makes_its_own_when_false_leaves_its_bit_off():
+    d = {"on": {"tick": {"do": [{"set": {"a": True}}]}, "h": {"do": [{"set": {"a": False, "hits": "=hits + 1"}}]}},
+         "state": {"a": False, "hits": 0}, "triggers": [{"when": "=a", "on": "h"}]}
+    out, _, _ = fire(d)                                                                       # it rose and ran, and its own handler put it out again: the bit says false
+    assert out == ["=a false", "=hits 1", "when 0"]
+    out, _, _ = fire(d, "0", state={"hits": 1})                                                  # so the next time it is true, it rises again
+    assert out == ["=a false", "=hits 2", "when 0"]
+
+
 def test_the_effects_of_triggers_count_in_the_cap_of_the_event_and_a_failed_trigger_takes_back_only_its_own_work():
     ask = {"ask": "q", "into": "seen"}
     many = {"do": [{"set": {"hits": 50}}, *[ask] * 8]}
@@ -589,7 +598,7 @@ def test_the_effects_of_triggers_count_in_the_cap_of_the_event_and_a_failed_trig
 def test_a_trigger_sees_what_the_handler_set_and_a_failed_event_runs_none():
     d = triggered({"when": "=hits == 7", "on": "hit", "with": [1]}, on={"seven": {"do": [{"set": {"hits": 7}}]}, "bad": {"do": [{"set": {"hits": 7}}, {"set": {"n": "=1 / 0"}}]}})
     out, status, _ = fire(d, ev="call seven")
-    assert out == ["=hits 8", "when 1"]
+    assert out == ["=hits 8", "when 0"]                                                       # (the trigger's handler made its own condition false: its bit is off, not left on)
     out, status, _ = fire(d, ev="call bad")
     assert status == 1 and out[0].startswith("! handler bad step 2") and len(out) == 1
 

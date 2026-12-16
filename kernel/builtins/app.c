@@ -2107,7 +2107,7 @@ static void ap_runtrig(int t) {                       /* one trigger: its `with`
     ap_bad = 0;
 }
 static void ap_whens(void) {                          /* the `when` triggers that went from false to true: all looked at once, then run in order, each in the same event */
-    int tr, n, k, t, w, v, hw = 0;
+    int tr, n, k, t, w, v, hw = 0, jr;
     tr = ap_file("/app/def/", "triggers");
     if (!ap_found || ap_ty(tr) != AP_LIST) return;
     n = AP_N(tr) < 8 ? AP_N(tr) : 8;
@@ -2123,7 +2123,18 @@ static void ap_whens(void) {                          /* the `when` triggers tha
         ap_bad = 0;
     }
     ap_now_b[hw ? n : 0] = 0;
+    jr = ap_jr;
     for (k = 0; k < n; k++) if (ap_due[k]) ap_runtrig(AP_L(tr)[k]);
+    if (ap_jr != jr) {                                /* a trigger assigned (and kept) something: a `when` it put out is false now, so its bit goes off, else it would not rise again. A bit is never turned on here: a condition a trigger made true is a rise the next event sees */
+        int base = ap_hp;
+        for (k = 0; k < n; k++) {
+            if (ap_now_b[k] != '1') continue;
+            ap_bad = 0; ap_loc = 0;
+            v = ap_evalv(ap_member(AP_L(tr)[k], "when", 4));
+            if (ap_bad || !ap_truth(v)) ap_now_b[k] = '0';
+        }
+        ap_hp = base;
+    }
     ap_bad = 0;
 }
 static void ap_print(void) {                          /* what the event set: every variable it assigned (the host stores the whole state on each event, so one that did not change is no cost to it), as lines of the output */
