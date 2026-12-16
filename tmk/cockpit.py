@@ -286,6 +286,15 @@ class _Hold(Exception):
         self.action, self.trust, self.why = action, trust, why
 
 
+class _Origin(NamedTuple):
+    """Who made a line that was held, as the gates that ask for the person's own act read it (`_typed`, `_click`, `_hand`, a request line, a grown tool): `:approve` runs it again as that, never as the typed `:approve`."""
+    typed: str | None
+    click: str | None
+    hand: bool
+    request: bool
+    grown: bool
+
+
 _MODEL_RULE = "chooses what a brain is paid for: only your own act changes it, never a line or an app that web text shaped, at any security level"
 
 
@@ -422,7 +431,7 @@ class Cockpit:
         self.gate.web_tools = self._web_tools
         self.gate.deny = self._model_denied
         self._packs_shown = {}                 # pack name -> digest of what was shown whole: :pack add NAME builds only that
-        self._held = []                        # (action, trust, brain name) waiting for :approve
+        self._held = []                        # (action, trust, brain name, (the typed line, the app clicked, hand) of the turn that held it) waiting for :approve
         self._held_talk = None                 # the conversation to tell how that went
         self._held_see = False                 # whether that turn could see the windows: a held `use` finds its window again when it is approved
         self.access = None                     # tmk.netaccess.NetAccess (made by open_cockpit): what a brain may fetch and how the user changes it; None = as `net` alone
@@ -1240,7 +1249,11 @@ class Cockpit:
             self._emit("error", text=f.text)
             return False
 
-    def _hold(self, actions, trust, why, talk=None, title=""):
+    def _origin(self, request=False):
+        """Who is making this line (`_Origin`), kept with what it holds."""
+        return _Origin(self._typed, self._click, self._hand, request or self._req_depth > 0, self._write_gate[4])
+
+    def _hold(self, actions, trust, why, talk=None, title="", request=False):
         """Nothing of `actions` runs: they are shown in full and wait for the user's :approve (the turn ends ok). `title`: what the window says when the
         cause is no web text (a host nobody allowed). :approve would run all of it, so a change of a command that no line typed may ask for is refused here
         (`_check_typed`, `_Fail`), not held."""
@@ -1251,8 +1264,8 @@ class Cockpit:
             self._end_question()
         else:
             self._held_talk = None
-        self._held.extend((a, trust, self._brain) for a in actions)      # in place: a line of an app that registered this list keeps its tie to it (`Desktop._approved` matches the list itself)
-        actions = [a for a, _, _ in self._held]
+        self._held.extend((a, trust, self._brain, self._origin(request)) for a in actions)      # in place: a line of an app that registered this list keeps its tie to it (`Desktop._approved` matches the list itself)
+        actions = [a for a, *_ in self._held]
         self._held_talk = talk or self._held_talk      # the conversation whose answer this is; None for a button's
         self._held_see = self._see
         tools = self.runtime.tools()
@@ -2442,6 +2455,9 @@ class Cockpit:
                 self._status(note)
             wrote = {p: b for p, b in self._outbox.items() if not p.endswith("/")}      # (a folder a line made is no file)
             states = {m[1] for p in (*(began.fx.writes if began.fx else ()), *(began.watch.touched if began.watch else ()), *(began.watch.removed if began.watch else ())) if (m := re.match(r"/apps/([^/]+)(?:/state(?:/|$)|$)", p))}      # (open windows of these apps take what the line did to their state files: the writes it is known to make, and the ones the VFS told the watch of)
+            model_written = any(map(_is_model, (*(began.fx.writes if began.fx else ()), *(began.watch.touched if began.watch else ()), *(began.watch.removed if began.watch else ()))))
+            if model_written:      # (also when the line failed or was aborted: /etc/model may have changed all the same)
+                self._read_model()      # the facts (/sys/scores.json) show the model the brains read now, not the one of their last question (a fact takes no lock of the Runtime: it cannot read the file itself)
             self._made = {p for p in self._outbox if p.endswith("/")}
             self._outbox.clear()
             if states and self.desktop is not None:      # (whatever the line did next, even one that printed a rejected line: what it wrote is in the files)
@@ -2525,7 +2541,7 @@ class Cockpit:
             failed += [f"@{a.kind}: it needs the user's :approve, and nobody asked for it" for a in held]
             held = []
         if held:
-            self._hold(held, trust, why)
+            self._hold(held, trust, why, request=True)
         if failed:
             self._exit = 1
             raise _Fail("; ".join(failed))
@@ -2564,6 +2580,8 @@ class Cockpit:
             for dry in (True, False):
                 for root, files in todo.items():
                     self._os_folders[root].apply(files, by, dry, web)
+            if any(t is not None for t in todo.get("/sys/ui", {}).values()):
+                self._did["ui"] = True      # an app made or changed by a written definition that validated is ui work done, as an `app` action that drew right is (`_honest`)
         except ValueError as e:      # (a layer's refusal, and a file that is not text)
             self._exit = 1
             raise _Fail(f"{', '.join(sorted(todo))}: {e}") from None
@@ -3249,7 +3267,7 @@ class Cockpit:
         return args[0]
 
     def _m_approve(self, args):
-        """Runs exactly what was held, with the trust its author had (so the files it writes stay labelled web). Only a typed line gets here:
+        """Runs exactly what was held, with the trust and the origin its author had (so the files it writes stay labelled web, and a held click is still a click, never the typed `:approve`: `_Origin`). Only a typed line gets here:
         a UI callback is a `run` line for the kernel, and every other line has already dropped what was held."""
         held, self._held = self._held, []
         self._end_question()
@@ -3258,12 +3276,14 @@ class Cockpit:
         talk, self._see = self._held_talk, self._held_see
         if talk is not None:
             talk.unfinished = UNFINISHED["cancelled"]      # true if a cancel ends this before the last action
-        self._free_hosts([a for a, _, _ in held], held[0][2] or "request line", approved=True)
-        ran = []
+        self._free_hosts([a for a, *_ in held], held[0][2] or "request line", approved=True)
+        ran, was = [], (self._typed, self._click, self._hand, self._write_gate)
         try:
             at = 0
-            for group in _groups([a for a, _, _ in held]):
-                _, trust, self._brain = held[at]
+            for group in _groups([a for a, *_ in held]):
+                _, trust, self._brain, origin = held[at]      # the origin of the held line, not the typed `:approve`: a click stays a click, a brain's action a brain's, a request a request, and only a line the person typed is typed
+                self._typed, self._click, self._hand, self._req_depth = origin.typed, origin.click, origin.hand, int(origin.request)
+                self._write_gate = (*self._write_gate[:4], origin.grown)
                 at += len(group)
                 if group[0].kind in _TOOL_KINDS:
                     self._tool_group(group, [], trust, approved=True)    # as the brain's answer did: one change of the tools, all or nothing
@@ -3276,6 +3296,8 @@ class Cockpit:
                 talk.unfinished = UNFINISHED["failed"]      # what ran before it ran, the rest did not
             raise ValueError(f.text) from None
         finally:
+            self._req_depth = 0
+            self._typed, self._click, self._hand, self._write_gate = was      # (the last group's origin does not stay for the rest of the turn)
             if ran and self.desktop is not None:
                 self.desktop.approved(held, ran)      # an app's visible line that was held in this list goes on with the steps behind it
         if talk is not None:
@@ -3626,17 +3648,25 @@ class Cockpit:
             return "a reflex or a request line is not the person's own line: only a brain answering the line they typed writes a skill"
         return ""
 
-    def _brains_may(self, endpoint, by):
-        """Why a line may not write /etc/brains (osfiles._brains), or "". At every security level, by the raw trust (never `gate.lift`): web text shaped the line, never. A brain that is added,
-        or a key that says where a prompt or a key goes, what runs or what is spent (`brainlayer.ENDPOINT`): only a line the person typed that holds the write itself (no brain's action, grown
-        tool, request line, click, app or reflex). Any other key or file: also a brain's action on the person's own act."""
+    def _brains_may(self, tier, by):
+        """Why a line may not write /etc/brains (osfiles._brains), or "". At every security level, by the raw trust (never `gate.lift`): web text shaped the line, never. `tier`:
+        "endpoint": a brain that is added or removed, or a key that says where a prompt or a key goes, what runs or what is spent (`brainlayer.ENDPOINT`): only a line the person typed that holds the write
+        itself (no brain's action, grown tool, request line, click, app or reflex). "on": /etc/brains/off with a name taken out (a hidden brain turned back on: a destination the person may have hidden on
+        purpose): the same, a typed line. "off": /etc/brains/off hiding more, which only narrows prompts to destinations the person set up: their direct act, a typed line that holds the write or a real
+        click or answer in an app, never a brain's action (even on a typed line), a grown tool, a request line, a reflex or an app's clock or trigger. Any other key or file: also a brain's action on the person's
+        own act. What `:approve` runs keeps the origin of the line that was held (`_m_approve`): an approved click is a click, an approved brain action a brain's."""
         grown = self._write_gate[4]
         if self._web_shaped_raw():
             return "web text shaped this line, and a brain is never added or changed by it, at any security level: type the line yourself"
-        if endpoint and not (by == "user" and self._typed and not grown and not self._persisting and self._req_depth == 0 and self._brain != "reflex"
-                             and self._turn_thread == threading.get_ident()):
+        direct = (by == "user" and not grown and not self._persisting and self._req_depth == 0 and self._brain != "reflex" and self._turn_thread == threading.get_ident())
+        typed = direct and self._typed
+        if tier == "endpoint" and not typed:
             return "a new brain, or a new place for a prompt, a key, a program or what is spent (kind, url, command, exe, api_key_env, api_key_file, local, cost), is written only by a line you typed that writes it itself (not a brain's answer, a grown tool or an app): type the line yourself"
-        return "" if self._hand or endpoint else "only your own act changes a brain: a typed line, or a click or an answer on one"
+        if tier == "on" and not typed:
+            return "turning a hidden brain back on (taking a name out of /etc/brains/off) is written only by a line you typed that writes it itself: type the line yourself (the app shows it)"
+        if tier == "off" and not (typed or (direct and self._hand and self._click is not None)):
+            return "hiding a brain (/etc/brains/off) changes only by your own act: a line you typed that writes it itself, or a click or an answer in an app (not a brain's answer, a grown tool, a request, a reflex or an app's clock)"
+        return "" if self._hand or tier else "only your own act changes a brain: a typed line, or a click or an answer on one"
 
     def brain_files(self):
         """(the registry, may, secret, say) for osfiles.folders: /etc/brains. A new brain is in the pool's list at once."""
@@ -4179,6 +4209,7 @@ def open_cockpit(opts):
                  evolution.note):
         if note:
             ck._say_out(note, "startup")
+    ck._read_model()      # (the facts show /etc/model from the start, not after the first brain call)
     ck.ship_packs()
     ck.follow_shipped()
     ck.desktop.autostart_soon()      # the cockpit is ready: what ui.tmk says opens at start, on a thread of its own (first reads may take a while)

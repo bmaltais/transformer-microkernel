@@ -3,7 +3,7 @@
   {"subtype": "brains", "version": 1, "brains": {NAME: {KEY: VALUE, ..., "by": "user"|"host"|"brain:X", "over": {KEY: VALUE, ...}}}, "off": [NAME ...]}
 
 A file is the `key = value` lines of one `[[brain]]` table of brains.toml (a pasted table with its `[[brain]]` line works), checked as brains.toml is (`brains._brain_from`: an unknown key is an
-error). The brains in use are brains.toml's, each replaced by the entry of the same name here, plus the new ones; /etc/brains/off (one name a line) hides one. Nothing migrates.
+error). The brains in use are brains.toml's, each replaced by the entry of the same name here, plus the new ones; /etc/brains/off (one name a line) hides one (hidden by the person's typed line or own click; shown again only by a typed line; never by a brain). Nothing migrates.
 An entry that stands over a brains.toml table keeps that table as it was when written (`over`): a key the writer did not change follows brains.toml afterwards (`merged`), so a line that only appends `effort` does not freeze the url.
 `ENDPOINT` are the keys that decide where a prompt or a key goes, what runs and what is spent: only a line the person typed writes them (`Cockpit._brains_may`). An entry holds the NAME of a
 variable or the PATH of a file for a key, never a key."""

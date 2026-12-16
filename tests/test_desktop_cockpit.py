@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from test_cockpit import FakeBrain, outcomes, reply
+from test_cockpit import FakeBrain, outcomes, reply, run
 from test_desktop import World, tiny
 from test_desktop_requests import FakeService
 
@@ -125,6 +125,15 @@ def test_an_app_that_a_brain_wrote_on_a_typed_line_is_not_web_and_runs_with_its_
 def test_an_app_a_brain_made_is_an_ok_in_the_outcome_log_and_a_talk_only_answer_to_it_is_a_fail(world):
     w = world(FakeBrain("b", [reply(ACTIONS["app"]), reply(say="an app would do it")]))
     assert w.ck.submit("make me a button app")["ok"] and w.ck.submit("make me another app")["ok"]
+    assert outcomes(w.ck) == [("b", "ui", "ok"), ("b", "ui", "fail")]
+
+
+def test_an_app_a_brain_made_by_writing_its_definition_is_a_ui_ok_and_a_refused_write_is_not(world):
+    w = files_world(world(FakeBrain("b", [reply(run("echo good > /sys/ui/tally/definition")), reply(run("echo bad > /sys/ui/tally/definition"))] * 2)))
+    good = json.dumps({"title": "Tally", "view": [{"type": "text", "text": "hi"}]}).encode()
+    w.rt.on_run = lambda cmd: w.ck._outbox.__setitem__("/sys/ui/tally/definition", good if "good" in cmd else b"{not json")
+    assert w.ck.submit("make me a tally app")["ok"] and "tally" in w.ui.apps()
+    w.ck.submit("make me a counter app")
     assert outcomes(w.ck) == [("b", "ui", "ok"), ("b", "ui", "fail")]
 
 

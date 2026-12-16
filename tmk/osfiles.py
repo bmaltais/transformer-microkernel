@@ -125,7 +125,7 @@ def _security(read, write) -> Folder:
 
 def _brains(reg, may, secret, say) -> Folder:
     """/etc/brains/NAME: a brain, the `key = value` lines of a [[brain]] table of brains.toml (`cat` shows the entry in use and where it comes from; `rm` removes your own entry, the one of brains.toml comes back);
-    /etc/brains/off: the names of the brains it hides. `may(endpoint, by)` is the cockpit's rule (why not, or ""), `secret(text)` the vault's, `say(text)` the status line. Free: this folder is its own writer."""
+    /etc/brains/off: the names of the brains it hides. `may(tier, by)` is the cockpit's rule (tier "endpoint", "on", "off" or ""; why not, or ""), `secret(text)` the vault's, `say(text)` the status line. Free: this folder is its own writer."""
     def text(name):
         if name == "off":
             return "".join(f"{n}\n" for n in reg.layer.doc["off"]), None
@@ -145,8 +145,11 @@ def _brains(reg, may, secret, say) -> Folder:
                 if secret(*bl.words(new[name])):
                     raise ValueError(f"/etc/brains/{name} holds what looks like a secret: name the environment variable that holds the key (api_key_env) or the file (api_key_file), never the key")
         added = [n for n, t in new.items() if t is not None and (n not in now or bl.endpoint(t) != bl.endpoint(now[n][0]))]
-        # a removal brings back another endpoint (the entry of brains.toml) and /etc/brains/off hides a brain, so both change where a prompt goes as an added url does
-        if why := may(bool(added) or off is not None or None in new.values(), by):      # (before the checks of the entry: a write that may not be made says so, whatever else is wrong with it)
+        # a removal brings back another endpoint (the entry of brains.toml), so it changes where a prompt goes as an added url does: typed only. /etc/brains/off only narrows the prompts to brains the person set up,
+        # turning one back on re-opens a destination they may have hidden: a typed line only
+        on = off is not None and bool(set(reg.layer.doc["off"]) - set(off))      # (a write that adds and removes names turns some on)
+        tier = "endpoint" if added or None in new.values() else "on" if on else "off" if off is not None else ""
+        if why := may(tier, by):      # (before the checks of the entry: a write that may not be made says so, whatever else is wrong with it)
             raise ValueError(why)
         for name, t in new.items():
             if t is not None:

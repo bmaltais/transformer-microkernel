@@ -13,7 +13,7 @@ from test_desktop import _until, click, forget, world  # noqa: F401 - `world` is
 
 from tmk import appspec
 from tmk import desktop as D
-from tmk.cockpit import Busy
+from tmk.cockpit import Busy, _Origin
 from tmk.security import Trust
 
 BAD = {"args": ["why"], "do": [{"set": {"note": "=why"}}]}
@@ -155,7 +155,7 @@ def test_a_line_held_earlier_in_a_turn_still_resumes_when_a_second_hold_joins_it
     w = world()
     wid, inst = open_app(w, app(*RM_THEN))
     line_of(w, held=True)
-    w.ck._held.append((Action("run", {"cmd": "rm x"}), Trust.WEB, None))      # (what the line's own hold leaves: the fake turn does not)
+    w.ck._held.append((Action("run", {"cmd": "rm x"}), Trust.WEB, None, _Origin(None, None, False, False, False)))      # (what the line's own hold leaves: the fake turn does not)
     click(w, wid)
     assert _until(lambda: inst.state["note"] == "held: it needs :approve")
     held = w.ck._held
