@@ -1567,11 +1567,20 @@ def test_a_request_may_attach_up_to_four_files_by_full_path_or_expression():
             ok(attach=bad)
 
 
+def test_a_request_may_name_a_role_that_becomes_the_effects_and_the_requests_role():
+    d = app(state={"o": ""}, on={"go": {"do": [{"ask": "q", "into": "o", "role": "review"}]}, "none": {"do": [{"ask": "q", "into": "o"}]}}, keys={"g": ["go"], "n": ["none"]})
+    inst = Instance("x", d)
+    assert inst.event(0, key="g")[0].role == "review" and inst.event(0, key="n")[0].role == ""
+    for bad in ("Review", "a b", "", 5, "x" * 25):
+        with pytest.raises(AppError, match="role is a role name"):
+            validate_app({**d, "on": {"go": {"do": [{"ask": "q", "into": "o", "role": bad}]}}, "keys": {}})
+
+
 def test_an_ask_with_neither_into_nor_reply_is_the_visible_turn_of_today_and_no_other_key_goes_with_it():
     inst = Instance("x", asker(on={"go": {"do": [{"ask": "weather {city}"}]}}))
     assert inst.event(0, key="g") == [Effect("ask", "weather Rome")] and inst.event(0, key="g")[0].attended is False
-    for extra in ({"failed": {"on": "oops"}}, {"attach": ["/a"]}):
-        with pytest.raises(AppError, match="failed and attach go with a request"):
+    for extra in ({"failed": {"on": "oops"}}, {"attach": ["/a"]}, {"role": "review"}):
+        with pytest.raises(AppError, match="go with a request"):
             validate_app(asker(on={"go": {"do": [{"ask": "q", **extra}]}, "oops": {"args": ["a"], "do": []}}))
 
 

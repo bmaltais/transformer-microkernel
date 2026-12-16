@@ -475,6 +475,11 @@ def test_every_kind_of_step_makes_its_request_and_a_quiet_read_does_not_stop():
     assert status == 1 and req == [] and out == ["! handler h step 2 (set 'n'): division by zero; the expression is 1 / 0 / 0"]
 
 
+def test_a_request_to_a_brain_may_name_a_role():
+    out, status, req = one([{"ask": "q", "into": "o", "role": "review"}, {"ask": "p", "reply": {"on": "back"}}], state={"o": ""})
+    assert (out, status) == ([], 0) and req == [("@ask", {"text": "q", "into": "o", "role": "review"}), ("@ask", {"text": "p", "reply": ["back", []]})]
+
+
 def test_a_request_to_a_brain_has_its_text_its_variable_its_handlers_and_its_files():
     steps = [{"ask": "q {a}\nline é {b}", "into": "seen", "reply": {"on": "back", "with": ["=a + 1", "lit"]}, "failed": {"on": "bad"}, "attach": ["/x/f", "='/y/' + b"]}]
     out, status, req = one(steps, state={"a": 1, "b": "é", "seen": ""})

@@ -184,6 +184,7 @@ class Effect:
     reply: tuple | None = None
     failed: tuple | None = None
     attended: bool = field(default=False, compare=False)
+    role: str = ""      # a request's role (/etc/brains/roles); "" is `apps`
     then: Resume | None = field(default=None, compare=False, repr=False)      # a visible `run`: the steps of its handler behind it, which wait until the line has run (`Instance.resume`)
     given: tuple = ()      # an open with: ((variable, text), ...) for the opened app's state (`Instance.given`)
 
@@ -407,12 +408,14 @@ class _Check:
             kind = next((k for k in ("set", "if", "run", "ask", "fetch", "open", "close") if k in s), None)
             if kind is None:
                 _fail(w, "a step is set, if, run, ask, fetch, open or close")
-            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into", "failed"}, "ask": {"ask", "into", "reply", "failed", "attach"}, "fetch": {"fetch", "into", "reply", "failed"}, "open": {"open", "with"}}.get(kind, {kind}), w)
+            _only(s, {"if": {"if", "then", "else"}, "run": {"run", "into", "failed"}, "ask": {"ask", "into", "reply", "failed", "attach", "role"}, "fetch": {"fetch", "into", "reply", "failed"}, "open": {"open", "with"}}.get(kind, {kind}), w)
             request = kind in ("ask", "fetch") and ("into" in s or "reply" in s)      # else a visible turn of the user's
             if kind == "fetch" and not request:
                 _fail(w, "fetch needs into or reply: where the page goes")
-            if kind == "ask" and not request and ("failed" in s or "attach" in s):
-                _fail(w, "failed and attach go with a request: add into or reply")
+            if kind == "ask" and not request and ("failed" in s or "attach" in s or "role" in s):
+                _fail(w, "failed, attach and role go with a request: add into or reply")
+            if "role" in s and not (isinstance(s["role"], str) and requests.ROLE.fullmatch(s["role"])):
+                _fail(w, "role is a role name: a lowercase word of /etc/brains/roles")
             if kind == "run" and "failed" in s and "into" in s:
                 _fail(w, "failed goes with a visible line (a quiet read has none: its text comes back through ready)")
             if mode != "full" and not (kind in ("set", "if") or request or kind == "run" and "into" in s and mode != "ready"):
@@ -1575,7 +1578,7 @@ class Instance:
         if r.verb == "ask" and "tpl" in a:
             return Effect("ask", text, "", e, t)
         if r.verb in ("ask", "fetch"):
-            return Effect("request" if r.verb == "ask" else "fetch", text, a.get("into", ""), e, t, tuple(a.get("attach", ())), call["reply"], call["failed"], attended)
+            return Effect("request" if r.verb == "ask" else "fetch", text, a.get("into", ""), e, t, tuple(a.get("attach", ())), call["reply"], call["failed"], attended, a.get("role", ""))
         return Effect(r.verb, text if r.verb == "open" else "", "", e, t, given=tuple(a.get("with", {}).items()))
 
 

@@ -1414,6 +1414,11 @@ def _own_models(brain):
     return {m for m in (getattr(brain, "model", None), getattr(brain, "using", None), *(cost if isinstance(cost, dict) else ())) if m}
 
 
+def model_given(brain, model) -> bool:
+    """`model` is a model name that the person gave `brain` (`_own_models`): what a tool's answer or a role may ask of it."""
+    return bool(_MODEL_NAME.fullmatch(model)) and model in _own_models(brain)
+
+
 def pick_answer(text, left):
     """(brain, model or None, effort or None) of the line `BRAIN MODEL EFFORT` that the tool `pick` printed (`-` is the brain's own default), or None when it is not such a line:
     the brain must be one of `left` (the ones the policy allows and that were not tried), the model one the person gave it (`_own_models`) and the effort a word of the scale at or below
@@ -1424,7 +1429,7 @@ def pick_answer(text, left):
     model, effort = (None if w == "-" else w for w in words[1:])
     own = getattr(brain, "effort", None) or getattr(brain, "default_effort", None)
     top = _EFFORTS.index(own) if own in _EFFORTS else _EFFORTS.index("high")
-    if (model and (not _MODEL_NAME.fullmatch(model) or model not in _own_models(brain))) or (effort and (effort not in _EFFORTS or _EFFORTS.index(effort) > top)):
+    if (model and not model_given(brain, model)) or (effort and (effort not in _EFFORTS or _EFFORTS.index(effort) > top)):
         return None
     return brain, model, effort
 

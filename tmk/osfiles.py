@@ -125,17 +125,21 @@ def _security(read, write) -> Folder:
 
 def _brains(reg, may, secret, say) -> Folder:
     """/etc/brains/NAME: a brain, the `key = value` lines of a [[brain]] table of brains.toml (`cat` shows the entry in use and where it comes from; `rm` removes your own entry, the one of brains.toml comes back);
-    /etc/brains/off: the names of the brains it hides. `may(tier, by)` is the cockpit's rule (tier "endpoint", "on", "off" or ""; why not, or ""), `secret(text)` the vault's, `say(text)` the status line. Free: this folder is its own writer."""
+    /etc/brains/off: the names of the brains it hides; /etc/brains/roles: the roles (`brainlayer.parse_roles`). `may(tier, by)` is the cockpit's rule (tier "endpoint", "on", "roles", "off" or ""; why not, or ""), `secret(text)` the vault's, `say(text)` the status line. Free: this folder is its own writer."""
     def text(name):
         if name == "off":
             return "".join(f"{n}\n" for n in reg.layer.doc["off"]), None
+        if name == "roles":
+            return bl.show_roles(reg.roles()), None
         return bl.show(*reg.tables()[name]), None
 
     def apply(writes, by, dry, web):
-        now, own, new, off = reg.tables(), reg.layer.doc["brains"], {}, None
+        now, own, new, off, roles = reg.tables(), reg.layer.doc["brains"], {}, None, None
         for name, t in writes.items():
             if name == "off":
                 off = [] if t is None else t.split()
+            elif name == "roles":
+                roles = {} if t is None else bl.parse_roles(t)
             elif t is None:
                 if name not in own:
                     raise ValueError(f"there is no brain of your own called {name}" + (": one of brains.toml is hidden by putting its name in /etc/brains/off" if name in now else ""))
@@ -148,7 +152,8 @@ def _brains(reg, may, secret, say) -> Folder:
         # a removal brings back another endpoint (the entry of brains.toml), so it changes where a prompt goes as an added url does: typed only. /etc/brains/off only narrows the prompts to brains the person set up,
         # turning one back on re-opens a destination they may have hidden: a typed line only
         on = off is not None and bool(set(reg.layer.doc["off"]) - set(off))      # (a write that adds and removes names turns some on)
-        tier = "endpoint" if added or None in new.values() else "on" if on else "off" if off is not None else ""
+        # the roles choose which brain gets a prompt, and no write of them is known to narrow that (which brain is the more remote is the policy's to say at the call): a typed line only, as turning a brain on is
+        tier = "endpoint" if added or None in new.values() else "on" if on else "roles" if roles is not None else "off" if off is not None else ""
         if why := may(tier, by):      # (before the checks of the entry: a write that may not be made says so, whatever else is wrong with it)
             raise ValueError(why)
         for name, t in new.items():
@@ -163,10 +168,12 @@ def _brains(reg, may, secret, say) -> Folder:
                     doc["brains"][name] = e
             if off is not None:
                 doc["off"] = off
+            if roles is not None:
+                doc["roles"] = roles
         reg.layer.change(edit, by, f"brains: {', '.join(sorted(writes))}", dry=dry)
         for name in () if dry else added:
             say(bl.said({"name": name, **new[name]}))
-    return Folder(lambda: ["off", *reg.tables()], text, apply, free=True)
+    return Folder(lambda: ["off", "roles", *reg.tables()], text, apply, free=True)
 
 
 def folders(desk, skills, level=None, brains=None) -> dict[str, Folder]:
