@@ -329,3 +329,25 @@ def test_the_retry_is_for_tc_and_tools_only_and_never_when_a_limit_was_set(tmp_p
         assert r["aborted"] == "max_tokens" and r["retried"] == 150_000_000 and rt.run("burn 3")["text"].strip() == "3"      # rolled back, and the next line runs
     finally:
         ck.close()
+
+
+# ---- 4. words ---------------------------------------------------------------------------------------------------------------------------------------
+def test_a_click_on_a_button_that_runs_tas_is_refused_and_the_words_point_to_build_from_not_to_a_brain(tmp_path):
+    ck, _brain = cockpit(tmp_path)
+    try:
+        ck.runtime.put_files({"/r.tas": b".tool rc7\ni32.const 7\nreturn\n"})
+        ck._emit_ui({"title": "T", "blocks": [{"type": "button", "label": "Go", "on_click": {"run": "tas /r.tas"}}]}, view="t", trust=Trust.LOCAL)
+        ui = [e for e in ck.events() if e["type"] == "ui"][-1]["ui"]
+        mark = last_id(ck)
+        ck.ui_event(ui, 0)
+        said = " ".join(errs(ck, mark))
+        assert "from, usage" in said and "for a brain" not in said and "rc7" not in ck.runtime.tools(), said
+    finally:
+        ck.close()
+
+
+def test_the_shipped_tiny_c_skill_teaches_build_from_for_any_tas_file_and_names_no_tool():
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packs", "skills", "tiny-c", "skill.md")) as f:
+        text = f.read()
+    line = next(ln for ln in text.splitlines() if '"from"' in ln)
+    assert "Any .tas file, from any tool" in line and "run tas" in line and not any(w in line for w in ("topt", "tcpp", "tclint"))
