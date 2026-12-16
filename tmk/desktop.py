@@ -1115,6 +1115,10 @@ class Desktop:
         with self._lock:
             return frozenset(w.name for w in self._wins.values() if w.kind == "app" and not w.test and not w.panel)
 
+    def is_panel(self, name) -> bool:
+        """The open window of the app `name` is a panel (the Dock): drawn at the desktop's edge by the page, in no window of its own."""
+        return any(x.kind == "app" and x.name == name and x.panel and not x.test for x in self._wins.values())
+
     def seen(self, which, wait=0.0, rev=0):
         """(how the open window `which` was drawn, its frame, its trust), each None when there is none. `which` is the name of an app (the person's window) or a window (`_Win`: a test one too). Waits up to
         `wait` seconds for the drawing of its current definition, or of frame `rev` or newer, when a frontend reports them (real time: the desktop's own clock may be a fake one)."""
@@ -1127,7 +1131,7 @@ class Desktop:
             r = w.using.hit if w.using is not None and w.using.asked else w.report
             return r if r and r["rev"] >= max(w.inst.since, rev) else None
         with self._drawn:
-            self._drawn.wait_for(lambda: (w := win()) is None or drawn(w), wait * bool(self._draws))
+            self._drawn.wait_for(lambda: (w := win()) is None or w.panel or drawn(w), wait * bool(self._draws))      # (a panel's face is drawn by the page's strip, which reports no rev: nothing to wait for)
             w = win()
             report = w and drawn(w)
             shown = w and w.inst.shown()      # (with the report, at once: a trust lowered since cannot go with a report that was made before it)
