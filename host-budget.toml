@@ -4,7 +4,7 @@
 # services. A change that grows the host past `lines` fails the fast suite.
 
 # Total lines of every tmk/**/*.py (newline-terminated lines, as `wc -l` counts them).
-lines = 39520
+lines = 39547
 
 # Ratchet: the test also fails when the count is more than this far under `lines`, so freed room
 # is not spent quietly. Lower `lines` in the same PR that removes host code.
@@ -263,3 +263,17 @@ pr = 177
 by = 46
 service = "gate"
 why = "the person's :trust of a grown command (/sys/cmd/NAME, /sys/cmd, /) builds a web-tagged tool again with no tag, typed only and one undoable change; a brain's edit of the shipped Dock needs no ui.tmk entry; a pack of tmk's own repo is not web text (packs.ships). The web tag of a tool is the gate's, and no OS file holds it"
+
+[[raise]]
+date = "2026-12-16"
+pr = 177
+by = 20
+service = "draw"
+why = "review fixes of the Dock: a window whose edit turns it into a plain window (or back) is closed and opened again by name so the page sorts it anew (Desktop._resort), a frame says whether the window is the panel, a closed Dock reopens on the next edit that can be drawn, and Desktop.entry is the one lookup of an app's entry (a shipped panel included) for the cockpit and the desktop"
+
+[[raise]]
+date = "2026-12-16"
+pr = 177
+by = 7
+service = "brain"
+why = "a turn's done figures count the calls the turn itself made (TokenUse.of_turn, by the turn Gate.ask is given), not an app's request of a brain that ran meanwhile"
