@@ -1,0 +1,88 @@
+{
+ "name": "security",
+ "def": {
+  "title": "Security",
+  "about": "How far tmk trusts the author of an act: open, low, moderate or tight. Shows the level in force and changes it.",
+  "icon": "shield",
+  "window": {
+   "w": 340,
+   "h": 260
+  },
+  "tick": 2000,
+  "data": {
+   "level": "/etc/security/level"
+  },
+  "on": {
+   "set": {
+    "args": [
+     "value"
+    ],
+    "do": [
+     {
+      "run": ":security {value}"
+     }
+    ]
+   }
+  },
+  "view": [
+   {
+    "type": "display",
+    "text": "=strip(level) if level != None else \"?\"",
+    "sub": "how far tmk trusts the author of an act",
+    "align": "center",
+    "tone": "=\"warn\" if strip(level) == \"open\" else None"
+   },
+   {
+    "type": "buttons",
+    "columns": 4,
+    "items": [
+     {
+      "label": "open",
+      "tone": "=\"accent\" if strip(level) == \"open\" else None",
+      "on_click": {
+       "on": "set",
+       "with": [
+        "open"
+       ]
+      }
+     },
+     {
+      "label": "low",
+      "tone": "=\"accent\" if strip(level) == \"low\" else None",
+      "on_click": {
+       "on": "set",
+       "with": [
+        "low"
+       ]
+      }
+     },
+     {
+      "label": "moderate",
+      "tone": "=\"accent\" if strip(level) == \"moderate\" else None",
+      "on_click": {
+       "on": "set",
+       "with": [
+        "moderate"
+       ]
+      }
+     },
+     {
+      "label": "tight",
+      "tone": "=\"accent\" if strip(level) == \"tight\" else None",
+      "on_click": {
+       "on": "set",
+       "with": [
+        "tight"
+       ]
+      }
+     }
+    ]
+   },
+   {
+    "type": "text",
+    "tone": "dim",
+    "text": "open: nothing is held or asked. low: the default. moderate: web text gives no orders. tight: a brain's writes wait for you."
+   }
+  ]
+ }
+}

@@ -368,3 +368,47 @@ def test_a_web_shaped_app_gets_the_private_facts_and_an_input_line_where_the_lev
             w.desk.line_window(wid, epoch)
     win.inst.ticket = lambda: (1, {"c": "tmk.calls", "s": "tmk.stats"})      # an app that binds a private fact and a public one
     assert set(w.desk._asked(win.inst)[1]) == ({"c", "s"} if lifted else {"s"})
+
+
+# ---- item 5: the shipped app `security` --------------------------------------------------------------------------------------------------------------------
+from tmk import apps as A
+
+
+def _press(inst, label):
+    """The effects of a click on the button called `label` of the app `inst` shows now."""
+    frame = inst.frame()
+    block = next(b for b in frame["blocks"] if any(i.get("label") == label for i in b.get("items", [])))
+    return inst.event(frame["rev"], block=block["id"], item=next(n for n, i in enumerate(block["items"]) if i["label"] == label))
+
+
+def _opened(text):
+    inst = A.Instance("security", A.bundled()["security"], clock=lambda: 1_700_000_000.0)
+    inst.start({"level": text})
+    inst.opened()
+    return inst
+
+
+@pytest.mark.parametrize("level", S.ORDER)
+def test_the_security_app_shows_the_level_marks_it_and_asks_the_cockpit_for_another(level):
+    defn = A.bundled()["security"]
+    assert A.validate_app(defn) and A.trial(defn) == [] and defn["data"] == {"level": "/etc/security/level"} and "face" not in defn      # (blocks: the terminal draws them too)
+    frame = _opened(level + "\n").frame()
+    texts = [b for b in frame["blocks"] if b["type"] == "display"]
+    tones = {i["label"]: i.get("tone") for b in frame["blocks"] if b["type"] == "buttons" for i in b["items"]}
+    assert texts[0]["text"] == level and list(tones) == list(S.ORDER) and [n for n, t in tones.items() if t == "accent"] == [level]
+    for word in S.ORDER:
+        assert [(e.kind, e.text) for e in _press(_opened(level + "\n"), word)] == [("run", f":security {word}")]
+
+
+def test_the_security_app_with_no_reading_says_so_and_marks_none():
+    frame = _opened(None).frame()
+    assert [b["text"] for b in frame["blocks"] if b["type"] == "display"] == ["?"]
+    assert not [i for b in frame["blocks"] if b["type"] == "buttons" for i in b["items"] if i.get("tone") == "accent"]
+
+
+def test_the_security_app_changes_the_level_through_the_cockpit_on_a_click_and_not_on_a_clock(world):
+    w = world(level="moderate")
+    w.ui.put_app("security", A.bundled()["security"], "host")
+    wid = w.desk.open("security")
+    w.press(wid, "open")      # (a hand: a click in the app, which is the person's own: the Settings route of the design)
+    assert w.ck.levels.level == "open"
