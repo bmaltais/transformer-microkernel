@@ -1,7 +1,7 @@
 """What the tests of the real page share: one headless chromium for a file, a tab for a test, a page with a World behind it (tests/test_desktop.py) and its
 apps. Not a test file: a test module imports the fixtures it uses (and `home`, which keeps Omarchy out of the tests)."""
 import pytest
-from cdp_page import CHROMIUM, Browser
+from cdp_page import CHROMIUM, IN_PROCESS, Browser
 from test_desktop import world  # noqa: F401 - the fixture the pages below build on
 
 from tmk import webui
@@ -11,7 +11,7 @@ MARKS = [pytest.mark.slow, pytest.mark.xdist_group("web-page"), pytest.mark.skip
 
 @pytest.fixture(scope="module")
 def browser(tmp_path_factory):
-    b = Browser(tmp_path_factory.mktemp("chromium") / "profile")      # (under the run's basetemp: a killed run leaves nothing of its own behind)
+    b = Browser(tmp_path_factory.mktemp("chromium") / "profile", IN_PROCESS)      # (under the run's basetemp: a killed run leaves nothing of its own behind; the Dock is a face, which the debugger reaches only in the page's process)
     yield b
     b.close()
 
@@ -94,7 +94,7 @@ def ticks(w, page, n=3):
     """Let the open apps tick n times and wait until the page shows what the last tick made."""
     for _ in range(n):
         w.tick()
-    want = w.text("w1").split(" | ")[0]
+    want = w.text(next(x["win"] for x in w.desk.snapshot()["windows"] if not x.get("panel"))).split(" | ")[0]      # (the first window that is not a panel app: the Dock is one)
     page.wait(f"[...document.querySelectorAll('.tmk-app .dv')].some((d) => d.textContent === {want!r})", what="the page to show the new frame")
 
 

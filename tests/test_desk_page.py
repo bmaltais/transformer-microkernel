@@ -16,6 +16,17 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import web_fixtures as F
 from cdp_page import CHROMIUM, IN_PROCESS, Browser
+from dock_face import (
+    choose,
+    click_tile,
+    has,
+    in_dock,
+    tiles,
+    until,
+    wait_no_tile,
+    wait_tile,
+    wait_win,
+)
 from fill_cases import app as fill_app
 from test_desktop_cockpit import files_world, texts
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
@@ -38,19 +49,20 @@ def site(tmp_path):
     (tmp_path / "brains.toml").write_text("")      # no brain at all: a stray line must never reach the real `claude` of this machine
     ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=str(tmp_path / "brains.toml"), net=False, net_allow=[]))
     ui = webui.WebUI(ck, port=0).start()
-    browser = Browser(tmp_path / "chromium" / "profile")
+    browser = Browser(tmp_path / "chromium" / "profile", IN_PROCESS)
     yield ck, ui, browser
     browser.close()
     ui.stop()
     ck.close()
 
 
-def dock(page):
-    return page.eval("[...document.querySelectorAll('#dock .dock-tile')].map((e) => e.getAttribute('aria-label'))")
+def kept(ck):
+    """The ids the Dock keeps (its state file `tiles`)."""
+    return ck.runtime.run("cat /apps/dock/state/tiles")["text"]
 
 
 def test_terminal_launcher_calculator_and_the_app_list(site):
-    _, ui, browser = site
+    ck, ui, browser = site
     page = browser.page(1280, 800)
     page.call("Network.enable")
     page.goto(desk_url(ui), 1280, 800)
@@ -58,7 +70,8 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
     page.eval("document.querySelector('.tmk-line').focus()")
     page.type("ls\n")
     page.wait("document.querySelector('.tmk-log').innerText.includes('tmp/')", what="the answer to ls")
-    page.click_on("#dock-launcher")
+    wait_tile(page, "Apps")
+    click_tile(page, "Apps")
     tile = "[...document.querySelectorAll('#launcher button')].find((b) => ((b) => { const c = b.cloneNode(true); c.querySelectorAll('svg').forEach((s) => s.remove()); return c.textContent; })(b).startsWith('Calculator'))"
     page.wait(tile, what="the launcher")
     r = page.eval(f"(() => {{ const r = {tile}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
@@ -71,13 +84,13 @@ def test_terminal_launcher_calculator_and_the_app_list(site):
         page.click(r["x"], r["y"])
         page.wait(f"{display}.includes({seen!r})", what=f"the display to show {seen} after {label}")      # the answer moves the buttons (a line above the display): the next click is aimed after it
     page.wait("document.querySelector('.tmk-app .dv').textContent === '12'", what="7+5 to show 12")
-    assert "Calculator" in dock(page)
+    assert has(page, "Calculator")
     page.eval("document.querySelector('.tmk-line').focus()")
     page.type("rm -r /sys/ui/calc\n")
     page.wait("!document.querySelector('.tmk-app')", what="the calculator window to close")
-    page.wait("!document.querySelector('#dock [aria-label=Calculator]')", what="the dock to lose it")
+    until(page, "the Dock to stop keeping it", lambda: "tmk-calc" not in kept(ck))      # (the app ships with tmk: it stays in the list, and the face may show it as a recent one)
     page.type(":undo-ui\n")
-    page.wait("document.querySelector('#dock [aria-label=Calculator]')", what="the dock to have it again")
+    until(page, "the Dock to keep it again", lambda: "tmk-calc" in kept(ck))
     page.pump(0.3)
     hosts = {m["params"]["request"]["url"].split("/")[2] for m in page.events if m.get("method") == "Network.requestWillBeSent" and m["params"]["request"]["url"].startswith("http")}
     browser.drop(page)
@@ -233,7 +246,6 @@ LONG = "Account settings for your tmk desktop and its brains, keys and budget pa
 NAMES = "[...document.querySelectorAll('.wm-win')].map((w) => w.querySelector('.wm-name').textContent)"
 SHOWN = "[...document.querySelectorAll('.wm-win:not([data-hidden])')].map((w) => w.querySelector('.wm-name').textContent)"
 FOCUSED = "document.querySelector('.wm-win[data-focused] .wm-name')?.textContent"
-DOCK = "[...document.querySelectorAll('#dock .dock-tile')].map((e) => e.getAttribute('aria-label'))"
 LOG = "document.querySelector('.tmk-log').innerText"
 PROMPT = "document.querySelector('.tmk-line').value"
 IN_APP = "document.querySelector('.tmk-app').contains(document.activeElement)"      # where the keys go is the browser's focus, which moves a moment after the manager's (`follow`)
@@ -267,8 +279,8 @@ def test_an_app_named_terminal_breaks_nothing_and_a_reload_shows_everything(live
     dock_ticks(w)
     for again in (False, True):
         page.wait("document.querySelector('.tmk-app')", 10, "the window of the app")
-        page.wait("document.querySelector('#dock [aria-label=Later]')", 10, "the list of apps")
-        assert sorted(page.eval(NAMES)) == ["Innocent", "Terminal"] and page.eval(DOCK).count("Terminal") == 1
+        wait_tile(page, "Later")
+        assert sorted(page.eval(NAMES)) == ["Innocent", "Terminal"] and tiles(page).count("Terminal") == 1
         assert page.eval("window.KW.errors.length") == 0 and "registered" not in page.eval(LOG) and "left out" in page.eval(LOG)
         if not again:
             page.call("Page.reload")
@@ -285,11 +297,11 @@ def test_a_web_label_stands_first_in_the_title_the_launcher_and_the_dock(live, p
     r = page.eval("(() => { const e = [...document.querySelectorAll('.wm-name')].find((x) => x.textContent.includes('budget panel')); const t = document.createRange(); t.setStart(e.firstChild, 0); t.setEnd(e.firstChild, 5); "
                   "const a = t.getBoundingClientRect(), b = e.getBoundingClientRect(); return [e.scrollWidth > e.clientWidth, a.left >= b.left, a.right <= b.right]; })()")
     assert r == [True, True, True]      # a long one is cut, and the label is whole
-    page.click_on("#dock-launcher")
+    click_tile(page, "Apps")
     page.wait("document.querySelector('#launcher button')", what="the launcher")
     assert any(t.startswith(f"[web] {LONG[:20]}") for t in page.eval("[...document.querySelectorAll('#launcher button')].map(((b) => { const c = b.cloneNode(true); c.querySelectorAll('svg').forEach((s) => s.remove()); return c.textContent; }))"))
     page.key("Escape")
-    assert [t for t in page.eval(DOCK) if t.startswith("[web]")] == [f"[web] {LONG}"]
+    assert [t for t in tiles(page) if t.startswith("[web]")] == [f"[web] {LONG}"]
 
 
 def test_an_app_cannot_pass_for_the_terminal(live, page):
@@ -303,8 +315,9 @@ def test_an_app_cannot_pass_for_the_terminal(live, page):
     page.wait("document.querySelectorAll('.tmk-app').length === 4", 10, "the windows")
     names = page.eval(NAMES)
     assert names.count("Terminal") == 1 and sorted(n for n in names if n != "Terminal") == [f"fake{i} (app)" for i in (1, 2, 3, 4)], names      # one Terminal: ours
-    assert page.eval(DOCK).count("Terminal") == 1
-    icons = dict(page.eval("[...document.querySelectorAll('#dock .dock-tile')].map((e) => [e.getAttribute('aria-label'), e.querySelector('svg path')?.getAttribute('d')])"))
+    wait_tile(page, "Terminal")
+    assert tiles(page).count("Terminal") == 1
+    icons = dict(in_dock(page, "[...document.querySelectorAll('.tile')].map((e) => [e.getAttribute('aria-label'), e.querySelector('svg').innerHTML])"))
     assert all(d != icons["Terminal"] for n, d in icons.items() if n != "Terminal"), icons      # nobody else has the Terminal's picture
     assert page.eval("[...document.querySelectorAll('.tmk-app label')].some((l) => l.textContent === 'tmk>')") is False      # nor its prompt
 
@@ -317,7 +330,7 @@ def test_the_test_window_of_an_app_that_is_titled_like_the_terminal_cannot_pass_
         page.wait("document.querySelectorAll('.tmk-app').length === 1", 10, "the test window")
         names = page.eval(NAMES)
         assert "Terminal (test)" not in names and "fake1 (app) (test)" in names and names.count("Terminal") == 1, names      # still marked as a test, and not as the Terminal's
-        assert "Terminal (test)" not in page.eval(DOCK) and not any(t.startswith("Terminal ") for t in page.eval(DOCK))
+        assert not any(t.startswith("Terminal ") for t in tiles(page))
 
 
 
@@ -365,8 +378,8 @@ def test_the_focused_window_gets_the_keys_after_a_launch_a_title_bar_and_a_dock_
     desk_page(page, ui)
     dock_ticks(w)
     dv = "document.querySelector('.tmk-app .dv').textContent"
-    page.wait("document.querySelector('#dock [aria-label=Keys]')", what="the list of apps")
-    page.click_on("#dock-launcher")      # the launcher: the window opens by a click, and has the keys
+    wait_tile(page, "Keys")
+    click_tile(page, "Apps")      # the launcher: the window opens by a click, and has the keys
     tile = "[...document.querySelectorAll('#launcher button')].find((b) => ((b) => { const c = b.cloneNode(true); c.querySelectorAll('svg').forEach((s) => s.remove()); return c.textContent; })(b).startsWith('Keys'))"
     page.wait(tile, what="the launcher")
     r = page.eval(f"(() => {{ const r = {tile}.getBoundingClientRect(); return {{x: r.x + r.width / 2, y: r.y + r.height / 2}}; }})()")
@@ -385,7 +398,8 @@ def test_the_focused_window_gets_the_keys_after_a_launch_a_title_bar_and_a_dock_
     page.wait(f"{dv} === '47'", what="the key after the title bar")
     page.click_on("#win-tmk-console .wm-name")
     page.wait(f"{FOCUSED} === 'Terminal' && {IN_PROMPT}", what="the Terminal again")
-    page.click_on("#dock [aria-label=Keys]")
+    wait_win(page, "Keys", f=False)
+    click_tile(page, "Keys")
     page.wait(f"{FOCUSED} === 'Keys' && {IN_APP}", what="the focus after the dock tile")
     page.type("4")
     page.wait(f"{dv} === '474'", what="the key after the dock tile")
@@ -437,6 +451,7 @@ def in_face(page, js, app=None):
             live.clear()
     ctx = [c for c in live.values() if c["auxData"].get("isDefault") and c["auxData"].get("frameId") != main]
     try:
+        ctx = [c for c in ctx if not page.call("Runtime.evaluate", expression="!!document.getElementById('lay')", contextId=c["id"], returnByValue=True)["result"].get("value")]      # (the Dock's face is one of the frames too)
         if app:
             ctx = [c for c in ctx if page.call("Runtime.evaluate", expression="(document.getElementById('who')||{}).textContent", contextId=c["id"], returnByValue=True)["result"].get("value") == app]
         if not ctx:
@@ -446,16 +461,6 @@ def in_face(page, js, app=None):
         if "context" in str(e):
             return None
         raise
-
-
-def until(page, what, fn, seconds=8):
-    """The value of `fn()` once it is truthy; the page is read meanwhile."""
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if got := fn():
-            return got
-        page.pump(0.05)
-    raise AssertionError(f"timed out waiting for {what}; the page said {page.errors[-3:]}")
 
 
 def face_click(page, selector):
@@ -541,6 +546,13 @@ def test_a_face_with_no_person_cannot_call_press_a_key_or_send_a_shortcut_even_a
     assert n() == 1
 
 
+def press_title(page, wid):
+    """Press on a part of a window that nothing covers (windows open one over another, and the Terminal may cover a title bar)."""
+    at = visible_point(page, f"#win-tmk-{wid}")
+    assert at, f"{wid} is covered"
+    page.click(at["x"], at["y"])
+
+
 def test_a_face_moving_the_focus_into_itself_is_never_use_only_a_press_on_its_window_is(live, face_page):
     page = face_page
     w, ui = live
@@ -550,7 +562,7 @@ def test_a_face_moving_the_focus_into_itself_is_never_use_only_a_press_on_its_wi
     other = w.desk.open("other")
     page.wait("[...document.querySelectorAll('.wm-name')].some((e) => e.textContent === 'Other')", what="the second window")
     page.pump(0.5)
-    page.click_on(f"#win-tmk-{other} .wm-name")      # the page has had a click (an activation), and the window used last is Other
+    press_title(page, other)      # the page has had a click (an activation), and the window used last is Other
     assert until(page, "Other used", lambda: w.desk.last_used() == "other")
     page.pump(0.3)
     page.eval("window.__fi = []; document.addEventListener('focusin', (e) => window.__fi.push(e.target.tagName), true)")
@@ -560,7 +572,8 @@ def test_a_face_moving_the_focus_into_itself_is_never_use_only_a_press_on_its_wi
     assert not page.eval("document.activeElement.matches('iframe.face')") and w.desk.last_used() == "other"      # Chromium refuses it (focus-without-user-activation): it never reaches the page
     face_click(page, "#f")      # a person's press in the frame gives the frame the focus
     page.wait("document.activeElement.matches('iframe.face')", what="the focus in the frame")
-    page.click_on(f"#win-tmk-{other} .wm-name")      # the person leaves it; the frame now has been pressed in, and its script may focus again
+    page.pump(0.4)      # (the page raises the pressed window a moment after the press, at 60 and 250 ms: a press on Other before that would be undone)
+    press_title(page, other)      # the person leaves it; the frame now has been pressed in, and its script may focus again
     until(page, "Other used", lambda: w.desk.last_used() == "other" and not page.eval("document.activeElement.matches('iframe.face')"))
     in_face(page, "window.grab()")
     page.pump(0.7)
@@ -717,12 +730,15 @@ def test_the_focus_is_in_a_window_on_the_page_after_every_way_a_window_loses_its
     minimize(a)
     in_place("minimize by the button, the last app")
     assert page.eval(IN_PROMPT), "nothing left but the Terminal: the prompt"
-    page.click_on(f"#dock .dock-tile[data-win=tmk-{a}]")      # the tile brings it back
+    wait_win(page, "Keys", m=True)
+    click_tile(page, "Keys")      # the tile brings it back
     page.wait(f"!document.querySelector('#win-tmk-{a}').hasAttribute('data-hidden')", what="the window to come back")
     in_place("a window from its tile")
-    page.click_on(f"#dock .dock-tile[data-win=tmk-{a}]")      # the tile of the window that has it
+    wait_win(page, "Keys", f=True, m=False)
+    click_tile(page, "Keys")      # the tile of the window that has it
     in_place("minimize by the dock tile")
-    page.click_on(f"#dock .dock-tile[data-win=tmk-{b}]")
+    wait_win(page, "Tiny", m=True)
+    click_tile(page, "Tiny")
     page.wait(f"!document.querySelector('#win-tmk-{b}').hasAttribute('data-hidden')")
     w.desk.close(b)      # the server closes the window that has the keys
     page.wait(f"!document.querySelector('#win-tmk-{b}')", what="the window to go")
@@ -757,21 +773,19 @@ def test_a_window_with_requests_out_says_so_to_the_eye_and_to_a_screen_reader(li
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
     desk_page(page, ui)
     wid = w.desk.open("tiny")
-    dot = f"document.querySelector('#dock .dock-tile[data-win=tmk-{wid}] .dock-dot')?.dataset.dot"
     said = f"document.querySelector('#win-tmk-{wid} .wbody')?.getAttribute('aria-description')"
-    page.wait(f"{dot} === 'on'", what="the window's tile")
+    page.wait(f"{said} !== null", what="the window")
     w.desk._send({"type": "busy", "seq": 50, "apps": {"tiny": 2}})
-    page.wait(f"{dot} === 'busy'", what="the mark")
-    assert page.eval(said) == "Waiting for a brain: 2 requests out"
+    page.wait(f"{said} === 'Waiting for a brain: 2 requests out'", what="the mark")
     w.desk._send({"type": "busy", "seq": 49, "apps": {}})      # older than what the page knows
     w.desk._send({"type": "busy", "seq": 51, "apps": {"tiny": 1}})
     page.wait(f"{said} === 'Waiting for a brain: 1 request out'", what="the newer count")
     w.desk._send({"type": "busy", "seq": 52, "apps": {}})
-    page.wait(f"{dot} === 'on' && {said} === ''", what="the mark gone")
+    page.wait(f"{said} === ''", what="the mark gone")
     w.ck.brain_service.active = lambda: {"tiny": 3}      # a page that comes later is told by the snapshot, whatever it heard before
     w.desk._bseq = 60
     reconnect(page, ui)
-    page.wait(f"{dot} === 'busy' && {said} === 'Waiting for a brain: 3 requests out'", what="the snapshot's count")
+    page.wait(f"{said} === 'Waiting for a brain: 3 requests out'", what="the snapshot's count")
 
 
 def test_a_window_the_page_cannot_draw_is_reported_with_the_frame_it_failed_on(live, page):
@@ -805,7 +819,7 @@ def test_a_snapshot_in_flight_loses_no_window_and_leaves_no_ghost(live, page):
     w.desk.close(b)
     c = w.desk.open("third")
     page.eval("window.__slow = false")
-    assert {x["win"] for x in w.desk.snapshot()["windows"]} == {a, c}
+    assert {x["win"] for x in w.desk.snapshot()["windows"] if not x.get("panel")} == {a, c}
     page.wait(f"{NAMES}.filter((n) => n !== 'Terminal').sort().join() === 'Keys,Third'", 10, "the page to show what the server has")
     page.pump(1.0)      # and it stays so: nothing comes back
     assert sorted(n for n in page.eval(NAMES) if n != "Terminal") == ["Keys", "Third"]
@@ -1098,37 +1112,6 @@ def test_a_block_of_a_card_fires_through_the_desk(live, page):
     assert w.rt.calls == ["echo rolled"]
 
 
-def menu_of(page, selector):
-    """Open the context menu of a tile or a title bar by a right click; the labels of its items."""
-    r = page.rect(selector)
-    page.mouse("mouseMoved", r["cx"], r["cy"])
-    page.mouse("mousePressed", r["cx"], r["cy"], button="right")
-    page.mouse("mouseReleased", r["cx"], r["cy"], button="right")
-    page.wait("document.querySelector('[role=menu]')", 5, "the menu")
-    return page.eval("[...document.querySelectorAll('[role=menu] [role=menuitem]')].map((e) => e.textContent.trim())")
-
-
-def test_a_windows_menu_removes_its_app_and_undo_brings_it_back(live, page):
-    w, ui = live
-    w.ui.put_app("keys", KEYS, "user")
-    opened(page, w, ui, "keys")
-    dock_ticks(w)
-    page.wait("document.querySelector('#dock [aria-label=Keys]')", what="the tile")
-    items = menu_of(page, "#dock [aria-label=Keys]")
-    assert "Remove Keys" in items and "Undo last change" in items and "Close Window" in items
-    page.eval("[...document.querySelectorAll('[role=menuitem]')].find((e) => e.textContent.trim() === 'Remove Keys').click()")
-    page.wait(f"{LOG}.includes('Removed Keys')", 10, "the line")
-    dock_ticks(w)      # (the dock app takes the gone app's tile off)
-    page.wait("!document.querySelector('#dock [aria-label=Keys]') && !document.querySelector('.tmk-app')", 10, "the app to be gone from the dock and the page")
-    assert "keys" not in w.ui.apps()
-    items = menu_of(page, "#dock [aria-label=Terminal]")
-    assert "Undo last change" in items and "Remove Terminal" not in items      # the Terminal is not an app that can be removed
-    page.eval("[...document.querySelectorAll('[role=menuitem]')].find((e) => e.textContent.trim() === 'Undo last change').click()")
-    dock_ticks(w)
-    page.wait("document.querySelector('#dock [aria-label=Keys]')", 10, "the app to come back")
-    assert "keys" in w.ui.apps()
-
-
 def test_escape_in_a_window_hands_the_keys_back_to_the_prompt(live, page):
     w, ui = live
     w.ui.put_app("keys", KEYS, "user")
@@ -1156,15 +1139,15 @@ def test_a_dock_tile_click_says_the_window_was_used_and_the_manager_moving_the_f
     files_world(w)
     w.ui.put_app("keys", KEYS, "user")
     w.ui.put_app("tiny", {"title": "Tiny", "view": [{"type": "text", "text": "hello"}]}, "user")
-    opened(page, w, ui, "keys")
-    w.desk.open("tiny")
+    keys = opened(page, w, ui, "keys")
+    tiny = w.desk.open("tiny")
     page.wait(f"{NAMES}.includes('Tiny')", what="the second window")
     page.pump(0.5)
     spy_on_desk_focus(page)
-    page.click_on("#dock [aria-label=Keys]")
-    page.wait(f"{DESK_FOCUS}.includes('w1')", 5, "the dock tile click to say w1 was used")
-    page.click_on("#dock [aria-label=Tiny]")
-    page.wait(f"{DESK_FOCUS}.includes('w2')", 5, "the second tile")
+    click_tile(page, "Keys")
+    page.wait(f"{DESK_FOCUS}.includes({keys!r})", 5, f"the dock tile click to say {keys} was used")
+    click_tile(page, "Tiny")
+    page.wait(f"{DESK_FOCUS}.includes({tiny!r})", 5, "the second tile")
     page.pump(0.3)
     before = page.eval(f"{DESK_FOCUS}.length")
     w.desk.close("tiny")      # the focused window closes: the manager gives the focus to the next, `follow` moves the keys; nobody used it
@@ -1292,20 +1275,16 @@ def test_a_tile_taken_off_the_dock_stays_off_when_the_apps_change_and_after_a_re
     w.ui.put_app("tiny", d, "user")
     desk_page(page, ui)
     dock_ticks(w)
-    page.wait("document.querySelector('#dock [aria-label=Tiny]')", what="the tile")
-    r = page.rect("#dock [aria-label=Tiny]")
-    page.mouse("mousePressed", r["cx"], r["cy"], button="right")
-    page.mouse("mouseReleased", r["cx"], r["cy"], button="right")
-    page.wait("[...document.querySelectorAll('[role=menuitem]')].some((e) => /Remove/.test(e.textContent))", what="the tile's menu")
-    page.eval("[...document.querySelectorAll('[role=menuitem]')].find((e) => /Remove/.test(e.textContent)).click()")
-    page.wait("!document.querySelector('#dock [aria-label=Tiny]')", what="the tile to go")
+    wait_tile(page, "Tiny")
+    choose(page, "Tiny", "Remove from Dock")
+    wait_no_tile(page, "Tiny")
     w.ui.put_app("other", {**d, "title": "Other"}, "user")      # any change of the apps: the tile does not come back
     dock_ticks(w)      # (the desktop of this test is ticked by hand: its poll sends the change of the apps, and the dock app gives the new one its tile)
-    page.wait("document.querySelector('#dock [aria-label=Other]')", what="the new tile")
-    assert "Tiny" not in page.eval(DOCK)
+    wait_tile(page, "Other")
+    assert "Tiny" not in tiles(page)
     page.call("Page.reload")      # nor after a reload
-    page.wait("document.querySelector('#dock [aria-label=Other]')", 10, "the dock")
-    assert "Tiny" not in page.eval(DOCK)
+    wait_tile(page, "Other")
+    assert "Tiny" not in tiles(page)
 
 
 # ---- the elements of components.tmk in the desk ------------------------------------------------------------------------------------------
@@ -1423,9 +1402,9 @@ Z = "(id) => Number(document.getElementById('win-tmk-' + id).style.zIndex)"
 TOP = "(() => [...document.querySelectorAll('.wm-win')].sort((a, b) => Number(b.style.zIndex) - Number(a.style.zIndex))[0].querySelector('.wm-name').textContent)()"      # the window drawn over all the others
 
 
-def cover(page, front, behind, share=0.6):
+def cover(page, front, behind, tile, share=0.6):
     """Raise window `front` and drag it so that it covers the right part of `behind` (everything right of `share` of its width); no window ever gets the keys by the drag but `front`."""
-    page.click_on(f"#dock [data-win='tmk-{front}']")      # (the title bar may be under another window)
+    click_tile(page, tile)      # (the title bar may be under another window)
     page.wait(f"document.querySelector('#win-tmk-{front}[data-focused]')", what="the window in front")
     under, over = page.rect(f"#win-tmk-{behind}"), page.rect(f"#win-tmk-{front}")
     bar = page.rect(f"#win-tmk-{front} .wm-name")
@@ -1449,7 +1428,7 @@ def test_a_press_in_the_frame_of_a_window_that_another_covers_raises_it_and_give
     page.wait("document.querySelectorAll('.tmk-app iframe.face[src]').length === 2", what="the frames of both faces")
     still(page, f"#win-tmk-{a}")
     still(page, f"#win-tmk-{b}")
-    cover(page, b, a)
+    cover(page, b, a, "Over")
     assert page.eval(TOP) == "Over" and page.eval(FOCUSED) == "Over"
     shot(page, "covered-before")
     at = visible_point(page, f"#win-tmk-{a} iframe.face")

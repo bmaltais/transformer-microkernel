@@ -5,8 +5,8 @@ import time
 ALL = "[...document.querySelectorAll('.tile')]"
 
 
-def face_ctx(page):
-    """The script context of the Dock's face (the document that has `#lay`), or None while it has none."""
+def face_ctx(page, marker="lay"):
+    """The script context of the Dock's face (the document that has `#lay`), or None while it has none. Another face is found by an element id of its own."""
     main = page.call("Page.getFrameTree")["frameTree"]["frame"]["id"]
     page.pump(0.02)
     live = {}
@@ -21,16 +21,16 @@ def face_ctx(page):
         if not c["auxData"].get("isDefault") or c["auxData"].get("frameId") == main:
             continue
         try:
-            if page.call("Runtime.evaluate", expression="!!document.getElementById('lay')", contextId=c["id"], returnByValue=True)["result"].get("value"):
+            if page.call("Runtime.evaluate", expression=f"!!document.getElementById({marker!r})", contextId=c["id"], returnByValue=True)["result"].get("value"):
                 return c["id"]
         except RuntimeError:      # the document was replaced between the list and the call
             continue
     return None
 
 
-def in_dock(page, js):
-    """What a script gives in the Dock's face; None while there is no face (or its document was just replaced)."""
-    ctx = face_ctx(page)
+def in_dock(page, js, marker="lay"):
+    """What a script gives in the Dock's face (or, by `marker`, the face that has an element of that id); None while there is no face (or its document was just replaced)."""
+    ctx = face_ctx(page, marker)
     if ctx is None:
         return None
     try:
@@ -90,7 +90,24 @@ def settle(page, label):
     until(page, f"{label} to stand still", stopped)
 
 
+def wait_win(page, label, f=None, m=None):
+    """Wait until the face knows its tile's window as focused (`f`) and minimized (`m`): a click acts on what the face last heard, so a test that clicks right after the page changed a window waits for this first (a person never clicks that fast)."""
+    flags = f"(() => {{ const e = {ALL}.find((x) => x.getAttribute('aria-label') === {label!r}); const w = e && e._it && e._it.w; return w ? [!!w.f, !!w.m] : null; }})()"
+    until(page, f"the face to know {label} as f={f} m={m}", lambda: (got := in_dock(page, flags)) and (f is None or got[0] == f) and (m is None or got[1] == m))
+
+
+def reveal(page):
+    """A hidden Dock (autohide, or a maximized window) comes out when the pointer reaches its edge: put the pointer there and wait for it."""
+    pos, w, h = in_dock(page, "[document.documentElement.dataset.pos, innerWidth, innerHeight]")
+    if not in_dock(page, "document.getElementById('all').classList.contains('hid')"):
+        return
+    x, y = {"bottom": (w / 2, h - 1), "left": (1, h / 2), "right": (w - 1, h / 2)}[pos]
+    page.call("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y)
+    until(page, "the Dock to come out", lambda: in_dock(page, "!document.getElementById('all').classList.contains('hid')"))
+
+
 def move_to(page, label):
+    reveal(page)
     c = centre(page, label)
     page.call("Input.dispatchMouseEvent", type="mouseMoved", x=c["x"], y=c["y"])
     settle(page, label)
