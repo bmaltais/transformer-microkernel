@@ -83,6 +83,16 @@ def test_a_face_that_is_not_drawn_has_no_layout_and_one_that_fits_says_so(live, 
     assert (right, of, wrong) == (1, 1, [])
 
 
+
+def test_a_pill_face_keeps_its_report_and_its_look_says_the_capped_corners(live, page):
+    w, ui = live      # (99999px and calc(infinity * 1px) are the pill idiom; a number past the look's cap must not cost the face its report)
+    w.ui.put_app("pill", {**PAD, "face": "<style>:root{--r:99999px}</style><button style='border-radius:calc(infinity * 1px)'>Go</button>"}, "user")
+    desk_page(page, ui, (1100, 900))
+    w.desk.open("pill")
+    report = newer(w, "pill", None)
+    text = uifiles.layout(report, w.desk.seen("pill")[1])
+    assert "Go" in text and "corners 10000px (controls 10000px)" in text, text
+
 LOOK = {"r": 18, "ctl": None, "ff": "Geist", "fs": 14, "ac": "#9b8cff", "bg": "transparent", "fg": "#f6f6f9", "gap": 12}
 
 
