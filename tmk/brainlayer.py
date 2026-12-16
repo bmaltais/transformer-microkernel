@@ -24,7 +24,7 @@ from .brains import (
     CommandBrain,
     OpenAIBrain,
     _brain_from,
-    _own_models,
+    model_given,
 )
 from .livelayer import BY, LiveLayer, keys_in
 from .manifest import Capability
@@ -37,7 +37,6 @@ ENDPOINT = frozenset({"kind", "url", "command", "exe", "profile", "api_key_env",
 MAX_BRAINS, TEXT_MAX = 32, 4096
 MAX_ROLES = 16
 VERBS = ("run", "fetch", "open", "ask", "call", "start", "stop")      # the request verbs: never a role, so a typed `@run` stays what it was
-UNUSED = ("sleep", "image", "vision")      # named by the design, used by no caller yet: sleep asks the brain that answered the line (a reflex must come out as it did awake)
 USED = ("chat", "apps", "evolve")      # the roles tmk asks for: typed turns, an app's request, `:evolve`
 ROLES_HEAD = f"# ROLE BRAIN MODEL EFFORT, a - lets pick (or the brain's own) decide. tmk asks for: {', '.join(USED)}. Any other name is yours: type @NAME and a line to use it.\n"
 SUMMARY = "The brains you added, as files /etc/brains/NAME: lines of a [[brain]] table. Where a prompt or a key goes is written only by a line you typed."
@@ -104,8 +103,6 @@ def role_row(role, row):
         raise ValueError("a role is a lowercase word (letters, digits, _; up to 24) that starts with a letter")
     if role in VERBS:
         raise ValueError(f"{role} is a request verb, not a role name: pick another word")
-    if role in UNUSED:
-        raise ValueError(f"the role {role} is not used yet: {'sleep asks the brain that answered the line, so that a reflex comes out as it did awake' if role == 'sleep' else 'nothing in tmk asks for it'}")
     brain, model, effort = row if isinstance(row, (list, tuple)) and len(row) == 3 else (0, 0, 0)
     if not (brain is None or isinstance(brain, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", brain)) or not (model is None or isinstance(model, str) and _MODEL_NAME.fullmatch(model)) or not (effort is None or effort in _EFFORTS):
         raise ValueError(f"the role {role} is `{role} BRAIN MODEL EFFORT`: a brain name, a model name and an effort ({', '.join(_EFFORTS)}), each a - when it is left to pick")
@@ -130,8 +127,6 @@ def parse_roles(text):
         except ValueError as e:
             raise ValueError(f"/etc/brains/roles line {n}: {e}") from None
         roles[words[0]] = row
-    if len(roles) > MAX_ROLES:
-        raise ValueError(f"/etc/brains/roles holds at most {MAX_ROLES} roles")
     return roles
 
 
@@ -144,7 +139,7 @@ def takes(brain, model, effort):
     if isinstance(brain, CommandBrain):
         no = [w for w, v in (("model", model), ("effort", effort)) if v and "{" + w + "}" not in brain.argv]
         return f"{brain.name} takes no {no[0]}: its command has no {{{no[0]}}} word" if no else ""
-    if isinstance(brain, OpenAIBrain) and model and model not in _own_models(brain):
+    if isinstance(brain, OpenAIBrain) and model and not model_given(brain, model):
         return f"{brain.name} does not take the model {model}: give it one (a `model` or a `cost` table of /etc/brains/{brain.name})"
     return ""
 

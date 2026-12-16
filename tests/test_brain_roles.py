@@ -65,11 +65,11 @@ def test_a_typed_line_writes_the_roles_and_cat_shows_them_and_undo_takes_them_ba
     assert say(ck, ":undo").startswith("took back") and roles(ck) == {}
     write(ck, "x - - low")
     say(ck, "rm /etc/brains/roles")
-    assert roles(ck) == {} and "roles" not in ck.brain_registry.layer.doc
+    assert roles(ck) == {}
 
 
 @pytest.mark.parametrize("text, why", [
-    ("run a", "request verb"), ("ask a", "request verb"), ("sleep a", "not used yet"), ("image a", "not used yet"),
+    ("run a", "request verb"), ("ask a", "request verb"),
     ("Review a", "lowercase word"), ("r-v a", "lowercase word"), ("x a opus nope", "a brain name, a model name and an effort"), ("x - opus", "names a model but no brain"),
     ("x a\nx b", "given once"), ("x a - - extra", "no more words"), ("x a --flag", "a brain name, a model name and an effort"),
 ])
@@ -275,15 +275,26 @@ class Service:
 def test_an_apps_request_asks_as_apps_does_unless_it_names_a_role_and_an_unknown_role_is_apps_with_a_note(ck):
     a, b = two()
     svc = Service(ck, [a, b])
-    write(ck, "apps a - low\nreview b opus\n")
+    write(ck, "apps - - low\nreview b opus\n")      # apps pins no brain: an app's role may name one
     r, e = svc.ask()
     assert r.text == "from a" and a.over == [(None, "low")] and e.note == ""
     r, e = svc.ask("review")
     assert r.text == "from b" and b.over == [("opus", None)] and e.note == ""
     r, e = svc.ask("gone")
     assert r.text == "from a" and a.over[-1] == (None, "low") and e.note == "the role gone is not in /etc/brains/roles: apps is used"
-    r, e = svc.ask("Not A Name")
-    assert "(not a name)" in e.note and "Not A Name" not in e.note
+
+
+def test_where_apps_pins_a_brain_an_apps_role_sets_the_model_and_effort_and_never_another_brain(ck):
+    local, remote = two()
+    local.name, remote.name = "qwen27", "grok"
+    svc = Service(ck, [local, remote])
+    write(ck, "apps qwen27\nreview grok\ndeep - - high\ncheap qwen27 - low\n")
+    r, _ = svc.ask("review")      # the app's message and files must not leave for the brain the person kept them off
+    assert r.text is None and "the role review names grok, but the role apps keeps what apps send on qwen27" in r.problem and not remote.calls and not local.calls
+    r, _ = svc.ask("cheap")
+    assert r.text == "from a" and local.over == [(None, "low")] and not remote.calls
+    r, _ = svc.ask("deep")      # a role with no brain sets the effort of the brain apps keeps
+    assert r.text == "from a" and local.over[-1] == (None, "high") and not remote.calls
 
 
 def test_an_apps_role_that_names_a_hidden_brain_answers_the_app_with_a_sentence_and_asks_no_other_brain(ck):
@@ -302,11 +313,21 @@ def test_the_request_line_of_an_ask_takes_a_role_name_and_no_other_word():
             requests.parse(f'@ask {{"text": "hi", "into": "v", "role": {bad}}}', app=True)
 
 
-def test_the_evolve_role_names_the_brain_and_its_model_and_effort_for_evolve_and_a_hidden_one_leaves_none(ck):
+def test_the_evolve_role_names_the_brain_and_its_model_and_effort_for_evolve_and_a_hidden_one_leaves_none_and_says_why(ck):
     a, b = two()
     ck.pool = FakePool([a, b])
-    assert ck._evolve_role() == ([a, b], None, None)
+    assert ck._evolve_role() == ([a, b], None, None, "")
     write(ck, "evolve b opus high\n")
-    assert ck._evolve_role() == ([b], "opus", "high")
+    assert ck._evolve_role() == ([b], "opus", "high", "")
     write(ck, "evolve gone\n")
-    assert ck._evolve_role()[0] == [] and "the role evolve names gone, which is hidden or not set up" in texts(ck, "status")[-1]
+    got, _, _, why = ck._evolve_role()
+    assert got == [] and "the role evolve names gone, which is hidden or not set up" in why
+    assert ck.evolution.choice() == ([], None, None, why)      # what the arena says when there is no brain
+
+
+def test_a_paste_of_several_lines_that_starts_with_an_at_name_is_an_ordinary_turn(ck):
+    a, b = two()
+    ck.pool = FakePool([a, b])
+    write(ck, "chat a\n")
+    ck.submit("@b explain\nthis whole paste")
+    assert len(a.calls) == 1 and not b.calls and "@b explain" in a.calls[0][1]

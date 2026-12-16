@@ -392,7 +392,7 @@ def test_the_pool_swaps_in_a_new_list_so_a_reader_of_the_old_one_keeps_a_whole_l
     layer.change(lambda d: d["off"].append("a"), "user", "test")
     assert pool.brains == [] and [b.name for b in held] == ["a"]      # (the list a thread was reading is not changed under it)
     from tmk.evo import Evolution
-    ev = Evolution(None, lambda: pool.brains, None, None, __import__("tmk.userfs", fromlist=["StateDir"]).StateDir(str(tmp_path / "e")), bytes(32), lambda: "")
+    ev = Evolution(None, lambda: (pool.brains, None, None, ""), None, None, __import__("tmk.userfs", fromlist=["StateDir"]).StateDir(str(tmp_path / "e")), bytes(32), lambda: "")
     layer.change(lambda d: d["off"].clear(), "user", "test")
     assert [b.name for b in ev.brains] == ["a"]      # (the arena asks again each time)
 

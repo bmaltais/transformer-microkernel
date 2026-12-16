@@ -415,7 +415,8 @@ def test_the_model_and_effort_of_the_evolve_role_go_with_each_call(ar):
         def ask(self, system, prompt, attachments=(), cancel=None, model=None, effort=None):
             got.append((model, effort))
             return super().ask(system, prompt, attachments, cancel)
-    ar.evo(Taker("a", fenced(GOOD)), Taker("b", fenced(WRONG))).over = lambda: ("opus", "high")
+    brains = [Taker("a", fenced(GOOD)), Taker("b", fenced(WRONG))]
+    ar.evo(*brains)._brains = lambda: (brains, "opus", "high", "")
     ar.run("lines")
     assert got == [("opus", "high")] * 2
 

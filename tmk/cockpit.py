@@ -177,7 +177,7 @@ REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)      
 PSEUDO = os.path.join(REPO, "packs", "pseudo", "pseudo.c")
 _WHOLE = re.compile(r"/sys/(?:cmd/|ui/[^/\s]+/definition)")      # a read of these is not cut at RUN_CHARS
 _SKILL_READ = re.compile(r"(?=.*/skills\b)(?!.*[&$`#<>])(?:(?:cat|head|tail|wc|ls|grep(?:\s+-\w+)*\s+(?:\w+|'[^']*'))(?:\s+(?:-\w+|\d+|(?!\S*\.\.)/skills(?:/[\w.-]+)*/?))*\s*(?:[;|]\s*|$))+")      # a line that only reads /skills/ (cat, grep, head, wc, ls of /skills/ paths, no `..`, glob, redirect or substitution): a brain told to read a skill gets it whole, up to SKILL_READ_CHARS characters (gui-app filled is 15 KB, a skill may be 64 KB)
-_ROLE_LINE = re.compile(r"@([A-Za-z][A-Za-z0-9_]*)(?:\s+(.*))?", re.DOTALL)      # `@ROLE text` or `@BRAIN text`: the first word of a typed line
+_ROLE_LINE = re.compile(r"@([A-Za-z][A-Za-z0-9_]*)(?:[ \t]+(.*))?")      # `@ROLE text` or `@BRAIN text`: the first word of a one-line typed line (a pasted text of several lines is a normal turn)
 _OPEN_LINE = re.compile(r"(open |launch )?(?:the )?([a-z][a-z0-9_]{0,15})(?: app)?")      # a line that names an app and nothing else
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 # What a turn sets for itself, saved when it parks to wait for a brain and put back when it goes on (`Cockpit._waiting`): the one list. A line beside the
@@ -1200,19 +1200,20 @@ class Cockpit:
         return ([], model, effort, f"the role {role}: {why}") if (why := takes(b, model, effort)) else ([b], model, effort, "")
 
     def _app_role(self, role, brains):
-        """(the brains an app's request may ask, model, effort, a note for the request log, why not): the role it names, or `apps` when it names none that /etc/brains/roles has."""
+        """(the brains an app's request may ask, model, effort, a note for the request log, why not): the role it names, or `apps` when it names none that /etc/brains/roles has. Where `apps` pins a brain
+        (the person keeps what apps send on it) a role of the app may set the model and effort, never another brain: that is refused."""
         roles = self.brain_registry.roles() if self.brain_registry is not None else {}
-        note = f"the role {role if requests.ROLE.fullmatch(role) else '(not a name)'} is not in /etc/brains/roles: apps is used" if role and role not in roles else ""
-        got, model, effort, why = self._role_brains(role := role if role in roles else "apps", roles.get(role) or (None, None, None), brains)
+        note = f"the role {role} is not in /etc/brains/roles: apps is used" if role and role not in roles else ""
+        keep, spec = roles.get("apps") or (None, None, None), roles.get(role := role if role in roles else "apps") or (None, None, None)
+        if keep[0] and spec[0] not in (None, keep[0]):
+            return [], None, None, note, f"the role {role} names {spec[0]}, but the role apps keeps what apps send on {keep[0]}: an app's role may set the model and effort, not another brain (/etc/brains/roles)"
+        got, model, effort, why = self._role_brains(role, (keep[0] or spec[0], *spec[1:]), brains)
         return got, model, effort, note, why
 
     def _evolve_role(self):
-        """(the brains `:evolve` asks, model, effort): all of them, or the one the role `evolve` names, with its model and effort. A role that cannot be asked leaves none, and says why."""
+        """(the brains `:evolve` asks, model, effort, why there are none): all of them, or the one the role `evolve` names, with its model and effort."""
         spec = self.brain_registry.roles().get("evolve") if self.brain_registry is not None else None
-        got, model, effort, why = self._role_brains("evolve", spec or (None, None, None), self.pool.brains)
-        if why:
-            self._status(why)
-        return got, model, effort
+        return self._role_brains("evolve", spec or (None, None, None), self.pool.brains)
 
     def _app_line(self, text):
         """The app that this line opens by its name alone ("aitop", "open life"), or None. A command of the same name goes first, unless the line says open or launch."""
@@ -4243,8 +4244,7 @@ def open_cockpit(opts):
     ck = Cockpit(runtime, pool, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
                  gate=gate, one_shot=getattr(opts, "one_shot", False))
     ck.access, ck.policy_dir = access, (runtime.state, abi)
-    ck.evolution = evolution = Evolution(runtime, lambda: ck._evolve_role()[0], ck.outcomes, trace, runtime.state, abi, lambda: ck._system(("tiny-c",)), gate)
-    evolution.over = lambda: ck._evolve_role()[1:]
+    ck.evolution = evolution = Evolution(runtime, ck._evolve_role, ck.outcomes, trace, runtime.state, abi, lambda: ck._system(("tiny-c",)), gate)
     from .components import ComponentLayer
     from .desktop import Desktop
     from .skills import SkillLayer

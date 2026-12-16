@@ -170,8 +170,6 @@ def _brains(reg, may, secret, say) -> Folder:
                 doc["off"] = off
             if roles is not None:
                 doc["roles"] = roles
-                if not roles:
-                    del doc["roles"]
         reg.layer.change(edit, by, f"brains: {', '.join(sorted(writes))}", dry=dry)
         for name in () if dry else added:
             say(bl.said({"name": name, **new[name]}))

@@ -295,7 +295,7 @@ class _Cand:
 class Evolution:
     """The arena of one state dir. note: what the user should know about evo.tmk after a recovery, else "". `system()` gives the Tiny C
     description a brain is told (the system prompt plus the skill tiny-c); `trace` is a tmk.trace.Trace; `outcomes` a tmk.outcomes.Outcomes (each candidate's call is a line of the log: a won, lost or benchmark verdict is a pass); `gate` the
-    tmk.gate.Gate every brain call goes through (the policy, the day's calls, the secret check). `brains`: the list of brains, or a function that gives the list in use now (the person adds brains while it runs)."""
+    tmk.gate.Gate every brain call goes through (the policy, the day's calls, the secret check). `brains`: the list of brains, or a function that gives `choice()` now (the person adds brains while it runs)."""
 
     def __init__(self, runtime, brains, outcomes, trace, state, base_abi, system, gate=None):
         self._brains = brains if callable(brains) else list(brains)
@@ -304,13 +304,16 @@ class Evolution:
         self._file = JsonLayer(state, NAME, LayerType.EVO, base_abi, _valid, _empty, SUMMARY, CAPABILITIES)
         self._doc, self.note = self._file.load()
         self._busy = threading.Lock()
-        self.over = lambda: (None, None)      # the model and effort of the role `evolve` (the cockpit sets it); the brains of the role are `brains`
         self._turn = 0      # the cockpit turn of the round that runs (`run`), so its brains' figures are counted on that turn
 
     # -------------------------------------------------------------- run
+    def choice(self):
+        """(the brains of a round, the model, the effort, why there are none): a function gives all four (the cockpit: the role `evolve`); a list is every brain, as they are."""
+        return self._brains() if callable(self._brains) else (self._brains, None, None, "")
+
     @property
     def brains(self):
-        return self._brains() if callable(self._brains) else self._brains
+        return self.choice()[0]
 
     @brains.setter
     def brains(self, brains):
@@ -363,8 +366,9 @@ class Evolution:
         why, incumbent = self._refusal(request, snap)
         if why:
             return self._no(why)
-        if not self.brains:
-            return self._no("there is no brain to ask: add one to the brain registry")
+        self._chosen = self.choice()
+        if not self._chosen[0]:
+            return self._no(self._chosen[3] or "there is no brain to ask: add one to the brain registry")
         cases = [_Case([cmd], [0], want=[out], exact=False) for cmd, out in request.examples]
         _reads_first(cases, (name,))
         base = 0
@@ -412,7 +416,8 @@ class Evolution:
     def _ask(self, request, incumbent, cancel, say):
         """Every brain at the same time. A brain that fails, answers nothing, answers without code, or returns the current source is a verdict."""
         prompt, system = self._prompt(request, incumbent), self._system()
-        cands, (model, effort) = [_Cand(b) for b in self.brains[:MAX_CANDIDATES]], self.over()
+        brains, model, effort, _ = self._chosen
+        cands = [_Cand(b) for b in brains[:MAX_CANDIDATES]]
         say(f"asking {len(cands)} brain(s): " + ", ".join(c.brain.name for c in cands))
 
         def work(c):
