@@ -348,32 +348,47 @@ static int ap_pnumx(const char *p, int n, int lit) {
 }
 /* the common case, [sign] digits [. digits] with at most 18 whole digits, read straight into the three limbs: the number, with *e where it ends; -1 when it is not that (no digit, an exponent, a long whole part:
  * ap_pnumx reads those). A failure (the rounding overflows) is 0 with ap_bad set. */
+static const int ap_fd[9][10] = {      /* digit d of the fraction, k places after the point, as a count of 10^-9: ap_fd[k][d] = d * 10^(8-k) */
+    {0,100000000,200000000,300000000,400000000,500000000,600000000,700000000,800000000,900000000},
+    {0,10000000,20000000,30000000,40000000,50000000,60000000,70000000,80000000,90000000},
+    {0,1000000,2000000,3000000,4000000,5000000,6000000,7000000,8000000,9000000},
+    {0,100000,200000,300000,400000,500000,600000,700000,800000,900000},
+    {0,10000,20000,30000,40000,50000,60000,70000,80000,90000},
+    {0,1000,2000,3000,4000,5000,6000,7000,8000,9000},
+    {0,100,200,300,400,500,600,700,800,900},
+    {0,10,20,30,40,50,60,70,80,90},
+    {0,1,2,3,4,5,6,7,8,9}
+};
+#define AP_T8(M, K) if (l >= (M)) { l = l - (M); t = t + (K); __asm__ volatile("" : "+r"(l), "+r"(t)); }
 static int ap_pnumf(const char *p, const char **e) {
-    int c = byte_at(p), neg = 0, nf = 0, k, h = 0, l = 0, f = 0, t, cnt = 0;
-    const char *st, *s, *fs;
+    int c = byte_at(p), neg = 0, nf = 0, h = 0, l = 0, f = 0, t;
+    const char *st, *s, *fs, *lim;
+    const int *row = ap_fd[0];
     if (c == '-') { neg = 1; p++; }
     else { AP_B(c); if (c == '+') p++; }
-    st = p;
-    while ((c = byte_at(p)) >= '0' && c <= '9') {      /* the last nine digits of the whole part are `l`, the ones before them `h` (a tenth digit moves the first of `l` over) */
-        if (cnt < 9) { l = (l << 3) + (l << 1) + c - '0'; cnt++; }
-        else {
-            if (h >= 100000000) { *e = p; return -1; }
-            for (t = 0; l >= 100000000; t++) l = l - 100000000;
-            h = (h << 3) + (h << 1) + t;
-            l = (l << 3) + (l << 1) + c - '0';
-        }
-        p++;
+    st = p; lim = p + 9;
+    while (p < lim && (unsigned)((c = byte_at(p)) - '0') < 10) { l = (l << 3) + (l << 1) + c - '0'; p++; }      /* the first nine digits are `l`; a tenth moves the first of them over into `h` */
+    c = byte_at(p);
+    while ((unsigned)(c - '0') < 10) {
+        if (h >= 100000000) { *e = p; return -1; }
+        t = 0;
+        AP_T8(800000000, 8) AP_T8(400000000, 4) AP_T8(200000000, 2) AP_T8(100000000, 1)
+        h = (h << 3) + (h << 1) + t;
+        l = (l << 3) + (l << 1) + c - '0';
+        p++; c = byte_at(p);
     }
     s = p; fs = p;
-    if (c == '.') { p++; fs = p; while ((c = byte_at(p)) >= '0' && c <= '9') p++; nf = p - fs; }
+    if (c == '.') {
+        p++; fs = p; lim = p + 9;
+        while (p < lim && (unsigned)((c = byte_at(p)) - '0') < 10) { f = f + row[c - '0']; row = row + 10; p++; }      /* (the table gives each digit its place, so no padding) */
+        while ((unsigned)((c = byte_at(p)) - '0') < 10) p++;
+        nf = p - fs;
+    }
     *e = p;
     if (s == st && !nf) return -1;
+    c = byte_at(p);
     AP_B(c);
     if (c == 'e' || c == 'E') return -1;
-    if (nf) {
-        for (k = 0; k < nf && k < 9; k++) f = (f << 3) + (f << 1) + byte_at(fs + k) - '0';
-        for (; k < 9; k++) f = (f << 3) + (f << 1);
-    }
     if (nf > 9 && byte_at(fs + 9) >= '5') {                  /* more than nine fraction digits: rounded half up (python writes 0.30000000000000004, open-meteo 0.0209808349609375) */
         f++;
         if (f == 1000000000) { f = 0; l++; if (l == 1000000000) { l = 0; h++; if (h == 1000000000) { ap_big(); return 0; } } }
