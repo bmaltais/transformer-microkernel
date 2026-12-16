@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tmk import applane
 from tmk import apps as A
 from tmk.kernel import KERNEL_BIN
 
@@ -104,6 +105,19 @@ def test_a_trial_of_a_kernel_app_stops_on_the_engines_token_budget(monkeypatch):
     assert any("took more than" in p for p in A.trial(d))
     monkeypatch.setattr(A, "TRIAL_TOKENS", 150_000_000)
     assert A.trial(d) == []
+
+
+def test_an_event_that_runs_past_the_lanes_limit_costs_the_trial_the_whole_limit(monkeypatch):
+    class Over:      # (an event that aborts at the limit or times out, as a handler that runs past 24M tokens does)
+        def run(self, *a, **k):
+            raise applane.LaneError("the app took too long")
+    d = {"title": "T", "state": {"n": 0}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}}, "view": [{"type": "text", "text": "=n"}]}
+    inst = A.KernelInstance("t", d)
+    monkeypatch.setattr(applane, "lane", lambda: Over())
+    inst._event("go", "event", True)
+    with pytest.raises(A.Late):
+        inst._parts({}, None)
+    assert inst._tokens[0] == 2 * applane.LIMIT      # (before: each abort counted 0, so a trial of handlers that all run past the limit had no bound)
 
 
 def test_only_a_fetch_step_or_a_json_call_moves_an_app_to_the_kernel_and_a_text_that_says_so_does_not():

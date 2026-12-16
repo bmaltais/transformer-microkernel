@@ -1642,6 +1642,7 @@ class KernelInstance(Instance):
         try:
             out = applane.lane().run(applane.snapshot(self.name, "frame", self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff))
         except applane.LaneError as e:
+            self._tokens[0] += applane.LIMIT      # (an event that ran past the limit or timed out cost the whole limit: a trial's budget counts it)
             raise Late(str(e)) from None      # (the engine's time or state is no fault of the definition: the last good frame stays)
         self._tokens[0] += out.tokens
         if out.error:
@@ -1659,6 +1660,7 @@ class KernelInstance(Instance):
         try:
             out = applane.lane().run(applane.snapshot(self.name, event, self.state, self.data, self.defn, now, time.localtime(now).tm_gmtoff, bits if "1" in bits else ""))
         except applane.LaneError as e:
+            self._tokens[0] += applane.LIMIT
             return self._fail(origin, e)
         self._tokens[0] += out.tokens
         if out.error:
