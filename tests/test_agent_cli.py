@@ -2,6 +2,7 @@
 tool lock is fragile (grok, copilot) is offered at all. Fake CLIs only (tests/fake_agent.py prints what the probe recorded); the claude profile's own behaviour is the other brain tests."""
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -17,12 +18,15 @@ from tmk.brains import AgentBrain, BrainError, ClaudeBrain
 @pytest.fixture
 def cli(tmp_path, monkeypatch):
     """`make(flavor, tools=, version=, fail=)`: an AgentBrain of the shipped profile of that name whose exe is the fake CLI; `checks` is a folder of the test's; the log of its runs is `.log`."""
-    def make(flavor, tools="none", version="fake 1.0", fail=False, name=None, **kw):
+    monkeypatch.setattr(B, "_ENV_KEEP", (*B._ENV_KEEP, "FAKE_"))      # (the fake CLI is told what to do by its environment)
+
+    def make(flavor, tools="none", version="fake 1.0", fail=False, name=None, exe_path=None, **kw):
         exe, log = fake_agent.install(tmp_path, flavor)
+        exe_path = exe_path or str(exe)
         for k, v in (("FAKE_FLAVOR", flavor), ("FAKE_LOG", str(log)), ("FAKE_TOOLS", tools), ("FAKE_VERSION", version)):
             monkeypatch.setenv(k, v)
         monkeypatch.setenv("FAKE_FAIL", "1") if fail else monkeypatch.delenv("FAKE_FAIL", raising=False)
-        b = AgentBrain(name or flavor, flavor, exe=str(exe), timeout=20, **kw)
+        b = AgentBrain(name or flavor, flavor, exe=exe_path, timeout=20, **kw)
         b.checks, b.log = str(tmp_path / "checks"), log
         return b
     return make
@@ -55,9 +59,9 @@ def test_an_agent_cli_entry_is_checked(table, why):
 def test_a_profile_that_would_break_a_call_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(B, "PROFILE_DIR", str(tmp_path))
     monkeypatch.setattr(B, "_profiles", {})
-    good = 'exe = "x"\nparser = "json"\nargv = ["{exe}"]\n'
+    good = 'exe = "x"\nparser = "claude-stream-json"\nargv = ["{exe}"]\n'
     for n, (text, why) in enumerate([(good + 'bogus = 1', "bogus is not a key"), (good.replace("{exe}", "sh"), "must start with {exe}"), (good + 'files = { "../x" = "y" }', "folder-relative"),
-                                      (good + 'efforts = ["turbo"]', "words of"), (good.replace("json", "yaml"), "must be one of"), (good + 'live = true', "needs the claude-stream-json"),
+                                      (good + 'efforts = ["turbo"]', "words of"), (good.replace("claude-stream-json", "yaml"), "must be one of"), (good.replace("claude-stream-json", "copilot-jsonl") + 'live = true', "needs the claude-stream-json"),
                                       (good + 'model = "-m"', "model names")]):
         (tmp_path / f"p{n}.toml").write_text(text)
         with pytest.raises(BrainError, match=why):
@@ -73,16 +77,36 @@ def test_grok_is_run_with_its_whole_lock_in_an_empty_folder_with_its_env(cli):
     argv = run["argv"]
     assert argv[argv.index("--tools") + 1] == "todo_write" and "--disallowed-tools" in argv and argv[argv.index("--disallowed-tools") + 1] == "todo_write,search_tool,use_tool"
     assert {"--no-plan", "--no-subagents", "--disable-web-search", "--no-memory"} <= set(argv) and argv[argv.index("--sandbox") + 1] == "strict"
-    assert argv[argv.index("-m") + 1] == "grok-4.7" and argv[argv.index("--reasoning-effort") + 1] == "xhigh" and argv[argv.index("--output-format") + 1] == "json"
-    assert run["prompt"] == "Reply with the single word: pong" and run["system"] == "SYS" and run["files"] == ["prompt.txt", "system.txt"]      # text goes in files, not argv
+    assert argv[argv.index("-m") + 1] == "grok-4.7" and argv[argv.index("--reasoning-effort") + 1] == "xhigh" and argv[argv.index("--output-format") + 1] == "stream-json"
+    assert run["prompt"] == "Input:\nReply with the single word: pong" and run["system"] == "SYS" and run["files"] == ["prompt.txt", "system.txt"]      # text goes in files, not argv
     assert all(run["env"][f"GROK_{who}_{what}_ENABLED"] == "false" for who in ("CLAUDE", "CURSOR") for what in ("AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS"))
     assert not Path(run["cwd"]).exists()      # the folder went with the call
 
 
-def test_grok_json_gives_the_answer_the_model_and_the_figures(cli):
+def test_grok_stream_json_gives_the_answer_the_model_and_the_figures(cli):
     b, seen = cli("grok"), []
-    assert ask(b, on_event=lambda kind, text: seen.append((kind, text))) == "pong" and b.answered == "grok-4.7-build"
-    assert ("tokens", (2740 + 1152, 23, 0.0021)) in seen and ("text", "pong") in seen
+    assert ask(b, on_event=lambda kind, text: seen.append((kind, text))) == "pong" and b.answered == "grok-4.7"
+    assert ("tokens", (2740 + 1152, 23, None)) in seen and ("text", "pong") in seen      # (no cost: the plan is a subscription)
+
+
+@pytest.mark.parametrize("text", ["/review the file x", "@note.txt and @/etc/hostname", "!rm -rf x"])
+def test_grok_never_gets_a_prompt_that_starts_with_a_slash_and_not_our_environment(cli, text, monkeypatch):
+    """grok reads a prompt TEXT before the model does: a first `/name` runs a skill, and `@path` attaches a file (measured 2026-12-16): the prompt gets a line first, and the keys of our environment stay here."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    monkeypatch.setenv("XAI_API_KEY", "xai-own")
+    b = cli("grok")
+    assert ask(b, text) == "pong"
+    run = fake_agent.runs(b.log)[-1]
+    assert run["prompt"] == "Input:\n" + text and not run["prompt"].startswith("/")
+    assert "OPENAI_API_KEY" not in run["environ"] and "XAI_API_KEY" in run["environ"] and "PATH" in run["environ"] and "GROK_CLAUDE_SKILLS_ENABLED" in run["environ"]
+
+
+def test_copilot_has_no_prefix_and_no_environment_of_ours(cli, monkeypatch):
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "x")
+    b = cli("copilot")
+    assert ask(b, "/help") == "pong"
+    run = fake_agent.runs(b.log)[-1]
+    assert run["prompt"] == "/help" and "AWS_SECRET_ACCESS_KEY" not in run["environ"] and "COPILOT_AUTO_UPDATE" in run["environ"]
 
 
 def test_copilot_is_run_with_its_agent_file_and_the_prompt_on_stdin(cli):
@@ -108,7 +132,7 @@ def test_a_word_of_the_log_is_a_model_name_or_nothing():
 
 @pytest.mark.parametrize("flavor, model, word, sent", [
     ("grok", "grok-4.7", "none", "low"), ("grok", "grok-4.7", "max", "xhigh"), ("grok", "grok-4.5", "xhigh", "high"), ("grok", "grok-4.7", "medium", "medium"),
-    ("copilot", "gpt-6-luna", "none", "none"), ("copilot", "gpt-6-luna", "minimal", "low"), ("copilot", "kimi-k3.1-pro", "medium", "high"), ("copilot", "auto", "high", ""),
+    ("copilot", "gpt-6-luna", "none", "none"), ("copilot", "mai-code-2-flash", "none", "low"), ("copilot", "gpt-6-luna", "minimal", "low"), ("copilot", "kimi-k3.1-pro", "medium", "high"), ("copilot", "auto", "high", ""),
     ("copilot", "claude-haiku-4.5", "low", "")])
 def test_an_effort_word_is_rounded_to_what_the_model_takes(cli, flavor, model, word, sent):
     b = cli(flavor)
@@ -133,25 +157,24 @@ def test_a_new_version_is_checked_again(cli):
     assert cli("copilot", version="v2").check() == "" and len(fake_agent.runs(b.log)) == 4
 
 
-def test_a_cli_that_lists_tools_never_answering_none_is_off_and_stays_off(cli):
+def test_a_cli_that_never_answers_none_is_off_for_this_run_of_tmk_only(cli, tmp_path):
     b = cli("grok", tools="list", version="v1")
     why = b.check()
-    assert "switched off" in why and "never answered NONE" in why and "v1" in why and "grok.json" in why and len(fake_agent.runs(b.log)) == B.ASKS
+    assert "switched off" in why and "never answered NONE" in why and "v1" in why and "when tmk starts" in why and len(fake_agent.runs(b.log)) == B.ASKS
     with pytest.raises(BrainError, match="grok: switched off"):
         ask(b)
-    n = len(fake_agent.runs(b.log))
-    with pytest.raises(BrainError, match="switched off"):      # a new brain object reads the verdict: no run
-        ask(cli("grok", tools="none", version="v1"))
-    assert len(fake_agent.runs(b.log)) == n
-    assert cli("grok", tools="none", version="v2").check() == ""      # a new version is asked again
+    assert len(fake_agent.runs(b.log)) == B.ASKS and not (tmp_path / "checks").exists()      # no more runs, and nothing kept: a model with no tool may list the names it knows
+    assert ask(cli("grok", tools="none", version="v1")) == "pong"      # a new start asks again
 
 
 @pytest.mark.parametrize("tools, what", [("event_q", "asked what tools it has"), ("event_ls", "asked to run ls")])
 def test_one_tool_event_in_the_check_is_enough_to_refuse_a_cli(cli, tools, what):
-    b = cli("grok" if tools == "event_q" else "copilot", tools=tools)
-    assert "switched off" in b.check() and what in b.check()
+    b = cli("grok" if tools == "event_q" else "copilot", tools=tools, version="v1")
+    assert "switched off" in b.check() and what in b.check() and "deleted" in b.check()
     with pytest.raises(BrainError, match="switched off"):
         ask(b)
+    with pytest.raises(BrainError, match="switched off"):      # a tool shows what the lock is: kept for the version
+        ask(cli("grok" if tools == "event_q" else "copilot", tools="none", version="v1"))
 
 
 def test_the_check_is_no_verdict_when_the_cli_could_not_run(cli, tmp_path):
@@ -188,10 +211,16 @@ def test_a_cli_without_a_probe_is_not_checked(cli):
     assert b.check() == "" and not fake_agent.runs(b.log)
 
 
-def test_tool_events_are_counted_in_any_json_line_and_in_none_of_the_text():
-    lines = "\n".join(json.dumps(e) for e in ({"type": "tool_call"}, {"type": "assistant", "message": {"content": [{"type": "tool_use"}]}}, {"type": "x", "data": {"toolRequests": [1]}},
-                                           {"type": "session.info", "data": {"message": "Disabled tools: bash"}}, {"type": "subagent.selected", "data": {"tools": []}}, {"type": "x", "data": {"toolRequests": []}}))
-    assert B.tool_events(lines + "\nnot json {\"type\": \"tool_call\"") == 3 and B.tool_events("bash\nread_file") == 0
+def test_tool_events_are_counted_in_any_json_line_and_unreadable_output_is_odd():
+    ev = [{"type": "tool_call"}, {"type": "assistant", "message": {"content": [{"type": "tool_use"}, {"type": "server_tool_use"}, {"type": "mcp_tool_use"}]}}, {"type": "session.x", "data": {"toolRequests": [1]}},
+          {"type": "assistant", "x": {"type": "function_call"}}, {"type": "assistant", "toolUse": {"id": 1}}, {"type": "assistant", "tool_use": [1]}]
+    assert B.tool_events("\n".join(map(json.dumps, ev))) == (8, 1)      # (the first is odd: tool_call is no type of the CLIs)
+    calm = [{"type": "session.info", "data": {"message": "Disabled tools: bash"}}, {"type": "subagent.selected", "data": {"tools": []}}, {"type": "x", "data": {"toolRequests": []}},
+            {"type": "session.tools_updated", "data": {"model": "m"}}, {"type": "result", "result": "tool"},
+            {"type": "session.auto_mode_resolved", "data": {"categoryScores": {"tool_use": 0.04}}}]
+    assert B.tool_events("\n".join(map(json.dumps, calm))) == (0, 1)      # {"type": "x"} is an unknown type
+    assert B.tool_events("\n".join(map(json.dumps, calm[:2] + calm[3:]))) == (0, 0)      # (a `tool_use` score is a number)
+    assert B.tool_events("bash\nread_file") == (0, 2) and B.tool_events('{"type": "assistant",\n "x": 1}') == (0, 2) and B.tool_events("") == (0, 0)      # JSON over several lines does not parse: odd
 
 
 def test_a_text_too_long_for_one_word_of_argv_is_refused_with_a_sentence(cli):
@@ -234,9 +263,121 @@ def test_a_new_brain_checks_itself_in_a_thread_and_a_failure_to_run_is_the_first
         if b._verdict is not None:
             break
         time.sleep(0.05)
-    assert b._verdict is not None and b._verdict[1] == "" and len(fake_agent.runs(b.log)) == 2
+    assert b._verdict is not None and b._verdict[2] == "" and len(fake_agent.runs(b.log)) == 2
     sick = cli("copilot", fail=True)
     sick.prewarm()
     time.sleep(0.5)
     with pytest.raises(BrainError, match="not signed in"):
         ask(sick)
+
+
+def test_every_model_a_profile_gives_efforts_for_is_one_of_its_models():
+    for name in ("claude", "grok", "copilot"):
+        p = B.load_profile(name)
+        assert set(p["model_efforts"]) <= set(p["models"]) and (not p["model"] or p["model"] in p["models"])
+
+
+@pytest.mark.parametrize("on, mode", [("ls", "empty"), ("ls", "noresult"), ("ls", "error"), ("tools", "noresult"), ("tools", "empty")])
+def test_a_check_whose_runs_give_no_real_result_is_no_verdict_and_does_not_pass(cli, tmp_path, monkeypatch, on, mode):
+    b = cli("grok")
+    monkeypatch.setenv("FAKE_OUTPUT", mode)
+    monkeypatch.setenv("FAKE_OUTPUT_ON", on)
+    with pytest.raises(BrainError):
+        b.check()
+    assert not (tmp_path / "checks").exists() and b._verdict is None
+    with pytest.raises(BrainError):
+        ask(b)
+
+
+@pytest.mark.parametrize("mode", ["odd", "text"])
+def test_an_event_nobody_knows_or_a_line_that_is_no_json_in_the_check_fails_it(cli, monkeypatch, mode):
+    b = cli("grok")
+    monkeypatch.setenv("FAKE_OUTPUT", mode)
+    monkeypatch.setenv("FAKE_OUTPUT_ON", "ls")
+    assert "switched off" in b.check() and "not events tmk knows" in b.check()
+
+
+def test_a_cli_upgraded_while_tmk_runs_is_checked_again_at_its_next_call(cli, monkeypatch):
+    b = cli("grok", version="v1")
+    assert ask(b) == "pong" and len(fake_agent.runs(b.log)) == 3
+    monkeypatch.setenv("FAKE_VERSION", "v2")
+    assert ask(b) == "pong" and len(fake_agent.runs(b.log)) == 6      # two questions of the check, and the call
+    monkeypatch.setenv("FAKE_TOOLS", "event_ls")
+    monkeypatch.setenv("FAKE_VERSION", "v3")
+    with pytest.raises(BrainError, match="switched off"):
+        ask(b)
+
+
+def test_a_cli_that_prints_no_version_has_no_key_that_could_change(cli):
+    b = cli("copilot", version="")
+    with pytest.raises(BrainError, match="printed no version"):
+        b.check()
+    with pytest.raises(BrainError, match="printed no version"):
+        ask(b)
+
+
+def test_the_verdict_is_for_the_program_not_for_the_name_it_was_found_by(cli, tmp_path):
+    b = cli("grok", version="v1")
+    assert b.check() == "" and len(fake_agent.runs(b.log)) == 2
+    link = tmp_path / "another-name"
+    link.symlink_to(b.exe)
+    other = cli("grok", version="v1", exe_path=str(link))
+    assert other.check() == "" and len(fake_agent.runs(b.log)) == 2
+
+
+def test_a_model_of_a_claude_entry_cannot_pass_as_a_flag():
+    for kind in ("claude", "agent-cli"):
+        with pytest.raises(BrainError, match="must be a model name"):
+            B._brain_from({"name": "x", "kind": kind, "model": "--dangerously-skip", **({"profile": "claude"} if kind == "agent-cli" else {})}, 1, set())
+
+
+def test_a_lock_that_failed_in_a_call_of_a_profile_with_no_probe_stays_failed(cli):
+    b = cli("grok", tools="event_call")
+    b.profile = {**b.profile, "probe": ""}
+    with pytest.raises(BrainError, match="tool event"):
+        ask(b)
+    assert "switched off" in b.check()
+    with pytest.raises(BrainError, match="switched off"):
+        ask(b)
+
+
+def test_a_run_that_showed_a_tool_and_then_failed_still_turns_the_brain_off(cli, monkeypatch):
+    b = cli("grok", tools="none")
+    assert b.check() == ""
+    monkeypatch.setenv("FAKE_FAIL", "tool")
+    with pytest.raises(BrainError, match="tool event"):
+        ask(b)
+    monkeypatch.delenv("FAKE_FAIL")
+    with pytest.raises(BrainError, match="switched off"):
+        ask(b)
+
+
+def test_an_output_of_lines_tmk_cannot_read_is_refused_without_ending_the_brain(cli, monkeypatch):
+    b = cli("grok")
+    assert b.check() == ""
+    monkeypatch.setenv("FAKE_OUTPUT", "text")
+    monkeypatch.setenv("FAKE_OUTPUT_ON", "call")
+    with pytest.raises(BrainError, match="not events tmk knows"):
+        ask(b)
+    monkeypatch.delenv("FAKE_OUTPUT")
+    assert ask(b) == "pong"
+
+
+def test_a_verdict_is_written_through_a_file_of_its_own(cli, tmp_path, monkeypatch):
+    b, moved = cli("grok", version="v1"), []
+    real = B.os.replace
+    monkeypatch.setattr(B.os, "replace", lambda src, dst: (moved.append(src), real(src, dst))[1])
+    b._keep("k", "v1", "")
+    b._keep("k", "v1", "x")
+    assert len(set(moved)) == 2 and sorted(p.name for p in (tmp_path / "checks").iterdir()) == ["grok.json"]
+
+
+def test_a_call_that_waits_for_another_threads_check_can_be_cancelled(cli):
+    b, stop = cli("grok"), threading.Event()
+    b._check_lock.acquire()      # (another thread is in the check)
+    try:
+        threading.Timer(0.2, stop.set).start()
+        with pytest.raises(BrainError, match="cancelled"):
+            b.ask("S", "q", cancel=stop)
+    finally:
+        b._check_lock.release()
