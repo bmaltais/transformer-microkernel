@@ -50,6 +50,7 @@ uv run pytest -m slow                       # minutes: grows, long gates, cold b
 - `tests/test_token_record.py` (3 s, in the fast loop) is the cost check: see "How to", *Change what the kernel costs*.
 - `bench/phase_bench.py` is a long benchmark that appends to a tracked record. Run it only when asked.
 - A new test should need no engine when a fake will do. Mark a test `slow` when it takes over 10 s.
+- A test that hangs fails after 300 s with its stack (pytest-timeout; a `slow` one after 1800 s). `tests/conftest.py` puts stubs of `claude`, `grok` and `copilot` first on PATH (a test never asks a real brain CLI: give it a fake brain) and puts SIGTERM back after each test.
 
 ## Layout
 | Path | What |

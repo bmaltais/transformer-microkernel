@@ -125,6 +125,7 @@ def test_no_key_byte_is_in_a_file_a_listing_or_a_found_brain_table(tmp_path, mon
 
 def test_a_cockpit_shows_the_folder_read_only_and_no_line_reaches_a_key(ck, tmp_path):
     ck.brain_registry.omarchy = om = omarchy(tmp_path)
+    ck.pool = FakePool([brain := Brain("b", [reply(say="no")] * 8)])      # (a line of these that is no command goes to a brain: never one of the found ones, which are real transports to grok, gx10 and a local port)
     assert say(ck, "ls /host/omarchy").split() == ["accounts.json", "recipes/", "remotes/", "status.json"]
     assert "qwen-a" in say(ck, "cat /host/omarchy/status.json") and "SuperGrok" in say(ck, "cat /host/omarchy/accounts.json")
     assert say(ck, "ls /host/omarchy/remotes").split() == ["gx10.json", "whole.json"]
@@ -133,7 +134,7 @@ def test_a_cockpit_shows_the_folder_read_only_and_no_line_reaches_a_key(ck, tmp_
         ck.submit(line)
     assert every(om) == before and (Path(om.state) / "status.json").read_text().startswith('{"models"')
     seen = [say(ck, line) for line in ("cat /host/omarchy/remotes/gx10.key", "cat /host/omarchy/key", "ls /host/omarchy/remotes/..", "cat /host/omarchy/remotes/../key", "ls -R /host", "cat /host/omarchy/accounts.json")]
-    assert KEY not in "\n".join(seen) and KEY not in "\n".join(texts(ck, "error"))
+    assert KEY not in "\n".join(seen) and KEY not in "\n".join(texts(ck, "error")) and KEY not in repr(brain.calls)
 
 
 # ---- the brains the host finds -----------------------------------------------------------------------------------------------------
@@ -346,6 +347,7 @@ def test_the_output_is_cut_and_kept_across_a_restart_and_a_folder_that_cannot_be
 def test_the_found_file_is_read_only_to_every_line(hook):
     ck = hook
     OC.Outcomes.set_found(ck.outcomes, "text\n")
+    ck.pool = FakePool([Brain("a", [reply(say="no")] * 4)])      # (a refused `mv` goes to a brain: never a found one)
     for line in ("echo x > /var/brains/found", "rm /var/brains/found", "mv /var/brains/found /var/brains/x", "echo x > /var/brains/new"):
         ck.submit(line)
     assert found(ck) == "text"
