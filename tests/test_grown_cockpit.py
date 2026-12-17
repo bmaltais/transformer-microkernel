@@ -457,7 +457,7 @@ def test_compile_onto_a_shipped_tool_replaces_it_and_keeps_its_usage_but_an_outs
     ck, rt = mk()
     rt._set([*rt.entries, {"kind": "tas", "name": "pseudo", "source": "x", "pack": "pseudo"},
              {"kind": "tas", "name": "peek", "source": "old", "pack": "devkit", "shipped": True, "usage": "peek FILE TEXT"},
-             {"kind": "tas", "name": "roll", "source": "old", "pack": "words", "web": True, "usage": "roll [PACKUSAGE]"}])
+             {"kind": "tas", "name": "roll", "source": "old", "pack": "words", "usage": "roll [PACKUSAGE]"}])
     entry = lambda n: next(e for e in rt.entries if e["name"] == n)
     assert not ck.submit(":compile roll f.txt")["ok"] and "grown command" in texts(ck, "error")[-1] and rt.edit_calls == [] and entry("roll")["source"] == "old"
     rt.run_apart = lambda line: {"ok": True, "text": "int peek() { return 0; }\n", "error": ""}      # (the compiler's output)

@@ -94,15 +94,6 @@ def test_the_text_is_cleaned_and_a_text_over_the_limit_fails_the_opener_not_the_
     assert "at most 4096 characters" in (w.win(wid)["frame"]["error"] or "") and text_of(w).startswith("axx")      # the viewer keeps what it had
 
 
-def test_a_web_shaped_opener_lowers_the_app_it_opens_and_what_its_trigger_reads(world, monkeypatch):
-    w = world
-    asked = []
-    real = w.ck.peek
-    monkeypatch.setattr(w.ck, "peek", lambda text, trust, *a, **k: asked.append((text, trust)) or real(text, trust, *a, **k))
-    w.ui.put_app("viewer", VIEWER, "user")
-    w.ui.put_app("files", opener(), "brain:x", web=True)
-    press(w, "files")
-    assert asked == [("cat /notes/a.md", Trust.WEB)] and w.desk._named("viewer").inst.trust == Trust.WEB      # the read is the opener's level, and so is every one after it
 
 
 def test_a_user_opener_leaves_the_target_trusted(world):

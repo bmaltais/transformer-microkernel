@@ -300,14 +300,6 @@ def test_a_frame_the_terminal_cannot_draw_is_a_fault_and_the_cockpit_stays_usabl
     run(go())
 
 
-def test_a_window_from_the_web_says_so_in_its_border(world):
-    w = world("calc")
-    w.ui.put_app("calc", w.ui.apps()["calc"].definition, "user", web=True)
-
-    async def go():
-        async with desktop(w) as (app, _):
-            assert "web" in str(pane(app, "calc").border_subtitle)
-    run(go())
 
 
 # ---- geometry and window keys --------------------------------------------------------------------------------------------------------------

@@ -1,6 +1,5 @@
 """A brain sees the window of the app it built (#80, slice A): the files of /sys/ui (tmk/uifiles.py), `Desktop.drew`, the `set` of the app action, the round that
 is asked only when the drawing is wrong, and the rules of who may read a window. Fakes for the runtime, the brains and the frontend (tests/test_desktop.py)."""
-import json
 import math
 import os
 import queue
@@ -298,9 +297,9 @@ def with_files(w):
     return w
 
 
-def pad_world(world, *brains, web=False):
+def pad_world(world, *brains):
     w = with_files(world(*brains))
-    w.ui.put_app("pad", PAD, "user", web=web)
+    w.ui.put_app("pad", PAD, "user")
     w.desk.open("pad")
     return w
 
@@ -346,22 +345,6 @@ def test_the_window_text_is_not_given_to_evolve_sleep_a_callback_or_a_mini_app_a
     assert w.ck._seeing() == frozenset()                                                      # and nothing stays after it
 
 
-def test_the_text_of_a_window_passes_the_gate_as_it_is_and_web_text_lowers_the_turn(world):
-    w = with_files(world(FakeBrain("b", [json.dumps({"say": "", "actions": [{"kind": "run", "cmd": "cat /sys/ui/pad/screen"}], "more": True}), reply(say="done")])))
-    w.ui.put_app("pad", {**tiny("Pad"), "view": [{"type": "text", "text": f"token {GHP}"}]}, "user", web=True)
-    w.desk.open("pad")
-    assert GHP in given(w, lambda: w.ck.submit("look at the pad"))[0]
-    assert GHP in w.ck.pool.brains[0].calls[1][1] and "[secret-" not in w.ck.pool.brains[0].calls[1][1]      # what the brain reads of it is as the window shows it
-    w.ui.put_app("clean", tiny("Clean"), "user")
-    w.desk.open("clean")
-    w.ck._turn_thread, w.ck._see = threading.get_ident(), True      # as in a turn of a typed line
-    try:
-        assert trust_of(w, "cat /sys/ui/clean/screen") == (Trust.LOCAL, "")              # a window with no web text: nothing lowered
-        low, why = trust_of(w, "cat /sys/ui/pad/screen")
-        assert low == Trust.WEB and "window of the app pad" in why                        # web text in the window: the turn that reads it is web
-        assert trust_of(w, "cat /sys/ui")[0] == Trust.WEB and trust_of(w, "cat /")[0] == Trust.WEB      # a line that may read any of them counts the ones it may see
-    finally:
-        w.ck._turn_thread = None
 
 
 def trust_of(w, line, cwd="/"):
@@ -369,14 +352,3 @@ def trust_of(w, line, cwd="/"):
     return w.ck.gate.read_trust(fx), w.ck.gate.read_cause(fx)
 
 
-def test_a_path_written_in_another_way_still_carries_the_trust_of_a_window_with_web_text(world):
-    w = pad_world(world, FakeBrain("b", []), web=True)
-    w.ck._turn_thread, w.ck._see = threading.get_ident(), True
-    try:
-        for line in ("cat /sys/./ui/pad/layout", "cat /sys/ui/../ui/pad/screen", "cat //sys//ui/pad/screen", "grep -r . /sys/ui", "cat /sys/ui/pad/screen.0"):
-            assert trust_of(w, line)[0] == Trust.WEB, line
-        assert trust_of(w, "cd /sys/ui/pad; cat screen")[0] == Trust.WEB      # a `cd` in the same line
-        assert trust_of(w, "cat screen", cwd="/sys/ui/pad")[0] == Trust.WEB      # a `cd` of an earlier line
-        assert trust_of(w, "cat /note.txt")[0] == Trust.LOCAL                    # (control)
-    finally:
-        w.ck._turn_thread = None

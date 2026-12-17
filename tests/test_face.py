@@ -20,7 +20,6 @@ from tmk import components as complib
 from tmk import face, uifiles, webui
 from tmk import userfs as U
 from tmk.components import ComponentLayer, ComponentsError
-from tmk.uilayer import UILayerError
 
 FACE = {"title": "Habits", "state": {"n": 0, "items": []}, "on": {"add": {"args": ["text"], "do": [{"set": {"n": "=n + 1", "items": "=push(items, text, 50)"}}]},
                                                                    "reset": {"do": [{"set": {"n": 0}}]}},
@@ -46,14 +45,6 @@ def test_a_face_app_validates_and_view_stays_required_without_one():
         A.validate_app({"title": "Big", "face": "x" * 70_000})
 
 
-def test_an_app_that_web_text_shaped_is_refused_a_face_and_the_same_app_from_the_user_is_not(world):
-    w = world()
-    w.ui.put_app("habits", FACE, "user")
-    with pytest.raises(UILayerError, match="web text shaped cannot have a face"):
-        w.ui.put_app("webby", FACE, "brain:x", web=True)
-    w.ui.put_app("blocks", tiny("Blocks"), "brain:x", web=True)      # an app of blocks is as before
-    with pytest.raises(UILayerError, match="cannot have a face"):
-        w.ui.put_app("habits", FACE, "brain:x", web=True)      # the same definition, now tagged web: it is a change of the entry
 
 
 def test_the_frame_of_a_face_holds_its_state_and_the_terminal_gets_one_line(world):

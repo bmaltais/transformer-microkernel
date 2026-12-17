@@ -115,14 +115,11 @@ def test_no_pick_tool_means_the_first_allowed_brain_and_no_run(make):
     assert ck.submit("tell me a joke")["ok"] and len(a.calls) == 1 and rt.apart == []
 
 
-def test_a_pick_that_web_text_shaped_or_that_writes_is_not_run(make):
+def test_a_pick_that_writes_is_not_run(make):
     a, b = two()
     ck, rt = make("b - -", a, b)
-    ck._web_tools = lambda: {"pick"}
-    assert ck.submit("tell me a joke")["ok"] and rt.apart == [] and len(a.calls) == 1
-    ck, rt = make("b - -", a, b)
     rt.writes.add("pick")
-    assert ck.submit("tell me a joke please")["ok"] and rt.apart == [] and len(a.calls) == 2
+    assert ck.submit("tell me a joke")["ok"] and rt.apart == [] and len(a.calls) == 1
 
 
 def test_after_a_failed_attempt_pick_is_asked_again_with_the_brains_that_failed(make):

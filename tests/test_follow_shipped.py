@@ -174,11 +174,6 @@ def test_an_app_the_person_changed_stays_and_one_line_says_the_shipped_one_diffe
     assert len(notes) == 1 and "calc" in notes[0] and "dock" in notes[0] and "differs" in notes[0]
 
 
-def test_an_app_that_web_text_shaped_is_never_a_copy(tmp_path, state):
-    layer, _ = start_apps(state, {"calc": app("one")})
-    layer.put_app("calc", app("one"), "brain:x", web=True)
-    layer, notes = start_apps(state, {"calc": app("one")})
-    assert layer.apps()["calc"].web and notes == []
 
 
 def test_undo_still_works_beside_an_app_follow(tmp_path, state):

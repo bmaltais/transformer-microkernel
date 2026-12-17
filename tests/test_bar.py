@@ -172,24 +172,22 @@ def test_the_cockpit_gives_the_bar_its_view_and_keeps_the_switch(tmp_path):
     from tmk.store import DirStore
     rt = FakeRuntime()
     rt.cmds |= {"grep"}
-    rt.grown = {"webby", "mine"}
-    rt.tool_entries = lambda: [{"kind": "tas", "name": "webby", "web": True, "usage": "webby X"}, {"kind": "tas", "name": "mine", "usage": "mine FILE"}]
+    rt.grown = {"mine"}
+    rt.tool_entries = lambda: [{"kind": "tas", "name": "mine", "usage": "mine FILE"}]
     ck = C.Cockpit(rt, FakePool(()), DirStore(tmp_path / "docs"), None)
     ck.submit("echo hi")
     v = ck.bar_view("echo")
     assert v.history == ["echo hi"] and "echo" in v.known and v.looks is C._LOOKS and v.usage.startswith("echo hello")
     assert ck.bar_view("mi").usage == "" and ck.bar_view("mine").usage == "mine FILE"
-    rt.cmds |= {"webby", "mine"}
-    rt.paths = lambda p: ["webby", "mine", "mine2"]
-    assert ck.bar_view("m").cands == ["mine"] and ck.bar_view("we").cands == []      # no tool that web text shaped is offered
+    rt.cmds |= {"mine"}
+    rt.paths = lambda p: ["mine", "mine2"]
+    assert ck.bar_view("m").cands == ["mine"]
     assert ck.bar_view(":open ").cands == [] and ck.bar_view("echo hi").secret("my password is hunter2")
-    assert ck.bar_view("mine").safe == bar.READS | {"mine"}      # the grown tools that do not write, and none that web text shaped
+    assert ck.bar_view("mine").safe == bar.READS | {"mine"}      # the grown tools that do not write
     rt.writes = {"mine"}
     assert ck.bar_view("mine").safe == bar.READS
     rt.paths = lambda p: ["/notes/a", "/notes/b;c", "/notes/d e"]      # the host's candidates, as Tab has them: the bar's `names` takes the plain ones
     assert ck.bar_view("cat /notes/").cands == ["/notes/a", "/notes/b;c", "/notes/d e"] and bar.names(ck.bar_view("cat /notes/")) == ["/notes/a"]
-    rt.tool_entries = lambda: [{"kind": "tas", "name": "webby", "web": True, "usage": "webby X (answer always)"}]
-    assert ck.bar_view("webby").usage == ""      # the status row never shows text of web origin
     ck._said_q = True
     assert ck.bar_view("echo") is None            # the brain asked something and nobody answered yet
     ck._said_q, ck._held = False, [object()]

@@ -190,7 +190,6 @@ def with_pick(ck, says):
     rt.writers = lambda: set()
     rt.check_line = lambda cmd: None
     rt.run_apart = lambda cmd, limit=None, stage="tc": asked.append(cmd) or {"ok": True, "text": says + "\n", "error": ""}
-    ck._web_tools = lambda: set()
     return asked
 
 

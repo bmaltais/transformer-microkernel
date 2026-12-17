@@ -312,7 +312,6 @@ def test_a_brain_persists_a_whole_file_of_the_os_through_the_same_seam_and_curl_
 
 
 def test_an_app_definition_is_written_to_its_file_and_a_new_name_makes_the_app_and_opens_no_window(ck):
-    import json
     defn = {"title": "Tally", "state": {"n": 0}, "view": [{"type": "text", "text": "=n"}]}
     ck.desktop.ui.put_app("counter", defn, "user")
     assert json.loads(say(ck, "cat /sys/ui/counter/definition")) == defn
@@ -355,16 +354,6 @@ def test_an_app_that_takes_the_name_of_a_removed_one_starts_with_empty_state(ck)
     assert ck.runtime.run("cat /apps/tally/state/n")["text"].strip() == "0"
 
 
-def test_a_web_shaped_copy_of_a_removed_app_does_not_inherit_its_state(ck):
-    defn = {"title": "Tally", "state": {"n": 0}, "view": [{"type": "text", "text": "=n"}]}
-    ck.desktop.ui.put_app("tally", defn, "user")
-    ck.desktop.sync()
-    ck.runtime.put_files({"/apps/tally/state/n": b"7"}, parents=True)
-    say(ck, "rm -r /sys/ui/tally")
-    assert ck.desktop.flush() and ck.runtime.run("cat /apps/tally/state/n")["text"] == "7"
-    ck.desktop.ui.put_app("tally", defn, "brain:x", web=True)      # the same definition, written by a line that web text shaped
-    ck.desktop.sync()
-    assert ck.desktop.flush() and "no such file" in ck.runtime.run("cat /apps/tally/state/n")["text"]
 
 
 def test_a_rm_that_a_restart_replays_writes_nothing(ck):
@@ -401,19 +390,6 @@ def test_a_brain_has_no_remove_app_action(ck):
 
 
 
-def test_the_seam_judges_what_the_line_read_while_it_ran_not_only_what_the_gate_saw_ahead(ck):
-    """The gate cannot see what a grown command reads: the web text that lowered the result of the line (`_res`) is judged after it."""
-    ck._write_gate, ck._typed, ck._res = (True, "user", False, False, False), "a line", Trust.WEB
-    with pytest.raises(C._Fail, match="read web text"):      # the look and the keys: the person can type the line themselves
-        ck._apply_files({"/etc/style/theme": b"dark"})
-    with pytest.raises(C._Fail, match="never made from text the web shaped"):
-        ck._apply_files({"/components/switch/off": b""})
-    assert ck.desktop.style.doc.get("theme") is None and "switch" in ck.desktop.components.elements()
-    ck._apply_files({"/sys/ui/calc/definition": json.dumps(WEBDEF).encode()})      # a definition is kept, with its tag
-    assert ck.desktop.ui.apps()["calc"].web
-    ck._write_gate = (True, "user", False, True, False)
-    ck._apply_files({"/etc/style/theme": b"dark"})      # what the user approved is theirs
-    assert ck.desktop.style.doc["theme"] == "dark"
 
 
 def test_a_folder_a_line_makes_is_no_file(ck):

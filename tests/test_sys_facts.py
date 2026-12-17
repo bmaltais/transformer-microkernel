@@ -226,18 +226,6 @@ def test_a_path_binding_and_a_file_read_for_a_request_judge_alike(ck):
         ck.read_text("/home/note.txt")
 
 
-def test_what_exposes_the_brains_and_the_users_hosts_is_not_given_to_an_app_that_web_text_shaped(ck):
-    ck.gate.brainlog.open("claude", "turn", 1, "list files")
-    data = {"c": "tmk.calls", "r": "tmk.requests", "n": "tmk.net", "t": "tmk.telemetry"}
-    view = [{"type": "text", "text": "=str(t.tools)"}]
-    ck.desktop.ui.put_app("clean", {"title": "c", "data": data, "tick": 250, "view": view}, "user")
-    ck.desktop.ui.put_app("webby", {"title": "w", "data": data, "tick": 250, "view": view}, "brain:claude", web=True)
-    clean, webby = ck.desktop.open("clean"), ck.desktop.open("webby")
-    assert wait_for(lambda: ck.desktop._wins[clean].inst.data.get("c") and ck.desktop._wins[clean].inst.data.get("n"), 3), ck.desktop._wins[clean].inst.data
-    assert wait_for(lambda: ck.desktop._wins[webby].inst.data.get("t") is not None, 3)
-    assert [ck.desktop._wins[webby].inst.data.get(k) for k in "crn"] == [None, None, None]
-    assert ck.desktop._wins[clean].inst.data["r"] is not None
-    assert ck.desktop.sources.read(["tmk.telemetry"])["tmk.telemetry"] is not None
 
 
 def test_a_line_reads_the_private_facts_only_on_the_users_own_act(ck):
@@ -273,12 +261,6 @@ def test_a_state_changing_line_runs_no_producer(ck):
     assert "net.json" in say(ck, "ls /sys").split()
 
 
-def test_changes_by_a_web_shaped_layer_change_are_labelled_web(ck):
-    ck.desktop.ui.put_app("plain", {"title": "p", "view": [{"type": "text", "text": "x"}]}, "user")
-    assert ck.facts.read("changes", False)[1] is None
-    ck.desktop.ui.put_app("webby", {"title": "w", "view": [{"type": "text", "text": "x"}]}, "brain:claude", web=True)
-    obj, low = ck.facts.read("changes", False)
-    assert low == Trust.WEB and obj, obj
 
 
 def test_the_shipped_brains_app_draws_the_scores_fact_and_keeps_the_trust_of_the_owner(ck):

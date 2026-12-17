@@ -93,15 +93,11 @@ def trust_of_picture(w):
     return next(t for _, text, t in reversed(w.ck._recent) if text.startswith("use pad:"))
 
 
-def looked(w, brain, page, ui, *lines, web=False, vision=True):
+def looked(w, brain, page, ui, *lines, vision=True):
     """The person's page has the face open; the brain `use`s it with `lines` and then says it is done: (the pictures the second question carried, the output of the use)."""
     w.ui.put_app("pad", PAD, "user")
     desk_page(page, ui, (1100, 900))
     wid = opened(page, w, "pad")
-    if web:      # another window is made of web text: the desktop in the picture holds it (an app web text shaped has no face, and a `use` of it is held)
-        w.ui.put_app("webby", {"title": "Webby", "view": [{"type": "text", "text": "from the web"}]}, "user", web=True)
-        w.desk.open("webby")
-        page.wait("document.querySelectorAll('.tmk-app').length >= 2", what="the second window")
     wait_until(lambda: w.desk.scene_view(), 5)
     brain.vision = vision
     brain.replies = [reply(use(*lines)), reply(say="done")]
@@ -135,12 +131,6 @@ def test_a_brain_that_sees_gets_the_window_and_a_control_as_pictures_of_their_si
     assert wait_until(lambda: [x["id"] for x in w.desk.scene_view()["wins"]] == [x["id"] for x in scene["wins"]], 5)      # (the test window came and went; the person's windows are the same)
 
 
-@marked
-def test_a_picture_of_the_whole_desk_is_the_size_of_the_persons_page_and_a_window_of_web_text_in_it_says_so(eyes, page):
-    w, ui, brain = eyes
-    _, got, trust, _ = looked(w, brain, page, ui, "{shot desk}", web=True)
-    assert [size_of(a.data) for a in got if a.mime == "image/png"] == [(1100, 900)]      # the page the person has (the viewport of desk_page), as the scene said its area
-    assert trust == Trust.WEB      # what is in the picture is web text: the answer says so as the text of the window does
 
 
 @marked
@@ -229,7 +219,7 @@ def test_a_window_that_covers_the_target_in_the_copy_is_not_in_its_picture(eyes,
         return real_clip(p, want)
     monkeypatch.setattr(shot, "_place", place)
     monkeypatch.setattr(shot, "_clip", clip)
-    _, got, _, _ = looked(w, brain, page, ui, "{shot}", web=True)
+    _, got, _, _ = looked(w, brain, page, ui, "{shot}")
     assert [size_of(a.data) for a in got if a.mime == "image/png"] and [f"win-{of}" for of, _ in seen] == [top for _, top in seen] != []      # the target is what is at its middle
 
 

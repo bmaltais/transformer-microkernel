@@ -383,7 +383,7 @@ def test_app_dir_installs_the_folder_an_edit_changes_the_open_window_and_undo_go
     w = world
     assert w.ck.submit(f":app {counter}")["ok"] and "counter 1.0.0: 17 tests pass, installed" in said(w)
     entry = w.ui.apps()["counter"]
-    assert entry.by == "user" and not entry.web and same_json(entry.definition, load(counter, P.DEV).definition)
+    assert entry.by == "user" and same_json(entry.definition, load(counter, P.DEV).definition)
     assert w.ui.keys()["f8"] == "app:counter"
     wid = window(w, "counter")["win"]
     w.press(wid, "+")

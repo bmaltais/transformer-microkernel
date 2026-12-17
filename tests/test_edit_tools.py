@@ -268,26 +268,26 @@ def test_the_description_of_the_tools_follows_edit_tools_in_one_step_and_the_key
     """#15: user-code.tmk says what is live after the one swap (a removed tool gone, a renamed one with its usage under the new name, a replaced one
     with the new usage), the changelog says who and what; a rename keeps every key of the entry and a replacement none; a failed edit changes nothing."""
     _reset(rt, start)
-    marked = [{**e, "usage": f"{e['name']} FILE", "origin": "o", "web": True} if e["name"] == "htop" else e for e in start]
+    marked = [{**e, "usage": f"{e['name']} FILE", "origin": "o", "future": [1]} if e["name"] == "htop" else e for e in start]
     assert rt.swap_tools(marked)["ok"]
     v3 = 'int htop2() { puts("v3"); return 0; }'
-    r = rt.edit_tools([("rename", "htop", "top"), ("remove", "keep"), ("build", "htop2", v3, "htop2 -x", {"web": True})], by="brain:a")
+    r = rt.edit_tools([("rename", "htop", "top"), ("remove", "keep"), ("build", "htop2", v3, "htop2 -x", {"future": [1]})], by="brain:a")
     assert r["ok"], r
     man, usage = _described(rt.state)
     assert usage == {"top": "top FILE", "htop2": "htop2 -x"}
     assert (man.changelog[0].proposed_by, man.changelog[0].reason) == ("brain:a", "renamed the tool htop to top; removed the tool keep; replaced the tool htop2")
     by_name = {e["name"]: e for e in rt.tool_entries()}
-    assert {k: by_name["top"][k] for k in ("usage", "origin", "web", "renamed")} == {"usage": "top FILE", "origin": "o", "web": True, "renamed": True}
+    assert {k: by_name["top"][k] for k in ("usage", "origin", "future", "renamed")} == {"usage": "top FILE", "origin": "o", "future": [1], "renamed": True}
     assert {k: v for k, v in by_name["htop2"].items() if k not in ("frame", "generation")} == {
-        "kind": "tas", "name": "htop2", "source": v3, "usage": "htop2 -x", "web": True}
+        "kind": "tas", "name": "htop2", "source": v3, "usage": "htop2 -x", "future": [1]}
     assert _out(rt, "top") == "old\n" and _out(rt, "htop2") == "v3\n"
     before = man.encode()
     monkeypatch.setattr(RT, "resplice_live", lambda live: (_ for _ in ()).throw(RuntimeError("boom")))
     assert not rt.edit_tools([("remove", "top")], by="brain:a")["ok"]            # a failed swap: the old tools and their description
     monkeypatch.undo()
     assert _described(rt.state)[0].encode() == before and rt.tools() == {"top", "htop2"}
-    again = rt.edit_tools([("build", "htop2", V3, "htop2")])                      # a replacement the web did not shape: no tag, no key of the old entry
-    assert again["ok"] and "web" not in {e["name"]: e for e in rt.tool_entries()}["htop2"]
+    again = rt.edit_tools([("build", "htop2", V3, "htop2")])                      # a replacement keeps no key of the old entry
+    assert again["ok"] and "future" not in {e["name"]: e for e in rt.tool_entries()}["htop2"]
     _reset(rt, start)
 
 
