@@ -2,7 +2,6 @@
 it runs, a held group is approved as one change of the tools, a policy that forbids building forbids all three, the sources that a prompt
 quotes are scrubbed and carry their trust, a pin keeps its label through a rename, and what is printed has its author's trust. Fakes for
 the runtime and the brains: no engine (the manifest and the keys of an entry on a real one: test_edit_tools.py)."""
-import json
 import os
 import sys
 
@@ -71,20 +70,6 @@ def test_1_a_group_of_new_builds_is_held_whole_not_one_by_one(make):
 
 
 # ---- 2. :approve of a group ---------------------------------------------------------------------------------------------------
-def test_2_approve_makes_the_held_group_one_call_as_the_brain_would_have(make):
-    ck, rt, _ = hostile(make, reply(remove("htop"), rename("htop2", "top"), build("zz", usage="zz FILE")))
-    assert ck.submit(LINE)["ok"] and rt.edit_calls == []
-    assert ck.submit(":approve")["ok"]                      # the line is ":approve": it names no command, what was held did
-    assert len(rt.edit_calls) == 1 and rt.edit_by == ["brain:b"] and rt.builds == []
-    assert [e[0] for e in rt.edit_calls[0]] == ["remove", "rename", "build"] and names(rt) == ["top", "keep", "zz"]
-    assert "web" in rt.edit_calls[0][2][4]                     # a web text shaped the build: its entry says so
-
-
-def test_2_a_command_the_line_did_not_name_is_changed_on_a_typed_line_and_held_when_web_text_is_in_the_turn(make):
-    ck, rt, _ = hostile(make, reply(remove("keep")))
-    assert ck.submit("look at the page and clean up")["ok"]
-    assert held(ck) and rt.edit_calls == [] and names(rt) == ["htop", "htop2", "keep"]      # a page in the turn: it waits for :approve, named or not
-    assert ck.submit(":approve")["ok"] and names(rt) == ["htop", "htop2"]
 
 
 def test_2_a_group_after_a_held_one_is_held_with_it_and_nothing_runs_before_the_approval(make):
@@ -128,11 +113,6 @@ def test_6_a_brain_must_give_a_usage_for_a_build_in_a_group_too(make):
     assert rt.edit_calls and rt.edit_calls[0][1][3] == ""     # the cockpit passes what the brain said; the runtime refuses it (test_edit_tools)
 
 
-def test_6_the_web_tag_goes_on_what_web_text_shaped_and_the_usage_is_the_name_alone(make):
-    ck, rt, _ = hostile(make, reply(remove("htop"), build("zz", usage="zz secret-from-the-page")))
-    assert ck.submit(LINE)["ok"] and ck.submit(":approve")["ok"]
-    build_edit = rt.edit_calls[0][1]
-    assert build_edit[3] == "zz" and build_edit[4] == {"web": True}
 
 
 def test_6_a_group_the_user_typed_for_carries_no_web_tag(make):
@@ -142,16 +122,6 @@ def test_6_a_group_the_user_typed_for_carries_no_web_tag(make):
 
 
 # ---- 7. pins and drawn UIs keep their label -------------------------------------------------------------------------------------
-def test_7_a_pin_that_web_text_drew_is_still_web_after_a_rename_and_a_pin_of_the_user_is_still_theirs(make):
-    ck, _rt = make(FakeBrain("b", []), rt=three())
-    payload = {"title": "Heat", "blocks": [{"type": "button", "label": "go", "on_click": {"run": "htop2 -a"}}]}
-    for pin in ("webby", "mine"):
-        ck.store.put(f"/ui/{pin}.json", json.dumps(payload).encode())
-    ck.gate.doc_labels.mark("/ui/webby.json", Trust.WEB)
-    assert ck.submit(":mv-cmd htop2 top")["ok"]
-    for pin in ("webby", "mine"):
-        assert "top -a" in ck.store.get(f"/ui/{pin}.json").decode()
-    assert ck.gate.doc_trust("/ui/webby.json") == Trust.WEB and ck.gate.doc_trust("/ui/mine.json") == Trust.LOCAL
 
 
 # ---- 9. the trust of what is printed ------------------------------------------------------------------------------------------------

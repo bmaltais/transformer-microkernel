@@ -11,13 +11,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_brain_roles import Brain
 from test_cockpit import FakePool, reply, run
 from test_desktop_cockpit import texts
-from test_os_files import say, web_page
+from test_os_files import say
 
 from tmk import brainlayer as BL
 from tmk import omarchy as OM
 from tmk import outcomes as OC
 from tmk.brains import AgentBrain, OpenAIBrain, read_tables
-from tmk.security import Trust
 from tmk.userfs import StateDir
 
 KEY = "KEYMARKER-0123456789abcdef"
@@ -332,15 +331,6 @@ def test_a_hook_that_writes_files_or_is_not_one_line_of_plain_words_does_not_run
     assert found(ck) == "old" and "refresh hook (scanw)" in "\n".join(texts(ck, "status"))
 
 
-def test_a_hook_shaped_by_web_text_does_not_run(hook):
-    ck = hook
-    web_page(ck)
-    refresh(ck, "scan")
-    ck.runtime.build("scanweb", SCAN.replace("scan(", "scanweb("), "scanweb", tag={"web": True})
-    refresh(ck, "scanweb")
-    ck.pool = FakePool([Brain("a", [reply(say="hi")] * 4)])
-    ck.submit("hello there one")
-    assert "no such file" in found(ck) and "refresh hook (scanweb)" in "\n".join(texts(ck, "status"))
 
 
 def test_the_output_is_cut_and_kept_across_a_restart_and_a_folder_that_cannot_be_written_is_said(tmp_path):
@@ -377,20 +367,6 @@ def test_a_vanished_brain_has_no_conversation(ck):
 
 
 # ---- the hostile page and the hands that may not -----------------------------------------------------------------------------------
-def test_the_hook_line_is_written_by_a_typed_line_or_a_brain_on_the_persons_own_act_and_never_after_web_text(hook):
-    ck = hook
-    ck.pool = FakePool([Brain("a", [reply(run("echo scan > /etc/brains/refresh"))] * 8)])
-    ck.submit("set the refresh line for me")      # a brain answering the typed line
-    assert ck.brain_registry.refresh() == "scan"
-    say(ck, "rm /etc/brains/refresh")
-    web_page(ck, refresh="scan\n")
-    ck.submit("cat /notes/page.txt; cat /notes/refresh > /etc/brains/refresh")
-    assert ck.brain_registry.refresh() == "brains_scan" and "web text shaped" in texts(ck, "error")[-1]
-    ck.pool = FakePool([Brain("a", [reply(run("cat /notes/page.txt"), run("echo scan > /etc/brains/refresh"))] * 8)])
-    ck.submit("read the page then set the refresh line")      # a brain that read web text in the turn
-    assert ck.brain_registry.refresh() == "brains_scan"
-    ck.app_event("run", "echo scan > /etc/brains/refresh", Trust.LOCAL, "clock", own=False)      # an app's clock
-    assert ck.brain_registry.refresh() == "brains_scan"
 
 
 def test_nothing_a_line_or_a_brain_writes_makes_a_found_endpoint_and_the_found_text_makes_none(hook):

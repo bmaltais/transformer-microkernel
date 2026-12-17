@@ -740,21 +740,6 @@ def test_r1_a_turn_that_replaces_its_app_ends_the_turns_after_it_and_each_turn_h
     assert turns.started == [("ask", "first plum", Trust.LOCAL)]       # the brain's answer changed the app: the rest of what the old one asked is not its
 
 
-@pytest.mark.parametrize("gap", ["scrub", "reload", "fresh reload"])
-def test_r1_the_answer_of_a_quiet_read_is_stored_and_lowers_the_app_in_one_step_or_in_neither(world, gap):
-    w = world()
-    w.ck.gate.labels.mark("/page.txt", Trust.WEB)
-    w.rt.apart_text["wc /page.txt"] = "from the web"
-    read = {"title": "R", "state": {"out": "", "f": "/page.txt"}, "on": {"start": {"do": []}, "tick": {"do": [{"run": "wc {f}", "into": "out"}]}}, "tick": 500,
-            "view": [{"type": "text", "text": "=out"}]}
-    w.ui.put_app("r", read, "user")
-    wid = w.desk.open("r")
-    again = {**read, "title": "R2", "data": {"i": "host.info"}} if gap == "fresh reload" else {**read, "title": "R2"}
-    hooks = {"scrub": lambda: w.desk.scrub(lambda v: False), "reload": lambda: (w.ui.put_app("r", again, "user"), w.desk.sync()),
-             "fresh reload": lambda: (w.ui.put_app("r", again, "user"), w.desk.sync())}
-    pause(w.ck, "peek", hooks[gap])           # the kernel has answered; the app is replaced before the answer reaches it
-    w.tick(0.6)
-    assert "web" not in w.text(wid) and w.win(wid)["trust"] == "" and "from the web" not in json.dumps(w.desk._wins[wid].inst.state)
 
 
 def test_an_open_app_that_turns_web_shaped_and_draws_the_same_is_told_so_and_a_repeat_is_not_told_again(world):

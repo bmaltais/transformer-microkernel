@@ -160,19 +160,6 @@ def test_a_tas_with_a_raw_store_is_refused_when_built_this_way_and_nothing_is_in
         ck.close()
 
 
-def test_a_tas_file_that_is_from_the_web_holds_the_build_until_approved_and_the_tool_is_web(tmp_path):
-    ck, brain = cockpit(tmp_path)
-    try:
-        rt = ck.runtime
-        rt.put_files({"/w.tas": b".tool rc7\ni32.const 7\nreturn\n"})
-        ck.gate.labels.mark("/w.tas", Trust.WEB)
-        brain.replies += [reply(build_from("rc7", "/w.tas", "rc7"))]
-        assert ck.submit("make rc7")["ok"]
-        assert "rc7" not in rt.tools() and any(e.get("cmd") == "held" for e in ck.events())
-        assert ck.submit(":approve")["ok"] and "rc7" in rt.tools()
-        assert next(e for e in rt.tool_entries() if e["name"] == "rc7").get("web") is True
-    finally:
-        ck.close()
 
 
 def test_the_action_takes_a_plain_path_in_place_of_the_source_and_never_both():
@@ -211,34 +198,12 @@ def held(ck, since=0):
 
 
 def web_state(ck):
-    """A tool that reads (`up`, built by the brain on a local turn), and a file from the web that nothing has read."""
+    """A tool that reads (`up`, built by the brain on a local turn), and two files."""
     rt = ck.runtime
     assert rt.build("cp", tool("cp"))["ok"]
     rt.put_files({"/dl/page.txt": b"from the web\n", "/mine.txt": b"mine\n"}, parents=True)
-    ck.gate.labels.mark("/dl/page.txt", Trust.WEB)
 
 
-def test_b3_a_web_file_nobody_read_no_longer_holds_the_next_build_of_a_turn_that_ran_a_tool(tmp_path):
-    ck, brain = cockpit(tmp_path)
-    try:
-        web_state(ck)
-        brain.replies += [more(build_c("up", UP), run("up a")), reply(build_c("up2", UP.replace("up", "up2")))]
-        assert ck.submit("build two tools")["ok"]
-        assert not held(ck) and {"up", "up2"} <= ck.runtime.tools(), [e.get("text") for e in held(ck)]
-    finally:
-        ck.close()
-
-
-def test_b3_reading_that_web_file_in_the_tool_does_hold_the_next_build_and_says_which_file(tmp_path):
-    ck, brain = cockpit(tmp_path)
-    try:
-        web_state(ck)
-        brain.replies += [more(run("cp /dl/page.txt /copy.txt")), reply(build_c("up", UP))]
-        assert ck.submit("copy it, then build")["ok"]
-        assert "up" not in ck.runtime.tools() and held(ck)
-        assert "/dl/page.txt" in "\n".join(e["text"] for e in held(ck)) and ck.gate.labels.of("/copy.txt") == Trust.WEB
-    finally:
-        ck.close()
 
 
 def test_b4_an_open_window_with_fetched_data_no_longer_holds_a_tool_run_or_the_next_build(tmp_path):
@@ -256,14 +221,6 @@ def test_b4_an_open_window_with_fetched_data_no_longer_holds_a_tool_run_or_the_n
         ck.close()
 
 
-def test_b5_a_writer_tool_typed_by_the_person_labels_its_file_web_only_when_it_really_read_the_web_file(tmp_path):
-    ck, _brain = cockpit(tmp_path)
-    try:
-        web_state(ck)
-        assert ck.submit("cp /mine.txt /m1.txt")["ok"] and ck.gate.labels.of("/m1.txt") == Trust.LOCAL       # a web file elsewhere is none of its business
-        assert ck.submit("cp /dl/page.txt /m2.txt")["ok"] and ck.gate.labels.of("/m2.txt") == Trust.WEB
-    finally:
-        ck.close()
 
 
 def test_the_scopes_still_hold_a_grown_tool_to_the_files_it_may_read_for_a_brain(tmp_path):
@@ -278,22 +235,6 @@ def test_the_scopes_still_hold_a_grown_tool_to_the_files_it_may_read_for_a_brain
     assert not P.check_line(P.DEV, "up x", tools=["up"]).writes
 
 
-def test_the_watch_hears_a_file_and_a_listing_that_web_text_made_and_taints_the_line_once(tmp_path):
-    from tmk.gate import Watch
-    from tmk.security import Labels
-    store = DirStore(tmp_path / "w")
-    labels, names = Labels(store), Labels(store, "/sys/names.json")
-    labels.mark("/dl/page.txt", Trust.WEB)
-    names.mark("/d/zq1", Trust.WEB)
-    labels.mark("/dl/page.txt", Trust.WEB)
-    w = Watch(labels, False, names=names)
-    w.read("/mine.txt"), w.read("/e", True)
-    assert not w.tainted and not w.web_read
-    w.write("/out")
-    w.read("/d", True)
-    assert w.tainted and w.web_read == "/d" and labels.of("/out") == Trust.WEB      # what it wrote before it read is web too
-    w.read("/dl/page.txt")
-    assert w.web_read == "/d"
 
 
 # ---- 3. one retry at the build budget ---------------------------------------------------------------------------------------------------------------

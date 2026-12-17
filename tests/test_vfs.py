@@ -847,7 +847,7 @@ def test_host_helpers(store):
     assert v.read_file("/home/u/a/b.txt") == b"hello" and v.exists("/home/u/a") and not v.exists("/nope")
     assert v.listing("/home/u/a") == [("b.txt", 1, 5)] and v.listing("/home/u") == [("a", 2, -1)] and v.listing("/home/u/a/b.txt") is None
     assert v.listing("/nope") is None and v.folders() == ["/home", "/tmp", "/home/u", "/home/u/a"]
-    assert v.absent(["/home/u", "/x", "/home/u/a/c", "/"]) == {"/x", "/home/u/a/c"}
+    assert not v.exists("/x") and not v.exists("/home/u/a/c") and v.exists("/")
     v.write_file("/home/u/a/b.txt", b"x" * 300_000)
     assert v.read_file("/home/u/a/b.txt") == b"x" * 300_000
     v.write_file("/home/u/a/b.txt", b"")
@@ -1146,7 +1146,7 @@ def test_random_valid_ops_agree_with_a_dict_of_bytes_through_turns_and_rollbacks
         for p, data in files.items():
             assert v.read_file(p) == data, p
         assert v.total == sum(map(len, files.values())) and v.count == len(files) + len(dirs)
-        assert {p for p in v.absent([*files, *dirs, "/nope"])} == {"/nope"}
+        assert all(v.exists(p) for p in [*files, *dirs]) and not v.exists("/nope")
 
     for step in range(500):
         op = rnd.choice(["write"] * 6 + ["trunc", "unlink", "mkdir", "rename", "frename", "begin", "rollback"])

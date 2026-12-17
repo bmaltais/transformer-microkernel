@@ -18,9 +18,9 @@ before any of that part's stages runs or opens (the parts before it have run): `
 `line_effects` still calls it opaque, since only the host's count of its bytes says it is too long.
 Paths are resolved as namei() does: '.' and '..' and '//' are lexical, '..' stops at the root. A path that
 walks through something missing makes the operation fail, so the lexical result is always a superset of what can really change.
-`ls`, `stat` and `cd` only look: their paths are `Effects.listed`, not `reads` (a scope binds both, a label taints only what is read).
+`ls`, `stat` and `cd` only look: their paths are `Effects.listed`, not `reads` (a scope binds both).
 What cannot be known is said, never guessed: `opaque` (a line the model does not cover) is refused under a narrow scope, a grown tool
-`opens` any path (a scope treats that as a read of "/", a label hears of each file it really opens: `gate.Watch.read`) (and, when its frame opens a file for writing, removes or moves one, writes "anywhere": `Effects.writer`), a command the kernel does not have may be grown by the evolver and counts as code.
+`opens` any path (a scope treats that as a read of "/") (and, when its frame opens a file for writing, removes or moves one, writes "anywhere": `Effects.writer`), a command the kernel does not have may be grown by the evolver and counts as code.
 
 Not covered here (the wiring in tmk/gate.py decides): the host-side `curl`, which the cockpit answers before the kernel sees it."""
 
@@ -537,13 +537,11 @@ class Effects:
     opaque: str                 # why the effects are NOT fully known ("" = known)
     cwd: tuple[str, ...]        # where the shell may stand after the line; () = not known (a line removed the folder it was in)
     splice: bool = False        # a frame in the output may be spliced: the kernel runs tas or persist, or the host's reading says so
-    listed: tuple[str, ...] = ()    # paths it only looks at (ls, stat, cd): names, kinds and sizes, never content. Scopes bind them, labels do not
+    listed: tuple[str, ...] = ()    # paths it only looks at (ls, stat, cd): names, kinds and sizes, never content. Scopes bind them
     used: tuple[str, ...] = ()      # the grown tools it runs: what one prints is as trusted as what it was built from
     writer: bool = False        # it runs a grown tool that may change files (tas.writes_files): where is not known, the VFS holds it to the scopes
-    names: tuple[str, ...] = ()     # folders and paths whose names it may print (ls, stat, and pwd: where the shell stands): web text can have chosen them
     unknown: tuple[str, ...] = ()   # the words it runs as a command that no builtin and no grown tool answers to (each is also why `code` is set)
-    removes: tuple[str, ...] = ()   # the paths of `writes` that only an `rm` names: no content is written there, so a web line labels nothing for them (the VFS tells the watch of a removal)
-    opens: bool = False         # it runs a grown tool, which opens any path it likes: the scopes treat that as a read of "/", the labels hear of each file it really opens (`gate.Watch.read`)
+    opens: bool = False         # it runs a grown tool, which opens any path it likes: the scopes treat that as a read of "/"
 
 
 class _Eval:
@@ -554,8 +552,7 @@ class _Eval:
         self.cwd = frozenset(norm(c) for c in cwd)    # the places the shell may stand; empty = not known
         self.tools, self.dirs = frozenset(tools), None if dirs is None else frozenset(norm(d) for d in dirs)
         self.writers, self.writer = frozenset(writers), False
-        self.reads, self.listed, self.writes, self.added, self.removed, self.used, self.names, self.unknown = set(), set(), set(), set(), set(), set(), set(), set()
-        self.stored = set()      # what a line writes in any way but `rm`
+        self.reads, self.listed, self.writes, self.added, self.removed, self.used, self.unknown = set(), set(), set(), set(), set(), set(), set()
         self.code, self.splice, self.opaque, self.opens = False, False, "", False
 
     def stop(self, why):
@@ -607,16 +604,10 @@ class _Eval:
                 self.reads |= self.at(w)
             for w in _LISTS[cmd](a) if cmd in _LISTS else ():
                 self.listed |= self.at(w)
-                self.names |= self.at(w)
-            if cmd == "pwd":
-                if self.cwd:
-                    self.names |= self.cwd
-                else:
-                    self.stop("pwd while the current folder is not known")
+            if cmd == "pwd" and not self.cwd:
+                self.stop("pwd while the current folder is not known")
             made = {p for w in writes for p in self.at(w)}
             self.writes |= made
-            if cmd != "rm":
-                self.stored |= made
             if cmd == "mkdir":
                 self.added |= made
             elif cmd == "rm":
@@ -648,7 +639,6 @@ class _Eval:
                 self.reads |= self.at(redir_in)
             if i == len(stages) - 1 and redir_out is not None:
                 self.writes |= self.at(redir_out)
-                self.stored |= self.at(redir_out)
             self.stage(argv)
             if i == len(stages) - 1 and redir_out is not None:
                 self.keep(before)
@@ -677,7 +667,7 @@ def line_effects(line: str, cwd="/", tools=(), dirs=None, writers=()) -> Effects
             if then:
                 ev.keep(before)
     return Effects(tuple(sorted(ev.reads)), tuple(sorted(ev.writes)), ev.code or ev.splice, ev.opaque, tuple(sorted(ev.cwd)), ev.splice,
-                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.names)), tuple(sorted(ev.unknown)), tuple(sorted(ev.removed - ev.stored)), ev.opens)
+                   tuple(sorted(ev.listed)), tuple(sorted(ev.used)), ev.writer, tuple(sorted(ev.unknown)), ev.opens)
 
 
 BUILDS = ("tc", "tas", "persist", "post")      # commands that compile, splice or test code: never beside a turn that waits for a brain

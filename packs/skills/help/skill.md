@@ -3,7 +3,6 @@ name: help
 when: help, how do I: questions about tmk itself: :verbs, keys, shortcuts, undo, revert, approval, trust, pins, security, network, memory, budget (not about making something new)
 ---
 :approve       run what was held because web text shaped it (shown above); any other line drops it, and so does :no
-:trust PATH    the file, folder, note or pin at PATH and under it is yours again (it was labelled as from the web)
 :policy        the profile that limits a brain
 /sys/NAME.json   the facts of the OS (scores layers calls stats telemetry brains apps changes evolution requests net): cat reads them. The apps brains, layers, calls and telemetry draw them (F4, F5, F2; :app calls)
 Type a command (ls -al, cat f), plain English, or ! to force the kernel and ? to force a brain.

@@ -455,8 +455,7 @@ class Evolution:
     # -------------------------------------------------------------- cases
     def _trace_cases(self, name):
         """(the cases, why some were left out): the commands of the trace that ran the tool, each with the lines before the last use (they set the
-        files up), most recent last. Left out: a record that web text shaped (its trust is under MODEL) and a case whose lines read a file
-        labelled as from the web: what the tool printed on such a file would become what a candidate must print."""
+        files up), most recent last. Left out: a record that web text shaped (its trust is under MODEL) and a case whose lines read a window that shows web text."""
         out, seen, web = [], set(), ""
         for r in self.trace.using(name):
             used = [i for i, ln in enumerate(r["cmds"]) if calls([ln], name)]

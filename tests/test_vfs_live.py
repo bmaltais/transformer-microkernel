@@ -438,7 +438,7 @@ def test_the_runtime_opens_a_fat_state_without_reading_a_chunk_and_answers_from_
         assert len(rows) == len([p for p in want if p.count("/") == 2]) + 2
         assert rows[N255]["size"] == len(want[f"/home/{N255}"]) and rows["big.txt"]["size"] == len(want["/home/big.txt"]) and rows["d1"]["type"] == "dir"
         assert rt.details("/home/big.txt") == [{"name": "big.txt", "type": "file", "size": len(want["/home/big.txt"])}]
-        assert rt.paths("/home/d1/") == [f"/home/d1/{N16}", f"/home/d1/{N100}"] and rt.absent(["/home/f003", "/home/f005", "/nope"]) == {"/home/f003", "/nope"}
+        assert rt.paths("/home/d1/") == [f"/home/d1/{N16}", f"/home/d1/{N100}"] and [p for p in ("/home/f003", "/home/f005", "/nope") if not rt.shell.sh.vfs.exists(p)] == ["/home/f003", "/nope"]
         assert rt.run("cd /home/d1")["text"] == "" and rt.cwd() == "/home/d1"
         assert count_reads == []                                                  # nothing above read a chunk
         # a copy of the state brings the chunks: links where the file system has them

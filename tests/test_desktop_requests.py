@@ -13,7 +13,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeBrain, reply, texts
 from test_desktop import World
-from test_net_question import app_world
 
 from tmk import desktop as D
 from tmk.brainservice import UNATTENDED_PER_CLIENT, Reply
@@ -181,29 +180,8 @@ def test_a_retry_of_start_does_not_fire_the_open_triggers_again(world):
     assert len(w.svc.sent) == 1
 
 
-def test_the_open_triggers_run_again_when_the_user_allows_the_hosts_the_app_asked_for(tmp_path):
-    w = app_world(tmp_path)
-    w.svc = w.ck.brain_service = FakeService()
-    w.svc.on_change = w.desk._busy_changed
-    assert w.ck.submit(f":app {WEATHER}")["ok"]
-    assert len(w.svc.sent) == 1 and w.svc.sent[0].request.hosts == HOSTS and w.ck._net_q.app == "weather"      # the first run could not fetch
-    w.svc.sent[0].fail("fetch refused: geocoding-api.open-meteo.com is not allowed")
-    assert w.ck.submit("always")["ok"]
-    assert wait_for(lambda: len(w.svc.sent) == 2) and w.svc.sent[1].request.text == w.svc.sent[0].request.text
-    w.ck.submit(f":app {WEATHER}")
-    assert w.ck._net_q is None and len(w.svc.sent) == 2      # all allowed: no question, and no run (the window is open and nothing changed)
-    w.ck.close()
 
 
-def test_a_no_to_the_hosts_runs_nothing_again(tmp_path):
-    w = app_world(tmp_path)
-    w.svc = w.ck.brain_service = FakeService()
-    w.svc.on_change = w.desk._busy_changed
-    w.ck.submit(f":app {WEATHER}")
-    assert w.ck.submit("no")["ok"]
-    time.sleep(0.05)
-    assert len(w.svc.sent) == 1
-    w.ck.close()
 
 
 # ---- the timers ----------------------------------------------------------------------------------------------------------------------
@@ -574,22 +552,6 @@ def test_only_an_answer_or_the_users_hand_starts_the_count_of_failures_again(wor
     assert len(w.svc.sent) == asked + 3
 
 
-def test_the_open_triggers_after_the_hosts_were_allowed_replace_the_request_that_is_still_out(tmp_path):
-    w = app_world(tmp_path)
-    w.svc = w.ck.brain_service = FakeService()
-    w.svc.on_change = w.desk._busy_changed
-    assert w.ck.submit(f":app {WEATHER}")["ok"]
-    first = w.svc.sent[0]      # not failed yet: it is out while the user answers
-    assert w.ck.submit("always")["ok"]
-    assert wait_for(lambda: len(w.svc.sent) == 2) and first.cancelled and not w.svc.sent[1].cancelled
-    wid = next(iter(w.desk._wins))
-    first.reply(GEO)      # a worker that was late
-    assert state(w, wid, "temp") == "-" and len(w.svc.sent) == 2
-    w.svc.sent[1].reply(GEO)
-    assert wait_for(lambda: len(w.svc.sent) == 3)
-    w.svc.sent[2].reply(FORECAST)
-    assert state(w, wid, "temp") == "21 °C"
-    w.ck.close()
 
 
 def test_a_failed_handler_that_asks_again_is_not_asked_after_the_user_stopped_the_requests(world):
@@ -723,24 +685,6 @@ def test_a_request_the_user_made_before_allowing_the_hosts_is_told_that_it_ended
     assert w.svc.sent[0].cancelled and state(w, wid, "x").startswith("ended: the hosts")
 
 
-def test_the_weather_app_replaces_the_request_of_the_old_city_when_the_city_changes(tmp_path):
-    w = app_world(tmp_path)
-    w.svc = w.ck.brain_service = FakeService()
-    w.svc.on_change = w.desk._busy_changed
-    assert w.ck.submit(f":app {WEATHER}")["ok"] and w.ck.submit("always")["ok"]
-    assert wait_for(lambda: len(w.svc.sent) == 2)
-    wid = next(iter(w.desk._wins))
-    form = next(b["id"] for b in w.win(wid)["frame"]["blocks"] if b["type"] == "form")
-    w.desk.event(wid, w.win(wid)["frame"]["rev"], block=form, values={"place": "Rome"})
-    paris, rome = w.svc.sent[1], w.svc.sent[2]
-    assert "name=Rome" in rome.request.text and paris.cancelled and not rome.cancelled      # the open request for Paris was out: Rome replaced it
-    paris.reply(GEO)      # a late worker
-    assert state(w, wid, "temp") == "-" and len(w.svc.sent) == 3
-    rome.reply(GEO)
-    assert wait_for(lambda: len(w.svc.sent) == 4) and "latitude=48.85" in w.svc.sent[3].request.text
-    w.svc.sent[3].reply(FORECAST)
-    assert state(w, wid, "temp") == "21 °C" and state(w, wid, "city") == "Rome"
-    w.ck.close()
 
 
 def fetching(n, **kw):

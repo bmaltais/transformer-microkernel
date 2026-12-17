@@ -662,7 +662,7 @@ class Runtime:
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ..., "exit": the line's exit status}.
         An aborted line was rolled back: it never happened, and says so: its exit status is 124 (token or time limit) or 130 (cancelled), `text` one reason line. ValueError for a line the kernel would refuse (over LINE_MAX bytes).
         `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True}).
-        `watch` (gate.Watch): its write(path) and move(old, new) are called by the VFS before a file changes; an exception refuses the change.
+        `watch` (gate.Watch): its write(path), move(old, new) and remove(path) are called by the VFS before a file changes; an exception refuses the change.
         `before_retry`: a line cut off at the usual limit that runs tc or a grown tool runs once more with a build step's budget, but only for a caller that gives this: it
         is called before the second run and must put back whatever the line changed outside the VFS (which the abort rolled back itself), so the line happens once. A caller
         with no such state to reset, or one that must not pay twice (an :evolve case), runs the line once."""
@@ -1260,18 +1260,6 @@ class Runtime:
         """The folders the files hold (absolute paths, "/" among them), from the cached listing that every state-changing line refreshes."""
         with self._st:
             return frozenset(self._dirs) | {"/"}
-
-    def absent(self, paths):
-        """The absolute paths the files no longer hold, from the host's files (no tokens, no turn); None when they cannot be asked (the runtime
-        is closed). The gate drops the label of a path that is gone, so a wrong answer must never say gone for a file that is there: when in
-        doubt, None."""
-        try:
-            with self._op("absent"):
-                vfs = self.shell.sh.vfs
-                with vfs.unscoped():
-                    return vfs.absent(paths)
-        except (OSError, RuntimeError, ValueError, EOFError):
-            return None
 
     def names(self, folder):
         """The entries of a folder (a folder with a closing /) as a brain may be shown them, from the cached listing: [] when the policy

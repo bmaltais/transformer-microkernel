@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import prompt_text as PT
 from test_cockpit import FakeBrain, outcomes, reply
 from test_desktop import tiny
-from test_desktop_cockpit import texts, web_page
+from test_desktop_cockpit import texts
 from test_see_window import world  # noqa: F401
 
 from tmk import apps as A
@@ -115,11 +115,6 @@ def test_a_refused_use_does_nothing_at_all(world):  # noqa: F811
     assert "no installed app called nope" in brain.calls[1][1] and w.desk.names() == {"life"} and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
     w.ck.app_event("ask", "do it", Trust.LOCAL, "life")                              # a request of an app is no line of the user's
     assert "nothing was changed" in brain.calls[3][1] and (inst(w).state, inst(w).size, inst(w).frame()["rev"]) == before
-    held = life_world(world, FakeBrain("b", [reply(use("[Arm]"))]))
-    web_page(held)
-    assert held.ck.submit("test the life window")["ok"] and held.ck._held and not said(held)      # web text shaped it: held, not done
-    held.ck.submit(":approve")
-    assert said(held) and inst(held).state["armed"] is False      # approved: the `:approve` line names no app, the held `use` is done on a test window, and the person's is as it was
 
 
 def test_words_that_invent_what_the_app_got_wait_beyond_ten_seconds_and_an_app_that_is_being_tested_is_refused(world):  # noqa: F811

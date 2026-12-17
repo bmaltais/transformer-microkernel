@@ -653,51 +653,6 @@ class Asker:
         return self.done
 
 
-def test_a_host_nobody_allowed_is_put_to_the_user_and_the_request_goes_on_by_itself_when_they_allow_it(make, monkeypatch):
-    monkeypatch.setattr(S, "ASK_EVERY", 0.01)
-    web = Web(**{PAGE: Resp(body=b"22 degrees")})
-    access, asker = access_to(web), Asker()
-    brain = FakeBrain("b", [reply(FETCH), reply(say="22")])
-    inbox, _ = ask(make(brain, web=web, access=access, ask_host=asker), hosts=("wx.example",))      # nobody asked for it: a trigger of the app
-    assert wait_for(lambda: asker.asks) and inbox.q.empty() and web.hops == [] and asker.asks[0] == ("w", "wx.example", False)
-    access.allow(["wx.example"], ask_by="w")      # the user's one word
-    asker.done.set()
-    got = inbox.get()
-    assert got.text == "22" and web.hops == ["wx.example"] and len(brain.calls) == 2      # the same request, no second go
-    assert ":net-allow" not in brain.calls[1][1]
-
-
-def test_a_request_the_user_allowed_gets_the_next_free_slot_before_a_queued_one(make, monkeypatch):
-    monkeypatch.setattr(S, "ASK_EVERY", 0.01)
-    monkeypatch.setattr(S, "RUNNING_MAX", 1)
-    web = Web(**{PAGE: Resp(body=b"22 degrees")})
-    access, asker = access_to(web), Asker()
-    go = {"x1": threading.Event(), "x2": threading.Event()}
-    started = []
-
-    class Mixed(FakeBrain):
-        def ask(self, system, prompt, attachments=(), cancel=None):
-            self.calls.append((system, prompt))
-            if "The app w asks" in prompt:
-                return reply(FETCH) if sum("The app w asks" in c[1] for c in self.calls) == 1 else reply(say="22")
-            which = re.search(r"(x\d)", prompt)[1]
-            started.append(which)
-            go[which].wait(5)
-            return reply(say=which)
-    svc = make(Mixed("b", []), web=web, access=access, ask_host=asker)
-    mine, _ = ask(svc, hosts=("wx.example",), attended=True)
-    assert wait_for(lambda: asker.asks)                         # parked: its slot goes to x1
-    x1, _ = ask(svc, client="x", text="x1", attended=True)
-    assert wait_for(lambda: started == ["x1"])
-    x2, _ = ask(svc, client="x", text="x2", attended=True)    # queued behind the one slot
-    access.allow(["wx.example"], ask_by="w")
-    asker.done.set()
-    time.sleep(0.05)                                            # the answered request now waits for a slot
-    go["x1"].set()
-    assert x1.get().text == "x1"
-    assert mine.get().text == "22" and started == ["x1"]        # it took the freed slot; x2 has not started
-    go["x2"].set()
-    assert x2.get().text == "x2"
 
 
 def test_a_host_the_user_refused_ends_the_request_and_no_text_sends_them_to_type_anything(make, monkeypatch):

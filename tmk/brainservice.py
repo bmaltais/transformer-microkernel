@@ -9,7 +9,7 @@ answer run. A fetch needs, at every redirect hop and read live: the policy and t
 user allowed for good or for the session (never a host of a question's `once`: that belongs to the turn that is running beside this), and the client's own
 `hosts` (a client that names none, `None`, may fetch from every host the user allowed when the user's hand made the request, `attended`, and from none when it did not;
 one that names an empty list may fetch from none).
-The reply's trust is the lowest of MODEL, the request's, that of the files it read (their labels) and WEB once a page went out.
+The reply's trust is the lowest of MODEL, the request's, that of the windows it read and WEB once a page went out.
 
 Limits (constants below): a few requests run at once in all and for one client, a few more wait for each client, and the clients take turns; what a client
 does by itself (not `attended`) has an hour's budget; a whole request has a few minutes. A request that is over a limit gets a `Reply` with a sentence, at
@@ -93,11 +93,11 @@ class Request:
 class Reply:
     text: str | None                    # None = no answer
     problem: str                        # why not, one sentence ("" with a text)
-    trust: int                          # the lowest of MODEL, the request's, the files' and WEB after a fetch
+    trust: int                          # the lowest of MODEL, the request's, the windows' and WEB after a fetch
 
 
 class Read(NamedTuple):
-    """What the file reader found at one path: its bytes, the lowest label of what it read, or why not (a refusal of the policy, a missing file, one too big)."""
+    """What the file reader found at one path: its bytes, the lowest trust of what it read, or why not (a refusal of the policy, a missing file, one too big)."""
     data: bytes | None
     trust: int
     problem: str = ""
@@ -551,7 +551,7 @@ class BrainService:
             raise _Fail(NO_NET if access is None else f"the network is off: {self.gate.net_problem() or 'there is none in this session'}")
         if access is not None and access.closed:
             raise _Fail(CLOSED_NET)
-        verdict = self.gate.judge(Action("fetch", {"url": url}), job.trust())      # the lowered trust: a page or a web-labelled file read before makes this web-shaped
+        verdict = self.gate.judge(Action("fetch", {"url": url}), job.trust())      # the lowered trust: a page read before makes this web-shaped
         if verdict.kind != "ok":
             raise _Fail(f"fetch refused: {verdict.why}")
         host = url_host(url)

@@ -114,16 +114,6 @@ def test_a_button_runs_the_look_and_the_accent_only_and_says_what_it_refused(wor
     assert wait_for(lambda: not w.ck.telemetry()["busy"]) and (w.style.doc, w.components.doc) == before and w.ck.pool.brains[0].calls == []
 
 
-def test_a_window_that_web_text_shaped_cannot_change_the_look_by_a_press_and_the_press_is_held(world):  # noqa: F811
-    w = files_world(world(FakeBrain("b", [])))
-    w.ui.put_app("settings", settings_app(), "brain:claude", web=True)
-    wid = w.desk.open("settings")
-    before = (w.style.doc, w.components.doc)
-    w.press(wid, "Dark")
-    assert wait_for(lambda: w.ck._held)
-    w.press(wid, "Green")
-    assert wait_for(lambda: not w.ck.telemetry()["busy"])
-    assert (w.style.doc, w.components.doc) == before
 
 
 # ---- (c) a press that cannot run says so in its own window --------------------------------------------------------------------------------

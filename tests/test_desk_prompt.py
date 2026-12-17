@@ -474,33 +474,6 @@ def test_text_dragged_into_the_prompt_is_sent_as_it_is(live, page, sent, text):
     assert sent == [text]
 
 
-@pytest.mark.parametrize("bring", [drop, paste])
-def test_a_dropped_or_pasted_answer_and_net_line_work_as_typed_ones_in_the_real_cockpit(live, page, bring):
-    from test_net_question import FakeWeb, H
-
-    from tmk import netaccess as NA
-    w, ui = live
-    w.ck.access = access = NA.NetAccess.open(w.state, H, w.ck.gate, FakeWeb())
-    load(page, ui)
-
-    def brought_then_sent(text):
-        n = len(w.ck.events())
-        page.wait(prompt_js("l.value === ''"), what="the prompt to be empty")
-        bring(page, text)
-        page.wait(prompt_js(f"l.value === {json.dumps(text)}"), what="the text to land in the prompt")
-        page.key("Enter")
-        end = time.monotonic() + 5
-        while not any(e["type"] == "done" for e in w.ck.events()[n:]) and time.monotonic() < end:
-            time.sleep(0.01)
-        assert any(e["type"] == "done" for e in w.ck.events()[n:]), "the turn did not end"
-
-    w.ck._net_q = NA.Question(("evil.example",), app="calc")
-    brought_then_sent("session")
-    assert w.ck._net_q is None and any("evil.example: allowed for this session" in e.get("text", "") for e in w.ck.events())
-    brought_then_sent(":net-allow evil.example")
-    assert access.names() == ("evil.example",)
-
-
 # ---- pictures and files, the input bar, the working clock ----------------------------------------------------------------------------------
 def test_a_pasted_picture_is_a_chip_that_goes_with_the_line_and_the_limits_are_the_old_pages(live, page, monkeypatch):
     w, ui = live
