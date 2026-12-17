@@ -308,14 +308,14 @@ def test_it_runs_again_only_when_a_source_changed_or_the_file_was_written(hook):
 
 def test_an_absent_file_runs_the_default_when_it_is_installed_an_empty_one_turns_it_off_and_rm_puts_the_default_back(hook):
     ck = hook
-    assert ck.brain_registry.refresh() == "brains-scan" and "(the default" in say(ck, "cat /etc/brains/refresh")
+    assert ck.brain_registry.refresh() == "brains_scan" and "(the default" in say(ck, "cat /etc/brains/refresh")
     ck.pool = FakePool([Brain("a", [reply(say="hi")] * 4)])
     ck.submit("hello there one")      # no tool of the default name: nothing runs and nothing is said
     assert "no such file" in found(ck) and "refresh hook" not in "\n".join(texts(ck, "status"))
     refresh(ck, "")
     assert ck.brain_registry.refresh() == "" and "# now: none" in say(ck, "cat /etc/brains/refresh")
     say(ck, "rm /etc/brains/refresh")
-    assert ck.brain_registry.refresh() == "brains-scan" and say(ck, ":undo").startswith("took back")
+    assert ck.brain_registry.refresh() == "brains_scan" and say(ck, ":undo").startswith("took back")
 
 
 def test_a_hook_that_writes_files_or_is_not_one_line_of_plain_words_does_not_run_and_found_stays(hook):
@@ -325,7 +325,7 @@ def test_a_hook_that_writes_files_or_is_not_one_line_of_plain_words_does_not_run
     for line in ("scan; rm /x", "scan | cat", "scan > /x", "scan $(x)", "a\nb", "scan 1"):
         ck.runtime.put_files({"/notes/refresh": line.encode()}, parents=True)
         ck.submit("cat /notes/refresh > /etc/brains/refresh")
-        assert ck.brain_registry.refresh() == "brains-scan"
+        assert ck.brain_registry.refresh() == "brains_scan"
     refresh(ck, "scanw")
     ck.pool = FakePool([Brain("a", [reply(say="hi")] * 4)])
     ck.submit("hello there one")
@@ -385,12 +385,12 @@ def test_the_hook_line_is_written_by_a_typed_line_or_a_brain_on_the_persons_own_
     say(ck, "rm /etc/brains/refresh")
     web_page(ck, refresh="scan\n")
     ck.submit("cat /notes/page.txt; cat /notes/refresh > /etc/brains/refresh")
-    assert ck.brain_registry.refresh() == "brains-scan" and "web text shaped" in texts(ck, "error")[-1]
+    assert ck.brain_registry.refresh() == "brains_scan" and "web text shaped" in texts(ck, "error")[-1]
     ck.pool = FakePool([Brain("a", [reply(run("cat /notes/page.txt"), run("echo scan > /etc/brains/refresh"))] * 8)])
     ck.submit("read the page then set the refresh line")      # a brain that read web text in the turn
-    assert ck.brain_registry.refresh() == "brains-scan"
+    assert ck.brain_registry.refresh() == "brains_scan"
     ck.app_event("run", "echo scan > /etc/brains/refresh", Trust.LOCAL, "clock", own=False)      # an app's clock
-    assert ck.brain_registry.refresh() == "brains-scan"
+    assert ck.brain_registry.refresh() == "brains_scan"
 
 
 def test_nothing_a_line_or_a_brain_writes_makes_a_found_endpoint_and_the_found_text_makes_none(hook):
@@ -419,6 +419,26 @@ def test_the_tool_pick_lists_the_found_brains_and_takes_the_refresh_file_for_non
     assert ck.runtime.build("pick", (Path(__file__).parent.parent / "packs/brains/pick.c").read_text(), "pick")["ok"]
     got = {ck.runtime.run_apart(f"pick chat command text 1000 {n} {','.join(sorted(set(ck.brain_registry.tables()) - {x}))}", 20_000_000, "read")["text"].split()[0] for n in (1, 2) for x in ck.brain_registry.tables()}
     assert got == set(ck.brain_registry.tables()) and "refresh" not in got
+
+
+def test_every_tool_of_the_brains_pack_builds_and_the_refresh_default_is_one_of_them(hook):
+    """The default refresh name must be a legal tool name that the shipped pack has (it was `brains-scan`, which no tool can be called)."""
+    import re
+    import tomllib
+    root = Path(__file__).parent.parent / "packs/brains"
+    tools = {t["name"]: t["source"] for t in tomllib.loads((root / "pack.toml").read_text())["tool"]}
+    assert BL.REFRESH_DEFAULT in tools and re.fullmatch(r"[a-z][a-z0-9_]{0,11}", BL.REFRESH_DEFAULT)
+    for name, source in tools.items():
+        assert hook.runtime.build(name, (root / source).read_text(), name)["ok"], name
+
+
+def test_the_shipped_brains_scan_prints_one_line_per_brain_the_hook_may_run(hook):
+    ck = hook
+    src = (Path(__file__).parent.parent / "packs/brains/brains_scan.c").read_text()
+    assert not any(w in src for w in ("fopen", "unlink", "mkdir", "rename")) and ck.runtime.build("brains_scan", src, "brains_scan")["ok"]
+    lines = ck.runtime.run_apart("brains_scan", 20_000_000, "read")["text"].splitlines()
+    assert sorted(x.split()[0] for x in lines) == sorted(ck.brain_registry.tables())
+    assert all(" does=" in x and " efforts=" in x and " ctx=" in x and " state=" in x and " load_s=" in x and " used=" in x and " src=" in x for x in lines)
 
 
 def test_the_pool_holds_the_found_brains_and_the_scores_fact_marks_them(hook):
