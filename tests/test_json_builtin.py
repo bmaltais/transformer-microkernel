@@ -93,7 +93,7 @@ def test_an_array_takes_digits_only_and_an_object_takes_any_part_as_a_key():
 
 
 def test_the_first_of_two_equal_keys_wins_and_a_key_is_compared_decoded():
-    assert js('{"a": 1, "a": 2, "b\\u0063": 3, "d\\"": 4}', "a", "bc", 'd"') == ("1\n3\n4\n", 0)
+    assert js('{"a": 1, "a": 2, "b\\u0063": 3, "d\\"": 4}', "a", "bc", "'d\"'") == ("1\n3\n4\n", 0)     # the path d" is single-quoted: a bare " would open a quote that never closes
     assert js('{"a": {"b": 1}}', "a.b.c", "a.b") == ("\n1\n", 1)                    # a key may not hold a dot: a.b is two parts
 
 

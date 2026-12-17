@@ -15,6 +15,7 @@ missing" / BrokenPipe). Two guards, active only while the suite runs (never in b
 import fcntl
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -95,6 +96,13 @@ def pytest_configure(config):
             mod.run_batch = run_batch
 
 
+def pytest_collection_modifyitems(config, items):
+    """A `slow` test may take minutes: its bound is 1800 s, not the 300 s of pyproject.toml (a test's own `timeout` mark wins)."""
+    for item in items:
+        if item.get_closest_marker("slow") and not item.get_closest_marker("timeout"):
+            item.add_marker(pytest.mark.timeout(1800))
+
+
 def pytest_unconfigure(config):
     if _lock_owned:
         Path(_lock_owned).unlink(missing_ok=True)
@@ -162,6 +170,38 @@ def no_shipped_packs(request, monkeypatch):
 def no_omarchy(monkeypatch):
     """A cockpit shows and reads Omarchy's files (tmk/omarchy.py) from the real home: a test never does (it builds an `Omarchy` of a scratch home, or none)."""
     monkeypatch.setenv("TMK_OMARCHY", "0")
+
+
+@pytest.fixture(autouse=True)
+def sigterm_kept():
+    """run.py's `closing()` ignores SIGTERM for the rest of the process (right for a session that ends). A test that runs it in-process left its
+    worker so, and every child started after it inherited the ignore: the offload heartbeat never ended and its test waited for ever."""
+    before = signal.getsignal(signal.SIGTERM)
+    yield
+    signal.signal(signal.SIGTERM, before)
+
+
+@pytest.fixture(scope="session")
+def _brain_cli_stubs(tmp_path_factory):
+    """A folder with a stub of every agent CLI a brain may run by name (the `exe` of packs/brains/agents/*.toml, and `claude`): each fails at once."""
+    import tomllib
+
+    from tmk.brains import PROFILE_DIR
+
+    d = tmp_path_factory.mktemp("brain_cli_stubs")
+    names = {"claude"} | {tomllib.loads(p.read_text())["exe"] for p in Path(PROFILE_DIR).glob("*.toml")}
+    for name in names:
+        stub = d / name
+        stub.write_text(f"#!/bin/sh\necho 'a test never runs the real {name}' >&2\nexit 1\n")
+        stub.chmod(0o755)
+    return d
+
+
+@pytest.fixture(autouse=True)
+def no_real_brain_cli(_brain_cli_stubs, monkeypatch):
+    """No test asks a real agent CLI: one installed on this machine (claude, grok, copilot) would be asked over the network, for minutes under
+    load and on the owner's account. The stubs come first on PATH; a test's own fake is named by its path or put before them."""
+    monkeypatch.setenv("PATH", f"{_brain_cli_stubs}{os.pathsep}{os.environ.get('PATH', '')}")
 
 
 @pytest.fixture

@@ -200,6 +200,24 @@ def test_a_dead_client_ends_the_engine_and_leaves_no_files(tmp_path, monkeypatch
     assert sorted(os.listdir(c)) == ["engine-aa", "model-bb.bin"]
 
 
+def test_the_reply_ends_with_the_engine_when_the_shell_started_with_sigterm_ignored(tmp_path):
+    """A shell that starts with SIGTERM ignored cannot catch or reset it (POSIX): the heartbeat lived on after a plain `kill`, and the script
+    waited on it for ever (seen in the suite: a test that ran run.py in-process left its worker ignoring SIGTERM)."""
+    c = tmp_path / "tmk-os"
+    os.makedirs(c / "engine-aa")
+    script(c / "engine-aa" / "tmk_engine", "#!/bin/sh\nsleep 0.5\n")
+    (c / "model-bb.bin").write_bytes(b"x")
+    command = offload._command(offload._RUN.replace("sleep 5", "sleep 0.2"), "aa", "bb", "cpu", "-", "60", "1", "1")
+    with offload._batch_tar(["start"]) as stdin:
+        p = subprocess.Popen(["sh", "-c", "trap '' TERM; exec sh -c \"$1\"", "sh", command], stdin=stdin, stdout=subprocess.PIPE,      # (an ignore outlives exec)
+                             stderr=subprocess.DEVNULL, env={**os.environ, "XDG_CACHE_HOME": str(tmp_path)})
+    try:
+        out, _ = p.communicate(timeout=20)
+    finally:
+        p.kill()
+    assert b"TMK-OFFLOAD-1 OK" in out
+
+
 def test_no_fastpath_reaches_the_peer(fake, genuine):
     _, info = genuine[0].run_engine(["uname\n"], fastpath=False)
     assert info["model"]["fastpath"] is False and info["model"]["circuit"] == "none"

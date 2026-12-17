@@ -144,7 +144,7 @@ def test_the_scores_fact_shows_the_model_of_etc_model_as_soon_as_it_is_written_n
     assert (shown()["model"], shown()["effort"]) == ("opus (/etc/model)", "high (/etc/model)")
     assert ck.submit("echo sonnet > /etc/model")["ok"]
     assert (shown()["model"], shown()["effort"]) == ("sonnet (/etc/model)", "default")
-    assert ck.submit("cp /etc/model /home/m; echo haiku low > /etc/model")["ok"]
+    assert ck.submit("cat /etc/model > /home/m; echo haiku low > /etc/model")["ok"]      # (base commands only: `cp` is a pack tool, not built here, so the line went to a brain: the real claude)
     assert shown()["model"] == "haiku (/etc/model)"
 
 
