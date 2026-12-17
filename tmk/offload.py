@@ -58,7 +58,7 @@ class OffloadError(RuntimeError):
 
 # The remote scripts run as `sh -c '<script>' tmk-offload ARGS` so that any login shell (bash, zsh, fish, csh) hands them over
 # unchanged: one line, and no ' or \ in it. Arguments are hex, digits or a device name, checked by the client.
-# While the engine runs, an empty line goes out every 5 s: when the client is gone that write fails, and the engine is ended.
+# While the engine runs, an empty line goes out every 5 s: when the client is gone that write fails, and the engine is ended. The heartbeat ends by SIGKILL: a shell started with SIGTERM ignored keeps it so (POSIX), and a plain kill left it, and the reply, running for ever.
 _RUN = """
 C=${XDG_CACHE_HOME:-$HOME/.cache}/tmk-os; EH=$1; MH=$2; DEV=$3; GEN=$4; LIM=$5; OUTS=$6; FAST=$7;
 E=$C/engine-$EH; M=$C/model-$MH.bin; W=; fresh=; need=;
@@ -90,7 +90,7 @@ lim=; command -v timeout >/dev/null && lim="timeout $LIM";
 nice -n 10 $lim "$E/tmk_engine" "$M" --jobs "$n" --device "$DEV" $opt $(cat args) >engine.out 2>engine.err </dev/null & p=$!;
 (trap "" PIPE; while sleep 5 </dev/null >/dev/null 2>&1; do echo 2>/dev/null || { kill $p; break; }; done) & h=$!;
 trap "kill $p $h 2>/dev/null; exit 1" HUP INT TERM PIPE;
-wait $p; rc=$?; kill $h 2>/dev/null; wait $h 2>/dev/null;
+wait $p; rc=$?; kill -9 $h 2>/dev/null; wait $h 2>/dev/null;
 case $rc in 0|2) ;; 124) fail "the engine passed its time limit of $LIM s";; *)
   fail "the engine failed ($rc): $(tail -n 1 engine.err | cut -c1-200)";; esac;
 echo; echo "TMK-OFFLOAD-1 OK"; tar cf - engine.out *.trace | gzip -1;

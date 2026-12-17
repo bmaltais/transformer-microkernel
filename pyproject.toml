@@ -34,6 +34,7 @@ package = false
 tmp_path_retention_policy = "failed"   # a full run writes 9 GB of state dirs and builds; /tmp has a quota
 testpaths = ["tests"]
 addopts = "-v --tb=short --dist loadgroup"
+timeout = 300          # seconds a test may take (pytest-timeout): a hang fails with its stack instead of holding the run; a `slow` test gets 1800 (tests/conftest.py)
 markers = [
     "ships: the world starts with the packs of tmk's own repo built (every other test sets TMK_SHIP_PACKS=0: that start costs about 2 s)",
     'slow: heavy multi-minute end-to-end test (clang rebuilds/grows, optimize passes, long engine gates, cold boots); deselect with -m "not slow"',
@@ -41,5 +42,6 @@ markers = [
 
 [dependency-groups]
 dev = [
+    "pytest-timeout>=2.3",
     "pytest-xdist>=3.9.0",
 ]
