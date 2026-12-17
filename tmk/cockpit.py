@@ -160,7 +160,6 @@ _NET_LINES = re.compile(r"\s*:\s*net-(?:allow|deny)")      # the lines that name
 _TURNS_CAUSE = "web text (a page, a pack, a web file, a mini-app) is in the recent turns"      # the two reasons that `:clear` ends: when they are the only ones, say so
 _TALK_CAUSE = "web text entered the conversation with "
 CLEAR_WEB = "Or type :clear and ask again to have it without the web text."
-UNDO_WEB = "Or type :undo back to a version web text did not shape, then :clear: the app itself is tagged web, and a change keeps the tag."
 _TOOL_KINDS = ("build", "remove_tool", "rename_tool")     # a run of these in one answer is one change of the tools
 SOURCE_CHARS = 100_000             # characters of grown sources in a prompt, for the commands the request names
 FACTS_CHARS = 6000                # characters of remembered facts in a prompt
@@ -178,6 +177,7 @@ RUN_CHARS, SKILL_READ_CHARS, TURN_CHARS, PREV_CHARS = 8000, 100_000, 2000, 8000 
 PACK_USAGE = "usage: :pack list   or   :pack add FILE (a pack file on this computer), then :pack add NAME   or   :pack remove NAME"
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)      # (the source tree: packs/ is beside tmk/)
 PSEUDO = os.path.join(REPO, "packs", "pseudo", "pseudo.c")
+PSEUDO_NAME = "pseudo"      # the tool of packs/pseudo: `:compile`'s compiler
 _WHOLE = re.compile(r"/sys/(?:cmd/|ui/[^/\s]+/definition)")      # a read of these is not cut at RUN_CHARS
 _SKILL_READ = re.compile(r"(?=.*/skills\b)(?!.*[&$`#<>])(?:(?:cat|head|tail|wc|ls|grep(?:\s+-\w+)*\s+(?:\w+|'[^']*'))(?:\s+(?:-\w+|\d+|(?!\S*\.\.)/skills(?:/[\w.-]+)*/?))*\s*(?:[;|]\s*|$))+")      # a line that only reads /skills/ (cat, grep, head, wc, ls of /skills/ paths, no `..`, glob, redirect or substitution): a brain told to read a skill gets it whole, up to SKILL_READ_CHARS characters (gui-app filled is 15 KB, a skill may be 64 KB)
 _ROLE_LINE = re.compile(r"@([A-Za-z][A-Za-z0-9_]*)(?:[ \t]+(.*))?")      # `@ROLE text` or `@BRAIN text`: the first word of a one-line typed line (a pasted text of several lines is a normal turn)
@@ -1382,8 +1382,6 @@ class Cockpit:
     def _use_level(self, word):
         """The gate reads `word` from now; a window's mark and the apps list follow when what the level shows changed (`Level.quiet`)."""
         was, self.gate.lv = self.gate.lv, LEVELS[word]
-        if self.desktop is not None:
-            self.desktop.ui.set_web_faces(self.gate.lv.web_faces)
         if was is not self.gate.lv and self.desktop is not None:
             self.desktop.level_changed()
 
@@ -1433,19 +1431,18 @@ class Cockpit:
         """The brain service's `ask_host`: a request of `app` waits for `host`, which the user has not allowed. Gives the Event that ends when the question about it
         is over, and tries to put it to the user, as the question of `:app DIR` is put (an own window, the words session, always, no): at once when no turn is on
         (`_commit`), else the request asks again a moment later, so it comes when the turn is over. None: nobody can be asked (the network is closed, or the app is not
-        an app of the user's: its definition was shaped by web text, which may name a host but never has the user asked about it)."""
+        an app that is not installed)."""
         a, desk = self.access, self.desktop
         if a is None or a.closed or self._closed:
             return None
-        done = self.wants.want(app, host, attended, lambda: desk is not None and not getattr(desk.ui.apps().get(app), "web", True))
+        done = self.wants.want(app, host, attended, lambda: desk is not None and app in desk.ui.apps())
         if done is not None and not done.is_set():
             self._commit(self._raise_wanted)
         return done
 
     def _own_host(self, app, host):
-        """The brain service's `own_host`: `app` is the user's own (no web text shaped it) and the user did not refuse `host` for it or is being asked about it: its request for a host it lists needs no question (owner, 2026-12-15)."""
-        entry = self.desktop.ui.apps().get(app) if self.desktop is not None else None
-        return entry is not None and not entry.web and not self.wants.asked(app, host)
+        """The brain service's `own_host`: `app` is installed and the user did not refuse `host` for it or is being asked about it: its request for a host it lists needs no question (owner, 2026-12-15)."""
+        return self.desktop is not None and app in self.desktop.ui.apps() and not self.wants.asked(app, host)
 
     def _raise_wanted(self):
         """Under the turn lock: the next question of the requests that wait, unless something else waits for the user's word (one question at a time)."""
@@ -1488,16 +1485,15 @@ class Cockpit:
         return bool(self._held or self._net_q or self._qid or self._answering is not None or self._said_q)
 
     def bar_view(self, text):
-        """What the input bar may read for the typed `text` (tmk/bar.py): none of a tool that web text shaped, or of a `:` word's names; None while something waits or it is off."""
+        """What the input bar may read for the typed `text` (tmk/bar.py): none of a `:` word's names; None while something waits or it is off."""
         if not self.bar_on or self.waiting():
             return None
         entries, word = self.runtime.tool_entries(), text.split(" ")[0]
-        web = {e.get("name") for e in entries if e.get("web")}
-        cands = [] if text.startswith(":") and " " in text else [c for c in self.complete(text) if c not in web]
+        cands = [] if text.startswith(":") and " " in text else self.complete(text)
         base = introspect.BUILTIN_USAGE.get(word)
-        usage = next((e["usage"] for e in entries if e.get("name") == word and e.get("usage") and not e.get("web")), "") or next(
+        usage = next((e["usage"] for e in entries if e.get("name") == word and e.get("usage")), "") or next(
             (m for m in _META if m.split()[0] == word), "") or (f"{base[0]}: {base[1]}" if base else "")
-        safe = bar.READS | (self.runtime.tools() - self.runtime.writers() - web)      # a line offered runs these and nothing else
+        safe = bar.READS | (self.runtime.tools() - self.runtime.writers())      # a line offered runs these and nothing else
         return bar.View(self.history, cands, frozenset(self.runtime.commands()), _LOOKS, self._secret, usage, safe)
 
     def _m_requests(self, args):
@@ -1952,10 +1948,10 @@ class Cockpit:
         return next((b for b in left if not self.outcomes.recently_down(b.name)), left[0]), None, None      # a brain that was not reached a moment ago is passed over: no connect timeout in every turn
 
     def _quiet_tool(self, cmd, tokens):
-        """The output of the kernel line `cmd`, whose first word is a grown tool, run apart (read-only, undone) with at most `tokens`; None when the tool is not installed, was shaped by web text, writes files, or the run failed, was
+        """The output of the kernel line `cmd`, whose first word is a grown tool, run apart (read-only, undone) with at most `tokens`; None when the tool is not installed, writes files, or the run failed, was
         cut or was too slow: the caller has a fallback, never a failed turn."""
         tool = cmd.split()[0]
-        if tool not in self.runtime.tools() or tool in self._web_tools() or tool in self.runtime.writers():
+        if tool not in self.runtime.tools() or tool in self.runtime.writers():
             return None
         held = dict(self._outbox)
         try:
@@ -1982,7 +1978,7 @@ class Cockpit:
             om.reload()      # (the accounts are asked again, and the found brains made again: only when the hook really runs)
             self._found_key = (om.poll(), line, ready)
             if (out := self._quiet_tool(line, REFRESH_TOKENS)) is None:
-                self._status(f"the refresh hook ({line}) could not run, was cut off, or is shaped by web text or writes files: the brains found stay as they were")
+                self._status(f"the refresh hook ({line}) could not run, was cut off, or writes files: the brains found stay as they were")
             else:
                 self.outcomes.set_found(sanitize_text(out)[:FOUND_MAX])
 
@@ -2253,18 +2249,10 @@ class Cockpit:
                 causes.append(_TURNS_CAUSE)
         if names:
             parts.append(_data("current directory", " ".join(names), 400))      # a name is no text of its own: it counts as local
-        shown_src, web = self._grown_sources(text, turns, had)
-        if shown_src:
+        if shown_src := self._grown_sources(text, turns, had):
             parts.append(shown_src)
-        shown_apps, web_apps = self._app_sources(text, turns, bool(windows))
-        if shown_apps:
+        if shown_apps := self._app_sources(text, turns, bool(windows)):
             parts.append(shown_apps)
-        for n in web_apps:
-            low = min(low, Trust.WEB)
-            causes.append(f"the app {n} was built from web text")
-        for n in web:     # a tool that web text shaped has its source in this prompt: what the brain writes next is the web's too
-            low = min(low, Trust.WEB)
-            causes.append(f"the tool {n} was built from web text")
         shown, used = [], 0
         for path, note in self._notes(text):
             if used >= 2000:
@@ -2342,12 +2330,12 @@ class Cockpit:
         return named(line) or (next((n for n in (named(t) for r, t, _ in reversed(turns) if r == "user" and not t.startswith("[ui] ")) if n), []) if earlier else [])
 
     def _grown_sources(self, text, turns, had):
-        """(the stored source of the grown commands the request names (_named_tools), as data; the names among them that web text shaped).
+        """The stored source of the grown commands the request names (_named_tools), as data.
         A brain that is asked to change a command must start from its code. One that does not fit what is left of SOURCE_CHARS is not cut: the prompt says it is too long to show."""
         tools = self.runtime.tools()
         names = [n for n in self._named_tools(text, turns, had) if n in tools]     # not one that this turn removed already
         if not names:
-            return "", []
+            return ""
         by_name = {}
         for e in self.runtime.tool_entries():
             if e.get("kind") == "tas" and isinstance(e.get("source"), str):
@@ -2363,16 +2351,15 @@ class Cockpit:
             else:
                 left -= len(src)
                 shown.append(_data(f"source of {n} (Tiny C)", src, len(src)))
-        web = self._web_tools()
-        return "The grown command(s) the request names:\n" + "\n".join(shown), [n for n in names if n in web and n in by_name]
+        return "The grown command(s) the request names:\n" + "\n".join(shown)
 
     def _app_sources(self, text, turns, windowed=False):
-        """(the definition of each app the request names, as data; the names among them that web text shaped). Named as grown commands are (_named_tools), but
+        """The definition of each app the request names, as data. Named as grown commands are (_named_tools), but
         with a window open (`windowed`) an earlier line does not count: the request says which window "the app" is, and a brain reads the definition of
         an app not named (`_definition`). One that does not fit what is left of APP_CHARS is not cut."""
         entries = self.desktop.ui.apps() if self.desktop is not None else {}
         if not (names := self._named_tools(text, turns, frozenset(entries), not windowed)):
-            return "", []
+            return ""
         left, shown = APP_CHARS, []
         for n in names:
             e = entries[n]
@@ -2381,13 +2368,13 @@ class Cockpit:
                 shown.append(f"{n}: the definition is {len(doc)} characters, too long to show here. Do not replace {n} from memory")
             else:
                 left -= len(doc)
-                shown.append(_data(f"definition of the app {n}, made by {e.by}" + (", from web text" if e.web and not self.gate.lv.quiet else ""), doc, len(doc)))
-        return "The app(s) the request names:\n" + "\n".join(shown), [n for n in names if entries[n].web]
+                shown.append(_data(f"definition of the app {n}, made by {e.by}", doc, len(doc)))
+        return "The app(s) the request names:\n" + "\n".join(shown)
 
     def _definition(self, name):
-        """(the text of `/sys/ui/NAME/definition`; its trust: WEB when web text made the app)."""
+        """(the text of `/sys/ui/NAME/definition`, None): the trust half is left to the labels of the window facts."""
         e = self.desktop.entry(name)      # (the Dock runs from its shipped definition until the person writes one of their own)
-        return json.dumps(e.definition, separators=(",", ":")), Trust.WEB if e.web else None
+        return json.dumps(e.definition, separators=(",", ":")), None
 
     def _notes(self, query=""):
         """What brains persisted, as (path, text). With a query the notes that share words with it come first (the same content scoring
@@ -2454,10 +2441,6 @@ class Cockpit:
                 raise _Hold(a, trust, v.why + (", because " + "; ".join(self._causes) if self._causes else ""))
         return verdicts
 
-    def _web_tools(self):
-        """The grown tools whose journal entry says that web text shaped them (read from the journal each time, so a restart and a swap count)."""
-        return frozenset(e["name"] for e in self.runtime.tool_entries() if e.get("web"))
-
     def _would_hold(self, actions, trust) -> bool:
         return any(self.gate.judge(a, trust, self.runtime.cwd(), self.runtime.tools(), self.runtime.writers()).kind == "hold" for a in actions)
 
@@ -2487,7 +2470,7 @@ class Cockpit:
         self._window_read = self._read_window
         try:
             try:
-                res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch, self._fresh_outbox)    # (a rerun at the larger limit starts from an empty outbox: its OS writes and requests come once) # (the watch refuses a write of /etc/model by a grown tool)
+                res = self.runtime.run(cmd, began.watch, self._fresh_outbox)    # (a rerun at the larger limit starts from an empty outbox: its OS writes and requests come once) # (the watch refuses a write of /etc/model by a grown tool)
             except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
                 self._check_cancel()
                 raise _Fail(str(e)) from None
@@ -2625,7 +2608,7 @@ class Cockpit:
                     raise ValueError("web text shaped this line and the definition holds a credential (a vendor key, a PEM block, a secret environment value), which it must not copy into a layer")
             for dry in (True, False):
                 for root, files in todo.items():
-                    self._os_folders[root].apply(files, by, dry, web)
+                    self._os_folders[root].apply(files, by, dry)
             if any(t is not None for t in todo.get("/sys/ui", {}).values()):
                 self._did["ui"] = True      # an app made or changed by a written definition that validated is ui work done, as an `app` action that drew right is (`_honest`)
         except ValueError as e:      # (a layer's refusal, and a file that is not text)
@@ -2686,12 +2669,11 @@ class Cockpit:
     def _do_build(self, name, source=None, usage="", **more):
         usage = usage if self._cur >= Trust.MODEL else name       # an approved web text must not become a LOCAL line of `explain user-code` or of a prompt
         self._status(f"compiling {name}")
-        tag = {"web": True} if self._cur < Trust.MODEL else None     # an approved build that web text shaped: :evolve never feeds it to a brain
         by = f"brain:{self._brain}"
         if "from" in more:      # a .tas file: assembled and installed with every check of a build, as a tool with no raw stores
-            r = self.runtime.build_asm(name, self._tas_text(name, more["from"]), usage, by=by, tag=tag)
+            r = self.runtime.build_asm(name, self._tas_text(name, more["from"]), usage, by=by)
         else:
-            r = self.runtime.build(name, source, usage, by=by, tag=tag)      # a brain's build needs a usage: a repairable failure
+            r = self.runtime.build(name, source, usage, by=by)      # a brain's build needs a usage: a repairable failure
         self._check_cancel()
         if not r.get("ok"):
             raise _Fail(f"build {name} failed at {r.get('stage')}: {r.get('error')}")
@@ -2720,8 +2702,8 @@ class Cockpit:
                 for a in group:
                     ran.append(self._perform(a, trust, approved=True))     # judged above
                 return
-            web = trust < Trust.MODEL     # an approved web text must not become a LOCAL usage line, and what it shaped is tagged
-            edits = [("build", a.args["name"], a.args.get("source"), a.args["name"] if web else a.args.get("usage", ""), {"web": True} if web else None,
+            web = trust < Trust.MODEL     # an approved web text must not become a LOCAL usage line
+            edits = [("build", a.args["name"], a.args.get("source"), a.args["name"] if web else a.args.get("usage", ""), None,
                       *([self._tas_text(a.args["name"], a.args["from"])] if "from" in a.args else []))
                      if a.kind == "build" else ("remove", a.args["name"]) if a.kind == "remove_tool" else ("rename", a.args["name"], a.args["to"])
                      for a in group]
@@ -2859,28 +2841,27 @@ class Cockpit:
         Only on the thread of that turn: `_own` is stale between turns and on any other thread (a service, a clock)."""
         return self._turn_thread == threading.get_ident() and self._own and self._cur >= Trust.MODEL and not self._causes
 
-    def _install_app(self, name, defn, by, web=False, focus=False):
+    def _install_app(self, name, defn, by, focus=False):
         """Make or replace an app with its suggested key, the first time only (the layer maps it only when nobody has said anything of it). `focus`: see `_front`.
         (changed, what to add to the line the user and the brain get: the key that opens it, or that the key was taken)"""
         desk = self._desk()
         key = None if name in desk.ui.apps() else defn.get("key")
-        changed = desk.put_app(name, defn, by, web, key=key, focus=focus)
+        changed = desk.put_app(name, defn, by, key=key, focus=focus)
         if not key:
             return changed, ""
         return changed, f"; {key.upper()} opens it" if desk.ui.keys().get(key) == f"app:{name}" else f"; {key.upper()} was taken"
 
     def _do_app(self, name, **a):
-        web, defn, own = self._cur < Trust.MODEL, a.get("def"), False      # text from the web shaped it: the app keeps that tag until one that was not replaces it
+        defn = a.get("def")
         if defn is None:      # a change of a part: the same checks and trial as a whole definition (`_install_app`)
             if (entry := self._desk().entry(name)) is None:      # (the Dock has no entry until its first edit: `_definition` shows it the same way)
                 raise _Fail(f"app: there is no app {name} to change; make it with a whole def")
             try:
-                defn, web, own = uifiles.patched(entry.definition, a["set"]), web or entry.web, entry.web
+                defn = uifiles.patched(entry.definition, a["set"])
             except ValueError as e:
                 raise _Fail(f"app: {e}") from None
-        what = f"app {name} {'made' if 'def' in a else 'changed'}" + (" (web)" if web and not self.gate.lv.quiet else "")
-        how = (UNDO_WEB if own else CLEAR_WEB if self._clear_would_help() else "") if web and not self.gate.lv.quiet else ""      # what gets a clean app back: the line says it, as a held action does
-        return self._ui_change(what, lambda: self._install_app(name, defn, self._by(), web, self._front())[1] + self._drawing(name) + (f". {how}" if how else ""), "app")
+        what = f"app {name} {'made' if 'def' in a else 'changed'}"
+        return self._ui_change(what, lambda: self._install_app(name, defn, self._by(), self._front())[1] + self._drawing(name), "app")
 
     def _drawing(self, name):
         """How the window of an app just made or changed was drawn, for the answer (waits DRAW_WAIT seconds at most): one line for each thing wrong, and the
@@ -2977,13 +2958,13 @@ class Cockpit:
 
     def _command_sources(self):
         """{name: what /sys/cmd/NAME holds} while a line may read (`_reading`): the Tiny C of each grown command, for a brain that must change one the request does not name.
-        One that web text shaped has none: the user names it and the request shows it with its trust."""
+        """
         if not self._reading("/sys/cmd"):
             return {}
-        web, tools, out = self._web_tools(), self.runtime.tools(), {}
+        tools, out = self.runtime.tools(), {}
         for e in self.runtime.tool_entries():
             if e.get("kind") == "tas" and e["name"] in tools and isinstance(e.get("source"), str):
-                out.setdefault(e["name"], f"{e['name']} was shaped by web text: its source is not shown here. Ask the user to name it\n" if e["name"] in web and self.gate.lv.holds_web else e["source"])
+                out.setdefault(e["name"], e["source"])
         return out
 
     def _windows_line(self, names=None):
@@ -2991,8 +2972,7 @@ class Cockpit:
         `_seeing` is not the question (sleep asks a reflex's line again as an awake one got it)."""
         if not (names := sorted(self._seeing() if names is None else names)):
             return ""
-        web = {n for n, e in self.desktop.ui.apps().items() if e.web}
-        return "Open app windows: " + ", ".join(n + " (web)" * (n in web and not self.gate.lv.quiet) for n in names) + (f'. "The app" is {self.desktop.last_used()}, the one used last; ask only when two are as likely.' if len(names) > 1 else ".") + " A window you cannot see: cat /sys/ui/desktop."
+        return "Open app windows: " + ", ".join(names) + (f'. "The app" is {self.desktop.last_used()}, the one used last; ask only when two are as likely.' if len(names) > 1 else ".") + " A window you cannot see: cat /sys/ui/desktop."
 
     def _desk_file(self):
         """A function that makes (the text of /sys/ui/desktop, its trust, the app that has it) while a line may read windows, else None: what the page that spoke last said of the desktop (`uifiles.desktop`).
@@ -3029,8 +3009,6 @@ class Cockpit:
             shown = min(shown, self._picture_trust(parts[2]))
         elif len(parts) < 4:      # a read of a folder that holds pictures (`cp -r /sys/ui`): each may hold a window that has since closed
             shown = min([shown, *(self._picture_trust(n) for n in self.desktop.pictures() if len(parts) < 3 or parts[2] == n)])
-        if len(parts) < 4 or parts[3] == "definition":      # the definition of an app that web text shaped is web text, whether its window is open or not: where this line can see /sys/ui (else a `/` read is no web read)
-            shown = min([shown, *((Trust.WEB, n) for n, e in self.desktop.ui.apps().items() if e.web and n in self._seeing(True) and (len(parts) < 3 or parts[2] == n))])
         return min(shown, self._desk_trust()) if len(parts) < 3 or parts[:2] != ["sys", "ui"] else shown      # (a listing, or a read of everything, may read the desktop file too)
 
     def _picture_trust(self, name):
@@ -3842,10 +3820,10 @@ class Cockpit:
             raise _Quoting(str(e), Trust.WEB) from None        # it may name what the file holds
 
     def _pack_tools(self):
-        """{pack name: {tool: source}} of the tools in the journal that were built from a pack file. The compiler of packs/pseudo has the `pack` key and no `web`."""
+        """{pack name: {tool: source}} of the tools in the journal that were built from a pack file. The compiler of packs/pseudo has the `pack` key and the name `pseudo`, which no pack file may use (`_pack_add`)."""
         out = {}
         for e in self.runtime.tool_entries():
-            if e.get("pack") and (e.get("web") or e.get("shipped")):
+            if e.get("pack") and e["name"] != PSEUDO_NAME:
                 out.setdefault(e["pack"], {})[e["name"]] = e.get("source")
         return out
 
@@ -3889,6 +3867,8 @@ class Cockpit:
             return
         if taken := [t.name for t in todo if t.name in self.runtime.commands()]:
             raise ValueError(f"{name} is installed but not built: {', '.join(taken)} is a command already (:rm-cmd or :mv-cmd frees the name of a grown one)")
+        if PSEUDO_NAME in (t.name for t in todo):
+            raise ValueError(f"{name} holds a tool called {PSEUDO_NAME}, the name of the pseudocode compiler (:compile): a pack file cannot use it")
         if taken := [t.name for t in todo if t.name in dialect.HOST_WORDS]:
             raise ValueError(f"{name} is installed but not built: {', '.join(taken)} would hide a word that the cockpit itself understands")
         digest = body_digest(pack.body())
@@ -3901,7 +3881,7 @@ class Cockpit:
             self._packs_shown[name] = digest
             return
         own = ships or packs.ships(pack, REPO, self.gate.vault)      # a pack of tmk's own repo is part of tmk: its tools are not web text
-        tag = {"pack": name, "shipped": True} if own else {"pack": name, "web": True}
+        tag = {"pack": name, "shipped": True} if own else {"pack": name}
         try:       # no usage line of a pack from outside: user-code.tmk is read as the user's own words, and the pack's layer holds the pack's
             self._edit_tools([("build", t.name, t.source, t.usage if own else "", tag) for t in todo], ":pack add")
         except _Fail as e:
@@ -3962,10 +3942,10 @@ class Cockpit:
 
     def _pseudo_ready(self):
         """The compiler is the grown tool `pseudo` of packs/pseudo, built once on the first :compile. One with that name that is not
-        that pack's is the user's own, or came in a pack file that calls itself pseudo (tagged `web`): never replaced and never used."""
+        that pack's is the user's own: never replaced and never used (a pack file may not hold a tool called pseudo: `_pack_add`)."""
         entry = next((e for e in self.runtime.tool_entries() if e.get("name") == "pseudo"), None)
         if entry is not None:
-            if entry.get("pack") != "pseudo" or entry.get("web"):
+            if entry.get("pack") != PSEUDO_NAME:
                 raise ValueError("another tool named pseudo is in the way (:rm-cmd pseudo): :compile needs the pseudocode compiler under that name")
             return
         if "pseudo" in self.runtime.commands():
@@ -3976,7 +3956,7 @@ class Cockpit:
         except OSError as e:
             raise ValueError(f"the pseudocode compiler (packs/pseudo/pseudo.c) cannot be read: {e}") from None
         self._status("building the pseudocode compiler (once, from packs/pseudo/pseudo.c)", working=True)
-        built = self.runtime.build("pseudo", source, tag={"pack": "pseudo"})
+        built = self.runtime.build(PSEUDO_NAME, source, tag={"pack": PSEUDO_NAME})
         self._check_cancel()
         if not built.get("ok"):
             raise ValueError(f"the pseudocode compiler did not build: {built.get('stage')}: {built.get('error')}")
@@ -4061,8 +4041,8 @@ class Cockpit:
         def changes():
             got = self.runtime.history.changes()
             ui = self._ui_text_trust()
-            layer = (ui() if ui else Trust.WEB) if any(c["layer"] for c in got) else None      # (a layer change keeps no web mark: its text has the layer's, as `explain` has it)
-            lows = [*(Trust.WEB if c["web"] else Trust.MODEL if c["who"].startswith("brain") else None for c in got), layer]
+            layer = (ui() if ui else Trust.WEB) if any(c["layer"] for c in got) else None      # (its text has the layer's, as `explain` has it)
+            lows = [*(Trust.MODEL if c["who"].startswith("brain") else None for c in got), layer]
             return got, min((t for t in lows if t is not None), default=None)
 
         def net():

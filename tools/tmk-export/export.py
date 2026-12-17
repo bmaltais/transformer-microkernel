@@ -4,8 +4,8 @@
     tools/tmk-export/export.py --state-dir S [--repo R] [--into WORKTREE] [--pack NAME] [--list] [NAMES...]
 
 It reads a copy of the world's files (a reflink copy where the disk has them, so a running tmk is never read mid-write), compares each thing the
-person or a brain made with the repo, and prints one row for each: kind, name, status (new, changed, same or refused), who made it, whether web
-text shaped it, and the repo files it goes to. With `--into WORKTREE` (a git worktree on a branch, never main) it writes the new and the changed ones,
+person or a brain made with the repo, and prints one row for each: kind, name, status (new, changed, same or refused), who made it,
+and the repo files it goes to. With `--into WORKTREE` (a git worktree on a branch, never main) it writes the new and the changed ones,
 checks them and prints `git diff --stat`. It never commits, pushes or merges: the agent or the person does, as for any change.
 
 What is exported (the OS path -> the repo path):
@@ -15,7 +15,7 @@ What is exported (the OS path -> the repo path):
   a component (components.tmk) -> packs/components/NAME/element.{md,css,js}
   a theme of style.tmk      -> packs/themes/NAME.json
   a grown tool (ext_tools)  -> the source file of the pack tool it replaces (packs/PACK/FILE); a tool no pack has is written only when named, to --pack (devkit)
-Refused, with the reason: an app that web text shaped, anything with a secret in it (the vault's own scan), and what is never exported: state, notes, history,
+Refused, with the reason: anything with a secret in it (the vault's own scan), and what is never exported: state, notes, history,
 trace, memory and conversations (they are not even read). The settings of the person (/etc/style, keys, layout) have no repo home: a new default is a host change.
 Nothing here is imported by tmk: this is a development tool that runs beside it, on a copy."""
 
@@ -69,7 +69,6 @@ class Item:
     name: str
     status: str     # new, changed, same, refused
     by: str = "?"
-    web: bool = False
     repo: list = field(default_factory=list)      # the repo paths it goes to (relative to the repo)
     why: str = ""       # why it is refused, or a note
     data: dict = field(default_factory=dict)      # what to write
@@ -173,8 +172,8 @@ def items(dir_: Path, repo: Path, notes: list, pack="devkit") -> list:
     for name, e in sorted(ui.get("apps", {}).items()):
         base, spec = _base_app(repo, name), repo / "packs" / "apps" / "src" / name
         paths = [f"packs/apps/{name}.json", *([f"packs/apps/src/{name}"] if spec.is_dir() or base is None else [])]
-        it = Item("app", name, "new" if base is None else "changed" if not same_json(base, e["def"]) else "same", e.get("by", "?"), bool(e.get("web")), paths, data={"def": e["def"], "base": base})
-        out.append(_vet(it, vault, e["def"], "web text shaped it, so it is not exported (retype it, or let a brain rewrite it in a typed turn)" if e.get("web") else ""))
+        it = Item("app", name, "new" if base is None else "changed" if not same_json(base, e["def"]) else "same", e.get("by", "?"), paths, data={"def": e["def"], "base": base})
+        out.append(_vet(it, vault, e["def"]))
     for name, e in sorted(skills.get("skills", {}).items()):
         files = K.Skill(name, e["when"], e["text"], e.get("ref", {}), True, True, e["by"]).files()
         base = K.shipped(str(repo / "packs" / "skills")).get(name)
@@ -187,32 +186,29 @@ def items(dir_: Path, repo: Path, notes: list, pack="devkit") -> list:
     for name, theme in sorted(style.get("themes", {}).items()):
         base = _read(repo / "packs" / "themes" / f"{name}.json")
         text = json.dumps(theme, indent=1, sort_keys=True, ensure_ascii=False) + "\n"
-        it = Item("theme", name, "new" if base is None else "same" if same_json(json.loads(base), theme) else "changed", "user", False, [f"packs/themes/{name}.json"], data={"text": text})
+        it = Item("theme", name, "new" if base is None else "same" if same_json(json.loads(base), theme) else "changed", "user", [f"packs/themes/{name}.json"], data={"text": text})
         out.append(_vet(it, vault, theme))
     packs = pack_tools(repo)
     for name, e in sorted(_journal(dir_, notes).items()):
         if name in packs:
             where, source, _ = packs[name]
             old = _read(repo / "packs" / where / source)
-            it = Item("tool", name, "same" if old == e["source"] else "changed", "?", False, [f"packs/{where}/{source}"], data={"source": e["source"], "usage": e.get("usage", name)})
+            it = Item("tool", name, "same" if old == e["source"] else "changed", "?", [f"packs/{where}/{source}"], data={"source": e["source"], "usage": e.get("usage", name)})
         else:
-            it = Item("tool", name, "new", "?", False, [f"packs/{pack}/{name}.c", f"packs/{pack}/pack.toml"], "no pack has it: written only when named",
+            it = Item("tool", name, "new", "?", [f"packs/{pack}/{name}.c", f"packs/{pack}/pack.toml"], "no pack has it: written only when named",
                       {"source": e["source"], "usage": e.get("usage", name), "pack": pack}, named_only=True)
-        it.web = bool(e.get("web"))
-        out.append(_vet(it, vault, e["source"], "web text shaped it, so it is not exported (rebuild it in a typed turn)" if it.web else ""))
+        out.append(_vet(it, vault, e["source"]))
     return out
 
 
 def _files_item(kind, name, home, files, old, by):
     status = "new" if old is None else "same" if files == old else "changed"
-    return Item(kind, name, status, by, False, [f"{home}/{name}/{p}" for p in files], data={"files": files, "old": old})
+    return Item(kind, name, status, by, [f"{home}/{name}/{p}" for p in files], data={"files": files, "old": old})
 
 
-def _vet(it: Item, vault, value, web_reason="") -> Item:
-    """Refuse an item that web text shaped or that holds a secret."""
-    if web_reason:
-        it.status, it.why = "refused", web_reason
-    elif it.status != "same" and (found := secret(value, vault)):
+def _vet(it: Item, vault, value) -> Item:
+    """Refuse an item that holds a secret."""
+    if it.status != "same" and (found := secret(value, vault)):
         it.status, it.why = "refused", f"looks like a secret: {found}"
     return it
 
@@ -526,8 +522,8 @@ def worktree_of(path: Path) -> Path:
 
 
 def table(rows) -> str:
-    cols = ["KIND", "NAME", "STATUS", "BY", "WEB", "REPO"]
-    body = [[i.kind, i.name, i.status, i.by, "web" if i.web else "-", ", ".join(i.repo) + (f"  [{i.why}]" if i.why else "")] for i in rows]
+    cols = ["KIND", "NAME", "STATUS", "BY", "REPO"]
+    body = [[i.kind, i.name, i.status, i.by, ", ".join(i.repo) + (f"  [{i.why}]" if i.why else "")] for i in rows]
     widths = [max(len(r[c]) for r in [cols, *body]) for c in range(5)]
     return "\n".join("  ".join(r[c].ljust(widths[c]) for c in range(5)) + "  " + r[5] for r in [cols, *body])
 

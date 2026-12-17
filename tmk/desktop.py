@@ -174,9 +174,9 @@ class _Win:
 
     @property
     def panel(self) -> str:
-        """The `panel` kind of an app's definition (tmk/apps.py `PANELS`: "dock" or "top"): part of the desktop, in no window of any frontend. Web text never makes one (a web-shaped app is a window), and an app has only the kind that is its own.
+        """The `panel` kind of an app's definition (tmk/apps.py `PANELS`: "dock" or "top"): part of the desktop, in no window of any frontend. An app has only the kind that is its own.
         A test window (a brain's `use`) is never a panel: it is drawn as a window, so the page's one strip of that kind stays the real one's, and its end takes nothing from the strip."""
-        return kind if (kind := self.inst.defn.get("panel", "") if self.inst and not self.inst.shaped and not self.test else "") == A.PANELS.get(self.name) else ""
+        return kind if (kind := self.inst.defn.get("panel", "") if self.inst and not self.test else "") == A.PANELS.get(self.name) else ""
 
     @property
     def trust(self):
@@ -497,7 +497,7 @@ class Desktop:
         self._changed = set()                                             # the apps whose definition this session changed (a fault may send them back)
         self._reopen = False                                              # a sync found a panel app with no window: `_finish` opens it
         self._panelled = False                                            # `panels` has run: a panel app that has no window then is one a bad edit closed (before it, one that was never opened: a desktop that does not open them is left so)
-        self._removed = {}                                                # app -> (definition, web) it had when `remove_app` took it out (an entry that comes back as it was, web tag included, keeps its state)
+        self._removed = {}                                                # app -> definition it had when `remove_app` took it out (an entry that comes back as it was keeps its state)
         self._synced = 0.0
         self._wake, self._thread = threading.Event(), None
         self._drawn, self._draws = threading.Condition(self._lock), 0      # told when a drawing comes; how many frontends report them
@@ -579,12 +579,12 @@ class Desktop:
         out = []
         for n in sorted({*entries, *shipped}):
             d = entries[n].definition if n in entries else shipped[n]
-            if n in A.PANELS and d.get("panel") and not (n in entries and entries[n].web):      # not an app of the launcher or the lists (web text never makes one: it stays in them)
+            if n in A.PANELS and d.get("panel"):      # not an app of the launcher or the lists
                 continue
             title = d["title"]
             out.append({"name": n, "title": n if A.is_expr(title) else title, "about": d.get("about", ""), "icon": d.get("icon", ""),
                         "key": mapped.get(f"app:{n}") if n in entries else d.get("key"),      # an installed app: the key that really opens it, else the one it suggests
-                        "installed": n in entries, "open": n in open_, "by": entries[n].by if n in entries else "host", "web": n in entries and entries[n].web and not self._quiet()})
+                        "installed": n in entries, "open": n in open_, "by": entries[n].by if n in entries else "host"})
         return out
 
     def lane_tokens(self):
@@ -735,7 +735,7 @@ class Desktop:
                 raise ValueError(f"there is no app called {name} (cat /sys/apps.json lists them)" + (f"; {self.ui.note}" if self.ui.note else ""))
         self._track(entries)      # a new entry has no state: what a removed app of its name left is erased, queued before the window reads its files
         entry = self.entry(name, entries)
-        inst = A.Instance(name, entry.definition, self._clock, checked=True, trust=Trust.WEB if entry.web else Trust.LOCAL)
+        inst = A.Instance(name, entry.definition, self._clock, checked=True)
         win = _Win("app", name, inst)
         saved = self._saved(name)
         win.loading = saved is None
@@ -793,8 +793,8 @@ class Desktop:
     @staticmethod
     def _shipped_panels():
         """name -> Entry of the panel apps as they ship (tmk/apps.py `PANELS`): part of the desktop, run from the shipped definition with no entry in ui.tmk (so no history row, and `:undo` never takes
-        them away). An entry the person made of the same name (edited or web-shaped) is used instead."""
-        return {n: Entry(d, "host", False) for n, d in A.bundled().items() if n in A.PANELS and d.get("panel")}
+        them away). An entry the person made of the same name (edited) is used instead."""
+        return {n: Entry(d, "host") for n, d in A.bundled().items() if n in A.PANELS and d.get("panel")}
 
     def _install(self, name):
         """An app that ships, installed by "host" with its suggested key in one change (the layer maps the key only when nobody has said anything of it)."""
@@ -985,10 +985,10 @@ class Desktop:
             use.answered(token, page, ok, safe(why))
 
     def line_window(self, win, epoch):
-        """The window `win` when a line typed in its bar may run now (`Instance.line`: the app has a `line`, a face, an entry web text did not shape, and `epoch` is the
+        """The window `win` when a line typed in its bar may run now (`Instance.line`: the app has a `line`, a face, and `epoch` is the
         page's): else ValueError says why not."""
         w = self._face_window(win)
-        w.inst.line(epoch, lifted=not self.cockpit.gate.lv.holds_web)
+        w.inst.line(epoch)
         return w
 
     def line(self, w, epoch, text):
@@ -1198,7 +1198,7 @@ class Desktop:
                 saved, low = live.inst.keep()
             elif (saved := self._saved(name)) is None:
                 raise ValueError(f"the saved state of {name} cannot be read now (a run or a build has the files): try again in a moment")
-            w = _Win("app", name, A.Instance(name, entry.definition, self._clock, checked=True, trust=Trust.WEB if entry.web else Trust.LOCAL))
+            w = _Win("app", name, A.Instance(name, entry.definition, self._clock, checked=True))
             w.test = True
             w.using = use = _Using(self, w, trust, pause)
             effects = self._resumed(w.inst, saved, test=True)
@@ -1743,18 +1743,11 @@ class Desktop:
     def _readings(self, inst):
         """(epoch, data): the latest reading of each source an app binds (None for what cannot be read), by the app's own names for them, asked for
         the app as it is now. They go back to it with the epoch: an app replaced, forgotten or closed meanwhile takes none of them."""
-        epoch, bound = self._asked(inst)
+        epoch, bound = inst.ticket()
         lows = {}
         got = self.sources.read(bound.values(), lows) if bound else {}
         inst.lower(min((t for t in lows.values() if t is not None), default=None))      # (what a reading quotes of outside text is no more trusted than that text)
         return epoch, {n: got.get(s) for n, s in bound.items()}
-
-    def _asked(self, inst):
-        """(epoch, the sources the app is given): an app that web text shaped is given no private fact (`apps.PRIVATE_FACTS`: the brain trace, the requests, the user's hosts) and no path of one,
-        where the security level holds web text at all (not at open or low)."""
-        epoch, bound = inst.ticket()
-        hidden = inst.shaped and self.cockpit.gate.lv.holds_web
-        return epoch, {n: s for n, s in bound.items() if not (hidden and s.removeprefix("tmk.") in A.PRIVATE_FACTS)}
 
     def _loop(self):
         while not self._closed:
@@ -1790,7 +1783,7 @@ class Desktop:
                 after = self._mono()
                 t[2] = t[2] + t[1] if t[2] + t[1] > after else after + t[1]       # a late one fires once; the ones it missed are skipped, never queued
         if due:
-            asked = [(w, *self._asked(w.inst)) for w in due]
+            asked = [(w, *w.inst.ticket()) for w in due]
             names, lows = {s for _, _, bound in asked for s in bound.values()}, {}
             readings = self.sources.read(names, lows) if names else {}
             for w, epoch, bound in asked:
@@ -1858,11 +1851,11 @@ class Desktop:
     def _track(self, entries, undone=False):
         """Which apps this session changed: those whose definition is not the one the last sync saw (a new one too; one that is gone is forgotten). An
         undo is no change: it puts back a definition that was there before, which a fault must not take back again. A new entry starts with no state
-        (`_erase`), unless an undo brought it back: `undone`, or its definition and web tag are the ones `remove_app` took out (a sync between the undo's write and its note)."""
+        (`_erase`), unless an undo brought it back: `undone`, or its definition is the one `remove_app` took out (a sync between the undo's write and its note)."""
         now = {n: e.definition for n, e in entries.items()}
         for n in now.keys() - self._known.keys():
             back = self._removed.pop(n, None)
-            if not undone and n not in A.PANELS and self.runtime is not None and (back is None or not same_json(back[0], now[n]) or back[1] != entries[n].web) and self._left_state(n):      # (a web-shaped copy of the same definition does not inherit the state)
+            if not undone and n not in A.PANELS and self.runtime is not None and (back is None or not same_json(back, now[n])) and self._left_state(n):
                 self._writer.put(_Job("erase", arg=n))
         moved = {n for n, d in now.items() if n not in self._known or not same_json(self._known[n], d)}
         self._changed = ({*self._changed} - moved if undone else {*self._changed} | moved) & now.keys()
@@ -1875,10 +1868,10 @@ class Desktop:
             self._close(w)
             self._note(f"{w.name} was removed, so its window closed")
             return
-        inst, trust, panel = w.inst, Trust.WEB if entry.web else Trust.LOCAL, w.panel
+        inst, trust, panel = w.inst, Trust.LOCAL, w.panel
         if same_json(entry.definition, w.defn):
             inst.retrust(trust)
-            return self._draw(w) if w.panel == panel else self._resort(w)      # the trust alone may have changed: the window's mark with it (and a web-shaped Dock is no panel)
+            return self._draw(w) if w.panel == panel else self._resort(w)      # the trust alone may have changed: the window's mark with it (and an edit of the Dock that is no panel is a window)
         gone, w.gone = w.gone + self._drop_requests(w) + self._drop_lines(w), []      # the replace below grows the epoch: nothing asked of the old definition is wanted
         files = inst.keep()[0]      # (what the window holds, as its files: a definition that cannot be drawn must not take it)
         try:
@@ -1913,7 +1906,7 @@ class Desktop:
                     todo.append((w, told))
 
     def _resort(self, w):
-        """A window that was a panel and is a plain window now (a web-shaped edit of the Dock), or the reverse (its `:undo`): closed and opened again by name, so the page sorts it
+        """A window that was a panel and is a plain window now (an edit of the Dock that is no panel), or the reverse (its `:undo`): closed and opened again by name, so the page sorts it
         anew and a window never keeps what it drew as the other (the Dock's powers, or a window's)."""
         with self._sync_lock:
             frame, trust, _ = self._view(w)
@@ -1930,11 +1923,11 @@ class Desktop:
         return fresh, epoch, data
 
     # ---- changing the layers (the user's lines and the brain's actions: tmk/cockpit.py decides who may) -------------------------------
-    def put_app(self, name, defn, by, web=False, key=None, focus=False):
+    def put_app(self, name, defn, by, key=None, focus=False):
         """Make or replace an app (the layer checks it and runs its trial) and open it. Returns True when the definition changed. `focus`: the user's own act asked for it
         (`Cockpit._front`), so a window that is new comes to the front and takes the keys (see `open`); one that is open already stays where it is."""
         self._room(name, evict=False)      # before the change: an app that cannot open is not installed (`open` below makes the room)
-        changed = self.ui.put_app(name, defn, by, web, key)
+        changed = self.ui.put_app(name, defn, by, key)
         self.sync()
         self.open(name, install=False, focus=focus and self._named(name) is None)
         return changed
@@ -1942,7 +1935,7 @@ class Desktop:
     def remove_app(self, name, by):
         """Remove an app and every key, pane and autostart entry that pointed at it: one change, so :undo (or :undo-ui) brings it all back."""
         if name in (entries := self.ui.apps()):      # (before the change: a sync that sees the app gone finds what it was)
-            self._removed[name] = (entries[name].definition, entries[name].web)
+            self._removed[name] = entries[name].definition
         def edit(doc):
             if name not in doc["apps"]:
                 raise self.ui.Error(f"there is no app called {name}")
@@ -1996,10 +1989,10 @@ class Desktop:
                 self._note(f"autostart {ref}: {type(e).__name__}: {e}")
 
     def _unopened_panels(self):
-        """The shipped panel apps that have no window and should have one: not one that web text shaped, and not a person's own edit that is a plain app now."""
+        """The shipped panel apps that have no window and should have one: not a person's own edit that is a plain app now."""
         entries = self.ui.apps()
         return [n for n in sorted(self._shipped_panels()) if self._named(n) is None
-                and not ((entry := entries.get(n)) is not None and (entry.web or not entry.definition.get("panel")))]
+                and not ((entry := entries.get(n)) is not None and not entry.definition.get("panel"))]
 
     def panels(self):
         """Open the panel apps (tmk/apps.py `PANELS`) from their shipped definition, or the person's own edit of one, first of all at start."""
