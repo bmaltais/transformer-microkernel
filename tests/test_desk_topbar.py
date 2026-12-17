@@ -12,7 +12,9 @@ from dock_face import frames, in_dock, until
 from test_desk_dock import load, site  # noqa: F401 - `site` is a fixture of that file: a name bound here is found by pytest
 from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 
+from tmk import apps as A
 from tmk import webui
+from tmk.security import Trust
 
 pytestmark = [pytest.mark.slow, pytest.mark.xdist_group("web-page"), pytest.mark.skipif(CHROMIUM is None, reason="chromium is not installed"),
               pytest.mark.skipif(not (webui.DESK / "index.html").is_file(), reason="tmk/web/desk is not built")]
@@ -101,3 +103,33 @@ def test_a_menu_that_drops_below_the_strip_widens_the_hit_area_while_it_is_open(
     strip(page, "(parent.postMessage({tmk: 'dock', room: {t: 28}, hit: [0, 0, 1280, 200]}, '*'), true)")      # (what a face with an open menu says)
     until(page, "the wider hit area", lambda: page.eval("document.elementFromPoint(640, 100).closest('#top-face') !== null"))
     assert page.eval(ROOM) == 28
+
+
+def test_a_live_edit_of_the_top_bar_keeps_the_strip_and_its_room_and_draws_the_new_face(site):  # noqa: F811
+    """A change of the definition of a panel app (a brain's `app` action) redraws it in the strip: the room stays, the new face is drawn, and `:undo` brings the shipped one back."""
+    ck, ui, browser = site
+    page = load(ui, browser)
+    until(page, "the room", lambda: page.eval(ROOM) == 28)
+    ck.desktop.put_app("topbar", {**A.bundled()["topbar"], "face": A.bundled()["topbar"]["face"] + "<i id=edited></i><button style='position:absolute;left:4px;top:-2px;height:32px'>tmk</button>"}, "brain:x")
+    until(page, "the edited face", lambda: strip(page, "!!document.getElementById('edited')"))
+    assert "cut by the window edge" in ck._drawing("topbar")      # (a note on a control that sticks out of the strip: the bar is still drawn)
+    assert page.eval(ROOM) == 28 and page.eval(WORK) == 28 and [e for e in page.errors if e] == []
+    assert [w["name"] for w in ck.desktop.snapshot()["windows"] if w.get("panel") == "top"] == ["topbar"]
+    ck.submit(":undo")
+    until(page, "the shipped face", lambda: strip(page, "!document.getElementById('edited') && !!document.getElementById('strip')"))
+    assert page.eval(ROOM) == 28 and page.eval(WORK) == 28
+
+
+def test_a_use_of_the_top_bar_draws_its_test_window_as_a_window_and_leaves_the_strip_alone(site):  # noqa: F811
+    """A brain's `use` makes a test window of the app (after an edit the app is an entry of ui.tmk): it is a window of the page, never the strip. Its end must not take the real bar's strip and room away."""
+    ck, ui, browser = site
+    page = load(ui, browser)
+    until(page, "the room", lambda: page.eval(ROOM) == 28)
+    ck.desktop.put_app("topbar", {**A.bundled()["topbar"], "face": A.bundled()["topbar"]["face"] + "<i id=edited></i>"}, "brain:x")
+    until(page, "the edited face", lambda: strip(page, "!!document.getElementById('edited')"))
+    with ck.desktop.using("topbar", Trust.KEYBOARD, lambda s: None):
+        until(page, "its test window", lambda: page.eval("document.querySelectorAll('[id^=win-tmk-w]').length") == 1)
+        assert [(w["name"], w.get("panel"), w.get("test")) for w in ck.desktop.snapshot()["windows"] if w["name"] == "topbar"] == [("topbar", "top", None), ("topbar", None, True)]
+        assert page.eval(ROOM) == 28
+    until(page, "the test window to close", lambda: page.eval("document.querySelectorAll('[id^=win-tmk-w]').length") == 0)
+    assert page.eval(ROOM) == 28 and page.eval(WORK) == 28 and strip(page, "!!document.getElementById('edited')") and [e for e in page.errors if e] == []
