@@ -394,7 +394,7 @@ def test_the_focused_window_gets_the_keys_after_a_launch_a_title_bar_and_a_dock_
     page.wait(f"{FOCUSED} === 'Terminal' && {IN_PROMPT}", what="the Terminal and its prompt")
     page.type("ab")
     assert page.eval(PROMPT) == "ab"
-    page.click_on("#win-tmk-w2 .wm-name")      # (w1 is the dock app, a window of the desktop that is drawn nowhere)
+    page.click_on("#win-tmk-w3 .wm-name")      # (w1 and w2 are the dock and the top bar, windows of the desktop that are drawn nowhere)
     page.wait(f"{FOCUSED} === 'Keys' && {IN_APP}", what="the focus after the title bar")
     page.type("7")
     page.wait(f"{dv} === '47'", what="the key after the title bar")

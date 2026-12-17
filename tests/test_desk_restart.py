@@ -47,7 +47,7 @@ def test_the_dock_of_a_restarted_tmk_is_drawn_by_a_page_that_stayed_open(tmp_pat
         ck.desktop.open("calc")
         wait_tile(page, "Calculator")
         for order in ('["tmk-calc","tmk-os-terminal"]', '["tmk-os-terminal","tmk-calc"]', '["tmk-calc","tmk-os-terminal"]'):      # the Dock's frame number climbs with every change of it
-            ck.submit(f"echo {order} > /apps/dock/state/tiles")
+            ck.submit(f"echo '{order}' > /apps/dock/state/tiles")
             page.pump(0.8)
         assert dock_rev(ck) >= 3
         port = ui.port
@@ -57,7 +57,7 @@ def test_the_dock_of_a_restarted_tmk_is_drawn_by_a_page_that_stayed_open(tmp_pat
         assert dock_rev(ck) < 3
         ck.desktop.open("calc")
         wait_tile(page, "Calculator", 20)      # (the page finds the new server by itself: its old token is refused, it asks for the new one)
-        ck.submit('echo ["tmk-os-terminal","tmk-calc"] > /apps/dock/state/tiles')
+        ck.submit("""echo '["tmk-os-terminal","tmk-calc"]' > /apps/dock/state/tiles""")
         until(page, "the new order in the page's Dock", lambda: tiles(page) == ["Apps", "Terminal", "Calculator"], 15)
     finally:
         browser.close()

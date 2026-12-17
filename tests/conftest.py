@@ -188,12 +188,12 @@ def ck(tmp_path):
     """A real cockpit on a scratch state with no brain (tests/test_os_files.py, test_components.py, test_skills.py): a stray line must never reach the real `claude` of this machine."""
     import types
 
+    from tmk import apps, security
     from tmk import cockpit as C
-    from tmk import security
     (tmp_path / "brains.toml").write_text("")
     ck = C.open_cockpit(types.SimpleNamespace(state_dir=str(tmp_path / "state"), brains=str(tmp_path / "brains.toml"), net=False, net_allow=[]))
-    for _ in range(500):      # (the panel apps open at start, on a thread of their own, and read and write the files of their state: a test starts after that, not in the middle of it. The dock has a window before its first save is queued, so an empty queue is not enough: its first save must be written (`kept`) too, or it takes the runtime in the middle of a test's read that does not wait)
-        if (dock := ck.desktop._named("dock")) is not None and dock.kept and ck.desktop.flush():
+    for _ in range(500):      # (the panel apps open at start, on a thread of their own, and read and write the files of their state: a test starts after that, not in the middle of it. A panel has a window before its first save is queued, so an empty queue is not enough: its first save must be written (`kept`) too, or it takes the runtime in the middle of a test's read that does not wait)
+        if all((w := ck.desktop._named(n)) is not None and w.kept for n in apps.PANELS) and ck.desktop.flush():
             break
         time.sleep(0.02)
     ck.levels, ck.gate.lv = None, security.LEVELS[security.BARE]      # these tests are about the rules as written (moderate); tests/test_seclevel.py runs the levels

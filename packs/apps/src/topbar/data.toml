@@ -1,0 +1,2 @@
+# The clock: one tick a second (the lowest a face needs for a format with seconds).
+tick = 1000

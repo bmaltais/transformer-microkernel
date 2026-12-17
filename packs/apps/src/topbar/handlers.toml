@@ -1,0 +1,3 @@
+# The OS's clock is the source of the time: each tick sets `time` from `now` in the format `clockfmt` (a tick of a second, so a format with seconds is right too). The face only draws it.
+[on.tick]
+do = [ { set = { time = "=clock(now, clockfmt)" } } ]

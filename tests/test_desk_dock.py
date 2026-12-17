@@ -95,7 +95,7 @@ def test_the_dock_is_the_state_of_the_dock_app(site):
     waits(ck, "tiles", ["tmk-os-terminal", "tmk-calc"], page)
     waits(ck, "offered", ["tmk-os-terminal", "tmk-calc"], page)
     assert tiles(page) == ["Apps", "Terminal", "Calculator"]
-    ck.submit('echo ["tmk-calc","tmk-os-terminal"] > /apps/dock/state/tiles')      # the order is a file (this shell keeps the quotes of a quoted word: the list is written bare)
+    ck.submit("""echo '["tmk-calc","tmk-os-terminal"]' > /apps/dock/state/tiles""")      # the order is a file (the list is one single-quoted word, so its quotes stay)
     waits(ck, "tiles", ["tmk-calc", "tmk-os-terminal"], page)
     until(page, "the new order", lambda: tiles(page) == ["Apps", "Calculator", "Terminal"])
     page.goto(desk_url(ui), 1280, 800)      # a reload keeps the order: it is the OS's, not the page's

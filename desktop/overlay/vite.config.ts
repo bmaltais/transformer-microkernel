@@ -20,6 +20,7 @@ const SWAP: Record<string, string> = {
 	"src/components/Apps.tsx": "no-apps.tsx",       // the Settings and System windows of a Linux machine
 	"src/themes/index.ts": "themes.ts",              // five themes that imitate other systems; ours is tmk's own
 	"src/components/Dock.tsx": "dockstrip.tsx",      // the Dock, drawn by the dock app's face: ours is the strip that holds its frame
+	"src/components/TopBar.tsx": "topstrip.tsx",    // their menu bar, drawn by the topbar app's face: ours is the strip that holds its frame
 	"src/pins.ts": "dock.ts",                        // the Dock's tiles in the page's own storage; ours are the state of the OS's dock app
 };
 const swapped = new Map(Object.entries(SWAP).map(([k, v]) => [path.join(web, k), own(v)]));
@@ -46,7 +47,6 @@ function hostCss(css: string): string {
 }
 
 // Small changes to a text of theirs, each said with its why. One that no longer matches stops the build (see change()).
-const APPLETS = /const APPLETS: \{[^\n]*\}\[\] = \[\n[\s\S]*?\n\];/;
 const EDITS: Record<string, [from: string | RegExp, to: string, why: string][]> = {
 	// Their table of apps by id is made once; tmk's list changes while the page runs, so it is looked up each time.
 	"appwindows.ts": [["const BY_ID = new Map(APPS.map((a) => [a.id, a]));", "const BY_ID = { get: (id: string) => APPS.find((a) => a.id === id) };", "the app table"]],
@@ -56,9 +56,6 @@ const EDITS: Record<string, [from: string | RegExp, to: string, why: string][]> 
 		['wallpaper: { kind: "random" }, dim', 'wallpaper: { kind: "preset", id: "midnight" }, dim', "the default wallpaper"],
 		['let wallpaper: Wallpaper = { kind: "random" };', 'let wallpaper: Wallpaper = { kind: "preset", id: "midnight" };', "the wallpaper of a profile without one"],
 		['"https://picsum.photos"', '"/desk/no-photos"', "the photo wallpaper"]],
-	// The top bar's status items are the machine's (cpu, memory, network, usb, sound): tmk has none of them. Its logo is theirs too.
-	"components/TopBar.tsx": [[APPLETS, "const APPLETS: { id: string; Item: ComponentType<AppletItemProps>; Panel: ComponentType<PopoverProps> }[] = [];", "the status items"],
-		["<Mark size={16} />", "", "their logo"]],
 	"ui.ts": [['base || "unkernel"', 'base || "tmk"', "their name"]],
 	// Their commands (keys, the HUD that the prefix draws, the menus' hints): of those that work with no Linux, the Terminal (ours) and the launcher stay, and the window snaps (the desktop's own).
 	"keys.ts": [
@@ -71,7 +68,7 @@ const unregister = registry.register(PAGE);      // (the digits, TERMINALS, are 
 		["!hasText(e.target as EventTarget | undefined)", "!isField(e.target as EventTarget | undefined)", "Ctrl+A in a field"],
 		// Their toast for a key that is no shortcut names the key of a list that is gone here: it said "undefined".
 		[' (${desktop.shortcuts.prefix} ${desktop.commands.keyFor("keys")} lists them)', " (the prefix alone lists them)", "the key of a list that is gone"]],
-	// A window's menu (its Dock tile's and the top bar's): tmk adds Undo last change, and Remove for an app's window, before Close Window.
+	// A window's menu (its Dock tile's, and the top bar's face may offer it): tmk adds Undo last change, and Remove for an app's window, before Close Window.
 	"winmenu.tsx": [['import { wm, wm$ } from "./wm.ts";', 'import { wm, wm$ } from "./wm.ts";\nimport { windowActions } from "@own/bridge.ts";', "tmk's window actions"],
 		["return groups(first, terminal, frame, more, close);", "return groups(first, terminal, frame, [...more, ...windowActions(id)], close);", "tmk's window actions"]],
 	// The desktop's menu: the Terminal (ours) and the launcher. Their Settings, System and wallpaper are not here.

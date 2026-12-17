@@ -18,7 +18,7 @@ from test_desk_sees import opened, wait_until, win
 from test_desktop import tiny
 from test_see_window import trust_of, with_files
 from test_webui import home, post  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
-from web_fixtures import desk_page
+from web_fixtures import desk_page, dock_ticks
 
 from tmk import uifiles, webui
 from tmk.security import Trust
@@ -329,6 +329,7 @@ def test_the_page_says_which_window_covers_which_which_is_minimized_and_which_ha
     for name in ("alpha", "beta", "gamma"):
         w.ui.put_app(name, {"title": name.title(), "window": {"w": 300, "h": 200}, "view": [{"type": "text", "text": name}]}, "user")
     desk_page(page, ui, (1300, 800))
+    dock_ticks(w)      # (the Dock is a panel app: the world opens it, and its clock gives it the tiles of the apps)
     a, b, c = (opened(page, w, name) for name in ("alpha", "beta", "gamma"))
     page.pump(0.6)
     page.eval(f"document.querySelector('{win(c)} [aria-label=Minimize]').click()")
@@ -343,7 +344,8 @@ def test_the_page_says_which_window_covers_which_which_is_minimized_and_which_ha
     assert 'gamma "Gamma"' in gamma and "minimized" in gamma and "covered" not in gamma
     assert 'console "Terminal"' in "\n".join(got)                                                          # the Terminal is a window of the page: its place is known
     workspace = page.eval("(() => { const r = document.getElementById('workspace').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })()")
-    assert f"page {workspace[0]}x{workspace[1]} px" in got and any(x.startswith("dock: ") and '"Alpha"' in x and '"Terminal"' in x for x in got)
+    got = scene_text(w, lambda x: any(y.startswith("dock: ") and '"Alpha"' in y and '"Terminal"' in y for y in x), "the Dock's tiles")      # (the Dock's face says them when it has drawn: the page's report does not wait for it)
+    assert f"page {workspace[0]}x{workspace[1]} px" in got
     rb = page.rect(f"{win(b)} .wm-name")
     page.drag(rb["cx"], rb["cy"], rb["cx"] + 420, rb["cy"] + 150)     # beta moved away
     page.pump(0.3)
