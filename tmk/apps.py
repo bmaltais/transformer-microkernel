@@ -1282,6 +1282,11 @@ class Instance:
             start = self.defn.get("state", {})
             return ({} if _host(self.defn) else {k: state_text(v, self.state.get(k, v)) for k, v in start.items()}), self.trust
 
+    def declared(self) -> dict:
+        """{variable: the text of its file} for the DEFINITION's values, never the live state: what a host-binding app (whose `keep` is empty) gets for a file that does not exist yet (`Desktop._write`)."""
+        with self._lock:
+            return {k: state_text(v, v) for k, v in self.defn.get("state", {}).items()}
+
     def restore(self, files, trust=None, names=None) -> bool:
         """Take the state back from the texts of its files ({variable: text}), before `start`: each variable that reads as its declared type (`state_value`) is kept and the rest start from the
         definition (`_kept`), so a changed type or a damaged file costs that variable only. `trust`: the lowest label of the files, which lowers the instance as what touched the state. Nothing is restored (False)

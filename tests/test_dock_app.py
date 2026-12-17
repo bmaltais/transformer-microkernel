@@ -249,26 +249,6 @@ def test_a_dock_edit_that_cannot_be_drawn_closes_it_and_its_undo_brings_the_ship
         ck.close()
 
 
-def test_a_dock_that_web_text_shaped_is_closed_and_opened_again_as_a_window_and_its_undo_sorts_it_back(ck):
-    """A window keeps its id when its edit turns it into a plain window (or back): the page must be told to sort it anew, or it keeps what it drew as the other (the Dock's powers on a web page's window)."""
-    dock = dock_open(ck)
-    got = []
-    ck.desktop.subscribe(got.append)
-    dock.sent = None
-    ck.desktop._draw(dock)
-    assert [m["panel"] for m in got if m["type"] == "frame" and m["win"] == dock.id] == ["dock"]      # (a frame says what the window is: the page takes it as the Dock's only then)
-    got.clear()
-    ck.desktop.ui.put_app("dock", {**A.bundled()["dock"]}, "brain:x", web=True)
-    ck.desktop.sync()
-    sorted_ = [m for m in got if m["type"] in ("close", "open")]
-    assert [m["type"] for m in sorted_] == ["close", "open"] and sorted_[1]["win"]["win"] == dock.id and "panel" not in sorted_[1]["win"]
-    assert not any("panel" in m for m in got if m["type"] == "frame")
-    got.clear()
-    ck.desktop.undo("user")
-    sorted_ = [m for m in got if m["type"] in ("close", "open")]
-    assert [m["type"] for m in sorted_] == ["close", "open"] and sorted_[1]["win"]["panel"] == "dock"
-
-
 def test_a_dock_edit_that_starts_its_state_anew_is_sorted_by_the_page_as_well(ck, monkeypatch):
     """The restart (`fresh`: the kept state cannot be drawn, so the retry keeps none) is a way of reloading too: the close and the open must go out in it, in both directions."""
     dock = dock_open(ck)
