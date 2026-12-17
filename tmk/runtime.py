@@ -658,10 +658,9 @@ class Runtime:
         if (n := len(sanitize(cmd).encode())) > LINE_MAX:
             raise ValueError(f"the kernel reads {LINE_MAX} bytes per line and refuses a longer one: shorten the line ({n} bytes)")
 
-    def run(self, cmd, tag=None, watch=None, before_retry=None):
+    def run(self, cmd, watch=None, before_retry=None):
         """One kernel line. {"text", "tokens", "seconds", "missing": [names not found], "aborted": None | "cancelled" | ..., "exit": the line's exit status}.
         An aborted line was rolled back: it never happened, and says so: its exit status is 124 (token or time limit) or 130 (cancelled), `text` one reason line. ValueError for a line the kernel would refuse (over LINE_MAX bytes).
-        `tag`: keys for the journal entry of a tool that the line splices (a typed `tas` of a file from the web: {"web": True}).
         `watch` (gate.Watch): its write(path), move(old, new) and remove(path) are called by the VFS before a file changes; an exception refuses the change.
         `before_retry`: a line cut off at the usual limit that runs tc or a grown tool runs once more with a build step's budget, but only for a caller that gives this: it
         is called before the second run and must put back whatever the line changed outside the VFS (which the abort rolled back itself), so the line happens once. A caller
@@ -673,13 +672,13 @@ class Runtime:
             self.shell.turn_max_tokens = self._budget()
             retried = 0
             with (watch.hooked(self.shell.sh.vfs) if watch is not None else contextlib.nullcontext()), self._cancellable_turns():
-                step = self.shell.run(cmd, tag)
+                step = self.shell.run(cmd)
                 self._spend(step)
                 if step.get("aborted") == "max_tokens" and before_retry is not None and self._retry_room(cmd):
                     before_retry()
                     retried = self._budget(BUILD_TURN_TOKENS)      # the line was rolled back: it runs again from the same state, with what a build step may use
                     self.shell.turn_max_tokens = retried
-                    step = self.shell.run(cmd, tag)
+                    step = self.shell.run(cmd)
                     self._spend(step)
             miss = missing_commands(step["stdout"])
             self._ctx = step["context_tokens"]

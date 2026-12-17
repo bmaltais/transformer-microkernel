@@ -3,7 +3,7 @@ the page and what opens at start. A TMK2 PACK layer in the root of the state dir
 holds what it shares with style.tmk: the change, the rollback slot per change, undo, the quarantine of a damaged file, poll).
 
   {"subtype": "ui", "version": 1,
-   "apps": {NAME: {"def": {the app definition}, "by": "user"|"host"|"brain:X", "web": false}},
+   "apps": {NAME: {"def": {the app definition}, "by": "user"|"host"|"brain:X"}},
    "config": {"keys": {"f7": "app:sysmon"}, "layout": {"web": "split"|"desktop", "side": 20..60, "panes": [NAME ...]}, "autostart": [NAME|"pin:NAME" ...]}}
 
 `config` is strict for a change (a new key or value that is not right is refused) and every key is optional; what a file already holds that this build cannot
@@ -11,8 +11,7 @@ use (a key or a value of a newer build) stays in it, is not used, and is said in
 quits) and goes to help canvas apps quit, `app:NAME`, `pin:NAME` or `none`. An app is checked by tmk.apps.validate_app,
 and a new or changed one by its trial (tmk.apps.trial: the app opened and its first frame drawn) before anything is written; both are imported when first needed and can be handed in
 (`validate=`, `trial=`). An entry that fails validation in a document that is otherwise good (an older or newer build wrote it) stays in the
-file and is not offered, with a note: a bad app can never take the others, or the cockpit's UI, with it. `web` says that text from the web
-shaped the app; put_app() without it clears the tag. The manifest offers one panel per app, one hotkey per mapped key and one rule per
+file and is not offered, with a note: a bad app can never take the others, or the cockpit's UI, with it. An older entry may carry a `web` key: it is accepted and ignored. The manifest offers one panel per app, one hotkey per mapped key and one rule per
 layout / autostart setting that is present, with who changed what and why."""
 
 from __future__ import annotations
@@ -61,7 +60,6 @@ class UILayerError(LiveError):
 class Entry:
     definition: dict
     by: str         # user, host or brain:NAME
-    web: bool       # text from the web shaped it
 
 
 def _target(v):
@@ -128,17 +126,11 @@ def _check(doc):
     for n, e in apps.items():
         if not APP_NAME.fullmatch(str(n)):
             raise ValueError("an app name is a lowercase letter and up to 15 letters, digits or _")
-        keys_in(f"app {n}", e, ("def", "by", "web"))
-        if not (isinstance(e.get("def"), dict) and isinstance(e.get("by"), str) and BY.fullmatch(e["by"])
-                and type(e.get("web")) is bool):
-            raise ValueError(f"app {n} needs a def (an object), by (user, host or brain:NAME) and web (true or false)")
+        keys_in(f"app {n}", e, ("def", "by", "web"))      # (`web`: an older file; ignored)
+        if not (isinstance(e.get("def"), dict) and isinstance(e.get("by"), str) and BY.fullmatch(e["by"])):
+            raise ValueError(f"app {n} needs a def (an object) and by (user, host or brain:NAME)")
     if not isinstance(doc["config"], dict):
         raise ValueError("config must be an object")  # noqa: TRY004 - a ValueError is the sentence for the user; what a build cannot use of it is `_usable`'s business
-
-
-def _web_face(e):
-    """True for an entry that web text shaped and that holds a face: a page of HTML and JS is code, and an app made by web text gets none (no face at first)."""
-    return e["web"] and "face" in e["def"]
 
 
 def _about(e):
@@ -176,7 +168,6 @@ class UILayer(LiveLayer):
 
     def __init__(self, state, base_abi, validate=None, trial=None, shipped=None):
         self._validate, self._trial, self._offered, self._verdicts, self._shipped = validate, trial, {}, {}, shipped
-        self.web_faces = False      # may an app that web text shaped have a face? Not in a bare layer; the cockpit sets it from the security level (`set_web_faces`)
         super().__init__(state, base_abi, NAME, "ui", {"apps": {}, "config": {}}, _check, SUMMARY, _capabilities)
 
     def _checkers(self):
@@ -201,14 +192,12 @@ class UILayer(LiveLayer):
             seen = self._verdicts.get(n)
             if seen is None or not same_json(seen[0], e["def"]):
                 try:
-                    if _web_face(e) and not self.web_faces:
-                        raise ValueError("an app that web text shaped cannot have a face")
                     _refuse(f"app {n}", validate, e["def"])
-                    seen = (e["def"], "", Entry(copy.deepcopy(e["def"]), e["by"], e["web"]))
+                    seen = (e["def"], "", Entry(copy.deepcopy(e["def"]), e["by"]))
                 except ValueError as err:
                     seen = (e["def"], str(err), None)
-            elif seen[2] is not None and (seen[2].by, seen[2].web) != (e["by"], e["web"]):
-                seen = (e["def"], "", Entry(seen[2].definition, e["by"], e["web"]))
+            elif seen[2] is not None and seen[2].by != e["by"]:
+                seen = (e["def"], "", Entry(seen[2].definition, e["by"]))
             verdicts[n] = seen
             if seen[2] is not None:
                 offered[n] = seen[2]
@@ -225,7 +214,7 @@ class UILayer(LiveLayer):
 
     def _forms(self):
         with self._lock:
-            mine = {n: e["def"] for n, e in self._doc["apps"].items() if not e["web"]}      # (an app web text shaped is no one's copy)
+            mine = {n: e["def"] for n, e in self._doc["apps"].items()}
         return {n: digest(d) for n, d in self._bundled().items()}, {n: digest(d) for n, d in mine.items()}
 
     def _follow(self, doc, names):
@@ -240,14 +229,6 @@ class UILayer(LiveLayer):
                 done.append(n)
         return done
 
-    def set_web_faces(self, on):
-        """Let an app that web text shaped have a face (`on`), or not (the security level says: tight refuses). An entry already in the document is offered or not as the new rule says."""
-        with self._lock:
-            if bool(on) != self.web_faces:
-                self.web_faces, self._verdicts = bool(on), {}
-                self.generation += 1
-                self._reindex()
-
     def _check_change(self, old, new, proven=False):
         kept = {(p, json.dumps(v, sort_keys=True, default=str)) for p, v, _ in _usable(old["config"])[1]}
         for path, value, why in _usable(new["config"])[1]:
@@ -255,10 +236,8 @@ class UILayer(LiveLayer):
                 raise ValueError(why)
         validate, trial = self._checkers()
         for n, e in new["apps"].items():
-            if n in old["apps"] and same_json(old["apps"][n]["def"], e["def"]) and not (_web_face(e) and not _web_face(old["apps"][n])):
+            if n in old["apps"] and same_json(old["apps"][n]["def"], e["def"]):
                 continue
-            if _web_face(e) and not self.web_faces:
-                raise UILayerError(f"app {n} is refused: an app that web text shaped cannot have a face (it is code; make it with blocks)")
             _refuse(f"app {n} is refused", validate, e["def"])
             if not proven and (problems := _refuse(f"app {n} is refused", trial, e["def"])):
                 raise UILayerError(f"app {n} is refused: its trial failed ({one_line(problems[0], 300)})")
@@ -279,19 +258,19 @@ class UILayer(LiveLayer):
 
     def text_trust(self):
         """What the text this layer puts in a manifest or a note is worth (an app's `about`, the sentence about an entry that is not offered, who changed
-        what), read from the raw document, so an entry that is not offered counts: WEB when any app is tagged web, MODEL when a brain wrote one, else
+        what), read from the raw document, so an entry that is not offered counts: MODEL when a brain wrote one, else
         None (the user's and the host's own words)."""
         with self._lock:
             self.poll()
             apps = list(self._doc["apps"].values())
-        return Trust.WEB if any(e["web"] for e in apps) else Trust.MODEL if any(e["by"].startswith("brain:") for e in apps) else None
+        return Trust.MODEL if any(e["by"].startswith("brain:") for e in apps) else None
 
     def keys(self):
         """f1..f10 -> what the key does (a built-in name, app:NAME, pin:NAME or none)."""
         return self.config["keys"]
 
     # ---- changing --------------------------------------------------------------------------------------------------------------
-    def put_app(self, name, defn, by, web=False, key=None, dry=False):
+    def put_app(self, name, defn, by, key=None, dry=False):
         """Add or replace an app. It must validate and its trial must pass. `key` (one of /etc/keys that has no default) is mapped to the app in the same change, when nobody has said
         anything of it: it has no default and the config does not name it (one step, so the key is free when it is taken, and one undo gives both back)."""
         if not isinstance(name, str) or not APP_NAME.fullmatch(name):
@@ -304,7 +283,7 @@ class UILayer(LiveLayer):
                 raise UILayerError(f"only the apps that ship with a part of the desktop to draw ({', '.join(f'{n}: {k}' for n, k in apps.PANELS.items())}) can have a panel, and only its own kind, not {name}: {defn['panel']}")
 
         def edit(d):
-            d["apps"][name] = {"def": copy.deepcopy(defn), "by": by, "web": bool(web)}
+            d["apps"][name] = {"def": copy.deepcopy(defn), "by": by}
             keys = d["config"].get("keys", {})
             if DEFAULT_KEYS.get(key) == "none" and isinstance(keys, dict) and key not in keys:
                 d["config"]["keys"] = {**keys, key: f"app:{name}"}
