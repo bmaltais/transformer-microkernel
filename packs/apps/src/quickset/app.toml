@@ -1,0 +1,13 @@
+# Quick settings: made inside tmk and exported by tools/tmk-export. Comment what is not plain.
+
+[app]
+name = "quickset"
+version = "1.0.0"
+summary = "Quick settings: theme, accent and density, written to the /etc/style files."
+title = "Quick settings"
+
+[permissions]
+host = false
+ask = false
+# added by export from the run lines: review
+write = [ "/etc/style" ]
