@@ -1,0 +1,7 @@
+# height: the strip's height in px (20 to 48). clockfmt: the clock's format, the codes of strftime (`echo "%H:%M" > /apps/topbar/state/clockfmt`; the name `clock` is a function of the language, so a variable cannot have it).
+# autohide: the bar is out of sight until the pointer reaches the top edge, and keeps no room then (off: it always keeps `height`). time: what the clock shows now, set by each tick from the OS's own clock.
+[state]
+height = 28
+clockfmt = "%a %d %b %H:%M"
+autohide = false
+time = ""

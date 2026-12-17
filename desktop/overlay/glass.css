@@ -64,6 +64,16 @@
 #dock-face, #dock-face > iframe.face { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; }
 #dock-face > iframe.face { pointer-events: auto; clip-path: inset(100%); }
 #desktop { margin: 0 var(--dock-r, 0px) var(--dock-b, 0px) var(--dock-l, 0px); }
+/* the top bar is the topbar app's face, held the same way (topstrip.tsx): a frame over the page, the pointer only where the face says, the blur under its strip. The room it keeps is --dock-t, which is what unkernel's workspace
+   leaves at the top (--tb-space, the height of their menu bar, which is gone): windows open, move and maximize below it, and none of their toasts or hints start under it. No bar, no room. */
+#topstrip { position: fixed; inset: 0; z-index: var(--z-topbar); pointer-events: none; }
+#top-glass { position: absolute; left: 0; top: 0; pointer-events: none; -webkit-backdrop-filter: blur(26px) saturate(1.8); backdrop-filter: blur(26px) saturate(1.8); }
+:root[data-theme="light"] #top-glass { -webkit-backdrop-filter: blur(26px) saturate(.4); backdrop-filter: blur(26px) saturate(.4); }
+:root.kb #topstrip { display: none; }
+#top-face, #top-face > iframe.face { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; }
+#top-face > iframe.face { pointer-events: auto; clip-path: inset(100%); }
+#app { --tb-h: var(--dock-t, 0px); --tb-space: var(--dock-t, 0px); }
+:root.kb #app { --tb-space: 0px; }
 /* a person who asks their system for less transparency or more contrast gets solid surfaces */
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
 	.wm-win:not([data-frame="none"]) { background: var(--wm-glass); }      /* (the opacity setting is for a person who has not asked for solid) */

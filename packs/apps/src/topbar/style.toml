@@ -1,0 +1,40 @@
+# A panel app opens at start, cannot be closed and is drawn in no window. Its face IS the top bar: the page keeps only a strip that places this frame over the desktop, keeps the room it says (`room.t`, so a window
+# never opens, moves or maximizes under it) and does what the face asks of the windows (desktop/overlay/topstrip.tsx). Everything you see is the CSS and the script below: edit them from inside tmk and the bar changes
+# at the next frame. The look is the elements' tokens (--fg, --line, --sans, --t-small): the person's style and hue restyle it.
+# The face reads the state (the settings and `time`) and, from the page, `desk`: {apps: {id: {t: title, s: glyph svg, v: viewBox, c: [colour, colour]}}, wins: [{id, a: app id, t, m: minimized, f: focused, s: status}], max, compact, launcher}.
+# It tells the page where it is (`dock`: the room the workspace leaves as {t}, the part that takes the pointer as `hit` [x, y, w, h], so a menu that drops below the strip widens it while it is open; `bar`: the strip as [x, y, w, h, radius],
+# for the blur under it) and, after a click, what to do with a window (`act`: open, show, min, close, quit, undo, remove, launcher).
+panel = "top"
+face = '''
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent!important;user-select:none;-webkit-user-select:none}
+#all{position:absolute;left:0;top:0;right:0;transition:transform var(--dur) var(--ease),opacity var(--dur) var(--ease)}
+#all.hid{transform:translateY(-100%);opacity:0}
+#strip{display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:100%;font:500 var(--t-small)/1 var(--sans);color:var(--fg);background:light-dark(rgb(255 255 255/.55),rgb(34 36 46/.42));box-shadow:inset 0 -1px 0 var(--line)}
+#time{white-space:nowrap;font-variant-numeric:tabular-nums}
+</style>
+<div id=all><div id=strip><span id=time></span></div></div>
+<script>
+const $=s=>document.querySelector(s),post=m=>parent.postMessage(m,"*"),all=$("#all"),strip=$("#strip"),clock=$("#time");
+let st={},W=innerWidth,H=28,auto=false,revealed=false,hideT=0,last="";      // st: the last state the face was given (its settings, `time` and `desk`)
+// the room, the part that takes the pointer and the strip's glass, told to the page when one of them changes
+function report(){
+  const hid=auto&&!revealed,key=[W,H,hid,auto].join();
+  all.classList.toggle("hid",hid);strip.style.height=H+"px";
+  if(key===last)return;last=key;
+  post({tmk:"dock",room:{t:auto?0:H},hit:hid?[0,0,W,3]:[0,0,W,H]});
+  post({tmk:"bar",r:hid?[0,0,0,0,0]:[0,0,W,H,0]})}
+tmk.on(s=>{
+  st=s;H=typeof s.height==="number"&&isFinite(s.height)?Math.min(48,Math.max(20,Math.round(s.height))):28;auto=s.autohide===true;
+  clock.textContent=typeof s.time==="string"?s.time:"";report()});
+// autohide: the pointer at the top edge brings the bar out, and leaving it takes it away after a moment
+addEventListener("pointermove",()=>{clearTimeout(hideT);if(auto&&!revealed){revealed=true;report()}});
+function leave(){clearTimeout(hideT);if(auto)hideT=setTimeout(()=>{revealed=false;report()},350)}
+document.addEventListener("mouseleave",leave);document.addEventListener("pointerleave",leave);
+addEventListener("resize",()=>{W=innerWidth;report()});
+</script>
+'''
+
+[window]
+w = 320
+h = 160

@@ -135,7 +135,7 @@ export function follow(force = false) {
 	if (keep) { if (document.activeElement === keep) return; keep = null; }      // (not a flag that a call clears: the manager's own focus change may come after it, and takes nothing meanwhile)
 	const id = wm.focused(), root = id === CONSOLE ? consoleEl : id ? views.get(id.slice(4))?.el : undefined, at = document.activeElement;
 	if (!root || root.contains(at)) return;
-	if (!force && ((at && at !== document.body && !at.closest(".tmk-host, #dock, .wm-win")) || getSelection()?.toString())) return;
+	if (!force && ((at && at !== document.body && !at.closest(".tmk-host, #dock, #topstrip, .wm-win")) || getSelection()?.toString())) return;
 	following = true;
 	(id === CONSOLE ? input : (views.get(id!.slice(4))?.bar?.input ?? root)).focus({ preventScroll: true });
 	following = false;      // (a face's window, not its frame: a person's click in the frame gives that, and the page takes a face's act only from there; the keys of the app reach it by the handler below)
@@ -145,22 +145,28 @@ for (const type of ["pointerdown", "keydown"]) document.addEventListener(type, (
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { views.forEach(rest); tellScene(true); } });      // a page seen again says how its windows are drawn (it said nothing in the background)
 
 const want = new Set<string>();      // the window that a click of this page asked tmk to open: it takes the focus when it opens. One that tmk opens by itself does not (a person may be typing); one that a line the user typed opens says `focus`.
-// A panel app (tmk/apps.py `panel`) is no window: the Dock reads the tiles from the frame of the `dock` one (dock.ts), and calls its handlers through the face channel; any other is drawn nowhere.
-let dockWin = "", dockRev = 0;
-/** The Dock's face is drawn like any face (blocks.js `paintFrame`), in a window of no window manager: its frame goes in `dockEl`, which the strip (dockstrip.tsx) places. `page` is what the strip adds to its state. */
-export const dockEl = h("div", { id: "dock-face" });
-export const dockView = { id: "", el: dockEl, body: dockEl, err: h("p", { hidden: true }), grid: h("div"), views: new Map(), sent: null, faulted: -1, rev: -1, title: "Dock", page: {} as Record<string, unknown> } as unknown as View & { page: Record<string, unknown> };
-function takeDock(rec: Rec, frame: Frame) {
-	if (rec.win === dockWin && frame.rev < dockRev) return;      // (an older frame than the one held)
-	dockWin = rec.win; dockRev = frame.rev; dockView.id = rec.win;
-	Object.assign(dockView, { shown: () => !document.hidden, told: [Math.floor(innerWidth / 8), Math.floor(innerHeight / 16)] });      // (the face's page reports how it is drawn, as any face's does: blocks.js `faceTell` needs the room it was told; a brain that edits the Dock hears of a script error)
-	feedDock(frame, (name, values) => { api("/api/desk_call", { win: rec.win, name, values, epoch: frame.face?.epoch }).catch((e: Error) => { warn(e); revertDock(); }); });
-	paintFrame(dockView, frame, { title: "Dock", byIndex: true, fit: true, rev: () => dockView.rev, fire: () => {} });
-	dockView.rev = frame.rev;
+// A panel app (tmk/apps.py `panel`: "dock" or "top") is no window: its face is drawn like any face (blocks.js `paintFrame`), in a window of no window manager, and its frame goes in an element that its strip places
+// (dockstrip.tsx, topstrip.tsx). The Dock reads its tiles from the frame of the `dock` one (dock.ts), and calls its handlers through the face channel. A kind that this page does not know is drawn nowhere.
+interface Slot { kind: string; title: string; win: string; rev: number; room: string[]; glass: string; view: View & { page: Record<string, unknown> } }
+/** `page` is what the strip adds to the face's state. `room`: the sides it may keep (`--dock-l` ...); `glass`: the id of the blur under it. */
+const slot = (kind: string, title: string, el: HTMLElement, room: string[], glass: string): Slot => ({ kind, title, win: "", rev: 0, room, glass,
+	view: { id: "", el, body: el, err: h("p", { hidden: true }), grid: h("div"), views: new Map(), sent: null, faulted: -1, rev: -1, title, page: {} } as unknown as Slot["view"] });
+export const dockEl = h("div", { id: "dock-face" }), topEl = h("div", { id: "top-face" });
+const dock = slot("dock", "Dock", dockEl, ["l", "r", "b"], "dock-glass"), top = slot("top", "Top bar", topEl, ["t"], "top-glass");
+const slots: Record<string, Slot> = { dock, top };
+export const dockView = dock.view, topView = top.view;
+const slotOf = (win: string) => Object.values(slots).find((s) => s.win === win);
+function takePanel(s: Slot, rec: Rec, frame: Frame) {
+	if (rec.win === s.win && frame.rev < s.rev) return;      // (an older frame than the one held)
+	s.win = rec.win; s.rev = frame.rev; s.view.id = rec.win;
+	Object.assign(s.view, { shown: () => !document.hidden, told: [Math.floor(innerWidth / 8), Math.floor(innerHeight / 16)] });      // (the face's page reports how it is drawn, as any face's does: blocks.js `faceTell` needs the room it was told; a brain that edits the face hears of a script error)
+	if (s === dock) feedDock(frame, (name, values) => { api("/api/desk_call", { win: rec.win, name, values, epoch: frame.face?.epoch }).catch((e: Error) => { warn(e); revertDock(); }); });
+	paintFrame(s.view, frame, { title: s.title, byIndex: true, fit: true, rev: () => s.view.rev, fire: () => {} });
+	s.view.rev = frame.rev;
 }
 function openRec(rec: Rec, take = false) {
-	if (rec.win === dockWin && rec.panel !== "dock") closeRec(rec.win);      // (the window that was the Dock is a plain window now: it keeps nothing it drew as the Dock)
-	if (rec.panel) { if (rec.panel === "dock") { if (views.has(rec.win)) closeRec(rec.win); takeDock(rec, rec.frame); } return; }      // (a snapshot says the window that the page holds as a plain view is the Dock: the view goes first)
+	if (slotOf(rec.win) && slotOf(rec.win)!.kind !== rec.panel) closeRec(rec.win);      // (the window that was a panel is a plain window now: it keeps nothing it drew as one)
+	if (rec.panel) { const s = slots[rec.panel]; if (s) { if (views.has(rec.win)) closeRec(rec.win); takePanel(s, rec, rec.frame); } return; }      // (a snapshot says the window that the page holds as a plain view is a panel: the view goes first)
 	const id = wid(rec.win), web = rec.trust === "web";
 	let v = views.get(rec.win);
 	if (v) { v.web = web; wm.update(id, { title: shownTitle(v) }); if (take) { wm.focus(id); tellScene(true); } paint(v, rec.frame); return; }      // (a raise says the desktop again, whether or not it changed: tmk waits for it to tell a brain what came of it)
@@ -190,15 +196,17 @@ const inWindow = (t: EventTarget | null) => (t as Element | null)?.closest?.(".w
 document.addEventListener("pointerdown", (e) => touched(inWindow(e.target)), true);
 // A face's frame is not heard: a script in it can take the focus for itself (a browser that fires `focusin` on the iframe for it, or after a press in it), and that is no person's act. Only a press on the window is.
 document.addEventListener("focusin", (e) => { if (!following && !(e.target as Element | null)?.closest?.("iframe.face")) touched(inWindow(e.target)); });
-// (A Dock tile is in the Dock's frame, which the page does not hear: dockstrip.tsx says `touched` and `follow` when the face asks to show or hide a window.)
+// (A Dock tile is in the Dock's frame, which the page does not hear: strip.ts says `touched` and `follow` when the face asks to show or hide a window.)
 
 function closeRec(win: string) {
-	if (win === dockWin) {      // the Dock is gone (or the window is no Dock): its face is taken out of the page, so what it drew keeps no powers (a hit area, a shelf, the room, an act)
-		dockWin = ""; dockRev = 0; dockView.rev = -1; dockView.id = ""; unfeedDock();
-		paintFrame(dockView, { rev: 0, title: "Dock", blocks: [], error: "" } as unknown as Frame, { title: "Dock", byIndex: true, fit: true, rev: () => dockView.rev, fire: () => {} });
+	const panel = slotOf(win);
+	if (panel) {      // the panel is gone (or the window is none): its face is taken out of the page, so what it drew keeps no powers (a hit area, a shelf, the room, an act)
+		panel.win = ""; panel.rev = 0; panel.view.rev = -1; panel.view.id = "";
+		if (panel === dock) unfeedDock();
+		paintFrame(panel.view, { rev: 0, title: panel.title, blocks: [], error: "" } as unknown as Frame, { title: panel.title, byIndex: true, fit: true, rev: () => panel.view.rev, fire: () => {} });
 		const app = document.getElementById("app");
-		for (const k of ["l", "r", "b"]) app?.style.removeProperty(`--dock-${k}`);
-		document.getElementById("dock-glass")?.style.setProperty("display", "none");
+		for (const k of panel.room) app?.style.removeProperty(`--dock-${k}`);
+		document.getElementById(panel.glass)?.style.setProperty("display", "none");
 		return;
 	}
 	const v = views.get(win);
@@ -297,7 +305,8 @@ function onDesk(msg: any) {
 	switch (msg.type) {
 		case "open": { const take = want.delete(msg.win.win) || msg.focus === true; openRec(msg.win, take); break; }
 		case "frame": {
-			if (msg.win === dockWin) { if (msg.panel === "dock") takeDock({ win: dockWin } as Rec, msg.frame); else closeRec(msg.win); break; }      // (the Dock only while the server says the window is the panel: else its face and its powers go, and the server's `open` follows)
+			const panel = slotOf(msg.win);
+			if (panel) { if (msg.panel === panel.kind) takePanel(panel, { win: panel.win } as Rec, msg.frame); else closeRec(msg.win); break; }      // (a panel only while the server says the window is that panel: else its face and its powers go, and the server's `open` follows)
 			const v = views.get(msg.win);
 			if (v) { v.web = msg.trust === "web"; wm.update(wid(msg.win), { title: shownTitle(v) }); paint(v, msg.frame); }
 			break;
@@ -397,7 +406,7 @@ export async function sync(): Promise<void> {
 		const live = new Set<string>();
 		for (const rec of d.windows ?? []) { live.add(rec.win); openRec(rec); const v = views.get(rec.win); if (v?.temp) setRoom(v, null); }      // (a snapshot says nothing of a room: the person's size shows)
 		for (const win of [...views.keys()]) if (!live.has(win)) closeRec(win);
-		if (dockWin && !live.has(dockWin)) closeRec(dockWin);
+		for (const p of Object.values(slots)) if (p.win && !live.has(p.win)) closeRec(p.win);
 	} catch (e) {
 		if (![401, 403].includes((e as any).status)) warn(e as Error);      // a wrong token is said once, by the stream
 	} finally {
@@ -572,11 +581,11 @@ function takeToken(changed: boolean) {
 	forgetServer();
 	void stream();      // a no-op while the loop runs: it picks the new token up itself
 }
-/** What this page knows of a server that is gone (a new token is a new server): its windows, its Dock (a panel is in no `views`, and a new server counts its frames from 1: the old number would make every new frame of the Dock look old), its counters. */
+/** What this page knows of a server that is gone (a new token is a new server): its windows, its panels (a panel is in no `views`, and a new server counts its frames from 1: the old number would make every new frame of a panel look old), its counters. */
 function forgetServer() {
 	last = 0; gen = 0; queue = []; ready = false; held = asking = null; shownQ = raisedQ = 0; clearTimeout(armTimer);
 	for (const win of [...views.keys()]) closeRec(win);
-	if (dockWin) closeRec(dockWin);
+	for (const p of Object.values(slots)) if (p.win) closeRec(p.win);
 	log.replaceChildren();
 	setBusy(false);
 }

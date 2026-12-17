@@ -229,7 +229,7 @@ class UILayer(LiveLayer):
         return {n: digest(d) for n, d in self._bundled().items()}, {n: digest(d) for n, d in mine.items()}
 
     def _follow(self, doc, names):
-        """A panel app (the Dock, the hood) runs from its shipped definition with no entry, so a copy is dropped; any other installed app keeps its entry (its place, its key, its state) and takes the shipped definition."""
+        """A panel app (the Dock, the top bar) runs from its shipped definition with no entry, so a copy is dropped; any other installed app keeps its entry (its place, its key, its state) and takes the shipped definition."""
         from . import apps
         shipped, done = self._bundled(), []
         for n in names:
@@ -300,8 +300,8 @@ class UILayer(LiveLayer):
             raise UILayerError(f"{DESKTOP} is the name of the file /sys/ui/{DESKTOP}, not of an app")
         if isinstance(defn, dict) and "panel" in defn:
             from . import apps
-            if name not in apps.PANELS:
-                raise UILayerError(f"only the apps that ship with a part of the desktop to draw ({', '.join(apps.PANELS)}) can have a panel, not {name}")
+            if apps.PANELS.get(name) != defn["panel"]:
+                raise UILayerError(f"only the apps that ship with a part of the desktop to draw ({', '.join(f'{n}: {k}' for n, k in apps.PANELS.items())}) can have a panel, and only its own kind, not {name}: {defn['panel']}")
 
         def edit(d):
             d["apps"][name] = {"def": copy.deepcopy(defn), "by": by, "web": bool(web)}

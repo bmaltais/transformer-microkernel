@@ -174,8 +174,8 @@ class _Win:
 
     @property
     def panel(self) -> str:
-        """The `panel` of an app's definition (tmk/apps.py): part of the desktop, in no window of any frontend. Web text never makes one (a web-shaped app is a window)."""
-        return self.inst.defn.get("panel", "") if self.inst and not self.inst.shaped and self.name in A.PANELS else ""
+        """The `panel` kind of an app's definition (tmk/apps.py `PANELS`: "dock" or "top"): part of the desktop, in no window of any frontend. Web text never makes one (a web-shaped app is a window), and an app has only the kind that is its own."""
+        return kind if (kind := self.inst.defn.get("panel", "") if self.inst and not self.inst.shaped else "") == A.PANELS.get(self.name) else ""
 
     @property
     def trust(self):
@@ -1153,7 +1153,7 @@ class Desktop:
             return frozenset(w.name for w in self._wins.values() if w.kind == "app" and not w.test and not w.panel)
 
     def is_panel(self, name) -> bool:
-        """The open window of the app `name` is a panel (the Dock): drawn at the desktop's edge by the page, in no window of its own."""
+        """The open window of the app `name` is a panel (the Dock, the top bar): drawn at the desktop's edge by the page, in no window of its own."""
         return any(x.kind == "app" and x.name == name and x.panel and not x.test for x in self._wins.values())
 
     def seen(self, which, wait=0.0, rev=0):

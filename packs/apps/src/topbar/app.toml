@@ -1,0 +1,9 @@
+# The top bar as an app: a thin glass strip across the top of the desktop that shows the day, the date and the time in the middle. A panel app is no window (`panel = "top"`): its face IS the bar, and the page keeps only
+# a strip that places the frame and keeps the room (desktop/overlay/topstrip.tsx). This is the first piece: the menus, the indicators and the quick settings are for tmk's brain to grow here, from inside tmk.
+# The settings are the files /apps/topbar/state/height, clockfmt and autohide, so `cat` and `echo` work on them (a line that writes state is not history: `:undo` does not take it back).
+
+[app]
+name = "topbar"
+version = "1.0.0"
+summary = "The top bar: the day, the date and the time, in a strip across the top."
+title = "Top bar"

@@ -1,0 +1,5 @@
+# What a terminal or a brain sees of it (the face draws the bar: this line is its text).
+
+[[view]]
+type = "text"
+text = '="Top bar: " + time'

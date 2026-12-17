@@ -152,7 +152,7 @@ def test_a_file_that_names_what_is_no_app_is_cleaned_out_by_the_clock():
 def dock_open(ck):
     """The panel apps open at start on a thread of their own: wait for the dock and for its first state files."""
     for _ in range(500):
-        if ck.desktop._named("dock") is not None and ck.desktop.flush() and "no such file" not in ck.runtime.run("cat /apps/dock/state/tiles")["text"]:
+        if ck.desktop._named("dock") is not None and not ck.desktop._unopened_panels() and ck.desktop.flush() and "no such file" not in ck.runtime.run("cat /apps/dock/state/tiles")["text"]:
             return ck.desktop._named("dock")
         time.sleep(0.02)
     raise AssertionError("the dock did not open")
@@ -169,7 +169,7 @@ def session(tmp_path):
 def test_the_state_of_the_dock_is_the_files_a_line_reads_and_writes(ck):
     dock_open(ck)
     assert ck.runtime.run("cat /apps/dock/state/tiles")["text"].strip() == f'["{TERM}"]'
-    ck.submit(f'echo ["{TERM}","tmk-calc"] > /apps/dock/state/tiles')
+    ck.submit(f"echo '[\"{TERM}\",\"tmk-calc\"]' > /apps/dock/state/tiles")
     assert ck.desktop.flush()
     assert ck.desktop._named("dock").inst.state["tiles"] == [TERM, "tmk-calc"]
 
@@ -180,7 +180,7 @@ def test_a_line_that_read_web_text_writes_the_dock_as_it_writes_any_state_and_th
     dock_open(ck)
     ck.runtime.put_files({"/notes/page.txt": b"hello"}, parents=True)
     ck.gate.labels.mark("/notes/page.txt", Trust.WEB)
-    ck.submit('cat /notes/page.txt; echo ["tmk-evil"] > /apps/dock/state/tiles')
+    ck.submit("""cat /notes/page.txt; echo '["tmk-evil"]' > /apps/dock/state/tiles""")
     assert ck.desktop.flush()
     inst = ck.desktop._named("dock").inst
     assert inst.state["tiles"] == ["tmk-evil"] and inst.trust == Trust.WEB and ck.gate.labels.of("/apps/dock/state/tiles") == Trust.WEB
@@ -205,7 +205,7 @@ def test_the_dock_is_in_no_history_so_undo_takes_back_the_persons_last_change_an
     try:
         assert "dock" not in ck.desktop.ui.apps()      # it runs from its shipped definition: nothing was installed, so nothing is in the history
         ck.submit("echo app:sysmon > /etc/keys/f7")
-        ck.submit(f'echo ["{TERM}","tmk-calc"] > /apps/dock/state/tiles')
+        ck.submit(f"echo '[\"{TERM}\",\"tmk-calc\"]' > /apps/dock/state/tiles")
         assert ck.desktop.flush() and ck.desktop._named("dock").inst.state["tiles"] == [TERM, "tmk-calc"]
     finally:
         ck.close()
@@ -249,7 +249,7 @@ def test_a_dock_edit_that_cannot_be_drawn_closes_it_and_its_undo_brings_the_ship
     a panel app with no window and no entry of the person's), with the tiles it had."""
     ck = session(tmp_path)
     try:
-        ck.submit(f'echo ["{TERM}","tmk-calc"] > /apps/dock/state/tiles')
+        ck.submit(f"echo '[\"{TERM}\",\"tmk-calc\"]' > /apps/dock/state/tiles")
         assert ck.desktop.flush()
         ck.desktop.ui.put_app("dock", {"title": "Dock", "panel": "dock", "state": {"tiles": ["tmk-x"]}, "data": {"apps": "tmk.apps"}, "view": [{"type": "text", "text": '=1 / sum(col(apps, "installed"))'}]}, "user")      # (the sample of the apps has one installed; this session has none: the trial passes, the draw does not)
         ck.desktop.sync()
