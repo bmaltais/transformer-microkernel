@@ -108,10 +108,10 @@ def test_at_open_nothing_is_held_for_a_web_author_and_a_brain_may_splice_and_rem
     assert kinds(g, Trust.WEB, RM, ECHO, BUILD, APP, TAS, REMEMBER, KEYURL) == ["ok"] * 7
 
 
-def test_at_low_web_text_may_write_and_build_but_memory_keys_and_the_splice_stay_guarded():
+def test_at_low_web_text_may_write_and_build_and_put_a_key_in_a_url_but_memory_and_the_splice_stay_guarded():
     g = gate_at("low")
-    assert kinds(g, Trust.WEB, RM, BUILD, APP) == ["ok"] * 3
-    assert kinds(g, Trust.WEB, TAS, REMEMBER, KEYURL) == ["deny"] * 3      # (a brain may not splice; a fact and a key from a web turn are refused)
+    assert kinds(g, Trust.WEB, RM, BUILD, APP, KEYURL) == ["ok"] * 4
+    assert kinds(g, Trust.WEB, TAS, REMEMBER) == ["deny"] * 2      # (a brain may not splice; a fact from a web turn is refused)
     assert kinds(g, Trust.MODEL, TAS) == ["deny"]
 
 

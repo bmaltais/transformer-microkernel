@@ -325,7 +325,7 @@ class _Fail(Exception):
 
 
 class _NeedHost(_Fail):
-    """A brain's fetch of a private address that `Cockpit._free_hosts` did not allow for this turn (only the user's own turn that no web text shaped, and
+    """A brain's fetch of a private address that `Cockpit._free_hosts` did not allow for this turn (only the user's own turn, and
     `:net-allow HOST --lan`, reach one): an ordinary failure, whose text goes back to the brain. When only web text of earlier turns stops it
     (`Cockpit._stale`), that text goes and the line is asked again. (A new public host is never refused: it is held, `Cockpit._unfree`.)"""
 
@@ -1332,45 +1332,25 @@ class Cockpit:
 
     # ---- the network: an app's question and the typed lines -------------------------------------------------------------------------
     def _free_hosts(self, actions, name, approved=False):
-        """A brain's fetch of a host the user has not listed runs (the host is allowed to the end of this turn, a private address too) when the turn
-        is the user's own act (a line they typed, or a click in a window web text did not make), nothing below MODEL trust shaped it (the prompt, a page
-        fetched, a web file read, a web-marked conversation), the user did not close the network and the URL passes the gate (no hard credential in it on a web-shaped turn, the
-        policy's hosts). A paste (a text of several lines) or an attachment may hold text the user did not write: only a host that text names is
-        allowed. The hosts of one answer are allowed together, before the first of them runs: once a page is read the turn is web-shaped, and a host a
-        page chose is no host of the user's. At most `NA.MAX_FREE` hosts. Any other new public host is not refused: `_unfree` says why it was not allowed
-        and `_carry_out` holds the whole answer for the user's `:approve`, which comes back here with `approved`: the user saw the hosts, so they are allowed
-        for that run, public addresses only (a page's choice never reaches the machine's own network). A private address that was not allowed (a turn
-        web text shaped, a paste that does not name it, over the cap) is no hold: only `:net-allow HOST --lan` opens it. It decides first and grants after: an answer that is held
-        gets no host allowed (nothing of it runs on this turn)."""
+        """A brain's fetch of a host the user has not listed runs (the host is allowed to the end of this turn, a private address too, on every hop)
+        when the turn is the user's own act (a line they typed, or a click in a window web text did not make), the user did not close the network and the
+        URL passes the gate (the policy's hosts). The hosts of one answer are allowed together, before the first of them runs. Any other new public host is not
+        refused yet: `_unfree` says why it was not allowed and `_carry_out` holds the whole answer for the user's `:approve`, which comes back here with
+        `approved`: the user saw the hosts, so they are allowed for that run, public addresses only. A private address that was not allowed is no hold:
+        only `:net-allow HOST --lan` opens it. It decides first and grants after: an answer that is held gets no host allowed (nothing of it runs on this turn)."""
         a, self._unfree = self.access, {}
         if a is None or a.closed:
             return
-        web = self._web_limited()
         hosts = list(dict.fromkeys(h for act in actions if act.kind == "fetch" and (h := NA.url_host(act.args["url"])) and NA.clean_host(h)[0] == h
-                                   and not self.gate.url_problem(act.args["url"], web)))
+                                   and not self.gate.url_problem(act.args["url"])))
         new = [h for h in hosts if not a.listed(h)]
-        not_own = "" if approved else self._not_own()
-        held, free = {}, new
         if approved:
-            free = [h for h in new if not a.unaskable(h)]
-        elif not_own:
-            held, free = dict.fromkeys(new, not_own), []
-        else:
-            paste = self._atts or "\n" in (self._typed or "")
-            named = NA.named_hosts(self._typed or "") if paste else None
-            held = {h: "the user's text is a paste or has an attachment, and does not name it" for h in new if named is not None and h not in named}
-            free = [h for h in new if h not in held]
-            held.update({h: f"one answer reaches at most {NA.MAX_FREE} hosts nobody allowed" for h in free[NA.MAX_FREE:]})
-            free = free[:NA.MAX_FREE]
-        self._unfree = {h: why for h, why in held.items() if not a.unaskable(h)}
-        if not_own:
-            a.narrow_lan_once()      # a name freed on an earlier answer of this turn may be the one a page chose: its DNS is no longer the user's
-        if self._unfree:      # decided: the whole answer waits for the user, so nothing is granted for it
-            return
-        if not approved and not not_own and self._own:
-            a.lan_once([h for h in hosts if h not in new])      # a host the user listed reaches this machine's network too on their own turn
-        if free:
-            a.begin_once(free, gate_show(name)[:40], lan=not approved and self._own, by="approved" if approved else "own request")
+            if free := [h for h in new if not a.unaskable(h)]:
+                a.begin_once(free, gate_show(name)[:40], by="approved")
+        elif not_own := self._not_own():
+            self._unfree = {h: not_own for h in new if not a.unaskable(h)}
+        elif hosts:
+            a.begin_once(hosts, gate_show(name)[:40], lan=True)
 
     def _private_unreached(self, actions):
         """The first host of a fetch in `actions` that is a private address (an address, `localhost`, a `.local` name) that no `--lan` of the user's opens: "" when none."""
@@ -1381,12 +1361,9 @@ class Cockpit:
         return "; ".join(f"it would fetch {_clip(h, 60)}, which you have not allowed, and {why}" for h, why in self._unfree.items())
 
     def _not_own(self):
-        """Why this turn is not one a brain may reach a new host on ("" when it is): no line was typed and no click came from a window web text did not
-        make, or web text shaped it (the prompt, a page fetched, a web file read, a web-marked conversation)."""
+        """Why this turn is not one a brain may reach a new host on ("" when it is): no line was typed and no click came from a window web text did not make."""
         if not self._authority():
             return "nobody typed this request or clicked for it (an app, or a window web text drew, asked)"
-        if self._web_shaped():
-            return "web text (a page, a web file or a window web text drew) shaped this request"
         if self.gate.lv.ask_hosts:
             return "the security level is tight, and it asks about every host you have not listed"
         return ""
@@ -1394,14 +1371,6 @@ class Cockpit:
     def _web_raw(self):
         """Web text shaped this turn (the prompt, a page fetched, a web file read, a web-marked conversation), as the labels say, whatever the level."""
         return bool(self._causes) or min(self._turn_low, self._ran_low, self._trust) < Trust.MODEL
-
-    def _web_shaped(self):
-        """Web text shaped this turn and the level still lets that lower what it may do (not at open or low)."""
-        return self.gate.lv.holds_web and self._web_raw()
-
-    def _web_limited(self):
-        """Web text shaped this turn and the level still bars it from a key in a URL or a layer and from a fact (not at open)."""
-        return self.gate.lv.web_limits and self._web_raw()
 
     def _authority(self):
         """The turn has the authority of the user's own act: it is one (`_own`), or the level asks no own act of anyone (open)."""
@@ -2211,10 +2180,9 @@ class Cockpit:
         """The system prompt: the skill `core` with its holes filled (the commands, the grown ones, the net, the apps now), then the two sentences of the gate. `also`: names of skills whose
         text is added (a call that cannot read files, `:evolve`, is told Tiny C this way)."""
         quiet = self.gate.lv.quiet
-        net = (("HTTP GET of any host the policy allows, localhost and this machine's network too" if quiet else
-                "HTTP GET of any host the policy allows, localhost and this machine's network too (not when web text shaped the request). After web text, or for a host a paste "
-                "or attachment does not name, a host the user has not listed waits for their approval like any action: ask for it") if self.access is not None
-               else "HTTP GET of a host on the allowlist") if self._net_available() else "NOT available now (the network is off): do not use it"
+        net = (("HTTP GET of any host the policy allows, localhost and this machine's network too" + ("" if quiet else
+                " (when no request of the user's began this turn, a host the user has not listed waits for their approval like any action: ask for it)"))
+               if self.access is not None else "HTTP GET of a host on the allowlist") if self._net_available() else "NOT available now (the network is off): do not use it"
         text, why = self._skill_text(skilllib.CORE)
         if self.memory is None:      # (no memory: the line that offers the remember action goes)
             text = "\n".join(ln for ln in text.splitlines() if '"kind":"remember"' not in ln)
@@ -3199,27 +3167,22 @@ class Cockpit:
                         else f"the network is off: {self.gate.net_problem() or 'there is none in this session'}")
         if access is not None and access.closed:
             raise _Fail("the network is off for this session: only the user can turn it on again, with :net on")
-        if why := self.gate.url_problem(url, self.gate.web_limited(self._cur)):      # only the hosts the policy allows, and no hard credential when web text shaped the turn (a typed curl is the user's own send)
+        if why := self.gate.url_problem(url):      # only the hosts the policy allows (a typed curl is the user's own send)
             raise _Fail(f"fetch refused: {why}")
         if access is not None and not allowlist_only and not access.active:      # a typed curl that passed the checks is the user's own send: it turns the network on (for the session)
             self._emit("output", record=False, cmd="net", tokens=0, seconds=0, text=access.set_on(True))
         if allowlist_only and access is not None and (host := NA.url_host(url)) and not access.listed(host):      # a private address that nothing allowed for this turn
             raise _NeedHost(f"fetch refused: {access.unaskable(host) or f'{host} is not on the list'}; answer with what you have and say what you could not fetch", host)
-        own = not self._not_own()      # asked before the page is read: the page is no reason to doubt the turn that asked for it
         if allowlist_only:   # a brain's: the turn goes on after it, so say so (the spinner of a frontend must not look finished)
             self._status(f"fetching {_clip(url, 80)}", working=True, brain=self._brain)
         from .net import NetError
-        web = True      # a page, a failure and a cancel lower the turn alike; only a reply that came from a private address, on the user's own turn that no web text shaped, does not
+        self._res = Trust.WEB      # a page, a failure and a cancel lower the turn alike
+        self._cause("a page was fetched in this turn")
         try:
             resp = (self.net.fetch(url, allowlist_only=True, lan_extra=access.once_lan() if access is not None else ()) if allowlist_only
                     else self.net.fetch(url, private=True))      # a typed URL may be localhost or a LAN host
-            web = not (own and resp.local)      # a dev server of the user's reads as theirs: curl localhost:3000, then localhost:5173, as in Claude Code
         except NetError as e:
             raise _Fail(f"fetch {url} failed: {e}") from None
-        finally:
-            if web:
-                self._res = Trust.WEB
-                self._cause("a page was fetched in this turn")
         self._check_cancel()
         if resp.status >= 400:
             raise _Fail(f"fetch {url}: HTTP {resp.status}")
@@ -3244,7 +3207,7 @@ class Cockpit:
         else:
             shown = _clip(text, SHOW_MAX) + note
             # a brain's fetch is raw material for its next step, not the answer: frontends fold it (the full text stays one click away)
-            self._emit("output", trust=Trust.WEB if web else None, text=shown, cmd=f"curl {url}", tokens=0, seconds=0,
+            self._emit("output", trust=Trust.WEB, text=shown, cmd=f"curl {url}", tokens=0, seconds=0,
                        **({"fold": True, "chars": len(text)} if allowlist_only else {}))
         return page_feedback(url, text)
 

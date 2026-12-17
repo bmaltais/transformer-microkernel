@@ -268,15 +268,6 @@ def _assign_ok(m):
     return g.get("q") is not None and g["label"].lower().startswith("pass")      # a quoted plain word after "password" is a password
 
 
-_PAGING = re.compile(r"([?&;](?:[\w.-]{0,32}[_.-])?(?:page|next|prev|previous|continuation)[_.-]?(?:page[_.-]?)?token)=[^&#\s]{0,2048}", re.IGNORECASE)
-
-
-def without_paging(url: str) -> str:
-    """`url` with the values of paging parameters (`page_token=`, `nextPageToken=`) emptied: they only say where to go on, and no secret check
-    should fire on a name that ends in `token`."""
-    return _PAGING.sub(r"\1=", url)
-
-
 def _url_pw_ok(m):
     v = m["w"]
     return not (v[0] in "$%" and _VAR.match(v)) and not _PLACEHOLDER.search(v)

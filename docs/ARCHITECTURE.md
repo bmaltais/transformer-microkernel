@@ -649,7 +649,7 @@ refused unless the host is on `lan` (the same list as `allow` unless given apart
 `NetAccess` (`Cockpit.access`; None in a bare cockpit = `net` alone) is what the user changes while they work: whether the network is on (`closed` after
 `:net off`: nothing is allowed on its own), the hosts a brain may fetch with where each came from (`--net-allow` flag, `net.tmk`, this session, or one
 turn's hosts, for that turn), and a log. It pushes `allow` and `lan` into the one `Net` after each change. The flag's hosts may reach this machine's own
-network; a host added from inside reaches public addresses only unless the user typed `--lan`, or the turn is their own and no web text shaped it (below). `net.tmk` (`PACK`, subtype `net`, mode 0600, no rollback
+network; a host added from inside reaches public addresses only unless the user typed `--lan`, or the turn is their own (below). `net.tmk` (`PACK`, subtype `net`, mode 0600, no rollback
 slot, a damaged file is deleted: nothing is allowed) holds the saved hosts (64 at most) and the log of their changes (50); its manifest is constant
 text, never a host. An allow that is saved is written first and applied after (a failed write changes nothing); a `:net-deny` whose write fails still takes the host out
 of the session and says net.tmk holds it until the next write that works. `:net-deny` also takes a name exactly as `:net` shows it (a flag host such as `[::1]`).
@@ -659,14 +659,12 @@ Typed lines (turn lock, never recorded for prompts): `:net` (state, policy limit
 `Gate.host_problem(host)` is the one reading of the policy's hosts for every fetch and every host added: `net = off` and a host outside the
 policy's list (or, for `strict`, the flag's) refuse even the user's own line, and a saved host the policy now refuses is not used.
 
-**Own requests (the question is gone), and the held answer.** The baseline is a Claude Code asked to curl something: it reaches any host, localhost and the LAN too, and asks before it acts on what it read. A brain's fetch of a host that is not on the list runs with no question when the turn is the user's own act (a line they
-typed, or a click in a window web text did not make: trust at least MODEL and no html block) and nothing below MODEL trust shaped it (no page fetched, web file read, web-marked
-conversation or app). `Cockpit._free_hosts` allows the hosts of the answer's fetches together (at most 4, a URL the gate refuses is none of them) before the first one runs, until
-that turn ends (`NetAccess.begin_once` / `end_once`; a request of an app to the brain service does not see them, `standing_listed`), private addresses too (`lan`: localhost, `10/8`, `192.168/16`, `.local`; no `--lan`), and a host the user listed reaches the LAN on that turn
-as well (`lan_once`). The turn's grant to reach the LAN is no `Net.lan` (an app's request would read it): `NetAccess.once_lan` goes to `Net.fetch(lan_extra=)` of the cockpit's own fetch. The grant lasts only while the turn has seen no public content: once web text shapes the turn (`narrow_lan_once`) none of it is left, and a redirect after a public hop gets the plain allowlist and no LAN, so a page can reach localhost or the LAN only with the user's `--lan`. Before that, a name has it on the first hop only; an address, `localhost` and a `.local` name keep it on later hops while every hop so far was local (`net.unmovable`: no outside DNS moves them). A reply that came from a private address on such a turn (a dev server on localhost or a host of the user's network) is no web text (`Response.local`: every hop connected to a loopback, RFC 1918, ULA, link-local or CGNAT address; an IPv4-mapped or NAT64 one is public): it adds no web cause and reads as LOCAL, so the next round may fetch another host of theirs as Claude Code would; a public page still counts. Any other new host is not refused: once a page is read, or when nobody began the turn (an app's ask), or a paste or attachment does not name the host, or the answer reaches more than 4 hosts, the whole answer is held in the orange window like
-any action web text shaped (`Cockpit._unfree` says why; `_carry_out` calls `_hold`; nothing of it ran), and `:approve` runs exactly it with the trust its author had, so what it fetches and writes stays web-labelled and every action is still judged by the gate. `_m_approve` calls `_free_hosts(approved=True)`: the hosts of the held answer are allowed for that run only, public addresses
-only. No question is asked mid-turn (its answer would start a turn that has forgotten the page), and nothing is widened for good. A private address on a turn that web text shaped is refused, not held (SSRF from a page): only `:net-allow HOST --lan` opens it. A paste (several lines) or an attachment may hold text the user did
-not write, so only a host the text names literally is allowed; a single typed line or a click keeps any host. A typed `curl` that passes the policy check turns the network on (for the session) and may be a private address; after `:net off` it is refused until the user types `:net on`. `:app DIR` with `[permissions] hosts` still asks (`session`, `always`, `no`) after the install: that is an app's question, read as the very next line with no attachment.
+**Own requests (the question is gone), and the held answer.** The baseline is a Claude Code asked to curl something: it reaches any host, localhost and the LAN too. A brain's fetch of a host that is not on the list runs with no question when the turn is the user's own act (a line they
+typed, or a click in a window web text did not make: trust at least MODEL and no html block). `Cockpit._free_hosts` allows the hosts of the answer's fetches together (a URL the gate refuses is none of them) before the first one runs, until
+that turn ends (`NetAccess.begin_once` / `end_once`; a request of an app to the brain service does not see them, `standing_listed`), private addresses too (localhost, `10/8`, `192.168/16`, `.local`; no `--lan`), on every hop of a redirect. A host the user listed reaches the LAN on that turn
+as well. The turn's grant to reach the LAN is no `Net.lan` (an app's request would read it): `NetAccess.once_lan` goes to `Net.fetch(lan_extra=)` of the cockpit's own fetch. Any other new host is not refused yet: when nobody began the turn (an app's ask), the whole answer is held in the orange window like
+any action web text shaped (`Cockpit._unfree` says why; `_carry_out` calls `_hold`; nothing of it ran), and `:approve` runs exactly it with the trust its author had, so every action is still judged by the gate. `_m_approve` calls `_free_hosts(approved=True)`: the hosts of the held answer are allowed for that run only, public addresses
+only. No question is asked mid-turn, and nothing is widened for good. A private address that was not allowed is refused, not held: only `:net-allow HOST --lan` opens it. A typed `curl` that passes the policy check turns the network on (for the session) and may be a private address; after `:net off` it is refused until the user types `:net on`. `:app DIR` with `[permissions] hosts` still asks (`session`, `always`, `no`) after the install: that is an app's question, read as the very next line with no attachment.
 
 ### Reflexes and memory (M4, [#11](https://github.com/bmaltais/transformer-microkernel/issues/11))
 Two optional layers on the host, `tmk/reflex.py` and `tmk/memory.py`, over one associative layer, `tmk/assoc.py`.
@@ -923,15 +921,14 @@ state dir or this repo as you is outside this model. Every crossing has one plac
 |---|---|---|
 | To a brain | `Cockpit._attempt` | hides secrets, then counts the call against the policy |
 | From a brain | `Cockpit._carry_out`, `_perform` | puts the secrets back, validates again, judges each action by trust and by policy |
-| To the web | `Cockpit._fetch`, `Net.fetch`, `Gate.host_problem` | no hard credential (vendor key, PEM block, secret environment value) in a URL a brain made from a turn web text shaped; only the hosts the policy allows, checked at every redirect; a host the user has not allowed is put to them (`Cockpit._net_question`), never allowed by a brain, a page or an app |
+| To the web | `Cockpit._fetch`, `Net.fetch`, `Gate.host_problem` | only the hosts the policy allows, checked at every redirect; a host the user has not allowed is put to them (`Cockpit._net_question`), never allowed by a brain, a page or an app |
 | Outside text into files | `Gate.mark_file`, `write_doc` | labels what came from the web, across restarts |
 | Outside text into commands | `resolve_callback`, `Cockpit._show` | declared callbacks only, with the trust of the UI they belong to |
 
 **Secrets** (`security.Vault`). A brain sees the user's text as it is, like Claude Code's model: nothing is hidden from it and nothing is put back. The vault hides
 what is kept or handed on: the brain trace (`BrainLog`) and the cockpit's steps in it, the trace and reflex files (a line or a command with a credential is not recorded), the scorecard,
 a pack export (it refuses instead of hiding), and the text an app reads through `tmk.stats`. Keys, tokens, passwords, card and account numbers, e-mail addresses, phone numbers and the values of environment
-variables named `*KEY`, `*TOKEN`, `*SECRET`, `*PASSWORD`... become `[secret-<tag>:<n>:<kind>]` there. A URL a brain builds from a turn that web text shaped is refused when it holds a hard credential
-(`Vault.hard_leaks`: a PEM block, a vendor's key prefix, an environment value); on the user's own turn nothing in a URL is refused. It is pattern matching, not a guarantee: it does not see a random
+variables named `*KEY`, `*TOKEN`, `*SECRET`, `*PASSWORD`... become `[secret-<tag>:<n>:<kind>]` there. It is pattern matching, not a guarantee: it does not see a random
 password with no label, a secret in a picture, or an encoded one.
 
 **Trust.** Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of everything its author had read.
@@ -962,7 +959,7 @@ then a `; rm`). `:evolve` counts the requested name as a tool when it judges the
 | | `dev` (default) | `strict` | `offline` |
 |---|---|---|---|
 | a brain writes | anywhere in the ramfs | `/tmp` `/home` `/notes` `/memory` | anywhere in the ramfs |
-| fetches | hosts the user allows (`--net-allow`, `:net-allow`, an app's answer) and any host on their own request with no web text in it (the LAN too), and a held answer they approve, for a brain; any host (typed) | hosts of `--net-allow` only | none |
+| fetches | hosts the user allows (`--net-allow`, `:net-allow`, an app's answer) and any host on their own request (the LAN too), and a held answer they approve, for a brain; any host (typed) | hosts of `--net-allow` only | none |
 | brains | all | all, 200 calls a day | local ones |
 | remote calls the OS starts by itself (`self_calls`) | 0 | 0 | 0 |
 | grows tools | yes | no | yes |
