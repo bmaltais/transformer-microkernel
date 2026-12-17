@@ -2002,7 +2002,7 @@ class Cockpit:
         return None
 
     def _refresh_found(self):
-        """P7: the refresh hook (/etc/brains/refresh, `brains-scan` when it is not set), run before a pick when it has not run in this session, what Omarchy's files say changed (`Omarchy.poll`: content, not a write of the file) or the file was written (`Omarchy.reload`). It
+        """P7: the refresh hook (/etc/brains/refresh, `brains_scan` when it is not set), run before a pick when it has not run in this session, what Omarchy's files say changed (`Omarchy.poll`: content, not a write of the file) or the file was written (`Omarchy.reload`). It
         makes capability data and no endpoint (the brains the host finds come from Omarchy's files alone): its output, cut and with no control bytes, is `/var/brains/found`. A run that fails leaves it as it was, with one note."""
         if (reg := self.brain_registry) is None or reg.omarchy is None:
             return

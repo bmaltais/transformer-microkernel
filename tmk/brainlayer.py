@@ -5,7 +5,7 @@
 A file is the `key = value` lines of one `[[brain]]` table of brains.toml (a pasted table with its `[[brain]]` line works), checked as brains.toml is (`brains._brain_from`: an unknown key is an
 error). The brains in use are brains.toml's, each replaced by the entry of the same name here, plus the new ones; /etc/brains/off (one name a line) hides one (hidden by the person's typed line or own click; shown again only by a typed line; never by a brain). Nothing migrates.
 /etc/brains/refresh (`parse_refresh`) is the one line, the name of a grown tool, that the host runs read-only when Omarchy's files change (docs/ARCHITECTURE.md "Found brains"): what it prints is /var/brains/found, capability data
-that makes no endpoint. Absent: `brains-scan`, when a tool of that name is installed; empty: none. A typed line, or a brain on the person's own act, writes it (never after web text); it is no endpoint key.
+that makes no endpoint. Absent: `brains_scan`, when a tool of that name is installed; empty: none. A typed line, or a brain on the person's own act, writes it (never after web text); it is no endpoint key.
 /etc/brains/roles (`parse_roles`) is lines `ROLE BRAIN|- MODEL|- EFFORT|-`: which brain, model and effort a role asks for (`-`: the tool `pick` decides, or the brain's own). It is the person's alone, a typed line (it chooses which brain gets a prompt).
 An entry that stands over a brains.toml table keeps that table as it was when written (`over`): a key the writer did not change follows brains.toml afterwards (`merged`), so a line that only appends `effort` does not freeze the url.
 `ENDPOINT` are the keys that decide where a prompt or a key goes, what runs and what is spent: only a line the person typed writes them (`Cockpit._brains_may`). An entry holds the NAME of a
@@ -41,7 +41,7 @@ ENDPOINT = frozenset({"kind", "url", "command", "exe", "profile", "api_key_env",
 MAX_BRAINS, TEXT_MAX = 32, 4096
 MAX_ROLES = 16
 FOUND = "found, "      # how the source of a brain the host found starts
-REFRESH_DEFAULT, REFRESH = "brains-scan", re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")      # one tool name: no word, no operator, so what runs is that tool alone, on nothing
+REFRESH_DEFAULT, REFRESH = "brains_scan", re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")      # one tool name: no word, no operator, so what runs is that tool alone, on nothing
 VERBS = ("run", "fetch", "open", "ask", "call", "start", "stop")      # the request verbs: never a role, so a typed `@run` stays what it was
 USED = ("chat", "apps", "evolve")      # the roles tmk asks for: typed turns, an app's request, `:evolve`
 ROLES_HEAD = f"# ROLE BRAIN MODEL EFFORT, a - lets pick (or the brain's own) decide. tmk asks for: {', '.join(USED)}. Any other name is yours: type @NAME and a line to use it.\n"
