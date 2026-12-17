@@ -1009,6 +1009,7 @@ def test_r3_a_nest_of_each_that_widens_and_a_compare_of_its_parts_is_an_error_in
     d = _bomb(guard=guard)
     assert len(json.dumps(d)) < 4096
     out = []
+    Instance("warm", app()).frame()      # the first app of a process starts the lane's engine (about 1.5 s): the bound below is for the frame, not for that start
 
     def draw():
         out.append(Instance("b", d, clock=lambda: 1_800_000_000.0).frame())      # a day after the trial's sample clock
