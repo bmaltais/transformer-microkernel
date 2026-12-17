@@ -277,7 +277,6 @@ class VFS:
         taken away (a removal, and the old name of a rename: no content is written there); an exception in any of them denies the op."""
         self.blobs, self.max_bytes, self.max_files, self.on_write, self.on_move, self.on_remove = blobs, max_bytes, max_files, on_write, on_move, on_remove
         self.read, self.write = read, write
-        self.on_read = None               # on_read(path, listing) is called before a file is opened for reading and a folder's names are read: what a line really opens (`gate.Watch.read`)
         self.nodes: dict[int, Node] = {}
         self.total = self.count = 0       # bytes of the files (pipes too), and named files and folders, in memory nodes
         self.hot, self.hotset = 0, set()  # dirty bytes of big files, and the files that hold them
@@ -399,18 +398,8 @@ class VFS:
         if path is not None and not self._unscoped and scope is not None and not in_scope(path, scope):
             raise _Err(E_POLICY)
 
-    def _reads(self, path, listing=False):
-        """Tell on_read what is about to be read (not the host's own work, `unscoped`); an exception in it denies the read."""
-        if self.on_read is None or path is None or self._unscoped:
-            return
-        try:
-            self.on_read(path, listing)
-        except Exception:  # noqa: BLE001 - whatever a host callback raises is a refusal, never a crash
-            raise _Err(E_POLICY) from None
-
     def _note(self, path, removal=False):
-        """Tell on_write about a path before its first change of the turn (a removal goes to on_remove instead, every time: it writes no content, so
-        the watch labels nothing); an exception in it denies the change."""
+        """Tell on_write about a path before its first change of the turn (a removal goes to on_remove instead, every time: it writes no content); an exception in it denies the change."""
         hook = self.on_remove if removal else self.on_write
         if path is None or hook is None or (path in self._noted and not removal):
             return
@@ -626,8 +615,6 @@ class VFS:
             if mode:
                 raise _Err(E_NO)
             return node.id, -1 - self._next      # where the ids given from now on start: the opener's listing ends there (see _readdir)
-        if mode == 0:
-            self._reads(res.path)
         if mode == 1 and isinstance(node, MemFile):
             self._cut(node, res.path)
         elif mode == 1:
@@ -730,7 +717,6 @@ class VFS:
         if cookie < 0:
             raise _Err(E_NO)
         self._guard(self._real(node), False)
-        self._reads(self._real(node), True)
         out, used, last = [], 0, cookie
         for name, child in node.names(cookie):
             if child.id >= until:
@@ -974,10 +960,6 @@ class VFS:
             res = self._find(path)
             self._guard(res.path, False)
         return None if res.node is None else (res.node.kind, res.node.size)
-
-    def absent(self, paths) -> set:
-        """The given paths that hold nothing (the root is never absent)."""
-        return {p for p in paths if (r := self._find(p)).node is None and r.path != "/"}
 
     def listing(self, path, sizes=True):
         """[(name, type, size)] of a folder in creation order (type 1 file, 2 folder; size -1 for a folder), None when it is not a folder.

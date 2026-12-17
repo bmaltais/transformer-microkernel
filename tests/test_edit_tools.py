@@ -231,43 +231,6 @@ def test_a_base_rom_change_keeps_what_edit_tools_removed_replaced_and_renamed(tm
         assert _out(again, "foo") == "foo\n" and sorted(e["name"] for e in again.tool_entries()) == ["foo", "htop", "rep"]
 
 
-@pytest.mark.parametrize("how", ["new base rom", "kill under the splicing marker", "labels damaged"])
-def test_f5_3_a_rebuild_from_src_keeps_the_web_tag_and_builds_no_web_file_nobody_built(tmp_path, how):
-    """#15 F5: the tools of /src files are built again after a new Base ROM or a cut-off install, outside the cockpit. `evil` was typed by the user
-    from a web file (its entry says `web`): it stays web. `never` is a web file nobody built: it is not a live command, and the user is told.
-    A clean tool of a clean file stays clean, unless the labels cannot be read: then every file counts as web (fail closed)."""
-    from tmk import layers as L
-    from tmk import userfs as U
-    from tmk.kernel import KERNEL_TXT
-    from tmk.security import Labels, Trust
-    from tmk.store import DirStore
-
-    state = str(tmp_path / "s")
-    with Runtime(state) as r:
-        _grow_typed(r, "evil", 'int evil() { puts("evil"); return 0; }', {"web": True})
-        _grow_typed(r, "calm", 'int calm() { puts("calm"); return 0; }')
-        r.put_files({"/src/never.c": b'int never() { puts("never"); return 0; }'}, parents=True)
-        assert [e.get("web") for e in r.tool_entries()] == [True, None]
-        r._sync()
-    sd = U.StateDir(state)
-    labels = Labels(DirStore(os.path.join(state, "cockpit")))
-    labels.mark("/src/evil.c", Trust.WEB)
-    labels.mark("/src/never.c", Trust.WEB)
-    if how == "labels damaged":
-        with open(os.path.join(state, "cockpit", "sys", "provenance.json"), "w") as f:
-            f.write("{not json")
-    if how != "new base rom":
-        with open(sd.marker, "w") as f:
-            f.write("splicing\n")
-    else:
-        L.write_layer(sd.code_path, L.LayerType.USER_CODE, b'{"tools": []}', b"\x11" * 32)
-        assert L.compute_base_abi_hash(KERNEL_TXT) != b"\x11" * 32
-    with Runtime(state) as again:
-        by_name = {e["name"]: e for e in again.tool_entries()}
-        assert "never" not in again.tools() and any("never" in n and "web" in n for n in again.notes), again.notes
-        assert by_name["evil"].get("web") is True and _out(again, "evil") == "evil\n"
-        assert bool(by_name["calm"].get("web")) == (how == "labels damaged") and _out(again, "calm") == "calm\n"
-        assert _out(again, "cat /src/never.c").startswith("int never()")                                        # the file stays: the user's
 
 
 def test_build_splices_inside_the_armed_and_cancellable_turns_as_it_did_before_edit_tools(rt, start, monkeypatch):

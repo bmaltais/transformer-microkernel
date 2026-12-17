@@ -13,7 +13,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_desktop import world  # noqa: F401 - the fixture of a desktop with no cockpit around it
 
 from tmk import apps as A
-from tmk.security import Trust
 from tmk.uilayer import UILayerError
 
 TERM = "tmk-os-terminal"
@@ -171,20 +170,9 @@ def test_the_state_of_the_dock_is_the_files_a_line_reads_and_writes(ck):
     assert ck.runtime.run("cat /apps/dock/state/tiles")["text"].strip() == f'["{TERM}"]'
     ck.submit(f"echo '[\"{TERM}\",\"tmk-calc\"]' > /apps/dock/state/tiles")
     assert ck.desktop.flush()
+
+
     assert ck.desktop._named("dock").inst.state["tiles"] == [TERM, "tmk-calc"]
-
-
-def test_a_line_that_read_web_text_writes_the_dock_as_it_writes_any_state_and_the_dock_goes_web(ck):
-    """A line the person typed that read web text and then wrote the tiles: the write goes through (the person's own act) but is labelled web, and the dock that reads it is lowered (the rule of every
-    /apps state); the page draws only ids it knows (tests/test_desk_dock.py). It does not say what a line a brain wrote from web text may do: that is the gate's rule for /apps state, not the dock's."""
-    dock_open(ck)
-    ck.runtime.put_files({"/notes/page.txt": b"hello"}, parents=True)
-    ck.gate.labels.mark("/notes/page.txt", Trust.WEB)
-    ck.submit("""cat /notes/page.txt; echo '["tmk-evil"]' > /apps/dock/state/tiles""")
-    assert ck.desktop.flush()
-    inst = ck.desktop._named("dock").inst
-    assert inst.state["tiles"] == ["tmk-evil"] and inst.trust == Trust.WEB and ck.gate.labels.of("/apps/dock/state/tiles") == Trust.WEB
-    assert ck.desktop._named("dock").panel == "dock"      # (what web text wrote into its state does not make it a window)
 
 
 def test_only_the_shipped_dock_has_a_panel_and_web_text_does_not_keep_it(ck):

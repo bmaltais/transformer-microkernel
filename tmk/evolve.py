@@ -648,23 +648,6 @@ def refresh_code(state, base_dir, live, left=None):
     return []
 
 
-def web_files(state):
-    """A function path -> True when the cockpit's file labels (/sys/provenance.json in the cockpit's document store of the state dir, written by
-    security.Labels) count the file as from the web. No document means no label. A document that cannot be read counts every file as web
-    (fail closed): the labels of a damaged one close to "/" = web, and so does one that cannot be opened."""
-    from .security import Labels, Trust
-    from .store import DirStore
-
-    root = os.path.join(state.path, "cockpit")
-    if not os.path.exists(os.path.join(root, "sys", "provenance.json")):
-        return lambda path: False
-    try:
-        labels = Labels(DirStore(root))
-    except (OSError, ValueError):
-        return lambda path: True
-    return lambda path: labels.of(path) < Trust.LOCAL
-
-
 def resplice_stage(live, stage):
     """Re-append the live ext_tools.json journal onto a staged clang candidate (txt + bin in place). Returns count."""
     from . import splice as S
@@ -1415,9 +1398,7 @@ class EvolvingShell:
         that fails is reported and skipped; user data is never touched. user-code.tmk is re-stamped with the new
         base_abi_hash (the previous one stays in slots/ for rollback). A /src file whose name the journal holds as an entry of its own
         (grown.owns_name) or that failed to re-splice is not compiled: the user removed, renamed or replaced that command.
-        Web text keeps what it shaped (#15): a tool whose old entry said `web` (`left`: the entries refresh_code took out, else the journal), or
-        whose /src file is labelled as from the web (web_files), is spliced with that tag, and a labelled file that was never a tool is
-        not built at all and is reported in `failed`: nobody read it, nobody typed `tas` for it."""
+        A tool whose old entry said `web` (`left`: the entries refresh_code took out, else the journal) is spliced with that tag."""
         from .grown import owns_name
         from .selfcheck import RESERVED
         from .shell import strip_echo
@@ -1434,7 +1415,6 @@ class EvolvingShell:
             for t in entries:
                 had.setdefault(t.get("name"), t)
         owned |= {f.get("name") for f in failed}
-        labelled = web_files(self.state)
         srcs = self.user_sources()
         top = {s.rsplit("/", 1)[1] for s in srcs if s.count("/") == 2}
         tas = f"/tmp/.uc{time.time_ns() % 10**8}.tas"   # unique scratch path, never a user file
@@ -1450,11 +1430,7 @@ class EvolvingShell:
                     info["reason"] = f"shadowed by /src/{name}.c (/src/NAME.c takes precedence)"
                     failed.append(info)
                     continue
-                web = labelled(src) or bool(had.get(name, {}).get("web"))
-                if labelled(src) and name not in had:
-                    info["reason"] = f"{src} is from the web and no tool of that name was installed: read it, then :trust {src} or type tc and tas"
-                    failed.append(info)
-                    continue
+                web = bool(had.get(name, {}).get("web"))
                 try:
                     if not valid_name(name) or name in RESERVED:
                         raise ValueError(f"invalid or reserved tool name '{name}'")

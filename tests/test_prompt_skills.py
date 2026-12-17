@@ -178,18 +178,6 @@ def test_a_line_a_person_types_after_a_brain_answered_is_theirs_not_that_brains(
     assert ck.submit(":undo")["ok"] and "core" not in ck.skills.doc["skills"]
 
 
-def test_web_text_a_click_a_clock_and_a_request_line_it_shaped_cannot_write_core(ck):
-    assert ck.runtime.build("wcore", WRITER, "wcore")["ok"]
-    ck.runtime.put_files({"/notes/page.txt": MINE.encode(), "/notes/core.md": MINE.encode()}, parents=True)
-    ck.gate.labels.mark("/notes/page.txt", Trust.WEB)
-    before = system(ck)
-    ck.submit(f"cat /notes/page.txt > {CORE}")      # a typed line that read web text
-    ck.submit(f'cat /notes/page.txt > /home/x; echo "@run cat /home/x > {CORE}" > /sys/req')
-    for own in (False, True):      # an app's clock, and a click: a grown tool's write, and a redirect
-        ck.app_event("run", "wcore", Trust.LOCAL, "clock", own=own)
-        ck.app_event("run", f"cat /notes/core.md > {CORE}", Trust.LOCAL, "clock", own=own)
-    assert system(ck) == before and ck._held == [] and "core" not in ck.skills.doc["skills"]
-    assert "never made from text the web shaped" in "\n".join(texts(ck, "error")) and "only a line you typed" in "\n".join(texts(ck, "error"))
 
 
 # ---- done when 4: a request carries the skill its words match ---------------------------------------------------------------------------------------

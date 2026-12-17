@@ -474,7 +474,7 @@ class _Writer:
 
 class Desktop:
     """`cockpit`: peek, app_event, brain_service, ui_event, ui_card, ui_payload, pins, telemetry, subscribe and gate.policy; `ui`: a UILayer; `style`: a StyleLayer; `components`: a ComponentLayer.
-    `runtime`: the kernel's files (details, read_file, put_files, run, absent), or None for a desktop that keeps no state: an app's state is read from /apps/NAME/state when its window opens and written
+    `runtime`: the kernel's files (details, read_file, put_files, run), or None for a desktop that keeps no state: an app's state is read from /apps/NAME/state when its window opens and written
     there, the variables that changed, after every call that changed one, one file per variable (`A.VAR`) of an app (`A.NAME`). All of it is the state writer's (`_Writer`): a click, a tick, an open or a
     close only queues a job, so none waits for a run or a build that has the runtime; a window that opens while it is busy shows the app as it starts and takes its state when the writer has read it (until then it says so in its one line, refuses input and runs no clock: `loading`).
     `clock` is epoch seconds (what an app's `now` is), `monotonic` drives the ticks; `thread=False` leaves the ticking to `tick_once()`."""
@@ -716,7 +716,7 @@ class Desktop:
                 self._send({"type": "open", "gen": self._next_gen(), "win": self._public(w), **({"focus": True} if focus else {})})
 
     def _saved(self, name):
-        """{variable: (text, label)} of the app's state files, tried once and without waiting; None when the runtime is busy or the state writer has a job that touches them (a save
+        """{variable: text} of the app's state files, tried once and without waiting; None when the runtime is busy or the state writer has a job that touches them (a save
         not written yet, a `:forget`): the window then opens as the app starts and a `Load` takes the files after those jobs."""
         if self.runtime is None:
             return {}
@@ -742,15 +742,15 @@ class Desktop:
         if win.loading:
             self._note(f"{name}: its saved state is read when the run or build that has the files is done")
             inst.waiting(LOADING)
-        win.kept = {k: t for k, (t, _) in (saved or {}).items()}
+        win.kept = dict(saved or {})
         effects = self._resumed(inst, saved or {})
         win.due = self._mono() + (win.tick or 0) / 1000
         self._arm(win)
         return win, effects
 
     def _resumed(self, inst, saved, late=False, test=False):
-        """What the app asks when it starts from `saved` ({variable: (text, label)}: the files of its state): the variables it declares that read as their type are
-        taken (`Instance.restore`), under the lowest label of those files. `late`: a window that opened before its files could be read; it starts again only if
+        """What the app asks when it starts from `saved` ({variable: text}: the files of its state): the variables it declares that read as their type are
+        taken (`Instance.restore`). `late`: a window that opened before its files could be read; it starts again only if
         there was state to take. `test`: a test window (`using`) copies a state that was started already."""
         back = self._take(inst, saved)
         if late and not back:
@@ -769,10 +769,8 @@ class Desktop:
 
     @staticmethod
     def _take(inst, saved, names=None):
-        """`Instance.restore` of the files in `saved` (all the variables, or only `names`), under the lowest label of the files it takes."""
-        files = {k: t for k, (t, _) in saved.items() if k in inst.defn.get("state", {})}
-        low = min((saved[k][1] for k in (files if names is None else names) if k in saved), default=Trust.KEYBOARD)
-        return inst.restore(files, low if low < Trust.LOCAL else None, names)
+        """`Instance.restore` of the files in `saved` (all the variables, or only `names`)."""
+        return inst.restore({k: t for k, t in saved.items() if k in inst.defn.get("state", {})}, names=names)
 
     @staticmethod
     def _started(inst, data, epoch):
@@ -1195,15 +1193,16 @@ class Desktop:
                 if sum(1 for x in self._wins.values() if not x.panel) >= MAX_WINDOWS:
                     raise ValueError(f"{MAX_WINDOWS} windows are open: close one first")
                 live = next((x for x in self._wins.values() if x.name == name and not x.test and not x.loading), None)
+            low = Trust.KEYBOARD
             if live is not None:
-                files, low = live.inst.keep()
-                saved = {k: (t, low) for k, t in files.items()}
+                saved, low = live.inst.keep()
             elif (saved := self._saved(name)) is None:
                 raise ValueError(f"the saved state of {name} cannot be read now (a run or a build has the files): try again in a moment")
             w = _Win("app", name, A.Instance(name, entry.definition, self._clock, checked=True, trust=Trust.WEB if entry.web else Trust.LOCAL))
             w.test = True
             w.using = use = _Using(self, w, trust, pause)
             effects = self._resumed(w.inst, saved, test=True)
+            w.inst.lower(low)      # (the copy is as little trusted as the window it copies)
             w.due = self._mono() + (w.tick or 0) / 1000
             self._arm(w)
             with self._lock:
@@ -1599,15 +1598,15 @@ class Desktop:
             self.panels()
 
     def _read_state(self, name, wait=True):
-        """{variable: (text, label)} of the files of /apps/NAME/state: only a variable's name (`A.VAR`) of an app's (`A.NAME`) counts, and a file that is not text of at most
+        """{variable: text} of the files of /apps/NAME/state: only a variable's name (`A.VAR`) of an app's (`A.NAME`) counts, and a file that is not text of at most
         STATE_MAX bytes, a folder the policy hides or one that is not there is no state. `Held` (with `wait` False) when a run or a build has the runtime."""
-        where, labels, got = f"/apps/{name}/state", self.cockpit.gate.labels, {}
+        where, got = f"/apps/{name}/state", {}
         if not A.NAME.fullmatch(name):
             return got
         try:
             for var in [e["name"] for e in self.runtime.details(where, wait=wait) if e["type"] == "file" and A.VAR.fullmatch(e["name"])]:
                 with contextlib.suppress(OSError, ValueError):      # (a file over the limit, or text that is not UTF-8)
-                    got[var] = self.runtime.read_file(f"{where}/{var}", A.STATE_MAX, wait).decode(), Trust.KEYBOARD if labels is None else labels.of(f"{where}/{var}")
+                    got[var] = self.runtime.read_file(f"{where}/{var}", A.STATE_MAX, wait).decode()
         except (OSError, ValueError, RuntimeError):      # no such folder, the policy does not let the session see it, or the runtime is closed
             return {}
         return got
@@ -1625,20 +1624,14 @@ class Desktop:
     def _write(self, w, keep):
         """The state variables of `w` that differ from what was last written for it, as one `put_files` call (one batch, one fsync). A refused save is told once and is not tried again
         until the state is another one (a policy that keeps /apps out of the write scope would make every frame try it)."""
-        now, trust = keep
+        now = keep[0]
         changed = {k: t for k, t in now.items() if w.kept.get(k) != t}
         if not changed or now == w.failed:
             return
-        gate, labels, where = self.cockpit.gate, self.cockpit.gate.labels, f"/apps/{w.name}/state"
+        where = f"/apps/{w.name}/state"
         try:
-            paths = {f"{where}/{var}": text.encode() for var, text in changed.items()}
-            for var in dict.fromkeys([*changed, *now]) if trust < Trust.MODEL and labels is not None else ():      # web-shaped text: the state is one thing, every file carries the web's label
-                if labels.of(f"{where}/{var}") >= Trust.MODEL:
-                    gate.mark_file(f"{where}/{var}", trust)
-            self.runtime.put_files(paths, parents=True)
+            self.runtime.put_files({f"{where}/{var}": text.encode() for var, text in changed.items()}, parents=True)
         except (Denied, ValueError, OSError, RuntimeError) as e:
-            for var in changed:      # (a label on a file that was not written goes)
-                gate.unwritten(f"{where}/{var}", self.runtime.absent)
             if w.failed is None:
                 self._note(f"{w.name}: its state is not saved ({e})")
             w.failed = now
@@ -1658,7 +1651,7 @@ class Desktop:
                 return
             w.inst.waiting(None)
             effects = self._resumed(w.inst, saved, True)
-            w.kept, w.loading = {k: t for k, (t, _) in saved.items()}, False
+            w.kept, w.loading = dict(saved), False
         self._wake.set()      # (its clock and timers were left out while it loaded)
         self._after(w, effects, True)
         if w.given:
@@ -1678,7 +1671,7 @@ class Desktop:
         with self._sync_lock:
             if self._named(w.name) is not w or w.loading:
                 return
-            now = {k: t for k, (t, _) in saved.items()}
+            now = dict(saved)
             changed = [k for k in w.inst.defn.get("state", {}) if now.get(k) != w.kept.get(k)]
             if changed:
                 self._take(w.inst, saved, changed)
@@ -1696,7 +1689,7 @@ class Desktop:
             return self._note(f"forget: the state files were not looked at ({e})")
         gone = []
         for name in apps:
-            for var, (text, _) in self._read_state(name).items():
+            for var, text in self._read_state(name).items():
                 with contextlib.suppress(ValueError, RecursionError):
                     if drawn(text) or drawn(json.loads(text)):
                         gone.append((name, var))
@@ -1707,7 +1700,6 @@ class Desktop:
         if failed:
             self._note("forget: some state files were not removed (the kernel refused or stopped the removal)")
         for name, var in gone:
-            self.cockpit.gate.unwritten(f"/apps/{name}/state/{var}", self.runtime.absent)
             if (w := self._named(name)) is not None:      # an open window's file is gone: its variable is written again
                 w.kept.pop(var, None)
                 self._save(w)
@@ -1725,13 +1717,11 @@ class Desktop:
         """A new entry took the name of an app that was removed (`_track`): the state it left in /apps/NAME/state goes, so the new app does not inherit it. Removing an app keeps its state, so `:undo` brings it back whole."""
         where = f"/apps/{name}/state"
         try:
-            gone = [e["name"] for e in self.runtime.details(where)]
+            self.runtime.details(where)
         except OSError:      # no state, or the policy does not let the session see it
             return
         if (res := self.runtime.run(f"rm -r {quote(where)}"))["aborted"] or res["exit"]:
             self._note(f"{name}: its state files were not removed (the kernel refused or stopped the removal)")
-        for var in gone:
-            self.cockpit.gate.unwritten(f"{where}/{var}", self.runtime.absent)
 
     def _draw(self, w):
         """Send the window's frame when it, or the mark of its trust, changed since the last one sent: an app that turned web-shaped and draws the same

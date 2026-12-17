@@ -196,7 +196,7 @@ def ck(tmp_path):
         if all((w := ck.desktop._named(n)) is not None and w.kept for n in apps.PANELS) and ck.desktop.flush():
             break
         time.sleep(0.02)
-    ck.levels, ck.gate.lv = None, security.LEVELS[security.BARE]      # these tests are about the rules as written (moderate); tests/test_seclevel.py runs the levels
+    ck.levels, ck.gate.lv = None, security.LEVELS[security.BARE]      # these tests are about the rules as written (moderate)
     ck.got = []
     ck.desktop.subscribe(ck.got.append)
     yield ck

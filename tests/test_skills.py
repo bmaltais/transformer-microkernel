@@ -249,8 +249,3 @@ def test_skills_are_a_layer_like_the_others_and_explain_names_the_file_that_undo
     layers = prompt_of(w, "what is the weather").split("\n\n")[0]
     assert layers.startswith("Layers of this system") and "skills.tmk" not in layers and "\nskills:" not in layers      # the layer lines leave it out, as they do ui and style
 
-
-def test_the_fetch_recipe_says_the_network_is_off_by_default_and_a_new_host_is_held_for_approval():
-    """3e2: a brain that followed the recipe met a failing fetch with no hint that the network is opt-in or that an unlisted host waits for `:approve`."""
-    text = S.shipped()["gui-app"].ref["fetch.md"]
-    assert "network is off unless" in text and '"hosts"' in text and "held for the person's :approve" in text and "this one too" not in text

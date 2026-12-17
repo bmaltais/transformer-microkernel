@@ -35,7 +35,7 @@ class FakeRuntime:
         self.build_tags = {}                                           # name -> (the tag, the source) of the last build
         self.run_tags = []                                             # the tag each line was run with (a frame it splices gets it)
         self.parents, self.where = {}, "/"
-        self.gone, self.on_run, self.on_write = set(), None, None      # paths the ramfs no longer holds (None: its tables cannot be read)
+        self.on_run, self.on_write = None, None
         self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
         self.unreadable = set()                                        # folders the policy does not let a line read: a brain is shown none of their names
         self.data = {}                                                 # path -> bytes: what Runtime.read_file gives (the files an app may attach)
@@ -88,10 +88,6 @@ class FakeRuntime:
         if len(self.data[path]) > limit:
             raise ValueError(f"the file is over {limit >> 20} MB")
         return self.data[path]
-
-    def absent(self, paths):
-        """The paths the ramfs does not hold (the real one reads its inode table); None when that cannot be read."""
-        return None if self.gone is None else {p for p in paths if p in self.gone}
 
     def build(self, name, source, usage="", by="user", tag=None):
         self.builds.append(name)

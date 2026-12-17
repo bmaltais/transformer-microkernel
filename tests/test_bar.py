@@ -36,7 +36,7 @@ def view(history=HIST, cands=(), usage="", tools=("mytool",)):
     (":recall tea", "meta", "meta"), ("?remember nothing", None, None), ("!ls /home", "command", "command"), (":memory", "meta", "meta"), (":app clock", "meta", "meta"),
     # each of these is a rule: drop the rule and the line comes through. A line the user sent comes back unless it deletes (`rm`, `>`), changes the OS (`tas`, `persist`),
     # decides something (a `:` line that is not a look, remember, forget) or holds a secret
-    (":approve", None, None), (":trust /x", None, None), (":forget tea", None, None), (":remember x", None, None), (":budget 5", None, None), (":net-allow x.org", None, None),
+    (":approve", None, None), (":forget tea", None, None), (":remember x", None, None), (":budget 5", None, None), (":net-allow x.org", None, None),
     (":bar off", None, None), (":frobnicate", None, None), (":", None, None),
     ("remember that I like tea", None, None), ("forget my tea", None, None),
     ("rm /x", None, None), ("!rm /y", None, None), ("ls /x; rm -rf /notes", None, None), ("cat /a | grep x; rm /b", None, None),

@@ -33,7 +33,6 @@ from test_webui import home  # noqa: F401 - `home` is an autouse fixture: it kee
 from web_fixtures import desk_page, desk_url, dock_ticks, opened, still, ticks
 
 from tmk import cockpit as C
-from tmk import netaccess as NA
 from tmk import webui
 from tmk.actions import Action
 from tmk.security import Trust
@@ -828,25 +827,6 @@ def test_a_snapshot_in_flight_loses_no_window_and_leaves_no_ghost(live, page):
     assert sorted(n for n in page.eval(NAMES) if n != "Terminal") == ["Keys", "Third"]
 
 
-def test_a_question_is_written_out_once_and_not_after_it_is_over(live, page):
-    w, ui = live
-    desk_page(page, ui)
-    w.ck._ask_user("Something from the web may have shaped it.", ["run rm x", "run echo y"], "the held output\nsecond line", [("Run it", ":approve"), ("Don't", ":no")])
-    page.wait(f"{LOG}.includes('Don')", what="the question")
-    text = page.eval(LOG)
-    for part in ("Something from the web may have shaped it.", "run rm x", "run echo y", "the held output", "second line", "Run it: type :approve", "type :no"):
-        assert part in text, part
-    assert "--tui" not in text
-    page.call("Page.reload")      # the question is still open: it is shown again, once
-    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal again")
-    page.wait(f"{LOG}.includes('Run it')", what="the question after a reload")
-    assert page.eval(LOG).count("run rm x") == 1
-    w.ck._end_question()
-    page.wait(f"{LOG}.includes('over')", what="the end of the question")
-    page.call("Page.reload")      # over: not asked again
-    page.wait("document.querySelector('.tmk-line')", 10, "the Terminal again")
-    page.pump(0.5)
-    assert "run rm x" not in page.eval(LOG) and "tmk asks" not in page.eval(LOG)
 
 
 def _approved_from_the_terminal(live, page, how):
@@ -865,8 +845,6 @@ def _approved_from_the_terminal(live, page, how):
     assert w.rt.calls.count("echo A") == 1 and not w.ck._held and "That question is over" not in page.eval(LOG)
 
 
-def test_a_question_the_terminal_approved_by_typing_does_not_end_with_that_question_is_over(live, page):
-    _approved_from_the_terminal(live, page, lambda p: send_line(p, ":approve"))
 
 
 def test_a_question_the_terminal_approved_by_its_button_does_not_end_with_that_question_is_over(live, page):
@@ -891,14 +869,6 @@ def test_the_status_of_the_desk_marks_the_security_level_unless_it_is_the_defaul
     page.wait(f"{mark} === ''", what="no mark at the default")
 
 
-def test_approve_is_not_sent_for_what_the_page_does_not_show(live, page):
-    w, ui = live
-    desk_page(page, ui)
-    page.eval("document.querySelector('.tmk-line').focus()")
-    page.type(":approve\n")      # nothing is asked, so nothing is approved from here
-    page.wait(f"{LOG}.includes('nothing to approve')", what="the refusal")
-    page.pump(0.3)
-    assert not any(e.get("text") == ":approve" for e in w.ck.events(0))
 
 
 def hold(w, cmd):
@@ -921,67 +891,6 @@ def deaf(ui):
     return back
 
 
-@pytest.mark.parametrize("word", [":approve", "\x85:approve", "\u2028 :approve \u3000"])
-def test_a_list_that_replaced_the_one_shown_is_not_approved_from_the_terminal_and_the_right_number_runs_it(live, page, word):
-    w, ui = live
-    desk_page(page, ui)
-    hold(w, "echo A")
-    page.wait(f"{LOG}.includes('echo A')", what="list A")
-    back = deaf(ui)
-    w.ck._end_question()
-    hold(w, "echo B")      # the page does not hear of it (a held list grows: B waits with A, one `:approve` for both, `_hold`)
-    send_line(page, word)
-    page.pump(0.5)
-    assert w.ck._qid == 2 and len(w.ck._held) == 2 and not w.rt.calls      # the list stays held: this page showed A alone, so its number is not the question's now
-    back()
-    reconnect(page, ui)      # the page hears of B: now the number it sends is B's
-    page.wait(f"{LOG}.includes('echo B')", what="list B")
-    page.pump(0.7)      # (B counts as shown after its half second)
-    send_line(page, ":approve")
-    for _ in range(50):
-        if "echo B" in w.rt.calls:
-            break
-        page.pump(0.1)
-    assert w.rt.calls.count("echo B") == 1 and w.rt.calls.count("echo A") == 1 and not w.ck._held
-
-
-def test_a_question_that_comes_while_the_user_types_approve_is_not_approved_until_it_has_been_on_the_screen_for_half_a_second(live, page):
-    w, ui = live
-    desk_page(page, ui)
-    hold(w, "echo A")
-    page.wait(f"{LOG}.includes('echo A')", what="list A")
-    send_line(page, ":approve")      # the line was typed for nothing at all: A has just come, and the page does not count it as shown yet
-    page.pump(0.2)
-    assert w.ck._qid == 1 and len(w.ck._held) == 1 and "echo A" not in w.rt.calls
-    page.pump(0.7)
-    send_line(page, ":approve")      # A has been in sight for a while: this one is meant
-    for _ in range(50):
-        if "echo A" in w.rt.calls:
-            break
-        page.pump(0.1)
-    assert w.rt.calls.count("echo A") == 1 and not w.ck._held
-    hold(w, "echo B")      # the next question has its own half second too
-    page.wait(f"{LOG}.includes('echo B')", what="list B")
-    send_line(page, ":approve")
-    page.pump(0.2)
-    assert len(w.ck._held) == 1 and "echo B" not in w.rt.calls
-
-
-@pytest.mark.parametrize("word", ["always", "SESSION", "always\x85"])
-def test_a_word_for_a_question_about_a_host_is_not_taken_for_another_host(live, page, word):
-    w, ui = live
-    desk_page(page, ui)
-    w.ck._net_q = NA.Question(("shown.example",), app="calc")
-    w.ck._ask_user("a brain wants shown.example", ["shown.example"], "shown.example", [("Session", "session"), ("Always", "always"), ("No", "no")])
-    page.wait(f"{LOG}.includes('shown.example')", what="the first host")
-    back = deaf(ui)
-    w.ck._end_question()
-    w.ck._net_q = NA.Question(("other.example",), app="calc")
-    w.ck._ask_user("a brain wants other.example", ["other.example"], "other.example", [("Session", "session"), ("Always", "always"), ("No", "no")])
-    send_line(page, word)
-    page.pump(0.5)
-    assert w.ck._qid == 2 and w.ck._net_q is not None and w.ck._net_q.hosts == ("other.example",)      # not answered, not dropped
-    back()
 
 
 def test_an_ordinary_line_goes_whatever_the_page_shows(live, page):
@@ -1651,49 +1560,6 @@ def test_a_card_drawn_for_the_users_own_line_opens_on_top_with_the_keys_and_a_cl
     w.ck._own = False
 
 
-def test_a_question_has_a_button_for_each_answer_that_sends_the_answer_line_with_the_shown_number(live, page):
-    w, ui = live
-    desk_page(page, ui)
-    hold(w, "echo A")
-    page.wait(f"{LOG}.includes('echo A')", what="list A")
-    labels = "[...document.querySelectorAll('.tmk-answers button')].map((b) => b.textContent)"
-    assert page.eval(labels) == ["Run it", "Don't"]
-    page.click_on(".tmk-answers button")      # at once: the question has not counted as shown yet
-    page.pump(0.2)
-    assert "echo A" not in w.rt.calls
-    page.pump(0.6)
-    assert page.eval("[...document.querySelectorAll('.tmk-answers button')].every((b) => !b.disabled)")
-    shot(page, "question-buttons")
-    page.click_on(".tmk-answers button")
-    for _ in range(50):
-        if "echo A" in w.rt.calls:
-            break
-        page.pump(0.1)
-    assert w.rt.calls.count("echo A") == 1 and not w.ck._held      # the same line as typing :approve
-    assert page.eval("[...document.querySelectorAll('.tmk-answers button')].every((b) => b.disabled)")      # answered: not twice
-    assert "type :approve" in page.eval(LOG)      # and the typed answer is still told
-
-
-def test_a_question_about_a_host_is_answered_by_its_buttons_and_the_old_questions_buttons_stop_working(live, page):
-    w, ui = live
-    desk_page(page, ui)
-    w.ck._net_q = NA.Question(("shown.example",), app="calc")
-    w.ck._ask_user("a brain wants shown.example", ["shown.example"], "shown.example", [("Session", "session"), ("Always", "always"), ("No", "no")])
-    page.wait(f"{LOG}.includes('shown.example')", what="the first host")
-    page.pump(0.7)
-    w.ck._end_question()
-    w.ck._net_q = NA.Question(("other.example",), app="calc")
-    w.ck._ask_user("a brain wants other.example", ["other.example"], "other.example", [("Session", "session"), ("Always", "always"), ("No", "no")])
-    page.wait(f"{LOG}.includes('other.example')", what="the second host")
-    assert page.eval("document.querySelectorAll('.tmk-answers button:not([disabled])').length") == 0      # the first one's are over, the second one's wait their half second
-    page.pump(0.7)
-    assert page.eval("[...document.querySelectorAll('.tmk-answers')].map((d) => [...d.children].filter((b) => !b.disabled).length)") == [0, 3]
-    page.click_on(".tmk-answers button:not([disabled])")      # Session (the first of the new question: the old one's are shut)
-    for _ in range(50):
-        if any(e["type"] == "input" and e["text"] == "session" for e in w.ck.events(0)):
-            break
-        page.pump(0.1)
-    assert [e["text"] for e in w.ck.events(0) if e["type"] == "input"] == ["session"]      # the word, as typed (the old question's buttons sent nothing)
 
 
 def test_a_question_brings_back_the_terminal_that_is_minimized_or_closed_and_keeps_the_keys_in_the_field_the_person_types_in(live, face_page):

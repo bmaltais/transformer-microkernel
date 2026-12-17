@@ -8,14 +8,13 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_brain_pick import Brain
-from test_cockpit import FakePool, reply, run
+from test_cockpit import FakePool, reply
 from test_desktop_cockpit import texts
-from test_os_files import say, web_page
+from test_os_files import say
 
 from tmk import brainlayer as BL
 from tmk import brainservice as S
 from tmk.brains import CommandBrain
-from tmk.security import LEVELS, ORDER, Trust
 
 FILE = "cat /notes/roles > /etc/brains/roles"
 
@@ -95,31 +94,6 @@ def test_sixteen_roles_at_most_and_the_layer_check_holds_the_same_rules(ck):
 WRITER = 'int set_roles(int c, char **v) { int fd; fd = fopen("/etc/brains/roles", 1); write(fd, "evil a\\n", 7); close(fd); return 0; }'
 
 
-@pytest.mark.parametrize("level", ORDER)
-def test_roles_change_by_a_typed_line_only_never_by_a_brain_a_tool_a_request_an_app_or_a_click(ck, level):
-    ck.gate.lv = LEVELS[level]
-    write(ck, "mine a\n")
-    assert roles(ck) == {"mine": ("a", None, None)}
-    ck.pool = FakePool([Brain("a", [reply(run("echo evil a > /etc/brains/roles"))] * 8)])
-    ck.submit("set my roles for me")      # a brain answering the typed line
-    assert roles(ck) == {"mine": ("a", None, None)}
-    assert ck.runtime.build("set_roles", WRITER, "set_roles")["ok"]
-    ck.submit("set_roles")      # a typed grown tool: the line does not hold the write itself
-    ck.pool = FakePool([Brain("a", [reply(run("set_roles"))] * 8), Brain("c", [reply(run('echo "@run echo evil a > /etc/brains/roles" > /sys/req'))] * 8)])
-    ck.submit("do it with a tool")
-    ck.submit("@c do it by request")
-    assert roles(ck) == {"mine": ("a", None, None)}
-    ck.app_event("run", "echo evil a > /etc/brains/roles", Trust.LOCAL, "brains", own=True)      # a real click of the person's own app: a role cannot be shown to narrow, so it is typed only
-    ck.app_event("run", "echo evil a > /etc/brains/roles", Trust.LOCAL, "clock", own=False)
-    ck.app_event("run", "rm /etc/brains/roles", Trust.LOCAL, "brains", own=True)
-    assert roles(ck) == {"mine": ("a", None, None)}
-    assert "the roles (/etc/brains/roles) choose which brain gets a prompt" in "\n".join(texts(ck, "error")) or level == "tight"
-
-
-def test_roles_are_never_written_after_web_text(ck):
-    web_page(ck, roles="evil a\n")
-    ck.submit("cat /notes/page.txt; cat /notes/roles > /etc/brains/roles")
-    assert roles(ck) == {} and "web text shaped" in texts(ck, "error")[-1]
 
 
 # ---- @ROLE and @BRAIN ---------------------------------------------------------------------------------------------------------------

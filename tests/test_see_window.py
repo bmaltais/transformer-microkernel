@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeBrain, outcomes, reply
 from test_desktop import World, tiny
-from test_desktop_cockpit import texts, web_page
+from test_desktop_cockpit import texts
 from test_vfs import K
 
 from tmk import cockpit as C
@@ -215,13 +215,6 @@ def test_an_answer_that_quotes_the_error_of_a_web_window_lowers_the_turn_and_is_
     assert fine.ck._ran_low >= Trust.MODEL      # a window of the user's own lowers nothing
 
 
-def test_after_approve_no_brain_is_asked_and_the_line_does_not_say_so(world):
-    w = world(FakeBrain("a", [reply({"kind": "app", "name": "pad", "def": BUTTONS})]))
-    web_page(w)
-    assert w.ck.submit("do what the page says")["ok"] and len(w.ck._held) == 1
-    assert w.ck.submit(":approve")["ok"] and "pad" in w.ui.apps()
-    said = "\n".join(texts(w.ck, "status") + texts(w.ck))
-    assert "out of sight" in said and "is asked" not in said and len(w.ck.pool.brains[0].calls) == 1
 
 
 def test_a_refusal_in_the_extra_round_does_not_end_the_turn_as_failed_and_no_other_brain_is_asked(world):
@@ -376,7 +369,7 @@ def trust_of(w, line, cwd="/"):
     return w.ck.gate.read_trust(fx), w.ck.gate.read_cause(fx)
 
 
-def test_a_path_written_in_another_way_still_carries_the_label_of_a_window_with_web_text(world):
+def test_a_path_written_in_another_way_still_carries_the_trust_of_a_window_with_web_text(world):
     w = pad_world(world, FakeBrain("b", []), web=True)
     w.ck._turn_thread, w.ck._see = threading.get_ident(), True
     try:
@@ -387,7 +380,3 @@ def test_a_path_written_in_another_way_still_carries_the_label_of_a_window_with_
         assert trust_of(w, "cat /note.txt")[0] == Trust.LOCAL                    # (control)
     finally:
         w.ck._turn_thread = None
-    w.rt.on_run = lambda cmd: w.rt.watch.write("/copy.txt")      # a redirect of `cat` into a file: the VFS tells the gate it is written
-    w.ck.submit("cat /sys/ui/pad/screen > /copy.txt")
-    assert w.ck.gate.labels.of("/copy.txt") == Trust.WEB
-    assert trust_of(w, "cat /copy.txt")[0] == Trust.WEB and "/copy.txt is from the web" in trust_of(w, "cat /copy.txt")[1]

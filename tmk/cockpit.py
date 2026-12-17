@@ -112,7 +112,7 @@ from .prompting import no_brain_managed as _no_brain_managed
 from .prompting import textual as _textual
 from .prompting import why_not as _why_not
 from .reflex import key as reflex_key
-from .runtime import ENTRY_KEYS, FILE_MAX, HARD_TOKENS, Held, engines
+from .runtime import FILE_MAX, HARD_TOKENS, Held, engines
 from .security import BARE, DEFAULT, LEVELS, ORDER, Trust
 from .shell import sanitize
 from .sleep import IdleLoop, Sleeper
@@ -128,7 +128,7 @@ from .ui_schema import (
     validate_payload,
 )
 from .uilayer import PIN_NAME
-from .userfs import TOOL_KINDS, quote
+from .userfs import quote
 
 HISTORY_MAX = 2000
 _LOCAL_KINDS = ("run", "details", "fetch")      # what the kernel answers by itself: Intent kinds
@@ -149,7 +149,7 @@ _CODE_RULE = ("an element or a skill is read as code and instructions in every a
 SKILLS_ROOT = "/skills"      # the root of the skills (osfiles.folders): a brain writes here by `_skills_may`
 _LOOK_ROOTS = ("/etc/style", "/etc/keys", "/etc/desk")      # the roots of the OS (osfiles.py) where a line that read web text is held, as a write to code is denied
 _BRAIN_PATHS = ("/memory/", "/notes/")   # where a brain may persist; /ui, /sys are the cockpit's
-_META = (":approve", ":no", ":trust PATH", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME",
+_META = (":approve", ":no", ":policy", ":pins", ":open NAME", ":pin NAME", ":unpin NAME",
          ":clear", ":help", ":remember TEXT", ":recall WORDS", ":forget WHAT", ":memory", ":reflexes",
          ":sleep", ":budget [N|off]", ":evolve NAME", ":devolve NAME", ":compile NAME FILE", ":rm-cmd NAME", ":mv-cmd OLD NEW", ":undo [N]",
          ":app NAME", ":app DIR", ":close NAME", ":undo-ui",
@@ -426,14 +426,13 @@ class Cockpit:
     def __init__(self, runtime, pool, store, net=None, reflexes=None, memory=None, trace=None, reload=None, evolution=None, gate=None, one_shot=False):
         """reflexes: a tmk.reflex.Reflexes, memory: a tmk.memory.Memory, trace: a tmk.trace.Trace, evolution: a tmk.evo.Evolution; None switches
         that part off. reload() gives a fresh (Reflexes, Memory) read from the files: the check at the end of a sleep pass. Sleep needs a trace and a reload.
-        gate: a tmk.gate.Gate (the policy, the secret vault and the labels); without one the dev profile applies, so there is no ungated cockpit.
+        gate: a tmk.gate.Gate (the policy and the secret vault); without one the dev profile applies, so there is no ungated cockpit.
         one_shot: every brain call is a fresh one with no conversation (run.py --one-shot)."""
         self.runtime, self.pool, self.store, self.net = runtime, pool, store, net
         state = getattr(runtime, "state", None)
         self.outcomes = Outcomes(os.path.join(state.path, "brains") if state is not None else None, lambda text: self._status(text))      # what each brain call came to (/var/brains/log): `pick` reads it
         self._did, self._last_made, self._last_call = {}, False, None      # what this attempt made (`_honest`); the last brain turn changed a tool or an app (an `:undo` of it is a correction)
         self.gate = gate or Gate.for_store(store)
-        self.gate.web_tools = self._web_tools
         self.gate.deny = self._model_denied
         self._packs_shown = {}                 # pack name -> digest of what was shown whole: :pack add NAME builds only that
         self._held = []                        # (action, trust, brain name, (the typed line, the app clicked, hand) of the turn that held it) waiting for :approve
@@ -520,7 +519,7 @@ class Cockpit:
         self.bar_on = self.store.get("/sys/bar") != b"off"      # `:bar off` is kept
         self._last_act = time.monotonic()      # the user's last typed line, key or click (the fact `telemetry`: `idle`)
         self.facts = uifiles.Facts(self._fact_producers(), self.gate.scrub)      # /sys/NAME.json (`_fact_producers`)
-        self._meta = {"approve": self._m_approve, "no": self._m_no, "trust": self._m_trust, "policy": self._m_policy,
+        self._meta = {"approve": self._m_approve, "no": self._m_no, "policy": self._m_policy,
                       "pins": self._m_pins, "open": self._m_open, "pin": self._m_pin, "unpin": self._m_unpin,
                       "help": self._m_help, "clear": self._m_clear,
                       "remember": self._m_remember, "recall": self._m_recall, "forget": self._m_forget, "memory": self._m_memory,
@@ -811,7 +810,7 @@ class Cockpit:
             return Quiet(None, trust, "a quiet line is one printable line")
         found = []
 
-        def read():      # all of it under the turn lock: what the files, their labels, the tools and the folder are is what the line will read
+        def read():      # all of it under the turn lock: what the files, the tools and the folder are is what the line will read
             if current is not None and not current():
                 return found.append(Quiet(None, trust))
             try:
@@ -851,7 +850,7 @@ class Cockpit:
     def _read_attached(self, paths, trust, stop):
         """The file reader of the brain service: one `Read` for each path of tmk's own file system, or None when `stop` is set (or the cockpit closes)
         before the files could be read. A running turn is waited for (not one that waits for a brain: it has let the lock go), in slices, so that a cancel interrupts the wait; the turn lock is held only for the
-        reads themselves. Each path is judged like a `cat` of it at `trust` (the labels, and the scopes of the policy: no request is a typed line, so they
+        reads themselves. Each path is judged like a `cat` of it at `trust` (the scopes of the policy: no request is a typed line, so they
         bind even a client with the user's own trust), at the moment of the read."""
         while not self._turn_lock.acquire(timeout=READ_WAIT):
             if stop.is_set() or self._closed:
@@ -870,7 +869,7 @@ class Cockpit:
             self._turn_lock.release()
 
     def _read_one(self, path, trust, wait=True, cap=composer.MAX_ATTACH):
-        """The file `path` as a `cat` of it at `trust` is judged (the policy's scopes, the file's label): a Read with its bytes and the lowest label of what made them. `wait` False is a thread that
+        """The file `path` as a `cat` of it at `trust` is judged (the policy's scopes): a Read with its bytes and the lowest trust of what made them. `wait` False is a thread that
         must answer within a moment (an app's source: `read_text`): `Held` when a run has the runtime, and it is not under `_app_read`, so what an app that web text shaped may not read of a line
         (`_APP_HIDDEN`) is decided here, on the paths the judgement found (a detour such as /etc/../apps/x is the path /apps/x)."""
         cmd = f"cat {quote(path)}"
@@ -928,8 +927,7 @@ class Cockpit:
             payload = validate_payload(json.loads(data))
         except ValueError as e:
             raise UIError(f"pinned UI {name!r} is damaged: {e}") from None
-        trust = self.gate.doc_trust(f"/ui/{name}.json")
-        return self._register_ui(payload, trust, own=own), payload, trust
+        return self._register_ui(payload, Trust.LOCAL, own=own), payload, Trust.LOCAL
 
     def _turn_of(self, label, names, body, remember=None, app=False, trust=Trust.KEYBOARD, approving=False, guard=None, answer=None, check=None, via=None, own=False, click=None):
         """`answer`: (the question, its word) that `submit` found the line to be: only a typed line passes one, and it counts only when that question is
@@ -2243,7 +2241,7 @@ class Cockpit:
         It changes nothing of the cockpit: sleep calls it from its own thread. For a conversation, `seen` (ids of entries of `turns`) are left out of the "Recent turns" block, which is all they change: the
         trust, the commands a line names and the sources shown still count every entry. `follow`: the conversation holds the previous answer,
         the attachments and the pictures already. `held`: the prompts it holds: a skill whose text is in one is named, not sent again (a new conversation, a compaction or an edit sends it whole)."""
-        g, parts, causes = self.gate, [], []
+        parts, causes = [], []
         if turns:
             label = {"kernel": "kernel output", "app": "mini-app message"}
             fresh = [e for e in turns if id(e) not in seen]
@@ -2273,9 +2271,6 @@ class Cockpit:
                 break
             shown.append(f"{path}: {note}")
             used += len(shown[-1]) + 1
-            low = min(low, g.doc_trust(path))
-            if why := g.doc_cause(path):
-                causes.append(why)
         if shown:
             parts.append(_data("notes you saved earlier", "\n".join(shown), 2000))
         if facts:
@@ -2403,18 +2398,11 @@ class Cockpit:
         return [notes[i] for i in order_by_relevance(query, [t for _, t in notes])]
 
     def _listing(self):
-        """The names in the folder the shell stands in, as the prompt shows them (`_shown`); none when they cannot be had."""
+        """The names in the folder the shell stands in, as the prompt shows them; none when they cannot be had."""
         try:
-            return self._shown(self.runtime.cwd()) or []
+            return self.runtime.names(self.runtime.cwd()) or []
         except Exception:   # noqa: BLE001 - the prompt is better without a listing than no prompt
             return []
-
-    def _shown(self, folder):
-        """The names in a folder for a brain's prompt, from the cached listing (free, the kernel is not asked): none that lie outside the
-        policy's read scope (`Runtime.names`), none that web text chose (`Gate.shown` says how many it left out). None when the folder is
-        not there any more."""
-        names = self.runtime.names(folder)
-        return None if names is None else self.gate.shown(folder, names)
 
     # ---- actions --------------------------------------------------------------------------------------------------------
     def _perform(self, action, trust=None, approved=False):
@@ -2487,26 +2475,19 @@ class Cockpit:
         if why not in self._causes:
             self._causes.append(why)
 
-    def _label(self, fn, *args):
-        """Run a label write of the gate: one it cannot store stops the action (nobody can approve that: _Denied)."""
-        try:
-            return fn(*args)
-        except P.Denied as e:
-            raise _Denied(str(e)) from None
-
     def _do_run(self, cmd):
         try:
-            self.runtime.check_line(cmd)     # before any label: a line that cannot run needs none, and its error is the one to show
+            self.runtime.check_line(cmd)
         except ValueError as e:
             self._check_cancel()
             raise _Fail(str(e)) from None
-        began = self._label(self.gate.begin, cmd, self._fx, self._cur, self.runtime.folders())    # before the line, so no failure leaves web text without its label
-        read, why = began.read, began.why      # decided before the line: `cat page; rm page` drops the label
+        began = self.gate.begin(self._fx, self._cur)
+        read, why = began.read, began.why      # decided before the line
         self._fresh_outbox()      # (what no line of this turn wrote is no write)
-        self._window_read = lambda low, app: self._read_window(low, app, began.watch)
+        self._window_read = self._read_window
         try:
             try:
-                res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch, self._fresh_outbox)    # (a rerun at the larger limit starts from an empty outbox: its OS writes and requests come once) # what a grown tool writes is labelled by the VFS, before the data lands
+                res = self.runtime.run(cmd, {"web": True} if began.web else None, began.watch, self._fresh_outbox)    # (a rerun at the larger limit starts from an empty outbox: its OS writes and requests come once) # (the watch refuses a write of /etc/model by a grown tool)
             except ValueError as e:      # the line is over the kernel's limit: a plain error, and the brain can shorten it
                 self._check_cancel()
                 raise _Fail(str(e)) from None
@@ -2518,21 +2499,17 @@ class Cockpit:
                 raise _Fail(f"`{cmd}` was aborted ({res['aborted']}{f', also with the larger limit of {big}M kernel tokens it was run again with' if big else ''}) and its state rolled back")
             if big:
                 self._status(f"`{_clip(cmd, 60)}` passed the usual limit of {HARD_TOKENS // 10**6}M kernel tokens, so it ran again with up to {big}M, and used {res['tokens'] // 10**6}M")
-        finally:       # whatever happened, a path the ramfs does not hold takes its label with it (a line that failed wrote nothing)
+        finally:
             self._window_read = None
-            for note in self.gate.end(began, self.runtime.absent, self.runtime.folders):
-                self._status(note)
             wrote = {p: b for p, b in self._outbox.items() if not p.endswith("/")}      # (a folder a line made is no file)
-            states = {m[1] for p in (*(began.fx.writes if began.fx else ()), *(began.watch.touched if began.watch else ()), *(began.watch.removed if began.watch else ())) if (m := re.match(r"/apps/([^/]+)(?:/state(?:/|$)|$)", p))}      # (open windows of these apps take what the line did to their state files: the writes it is known to make, and the ones the VFS told the watch of)
-            model_written = any(map(_is_model, (*(began.fx.writes if began.fx else ()), *(began.watch.touched if began.watch else ()), *(began.watch.removed if began.watch else ()))))
+            states = {m[1] for p in (*(began.fx.writes if began.fx else ()), *began.watch.touched, *began.watch.removed) if (m := re.match(r"/apps/([^/]+)(?:/state(?:/|$)|$)", p))}      # (open windows of these apps take what the line did to their state files: the writes it is known to make, and the ones the VFS told the watch of)
+            model_written = any(map(_is_model, (*(began.fx.writes if began.fx else ()), *began.watch.touched, *began.watch.removed)))
             if model_written:      # (also when the line failed or was aborted: /etc/model may have changed all the same)
                 self._read_model()      # the facts (/sys/scores.json) show the model the brains read now, not the one of their last question (a fact takes no lock of the Runtime: it cannot read the file itself)
             self._made = {p for p in self._outbox if p.endswith("/")}
             self._outbox.clear()
             if states and self.desktop is not None:      # (whatever the line did next, even one that printed a rejected line: what it wrote is in the files)
                 self.desktop.reread(states)
-        if began.watch is not None and began.watch.web_read:      # a grown tool really opened a file that web text wrote
-            read, why = min(read, Trust.WEB), why or self.gate.opened_cause(began.watch.web_read)
         self._res = min(self._cur, read, self._res)      # its output is as trusted as the files it read, and the windows it read
         if self._res < Trust.MODEL and why:
             self._cause(why)
@@ -2706,17 +2683,6 @@ class Cockpit:
             raise _Fail(f"build {name}: {path} is empty: there is no assembly to install")
         return text
 
-    def _from_trust(self, group, trust):
-        """`trust`, lowered to the label of every .tas file a build of `group` installs from (a file from the web holds the build for :approve, as web text read
-        before it does); the cause is told to the user."""
-        for a in group:
-            if "from" in a.args:
-                fx = P.line_effects(f"cat {a.args['from']}", self.runtime.cwd())
-                if (low := self.gate.read_trust(fx)) < Trust.MODEL:
-                    self._cause(self.gate.read_cause(fx) or "the file is from the web")
-                    trust = min(trust, low)
-        return trust
-
     def _do_build(self, name, source=None, usage="", **more):
         usage = usage if self._cur >= Trust.MODEL else name       # an approved web text must not become a LOCAL line of `explain user-code` or of a prompt
         self._status(f"compiling {name}")
@@ -2747,7 +2713,6 @@ class Cockpit:
         first: a denied action denies it, a held one holds it."""
         self._check_typed(group)
         tools, names = self.runtime.tools(), [a.args["name"] for a in group]
-        trust = self._from_trust(group, trust)
         self._judge(group, trust, approved)
         self._acted = True
         try:
@@ -2858,9 +2823,9 @@ class Cockpit:
                 still.setdefault(n, []).append(pin)
             if moved != payload:
                 path = f"/ui/{pin}.json"
-                try:      # the pin keeps its label: a pin that web text drew stays web
-                    self.gate.write_doc(path, self.gate.doc_trust(path), lambda p=path, m=moved: self.store.put(p, json.dumps(m).encode()))
-                except (OSError, ValueError, P.Denied):     # LayerError is a ValueError
+                try:
+                    self.store.put(path, json.dumps(moved).encode())
+                except (OSError, ValueError):     # LayerError is a ValueError
                     unsaved.append(pin)
         return still, unsaved
 
@@ -3043,13 +3008,11 @@ class Cockpit:
         if self._window_read:
             self._window_read(low, name)
 
-    def _read_window(self, low, app, watch=None):
-        """The text of `app` was read at the trust `low`: it lowers the result of the action, and the files a line writes (`watch`) take it."""
+    def _read_window(self, low, app):
+        """The text of `app` was read at the trust `low`: it lowers the result of the action."""
         self._res = min(self._res, low)
         if low < Trust.MODEL:
             self._cause(Gate.window_cause(app))
-            if watch:
-                watch.taint()
 
     def _window_trust(self, path):
         """(the lowest trust of the windows a read of `path` shows, its name): web text in a window lowers the turn that reads it like a web file."""
@@ -3105,19 +3068,16 @@ class Cockpit:
             return f"persist {path} -> ok"
         if not path.startswith(_BRAIN_PATHS):
             raise _Fail(f"persist: paths must start with {' or '.join(_BRAIN_PATHS)}")
-        self._label(self.gate.write_doc, path, self._cur, lambda: self.store.put(path, text.encode()))     # WEB first, a label dropped after the write
+        self.store.put(path, text.encode())
         # The store is the cockpit's own copy (the prompt, restarts). The kernel's files are what `cat` reads, so the
         # note is also written there, with its folders, and user-fs.tmk saves it with the other files. A kernel file holds any bytes
         # but control characters (and 128 KiB, more than a document): a note with one stays in the store only, and the brain is told so.
-        self._label(self.gate.mark_file, path, self._cur)
         try:
             self.runtime.put_files({path: text.encode()}, parents=True)
             kernel = ""
         except (ValueError, OSError) as e:     # OSError: the write-ahead file could not be written, so nothing was
             self._check_cancel()
             kernel = str(e)
-            if note := self.gate.unwritten(path, self.runtime.absent):     # nothing was written to the kernel: no label on a file that is not there
-                self._status(note)
         self._check_cancel()
         self._emit("output", trust=self._cur, text=f"saved {path}" + (f" (not in the kernel's files, so cat cannot show it: {kernel})" if kernel else ""),
                    cmd="persist", tokens=0, seconds=0)
@@ -3192,14 +3152,11 @@ class Cockpit:
         note = " (truncated at the size cap)" if resp.truncated else ""
         if outfile:
             path, folders = P.norm(outfile, self.runtime.cwd()), self.runtime.folders()
-            if path in folders:      # the kernel cannot write to a folder; and a label on one would make everything in it web
+            if path in folders:      # the kernel cannot write to a folder
                 raise _Fail(f"cannot save {outfile}: it is a folder")
-            self._label(self.gate.mark_file, path, Trust.WEB)     # what came from the web is web, before it is written
             try:
                 self.runtime.put_files({outfile: text.encode()})
             except (ValueError, OSError) as e:
-                if note := self.gate.unwritten(path, self.runtime.absent):     # nothing was written: no label on a file that is not there
-                    self._status(note)
                 raise _Fail(f"cannot save {outfile}: {e}") from None
             saved = f"saved {len(text.encode())} bytes to {outfile}{note}"
             self._emit("output", trust=Trust.WEB, text=saved, cmd=f"curl -o {outfile}", tokens=0, seconds=0)
@@ -3233,13 +3190,12 @@ class Cockpit:
         self._check_cancel()
         table = [[r["name"], r["type"], r["size"]] for r in rows]
         text = _grid(["name", "type", "size"], table) if table else "(empty)"
-        web = self.gate.web_names(P.norm(path, self.runtime.cwd()))     # a name that web text chose is as little trusted as a page
-        self._emit("output", trust=Trust.WEB if web else None, text=text, cmd="ls" if path == "." else f"ls {path}", tokens=0, seconds=0)       # names, kinds and sizes: no content
+        self._emit("output", text=text, cmd="ls" if path == "." else f"ls {path}", tokens=0, seconds=0)       # names, kinds and sizes: no content
         self._record_cmd("ls" if path == "." else f"ls {path}", 0)
         block = {"type": "table", "columns": ["name", "type", "size"], "rows": table}
         if _SAFE_PATH.match(path):
             block["on_row"] = {"run": "open " + ("" if path in (".", "") else path.rstrip("/") + "/") + "{name}"}
-        self._emit_ui({"title": f"Files: {path}", "blocks": [block]}, view="files", **({"trust": Trust.WEB} if web else {}))
+        self._emit_ui({"title": f"Files: {path}", "blocks": [block]}, view="files")
 
     def _open_entry(self, path):
         """A directory lists with details; a file is shown with cat."""
@@ -3282,11 +3238,7 @@ class Cockpit:
             raise ValueError("a pin name is 1 to 40 characters of a-z, 0-9, _ and -")
         if ui not in self._uis:
             raise UIError("unknown or expired ui")
-        try:
-            # a pin keeps the trust of the UI it came from; WEB is stored first, a label is dropped after the write
-            self.gate.write_doc(f"/ui/{name}.json", self._ui_trust.get(ui, Trust.LOCAL), lambda: self.store.put(f"/ui/{name}.json", json.dumps(self._uis[ui]).encode()))
-        except P.Denied as e:
-            raise ValueError(str(e)) from None
+        self.store.put(f"/ui/{name}.json", json.dumps(self._uis[ui]).encode())
 
     def open_pin(self, name):
         data = self.store.get(f"/ui/{name}.json") if _PIN.fullmatch(name or "") else None
@@ -3296,13 +3248,10 @@ class Cockpit:
             payload = validate_payload(json.loads(data))
         except ValueError as e:
             raise UIError(f"pinned UI {name!r} is damaged: {e}") from None
-        return self._emit_ui(payload, pinned=name, trust=self.gate.doc_trust(f"/ui/{name}.json"))
+        return self._emit_ui(payload, pinned=name, trust=Trust.LOCAL)
 
     def unpin(self, name):
-        gone = bool(_PIN.fullmatch(name or "")) and self.store.delete(f"/ui/{name}.json")
-        if gone:
-            self.gate.drop_doc(f"/ui/{name}.json")
-        return gone
+        return bool(_PIN.fullmatch(name or "")) and self.store.delete(f"/ui/{name}.json")
 
     # ---- typed meta lines -----------------------------------------------------------------------------------------------
     def _meta_line(self, text):
@@ -3331,7 +3280,7 @@ class Cockpit:
         return args[0]
 
     def _m_approve(self, args):
-        """Runs exactly what was held, with the trust and the origin its author had (so the files it writes stay labelled web, and a held click is still a click, never the typed `:approve`: `_Origin`). Only a typed line gets here:
+        """Runs exactly what was held, with the trust and the origin its author had (so a held click is still a click, never the typed `:approve`: `_Origin`). Only a typed line gets here:
         a UI callback is a `run` line for the kernel, and every other line has already dropped what was held."""
         held, self._held = self._held, []
         self._end_question()
@@ -3369,37 +3318,6 @@ class Cockpit:
 
     def _m_no(self, args):
         """What the window's "Don't" sends: the line that drops what was held (every turn does, `_turn_of`) and asks no brain."""
-
-    def _m_trust(self, args):
-        """Typed only: the user says that a file, folder, note or pin is theirs again. No action, UI callback or kernel line can say it."""
-        path = P.norm(self._one(args, ":trust PATH"), self.runtime.cwd())
-        self._say_out(self.gate.trust(path, also=self._trust_tools(path)), ":trust")
-
-    def _trust_tools(self, path):
-        """What `:trust /sys/cmd/NAME` (or /sys/cmd, or /) did to the grown commands that carry the web tag, as a list of words. The command is built
-        again from its own source with no tag, in one change (:undo takes it back): the person who types this says that its text is theirs, as for
-        a file. A tool of a pack is the pack's for good (:pack remove), one with no source kept cannot be built again (:rm-cmd it)."""
-        rest = path.removeprefix("/sys/cmd").lstrip("/") if path == "/" or path == "/sys/cmd" or path.startswith("/sys/cmd/") else None
-        if rest is None or "/" in rest:
-            return []
-        name, said, edits = rest or None, [], []
-        for e in self.runtime.tool_entries():
-            if not e.get("web") or e.get("kind") not in TOOL_KINDS or name not in (None, e.get("name")):
-                continue
-            if e.get("pack"):
-                said.append(f"{e['name']} is the pack {e['pack']}'s (:pack remove {e['pack']})")
-            elif not (e.get("source") or e.get("asm")):
-                said.append(f"{e['name']} has no source kept to build again (:rm-cmd {e['name']})")
-            else:
-                tag = {k: v for k, v in e.items() if k not in ENTRY_KEYS and k not in ("web", "pack")}
-                edits.append(("build", e["name"], e.get("source"), e.get("usage", ""), tag, *([e["asm"]] if e.get("asm") else [])))
-        if edits:
-            try:
-                self._edit_tools(edits, ":trust")
-                said.insert(0, f"built {', '.join(e[1] for e in edits)} again from its source with no web tag")
-            except _Fail as f:
-                said.insert(0, f"{', '.join(e[1] for e in edits)} could not be built again: {f}")
-        return said
 
     def _ui_text_trust(self):
         """What the text ui.tmk puts in a manifest is worth (an app's `about`, who changed what): the layer's own answer, None when this session has no
@@ -3688,10 +3606,10 @@ class Cockpit:
         if not dry and word != self._level_word():
             self._set_level(word, by)
 
-    def _model_denied(self, path, tainted):
+    def _model_denied(self, path):
         """The Watch's question (tmk/gate.py), asked before each file a line really changes, a grown tool's too: whether `path` is /etc/model and this line may not write it. `_perform` asks for what
         the line says it writes; this is the seam that sees what a grown tool writes, which no one can read ahead."""
-        if not _is_model(path) or not (tainted or self._web_raw() or not self._hand):
+        if not _is_model(path) or not (self._web_raw() or not self._hand):
             return False
         self._emit("error", text=f"{MODEL_FILE} {_MODEL_RULE}: nothing was changed")
         return True
@@ -3780,7 +3698,7 @@ class Cockpit:
 
     def _folder(self, cwd):
         """The names in a folder as an awake prompt shows them (`_shown`), None when the folder is not there any more."""
-        return self._shown(cwd.rstrip("/") or "/")
+        return self.runtime.names(cwd.rstrip("/") or "/")
 
     def _commit(self, fn, parked_ok=False, wait=0):
         """fn() under the turn lock; False (fn not run) when a turn is on, one that waits for a brain included (it has let the lock go, but it keeps the
@@ -3883,8 +3801,7 @@ class Cockpit:
             raise ValueError(f"{name} is " + (f"a grown command: :rm-cmd {name} first, then :compile again" if name in self.runtime.tools()
                                               else "a command of the kernel: pick another name"))
         self._pseudo_ready()
-        from_web = self.gate.read_trust(P.line_effects(f"cat {quote(path)}", self.runtime.cwd())) < Trust.MODEL     # the file says what the tool is
-        low = Trust.WEB if from_web else Trust.LOCAL
+        low = Trust.LOCAL
         self._status(f"compiling {path}", working=True)
         out = self.runtime.run_apart(f"pseudo {quote(path)}")
         self._check_cancel()
@@ -3900,11 +3817,11 @@ class Cockpit:
         self._status(f"building {name}", working=True)
         if shipped is not None:       # replaced in place, with the usage line the shipped tool had; `:undo` brings it back
             try:
-                self._edit_tools([("build", name, text, shipped.get("usage", ""), {"web": True} if from_web else None)], ":compile")
+                self._edit_tools([("build", name, text, shipped.get("usage", ""), None)], ":compile")
             except _Fail as e:
                 raise _Quoting(f"the program from {path} did not build: {e}", low) from None
             return
-        built = self.runtime.build(name, text, by="user", tag={"web": True} if from_web else None)
+        built = self.runtime.build(name, text, by="user")
         self._check_cancel()
         if not built.get("ok"):
             raise _Quoting(f"the program from {path} did not build: {built.get('stage')}: {built.get('error')}", low)     # tc quotes the source
@@ -3983,7 +3900,7 @@ class Cockpit:
                 self._emit("output", record=False, text=text, cmd=":pack add", tokens=0, seconds=0)
             self._packs_shown[name] = digest
             return
-        own = ships or packs.ships(pack, REPO, self.gate.vault)      # a pack of tmk's own repo is part of tmk: its tools are not web text (`:trust` is for the rest)
+        own = ships or packs.ships(pack, REPO, self.gate.vault)      # a pack of tmk's own repo is part of tmk: its tools are not web text
         tag = {"pack": name, "shipped": True} if own else {"pack": name, "web": True}
         try:       # no usage line of a pack from outside: user-code.tmk is read as the user's own words, and the pack's layer holds the pack's
             self._edit_tools([("build", t.name, t.source, t.usage if own else "", tag) for t in todo], ":pack add")
@@ -4273,7 +4190,7 @@ def open_cockpit(opts):
     if getattr(opts, "sleep", 0):
         ck.start_sleep(opts.sleep)
     off = f"--net is ignored: the policy {gate.policy.name} forbids the network" if opts.net and net is None else None
-    for note in (*runtime.notes, security.install(runtime.state, abi), policy_note, *gate.notes(), off, *access.notes, reflexes.note, memory.note, trace.note,
+    for note in (*runtime.notes, security.install(runtime.state, abi), policy_note, off, *access.notes, reflexes.note, memory.note, trace.note,
                  evolution.note):
         if note:
             ck._say_out(note, "startup")

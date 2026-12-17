@@ -448,15 +448,6 @@ def test_a_bad_hosts_entry_is_refused_with_the_reason(counter, text, says):
     assert says in refused(counter)
 
 
-def test_hosts_the_session_policy_would_refuse_keep_the_app_from_being_installed(counter):
-    from tmk.gate import Gate
-    with_hosts(counter, '["wttr.in"]')
-    load(counter, P.DEV)      # a check without a session knows no flags
-    assert load(counter, P.DEV, host_problem=Gate(P.DEV).host_problem).hosts == ("wttr.in",)
-    for gate in (Gate(P.OFFLINE), Gate(P.STRICT, net_allow=("other.example",)), Gate(P.effective(P.replace(P.STRICT, name="lists", hosts=("a.example",))))):
-        with pytest.raises(appspec.SpecError, match=r"app.toml: \[permissions\] hosts: it wants to fetch wttr.in, and "):
-            load(counter, gate.policy, host_problem=gate.host_problem)
-    assert load(counter, P.STRICT, host_problem=Gate(P.STRICT, net_allow=("wttr.in",)).host_problem).hosts == ("wttr.in",)
 
 
 # ---- #68: requests, triggers and hosts in a folder ----------------------------------------------------------------------------------------------

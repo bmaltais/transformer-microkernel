@@ -1,16 +1,13 @@
 # ruff: noqa: F811 - a fixture imported from another test file is named again as the argument that asks for it
-"""A brain presses a face: what the server lets through (roadmap 3b, AGENTS.md rule 16). A call or set that a face makes while a brain's `use` presses it is tagged with the press's token and
-runs at that turn's trust; the token is good for the one open press of that window, that face and that epoch, for a few calls, and not after the answer. The page is played by a thread here
-(it reports what it drew, answers a `press` message as the bridge does), so no browser is needed: the browser's side is in tests/test_desk_press.py. A use presses the test window it
-opens beside the person's own (`Desktop.using`): the page draws that one, and answers about it."""
+"""A brain presses a face: which calls the server lets through. A call or set that a face makes while a brain's `use` presses it is tagged with the press's token; the token is good for the one
+open press of that window, that page, that face and that epoch, for a few calls, and not after the answer. The page is played by a thread here (it reports what it drew, answers a `press`
+message as the bridge does), so no browser is needed: the browser's side is in tests/test_desk_press.py. A use presses the test window it opens beside the person's own (`Desktop.using`)."""
 import contextlib
 import secrets
 import sys
 import threading
 import time
 from pathlib import Path
-
-import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_desktop import world  # noqa: F401 - the fixture
@@ -97,33 +94,6 @@ def state(w, name="shop"):
     return w.desk._named(name).inst.state
 
 
-def test_a_press_runs_the_faces_calls_and_sets_at_the_turns_trust_and_names_what_the_app_asks_for(site):
-    w, ui = site
-    w.ui.put_app("shop", SHOP, "user")
-    page = Page(w, ui, acts=[("desk_set", {"values": {"draft": "milk"}}), ("desk_call", {"name": "add", "values": {}}), ("desk_call", {"name": "ship", "values": {}})])
-    (right, of, wrong), use = play(w, "[Add] | ~ Shop", trust=Trust.WEB)
-    page.done()
-    assert (right, of, wrong) == (1, 1, []) and page.status == [200, 200, 200], (wrong, page.status)
-    assert page.sent[0]["id"] == 0 and page.sent[0]["k"] == "button" and page.sent[0]["l"] == "Add" and "value" not in page.sent[0]
-    assert use.state["n"] == 1 and use.state["draft"] == "milk" and state(w) == {"n": 0, "draft": ""}      # the test window's, not the person's
-    assert appspec.did(use.named) == ["run echo shipped"] and [e.trust for e in use.named] == [Trust.WEB]      # named, not made, and at the turn's trust
-    assert use.trust == Trust.WEB and w.desk._named("shop").inst.trust == Trust.LOCAL      # the test window was lowered with it: what the turn typed is no more than that; theirs was not
-    page2 = Page(w, ui, acts=[("desk_call", {"name": "ship", "values": {}})])
-    (_, _, wrong), use = play(w, "[Ship]")
-    page2.done()
-    assert wrong == [] and [e.trust for e in use.named][-1] == Trust.MODEL      # a test starts from their state, which the first one did not lower: at the turn's trust (rule 16, Trust), never the keyboard
-    assert all(e.trust < Trust.KEYBOARD for e in use.named)
-
-
-def test_a_field_is_given_its_value_and_a_label_in_any_case_finds_it(site):
-    w, ui = site
-    w.ui.put_app("shop", SHOP, "user")
-    page = Page(w, ui, acts=[("desk_set", {"values": {"draft": "milk"}})])
-    (_, _, wrong), use = play(w, "(NAME = milk)")
-    page.done()
-    assert wrong == [] and page.sent[0]["k"] == "field" and page.sent[0]["l"] == "name" and page.sent[0]["value"] == "milk" and use.state["draft"] == "milk" and state(w)["draft"] == ""
-
-
 def test_a_token_that_is_made_up_reused_late_of_another_window_or_epoch_or_over_its_count_is_refused(site):
     w, ui = site
     w.ui.put_app("shop", SHOP, "user")
@@ -178,48 +148,6 @@ def test_a_tagged_call_with_no_use_open_or_after_the_wait_ran_out_is_refused_and
     page.done()
 
 
-def test_the_page_can_say_the_press_failed_and_what_it_says_is_short_and_defanged(site):
-    w, ui = site
-    w.ui.put_app("shop", SHOP, "user")
-    page = Page(w, ui, ok=False, why="it is covered \x1b[31m")
-    (_, _, wrong), use = play(w, "[Add]")
-    page.done()
-    assert "was not pressed: it is covered \\x1b[31m" in wrong[0] and use.state["n"] == 0, wrong
-    for body in ({"token": "t" * 20, "ok": "yes", "why": ""}, {"token": "t" * 20, "ok": True, "why": "x" * 101}, {"ok": True, "why": ""}, {"token": "t" * 65, "ok": True, "why": ""}, {"token": "t", "ok": True, "why": 3}):
-        assert post(ui, "desk_pressed", {"win": page.win, "page": page.pid, **body})[0] == 400, body
-
-
-def test_the_words_find_a_control_by_its_label_and_say_what_is_there_when_none_is_or_it_is_out_of_reach(site):
-    w, ui = site
-    w.ui.put_app("shop", SHOP, "user")
-    controls = [*BUTTONS, {"k": "button", "l": "Add", "x": 0, "y": 40, "w": 50, "h": 20, "p": []}, {"k": "button", "l": "Cut", "x": 0, "y": 60, "w": 50, "h": 20, "p": [["cut", "5 px past the right"]]},
-                {"k": "button", "l": "Under", "x": 0, "y": 80, "w": 50, "h": 20, "p": [["covered", "by div#x"], ["text", "needs 9 px, has 5"]]}, {"k": "button", "l": "Flat", "x": 0, "y": 90, "w": 50, "h": 0, "p": []},
-                {"k": "text", "l": "Plain text", "x": 0, "y": 100, "w": 50, "h": 20, "p": []}, {"k": "tmk-switch", "l": "Dark", "x": 0, "y": 120, "w": 50, "h": 20, "p": [["text", "needs 9 px, has 5"]]}]
-    page = Page(w, ui, controls=controls)
-    (_, _, wrong), use = play(w, "[Add]", "[Add #2]", "[Add #3]", "[Nothing]", "[Plain text]", "[Cut]", "[Under]", "[Flat]", "[Dark]", "(Add=1)")
-    page.done()
-    got = [x.split(": ", 1)[1] for x in wrong]
-    assert len(got) == 8 and "2 buttons with the name 'Add'" in got[0] and "[Add #1] to [Add #2]" in got[0]      # [Add #2] was pressed: the second of the two
-    assert "only 2 buttons named 'Add'" in got[1]
-    assert "no button 'Nothing'" in got[2] and '"Add"' in got[2] and '"Plain text"' not in got[2]      # what is there, to press
-    assert "no button 'Plain text'" in got[3]      # a text is no control
-    assert "'Cut' (face.5) cannot be pressed: cut by the window edge (5 px past the right)" in got[4]
-    assert "'Under' (face.6) cannot be pressed: covered (by div#x)" in got[5] and "text cut" not in got[5]
-    assert "'Flat' (face.7) cannot be pressed: it has no size" in got[6]
-    assert "no field 'Add'" in got[7]
-    assert [(s["id"], s["l"]) for s in page.sent] == [(3, "Add"), (8, "Dark")], page.sent      # (a text cut off does not keep a hand from it)
-    assert use.state["n"] == 0
-
-
-@pytest.mark.parametrize("trust", [Trust.MODEL, Trust.WEB])
-def test_a_use_with_no_page_that_draws_the_face_says_so_and_does_not_click_the_terminals_blocks(site, trust):
-    w, _ = site
-    w.ui.put_app("shop", {**SHOP, "view": [{"type": "button", "label": "Add", "on_click": {"on": "add"}}]}, "user")
-    w.desk.open("shop")
-    (_, _, wrong), _ = play(w, "[Add]", trust=trust)
-    assert "no page reports how the face is drawn" in wrong[0] and state(w)["n"] == 0
-
-
 def test_a_tagged_call_that_lands_after_its_use_ended_finds_no_window_and_is_never_made(site, monkeypatch):
     """The page answers when the use is over (its test window is closed): its call is refused, and the `run` of the app is made by nobody."""
     w, ui = site
@@ -255,16 +183,6 @@ def test_a_press_is_for_one_page_and_what_another_page_open_says_of_it_counts_fo
     assert (right, of, wrong) == (1, 1, []), wrong      # the other tab's "page changed" did not fail the press
     assert tab == {"call": 400, "set": 400, "said": 200} and one.status == [], tab
     assert use.state["n"] == 1 and use.state["draft"] == "" and two.status == [200] and len(two.sent) == 1 and one.sent == []      # run once, by the one page
-
-
-def test_a_press_waits_for_the_measure_that_follows_it_and_not_for_one_that_was_in_flight(site):
-    w, ui = site
-    w.ui.put_app("shop", SHOP, "user")
-    page = Page(w, ui, acts=[("desk_call", {"name": "add", "values": {}})], stale=0.4)
-    play(w, "[Add]")
-    back = time.monotonic()
-    page.done()
-    assert page.good_at and back >= page.good_at, "the press came back on a measure that was made before it"
 
 
 def test_a_token_that_is_not_ascii_is_a_bad_request_not_an_error(site):

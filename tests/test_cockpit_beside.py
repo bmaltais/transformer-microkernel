@@ -15,11 +15,10 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from test_cockpit import PAYLOAD, FakeBrain, FakePool, FakeRuntime, outcomes, reply, run
+from test_cockpit import FakeBrain, FakePool, FakeRuntime, outcomes, reply, run
 
 from tmk import cockpit as C
 from tmk import memory as M
-from tmk import netaccess as NA
 from tmk import reflex as R
 from tmk import runtime as RT
 from tmk import trace as T
@@ -215,7 +214,6 @@ def outcome(ck, rt, brain, done, mine=("ls", "cat page", "cat a.txt")):
 def test_a_waiting_turn_ends_as_it_would_have_without_the_lines_beside_it(mk):
     def lines(ck, rt):
         assert ck.submit("ls")["ok"] and ck.submit(":pins")["ok"] and ck.submit("echo hi")["ok"] and ck.submit("cd /")["ok"] is not None
-        ck.gate.labels.mark("/page", Trust.WEB)
         assert ck.submit("cat page")["ok"]
     with_lines = outcome(*scenario_answer(mk, lines), mine=("ls", "cat page", "echo hi", "cd /"))
     alone = outcome(*scenario_answer(mk, lambda ck, rt: None))
@@ -223,19 +221,6 @@ def test_a_waiting_turn_ends_as_it_would_have_without_the_lines_beside_it(mk):
     assert with_lines["calls"] == ["echo one", "echo two"] and with_lines["low"] == Trust.KEYBOARD
 
 
-def test_what_a_line_beside_printed_counts_in_the_next_turn_and_never_in_the_waiting_one(mk):
-    brain = Waiting("b", [reply(run("echo one")), reply(say="next")])
-    ck, _rt = mk(brain)
-    ck.gate.labels.mark("/page", Trust.WEB)
-    turn = parked(ck, brain)
-    assert ck.submit("cat page")["ok"]
-    assert ck._recent[-1][2] == Trust.WEB and [e["cmd"] for e in beside(ck) if e["type"] == "output"] == ["cat page"]      # the page is in the record ...
-    brain.go.set()
-    turn.end()
-    assert ck._turn_low == Trust.KEYBOARD and ck._causes == [] and "ran cat page" not in brain.prompts[0]       # ... and not in what the waiting turn was judged by
-    brain.go.set()
-    assert ck.submit("and what now")["ok"]
-    assert ck._turn_low == Trust.WEB and "ran cat page" in brain.prompts[1] and C._TURNS_CAUSE in ck._causes     # the next turn is shown it, and is lowered by it
 
 
 def test_the_events_of_a_line_beside_say_so_and_the_waiting_turn_keeps_its_own_id(mk):
@@ -555,33 +540,6 @@ def test_a_grown_command_that_writes_does_not_run_beside_because_it_may_move_the
 
 
 # ---- clicks and apps ----------------------------------------------------------------------------------------------------------------
-def test_a_click_that_runs_a_line_goes_beside_and_one_that_asks_a_brain_or_is_held_does_not(mk):
-    brain = Waiting("b", [reply(say="ok")])
-    ck, rt = mk(brain)
-    uid = ck._emit_ui(PAYLOAD)["ui"]
-    turn = parked(ck, brain)
-    assert ck.beside_problem_ui(uid, 0, None, {}) == ""                      # Roll: run echo rolled
-    assert ck.ui_event(uid, 0)["beside"] and rt.calls == ["echo rolled"]
-    assert ck.ui_event(uid, 3, None, {"name": "a.txt"})["beside"] and rt.calls[-1] == "cat a.txt"
-    assert "asks a brain" in ck.beside_problem_ui(uid, 1, None, {})
-    with pytest.raises(C.Busy, match="asks a brain"):
-        ck.ui_event(uid, 1)
-    assert ck.app_event("run", "ls", Trust.LOCAL, "demo")["beside"] and rt.calls[-1] == "ls"
-    with pytest.raises(C.Busy, match="asks a brain"):
-        ck.app_event("ask", "what is this", Trust.MODEL, "demo")
-    with pytest.raises(C.Busy, match="held"):
-        ck.app_event("run", "rm a.txt", Trust.WEB, "demo")                    # an app that web text shaped: the line would be held, and a held line would overwrite the turn's own
-    assert ck._held == [] and "rm a.txt" not in rt.calls
-    assert ck.beside_problem_ui("nope", 0) == ""                              # the cockpit says UIError itself
-    brain.go.set()
-    turn.end()
-
-
-def test_a_hold_beside_is_an_error_and_never_the_held_list(mk):
-    ck, _rt = mk()
-    ck._beside = True
-    assert not ck._guard_fn(lambda: (_ for _ in ()).throw(C._Hold(Action("run", {"cmd": "rm x"}), Trust.WEB, "it would write")))
-    assert ck._held == [] and "not run beside" in texts(ck, "error")[-1]
 
 
 # ---- cancel and close ----------------------------------------------------------------------------------------------------------------
@@ -822,23 +780,6 @@ def test_two_threads_race_for_the_lock_while_a_turn_waits_and_every_line_runs_on
 
 
 # ---- the hosts of the waiting turn ------------------------------------------------------------------------------------------------------
-def test_a_line_beside_a_waiting_turn_leaves_the_hosts_of_that_turn_in_place(mk, tmp_path):
-    from test_net_question import FETCH, FakeWeb
-    web = FakeWeb()
-    brain = Waiting("b", [more(FETCH), reply(say="done")])
-    ck, _rt = mk(brain, net=web)
-    ck.access = access = NA.NetAccess.open(U.StateDir(str(tmp_path / "net")), H, ck.gate, web)
-    turn = Turn(ck, "weather in Paris", brain)
-    brain.go.set()      # the first answer: its fetch runs on a host the user did not list, then the brain is asked again
-    end = time.monotonic() + LIMIT
-    while len(brain.prompts) < 2 and time.monotonic() < end:
-        time.sleep(0.01)
-    assert len(brain.prompts) == 2
-    assert access.names() == ("wttr.in",) and web.allow == ("wttr.in",)
-    for line in ("ls", ":pins", "echo hi"):
-        assert ck.submit(line)["ok"] and access.names() == ("wttr.in",) and web.allow == ("wttr.in",), line      # a line beside is not the turn: it changes nothing of it
-    brain.go.set()
-    assert turn.end()["ok"] and access.names() == () and web.allow == ()
 
 
 # ---- the list of fields -----------------------------------------------------------------------------------------------------------------

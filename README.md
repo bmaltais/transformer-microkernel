@@ -469,15 +469,14 @@ built dice (dice)
   a security window (orange title bar "Security: tmk-os asks", in the terminal and in the browser, drawn by the screen itself, never by an app or a
   brain) with one line of what it would do, one line of why, a Details part with the whole text, and two buttons, "Run it" and "Don't".
   The focus starts on the refusal, nothing answers in the first half second, Esc refuses. Without a window (a plain terminal, ssh) type `:approve`
-  to run exactly what is shown, or the word of the question; any other line drops it, and `:no` drops it without asking a brain. Only what is *in* a file counts: its name, and `ls` or `ll`, do not. `:trust PATH` clears the label of a file
-  you saved from the web (`rm` ends it too). A brain's `remember` of such an answer is refused: type `:remember TEXT` yourself.
+  to run exactly what is shown, or the word of the question; any other line drops it, and `:no` drops it without asking a brain. A brain's `remember` of such an answer is refused: type `:remember TEXT` yourself.
 - **Profiles:** `run.py --policy strict` limits where brains write, what they fetch and how often they are called; `offline` keeps everything on
   this machine; `dev` is the default. `:policy` shows the one in use. It applies from the next start.
 - **Network.** Off until you turn it on: `--net`, `:net on`, `:net-allow HOST` or a typed `curl URL` (any host, `localhost` and your network too, 256 KB, 15 s; a `curl` that the policy refuses changes nothing). A brain fetches from the hosts you allow (`--net-allow HOST` at the start, or `:net-allow HOST [--save] [--lan]` while you work, `:net-deny HOST` takes one out, `--save` keeps
   it in `net.tmk`), and from any host on a request you made yourself (a line you typed, a click in one of your own windows), `localhost` and your network included: nobody asks, and the host goes with the turn.
   On any other turn (an app's clock, say), a new host is not refused yet: the whole answer waits in the orange window and `:approve` runs it, for that run only (your network there still needs `:net-allow HOST --lan`). `:net off` closes it for the session, even to a typed `curl`. The policy limits all of it. An app that asks a brain can fetch only from the hosts it names itself *and* you have allowed
   (`:app DIR` asks you about the ones it names). An app of your own, which no web text shaped, fetches the hosts it names with no question, for itself alone (your list and the network switch are not changed, and a host you refused stays refused); one that web text shaped never does.
-  **Request lines.** What the OS cannot do itself it asks the host for by writing a line to the file `/sys/req`: `echo "@fetch https://api.example.org/a.json /home/a.json" > /sys/req` saves a page (web-labelled; `json` reads it),
+  **Request lines.** What the OS cannot do itself it asks the host for by writing a line to the file `/sys/req`: `echo "@fetch https://api.example.org/a.json /home/a.json" > /sys/req` saves a page (`json` reads it),
   `echo "@open calc" > /sys/req` opens an app, `@run CMD` runs a line; at most 8 lines, `@fetch URL [FILE]`. Each is judged like a brain's action with the trust of the line that wrote it: a line that read a web file makes
   web requests, which are held for your `:approve` (a request is held alone: approving never runs the line again). The file reads as empty; the grammar is in `tmk/requests.py`.
 

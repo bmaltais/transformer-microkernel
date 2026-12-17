@@ -339,7 +339,7 @@ class Sleeper:
 
     def _snapshot(self, line, folder):
         """(the prompt that asks `line` again, the facts it saw): read together under the turn lock. (None, ()) when the folder is gone or the
-        prompt would carry web text (a web note): an awake turn teaches no reflex from the first, and the
+        prompt would carry web text: an awake turn teaches no reflex from the first, and the
         brain would answer another question than the awake one for the second."""
         names = self._listing(folder)
         if names is None:

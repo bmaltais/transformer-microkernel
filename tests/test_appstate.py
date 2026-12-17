@@ -187,23 +187,6 @@ def test_forget_starts_an_open_window_anew_and_its_files_with_it(box):
     assert b.inst("multi").state["n"] == 0 and b.cat("/apps/multi/state/idle") == "same\n" and b.cat("/apps/multi/state/n") == "0\n"
 
 
-def test_text_the_web_shaped_comes_back_web_labelled(box):
-    b = box({"multi": multi(), "clean": {**multi(), "title": "Clean"}})
-    b.rt.put_files({"/page": b"a page\n"})
-    b.ck.gate.mark_file("/page", Trust.WEB)
-    wid, inst = b.open("multi")
-    b.press(wid, "Go")
-    assert inst.trust >= Trust.LOCAL and b.ck.gate.labels.of("/apps/multi/state/n") >= Trust.LOCAL      # nothing web yet: no label
-    b.press(wid, "Web")                                     # a quiet read of a web file: the state is the web's now
-    assert inst.trust == Trust.WEB and inst.state["page"] == "a page\n"
-    labels = b.ck.gate.labels
-    assert {labels.of(f"/apps/multi/state/{v}") for v in multi()["state"]} == {Trust.WEB}      # the state is one thing: every file carries it
-    b.press(b.open("clean")[0], "Go")
-    assert labels.of("/apps/clean/state/n") >= Trust.LOCAL
-    b = restart(b, {"multi": multi(), "clean": {**multi(), "title": "Clean"}})
-    assert b.open("multi")[1].trust == Trust.WEB and b.open("clean")[1].trust >= Trust.LOCAL      # the label came back with the files
-    b.rt.run("rm /apps/multi/state/page")                                    # a file that is gone takes its label with it
-    assert {lab for _, lab in b.desk._read_state("multi").values()} == {Trust.WEB}      # (the others still hold it)
 
 
 def test_a_click_that_changes_several_variables_is_one_batch_and_one_fsync(box, monkeypatch):
@@ -490,14 +473,6 @@ def test_a_refused_save_is_told_once_and_not_tried_again_until_the_state_changes
     assert len(tries) == 2 and sum("not saved" in n for n in b.desk.notes) == 1
 
 
-def test_files_that_are_no_variable_of_the_app_do_not_lower_its_trust(box):
-    b = box({"multi": multi()})
-    wid, _ = b.open("multi")
-    b.press(wid, "Go")
-    b.rt.put_files({"/apps/multi/state/stray": b"from the web\n"})
-    b.ck.gate.mark_file("/apps/multi/state/stray", Trust.WEB)
-    b = restart(b)
-    assert b.open("multi")[1].trust >= Trust.LOCAL
 
 
 def ticker():

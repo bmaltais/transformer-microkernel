@@ -5,7 +5,7 @@ may be steered by them. They reach the OS only through the action list and the f
 text as it is, as Claude Code's model does: nothing is hidden from it. Two things are defended here:
   1. Secrets and personal data stay out of what is kept or handed on: the traces and the brain log, trace.tmk and reflex.tmk, a pack export, what an
      app reads (tmk.stats), and a URL or a desk of a brain that web text steered (Vault, scan).
-  2. A suggestion that was shaped by untrusted text must not get more power than that text has (Trust, NEEDS, Labels).
+  2. A suggestion that was shaped by untrusted text must not get more power than that text has (Trust, NEEDS).
 A process that can already write the repo or the state dir as the user is outside the model, as it is for the Base ROM: "read-only"
 means that no action, meta line, UI callback or pack can change it, and that a changed file on disk has no effect on what is enforced
 (the rules are the code below; security.tmk is a readable copy of them, never loaded back).
@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import json
 import os
-import posixpath
 import re
 import secrets
 import threading
@@ -582,194 +581,23 @@ class Vault:
         return out
 
 
-# ------------------------------------------------------------------------------------------------------------------ provenance
-PROVENANCE = "/sys/provenance.json"
-NAME_PROVENANCE = "/sys/name-provenance.json"     # the same for the names a tool chose on a line that web text shaped (tmk/gate.py)
-MAX_LABELS = 4096
-
-
-def _norm(path) -> str:
-    """The absolute, normalised form of a kernel path ('//a/./b/../c' -> '/a/c'). ValueError for anything that is no path."""
-    if not isinstance(path, str) or not path or len(path) > 4096 or any(ord(c) < 32 or c == "\x7f" for c in path):
-        raise ValueError("not a usable path")
-    return posixpath.normpath(re.sub(r"/{2,}", "/", "/" + path))
-
-
-class Labels:
-    """How far the files of the kernel can be trusted, kept in the document store as /sys/provenance.json.
-
-    `of(path)` is LOCAL unless the path or a folder above it is labelled; the lowest label on the way wins, so a file can never be
-    more trusted than the folder it sits in. A document that cannot be read as written (damaged, odd, too big), or that grows past
-    MAX_LABELS, becomes the one label "/" = WEB, stored and noted: every file counts as web, whatever is marked after it, until the
-    user types `:trust /` (`clear("/")`). Nothing short of that, not a mark, a forget or a restart, makes it clean again. The document is
-    read once: what is in memory is what is enforced. `path` is the document (a second Labels, for notes and pins, keeps its own)."""
-
-    def __init__(self, store, path=PROVENANCE):
-        self._store, self._path = store, path
-        self._lock = threading.RLock()
-        self._labels: dict[str, Trust] = {}
-        self.note: str | None = None
-        try:
-            raw = store.get(path)
-            if raw is not None:
-                self._labels = self._parse(raw)
-                if "/" in self._labels:      # a damaged document was closed at an earlier start: the user is told at every start
-                    self.note = f"every file counts as web ({path} labels /) until you type :trust /"
-        except (ValueError, TypeError, KeyError, RecursionError, UnicodeError):
-            self._close(f"{path} is damaged")
-            try:
-                self._write(self._labels)
-            except OSError:
-                pass            # it stays damaged on disk and is read the same way at the next start
-
-    @staticmethod
-    def _parse(raw: bytes) -> dict[str, Trust]:
-        doc = json.loads(raw.decode())
-        if not isinstance(doc, dict) or set(doc) != {"v", "labels"} or doc["v"] != 1 or not isinstance(doc["labels"], dict):
-            raise ValueError("odd document")
-        if len(doc["labels"]) > MAX_LABELS:
-            raise ValueError("too many labels")
-        out = {}
-        for path, name in doc["labels"].items():
-            if _norm(path) != path or name not in Trust.__members__.keys() | {n.lower() for n in Trust.__members__}:
-                raise ValueError("odd label")
-            out[path] = Trust[name.upper()]
-        return out
-
-    def _close(self, why):
-        self._labels = {"/": Trust.WEB}
-        self.note = f"{why}: every file counts as web until you type :trust /"
-
-    @staticmethod
-    def check(path) -> None:
-        """ValueError for a path that cannot be labelled (`of` says web for it, and nothing can be marked): a change to it must be refused."""
-        _norm(path)
-
-    def of(self, path, skip=()) -> Trust:
-        """The label that covers a path. `skip`: paths whose own labels do not count (the ones a line put on a folder only for its own
-        length, which `Gate.settle` takes off again: they must never be the cover of what the line makes)."""
-        try:
-            p = _norm(path)
-        except ValueError:
-            return Trust.WEB
-        with self._lock:
-            found = []
-            while True:
-                if p in self._labels and p not in skip:
-                    found.append(self._labels[p])
-                if p == "/":
-                    return min(found, default=Trust.LOCAL)
-                p = posixpath.dirname(p)
-
-    def entries(self, folder) -> set[str]:
-        """For a document of names (see Gate.names): the entries directly in the folder that are marked, by their names."""
-        try:
-            p = _norm(folder)
-        except ValueError:
-            return set()
-        with self._lock:
-            return {posixpath.basename(q) for q in self._labels if q != p and posixpath.dirname(q) == p}
-
-    def has(self, path) -> bool:
-        """For a document of names: is a name that web text chose on the way to this path (the path or a folder above it: `pwd` shows
-        them all) or in it (an entry directly in the folder: `ls` shows them)?"""
-        try:
-            p = _norm(path)
-        except ValueError:
-            return True
-        return self.of(p) < Trust.LOCAL or bool(self.entries(p))
-
-    def lowest(self, path="/") -> Trust:
-        """The lowest label of the path, of any folder above it and of everything under it (LOCAL when there is none; WEB for a path
-        that is none). What a line that may open any file, or read a whole folder, has read at the least."""
-        try:
-            p = _norm(path)
-        except ValueError:
-            return Trust.WEB
-        with self._lock:
-            below = p.rstrip("/") + "/"
-            return min([self.of(p)] + [t for q, t in self._labels.items() if q.startswith(below)], default=Trust.LOCAL)
-
-    def culprit(self, path="/") -> str | None:
-        """The labelled path that makes `lowest(path)` what it is (a folder above, the path, or a file under it); None when nothing there
-        is below LOCAL. What a message names when it says why a line is held."""
-        try:
-            p = _norm(path)
-        except ValueError:
-            return "/"
-        with self._lock:
-            below = p.rstrip("/") + "/"
-            low = min(((t, q) for q, t in self._labels.items() if q == p or q.startswith(below) or p.startswith(q.rstrip("/") + "/")), default=None)
-            return low[1] if low and low[0] < Trust.LOCAL else None
-
-    def mark(self, path, trust) -> None:
-        """Label a file or a folder (and so everything in it). ValueError for no path or no trust. Past MAX_LABELS the document
-        closes (see the class): nothing is lost to the user, every file is web. OSError when the document cannot be written."""
-        p, t = _norm(path), Trust(trust)
-        with self._lock:
-            self._write({**self._labels, p: t})
-
-    def carry(self, old, new, own=True) -> None:
-        """A rename: `new` gets every label `old` has (its own, a folder's above it, the labels of what is under it), so the web text
-        goes where the file goes. Nothing is dropped here: a label of the target stays (never cleared by a line), and the old path's
-        goes when the sweep after the line finds it gone. `own=False` (a document of names): only what is under `old` moves, since the
-        name of `new` is its own. OSError when the document cannot be written."""
-        o, n = _norm(old), _norm(new)
-        with self._lock:
-            below = o.rstrip("/") + "/"
-            moved = {n + q[len(o):]: t for q, t in self._labels.items() if q.startswith(below)}
-            if own and (top := self.of(o)) < Trust.LOCAL:
-                moved[n] = min(top, moved.get(n, top))
-            moved = {q: min(t, self._labels.get(q, t)) for q, t in moved.items()}
-            if moved and any(self._labels.get(q) != t for q, t in moved.items()):
-                self._write({**self._labels, **moved})
-
-    def forget(self, path) -> None:
-        """Drop the label of this one path (a file that was deleted). Nothing to do when it has none."""
-        p = _norm(path)
-        with self._lock:
-            if p in self._labels:
-                self._write({q: t for q, t in self._labels.items() if q != p})
-
-    def clear(self, path) -> int:
-        """Drop the label of a path and of everything under it: what the user's `:trust PATH` does. clear("/") also ends a closed
-        document. Returns how many labels went; no write when none did. ValueError for no path."""
-        p = _norm(path)
-        below = p.rstrip("/") + "/"
-        with self._lock:
-            keep = {q: t for q, t in self._labels.items() if q != p and not q.startswith(below)}
-            gone = len(self._labels) - len(keep)
-            if gone:
-                self._write(keep)
-            return gone
-
-    def _write(self, labels):
-        """Store `labels` and then use them (a write that fails changes nothing)."""
-        note = self.note if "/" in labels else None
-        if len(labels) > MAX_LABELS:
-            labels, note = {"/": Trust.WEB}, f"more than {MAX_LABELS} labels in {self._path}: every file counts as web until you type :trust /"
-        doc = {"v": 1, "labels": {p: t.name.lower() for p, t in sorted(labels.items())}}
-        self._store.put(self._path, json.dumps(doc, separators=(",", ":"), sort_keys=True).encode())
-        self._labels, self.note = labels, note
-
-
 # ------------------------------------------------------------------------------------------------------------------ security.tmk
 SECURITY_NAME = "security.tmk"
 # newest first; a change to the rules adds a line here, and the rules' body (which holds a digest of the detectors) changes with it
-HISTORY = (("2026-12-15T18:00:00Z", "four security levels (open, low, moderate, tight), one table; moderate is the earlier rules, except what the person's :approve decides (a web-shaped app with a face installs after it)"),
+HISTORY = (("2026-12-16T12:00:00Z", "file provenance labels and the labels of names and notes are gone: text from the web counts as the person's own in a file"),
+           ("2026-12-15T18:00:00Z", "four security levels (open, low, moderate, tight), one table; moderate is the earlier rules, except what the person's :approve decides (a web-shaped app with a face installs after it)"),
            ("2026-12-15T12:00:00Z", "brains see raw text, like Claude Code: nothing is hidden or put back; traces, logs, packs and app data hide secrets; a hard credential in a web-shaped brain's URL or app is refused"),
            ("2026-12-13T20:00:00Z", "names a tool chose from web text are marked (name_provenance): ls, ll and pwd that print one are web, a prompt leaves it out"),
            ("2026-12-13T18:00:00Z", "a new effect: ui (the apps, the function keys and the look) needs model trust, so a brain that web text shaped is held"),
            ("2026-12-13T12:00:00Z", "a query credential is its own kind (a typed curl may send its own), URL-escaped forms in both cases, curl -uNAME:SECRET"),
            ("2026-12-13T00:00:00Z", "first rules: trust levels, effects, secret detectors, provenance labels, pack isolation"),)
 SUMMARY = ("The rules that keep secrets on this machine and untrusted text from acting: trust levels, what each effect needs, "
-           "what counts as a secret, file provenance, packs.")
+           "what counts as a secret, packs.")
 GROUPS = (
     ("trust", "Four levels: web 0, model 1, local 2, keyboard 3. An action has the lowest trust of its author and of all it had read."),
     ("effects", "Each effect needs a least trust: read, show, fetch web; files, code, notes, reflex, ui model; memory, policy, pack keyboard."),
-    ("levels", "open, low (the default), moderate and tight: how far an author is trusted at each gate (:security LEVEL). Labels, the vault, the policy and this file stay at every level."),
+    ("levels", "open, low (the default), moderate and tight: how far an author is trusted at each gate (:security LEVEL). The vault, the policy and this file stay at every level."),
     ("secrets", "A brain sees your text as it is, like Claude Code. Brain traces, trace files, exports and what apps read keep no secret; a vendor key, PEM or env secret in a web-shaped URL or app is refused."),
-    ("provenance", "Files carry a label (/sys/provenance.json); a file written from the web is web, and its readers are web too. So is a name a tool chose from web text."),
     ("export", "A pack is exported only when no secret is found in it; a hidden source would be a broken tool, so it is refused."),
     ("packs", "An imported pack is read-only data with web trust and no grants. Nothing runs or splices its tools."),
 )
@@ -781,7 +609,7 @@ def body() -> bytes:
              "levels": {n: {"floor": int(lv.floor), "own_rules": lv.own_rules, "web_limits": lv.web_limits, "scope": list(lv.scope) if lv.scope else None,
                             "ask_hosts": lv.ask_hosts, "web_faces": lv.web_faces, "quiet": lv.quiet, "needs": {e: int(t) for e, t in sorted(lv.needs.items())}} for n, lv in LEVELS.items()}, "default_level": DEFAULT, "bare_level": BARE,
              "kinds": list(KINDS), "env_suffixes": ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIALS"], "env_min": ENV_MIN,
-             "placeholder": "[secret-<tag>:<n>:<kind>]", "provenance": PROVENANCE, "name_provenance": NAME_PROVENANCE,
+             "placeholder": "[secret-<tag>:<n>:<kind>]",
              "detectors": sha256("\n".join(f"{d.kind} {d.pattern.pattern} {d.pattern.flags}" for d in DETECTORS).encode()).hexdigest()}
     return json.dumps(rules, separators=(",", ":"), sort_keys=True).encode()
 

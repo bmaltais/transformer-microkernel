@@ -128,7 +128,7 @@ def test_an_apps_brain_request_reads_an_open_window_and_a_web_app_is_denied_it(w
     [web] = w.ck._read_attached([CAT[4:]], Trust.WEB, threading.Event())
     assert web.data is None and web.problem.startswith("denied")
 
-def test_a_window_that_turns_web_after_the_judgement_lowers_the_result_and_labels_what_the_line_wrote(world):  # noqa: F811
+def test_a_window_that_turns_web_after_the_judgement_lowers_the_result(world):  # noqa: F811
     w = pad_world(world, FakeBrain("b", [reply({"kind": "run", "cmd": "cat /sys/ui/pad/screen > /copy.txt"})]))
     real, web = w.desk.seen, []
 
@@ -144,4 +144,4 @@ def test_a_window_that_turns_web_after_the_judgement_lowers_the_result_and_label
         w.read()
     w.rt.on_run = line
     assert w.ck.submit("look at the pad")["ok"]
-    assert w.ck._ran_low == Trust.WEB and w.ck.gate.labels.of("/copy.txt") == Trust.WEB
+    assert w.ck._ran_low == Trust.WEB

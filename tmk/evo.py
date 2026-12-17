@@ -455,23 +455,22 @@ class Evolution:
     # -------------------------------------------------------------- cases
     def _trace_cases(self, name):
         """(the cases, why some were left out): the commands of the trace that ran the tool, each with the lines before the last use (they set the
-        files up), most recent last. Left out: a record that web text shaped (its trust is under MODEL) and a case whose lines read a file
-        labelled as from the web: what the tool printed on such a file would become what a candidate must print."""
+        files up), most recent last. Left out: a record that web text shaped (its trust is under MODEL) and a case whose lines read a window that shows web text."""
         out, seen, web = [], set(), ""
         for r in self.trace.using(name):
             used = [i for i, ln in enumerate(r["cmds"]) if calls([ln], name)]
             key = (r["cwd"], tuple(r["cmds"][:used[-1] + 1])) if used else None
             if key and key not in seen and r["trust"] >= MODEL:
                 seen.add(key)
-                if why := self._web_read(key[1], r["cwd"]):
+                if why := self._window_read(key[1], r["cwd"]):
                     web = web or why
                 else:
                     out.append(_Case(list(key[1]), used, cwd=r["cwd"]))
         out = out[-MAX_TRACE_CASES:]
-        return out, ("" if out else web and f"every use of the tool in the trace reads a file that came from the web, so none can check a change ({web})")
+        return out, ("" if out else web and f"every use of the tool in the trace reads a window that shows web text, so none can check a change ({web})")
 
-    def _web_read(self, lines, cwd):
-        """Why a kernel line of `lines` reads text from the web (the gate's own words, naming the file), or ''."""
+    def _window_read(self, lines, cwd):
+        """Why a kernel line of `lines` reads a window that shows web text (the gate's own words, naming the window), or ''."""
         tools = tuple(self.rt.tools())
         for line in lines:
             fx = P.line_effects(line, cwd if cwd.startswith("/") else "/", tools)
@@ -487,7 +486,7 @@ class Evolution:
                 found += [f"{d.rstrip('/')}/{e['name']}" for e in rt.details(d) if e["type"] == "file" and 0 < e["size"] <= FILE_MAX]
             except (OSError, RuntimeError, ValueError):      # a missing folder, or one the policy does not let a line read
                 continue
-        found = [f for f in found if not self._web_read([f"cat {quote(f)}"], "/")]     # a file from the web is no evidence either
+        found = [f for f in found if not self._window_read([f"cat {quote(f)}"], "/")]     # a window that shows web text is no evidence either
         files = [quote(f) for f in found[:MAX_FILE_CASES]]
         own = [f"{name} {f}" for f in files] + ([f"cat {files[0]} | {name}"] if files else [])
         return [_Case([ln], [0], cwd=home) for ln in own] + [_Case([ln], [0], cwd=home, blank=True) for ln in (name, f"{name} {MISSING}")]

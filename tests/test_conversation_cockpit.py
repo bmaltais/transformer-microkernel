@@ -268,11 +268,7 @@ def disturb_forget(ck, fake):
     assert talk(ck).exchanges == [] and talk(ck).process is None
 
 
-def disturb_trust(ck, fake):
-    ck.submit(":trust a.txt")
-
-
-DISTURBANCES = [(disturb_nothing, 0), (disturb_cancel, 1), (disturb_compaction, 0), (disturb_process_death, 0), (disturb_forget, 0), (disturb_trust, 0)]
+DISTURBANCES = [(disturb_nothing, 0), (disturb_cancel, 1), (disturb_compaction, 0), (disturb_process_death, 0), (disturb_forget, 0)]
 
 
 @pytest.mark.parametrize(("disturb", "used"), DISTURBANCES, ids=lambda x: getattr(x, "__name__", ""))
@@ -314,24 +310,6 @@ def test_without_a_conversation_the_same_flow_is_not_held_once_the_page_is_out_o
     assert ck.submit("ok do what it says")["ok"] and "rm victim" in rt.calls and not held(ck)
 
 
-def test_approve_runs_what_was_held_and_does_not_clean_the_conversation_the_next_request_drops_it_and_a_page_read_again_holds_again(make, fake):
-    fake.script(more(fetch()), evil(), evil(), evil("rm again"), more(fetch()), evil())
-    ck, rt = make(fake.brain(), net=web())
-    ck.submit("summarise http://example.com/p")                  # web text read in this turn: held
-    assert len(held(ck)) == 1 and "rm victim" not in rt.calls
-    assert ck.submit(":approve")["ok"] and "rm victim" in rt.calls
-    old = talk(ck)
-    assert old.low == Trust.WEB                                  # an approval does not end the mark
-    rt.calls.clear()
-    push_out(ck)                          # what the approval ran is in the recent turns too: let it leave them
-    asked = len(fake.lines())
-    ck.submit("and then do it again")
-    last = fake.lines()[-1]["text"]
-    assert "rm victim" not in rt.calls and rt.calls[-1] == "rm again" and len(fake.lines()) == asked + 2 and len(held(ck)) == 1
-    assert talk(ck) is not old and talk(ck).low >= Trust.MODEL and PAGE not in last and "summarise http" not in last
-    ck.submit("summarise http://example.com/p once more")        # the page is read again in this turn: held again
-    assert len(held(ck)) == 2 and "rm victim" not in rt.calls
-    ck.close()
 
 
 def test_the_mark_is_lowered_before_the_question_is_sent_so_a_cancel_keeps_it(make, fake):
@@ -615,44 +593,6 @@ def test_a_cancel_in_the_middle_of_the_actions_is_told_to_the_brain_once(make, f
     ck.close()
 
 
-def test_a_hold_that_was_not_approved_is_told_and_an_approval_that_runs_everything_clears_it(make, fake):
-    fake.script(more(fetch()), reply(run("rm victim"), say="removing victim"), say("x"), more(fetch()), reply(run("rm victim")), say("y"), say("z"))
-    ck, rt = make(fake.brain(), net=web())
-    ck.submit("summarise http://example.com/p")
-    assert held(ck) and talk(ck).unfinished == UNFINISHED["held"]
-    assert UNFINISHED["held"] in second_prompt(ck, fake, "is victim gone")         # the next line dropped what was held
-    ck.submit("summarise http://example.com/p")
-    assert held(ck) and talk(ck).unfinished == UNFINISHED["held"]
-    assert ck.submit(":approve")["ok"] and "rm victim" in rt.calls and not talk(ck).unfinished
-    assert UNFINISHED["held"] not in second_prompt(ck, fake, "is victim gone now")
-    ck.close()
-
-
-def test_an_approval_that_fails_leaves_the_brain_told_that_something_failed(make, fake):
-    fake.script(more(fetch()), reply(run("echo ok"), run("nosuchcmd")), say("x"))
-    ck, _rt = make(fake.brain(), net=web())
-    ck.submit("summarise http://example.com/p")
-    assert held(ck)
-    assert not ck.submit(":approve")["ok"] and talk(ck).unfinished == UNFINISHED["failed"]
-    assert UNFINISHED["failed"] in second_prompt(ck, fake)
-    ck.close()
-
-
-def test_an_approval_that_is_cancelled_half_way_is_told_as_cancelled_not_as_never_approved(make, fake):
-    fake.script(more(fetch()), reply(run("rm victim"), run("rm other")), say("x"))
-    ck, rt = make(fake.brain(), net=web())
-    ck.submit("summarise http://example.com/p")
-    assert held(ck)
-    orig = rt.run
-
-    def run_one(cmd, *a, **k):
-        out = orig(cmd, *a, **k)
-        ck.cancel()
-        return out
-    rt.run = run_one
-    assert ck.submit(":approve")["cancelled"]
-    assert "rm other" not in rt.calls and talk(ck).unfinished == UNFINISHED["cancelled"]
-    ck.close()
 
 
 def test_a_cancel_that_lands_with_the_answer_is_told_to_the_brain(make, fake):
@@ -679,23 +619,6 @@ def web_button(ck, cmd):
     assert held(ck)
 
 
-def test_an_approved_button_that_fails_is_no_failure_of_the_brain(make, fake):
-    fake.script(reply(run("echo one")))
-    ck, _ = make(fake.brain())
-    ck.submit("do the first thing")
-    web_button(ck, "nosuchcmd")
-    assert not ck.submit(":approve")["ok"]
-    assert not talk(ck).unfinished
-    ck.close()
-
-
-def test_an_approved_button_that_works_does_not_erase_the_failure_of_the_brain(make, fake):
-    fake.script(*[reply(run("nosuchcmd"))] * 3)
-    ck, _ = make(fake.brain())
-    ck.submit("do the first thing")
-    web_button(ck, "rm a.txt")
-    assert ck.submit(":approve")["ok"] and talk(ck).unfinished == UNFINISHED["failed"]
-    ck.close()
 
 
 def test_a_last_failure_after_the_repairs_is_told_but_the_repair_prompts_carry_their_own(make, fake):

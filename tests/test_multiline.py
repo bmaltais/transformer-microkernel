@@ -156,14 +156,6 @@ def hold_rm(ck):
     ck.gate.judge = hold
 
 
-def test_a_held_line_stops_the_run_says_so_and_approve_runs_that_line_only(mk):
-    ck, rt = mk(FakeBrain("b", []))
-    hold_rm(ck)
-    assert ck.submit("echo one\necho two\necho three")["ok"]
-    assert rt.calls == ["echo one"] and any(e.get("cmd") == "held" for e in ck.events())
-    notes = [e["text"] for e in ck.events() if e["type"] == "status"]
-    assert any("line 2 (echo two) is held: 1 more line not run" in n for n in notes)
-    assert ck.submit(":approve")["ok"] and rt.calls == ["echo one", "echo two"]
 
 
 def test_a_cancel_stops_every_line(mk):
