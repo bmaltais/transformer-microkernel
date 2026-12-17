@@ -3900,7 +3900,7 @@ class Cockpit:
                 self._emit("output", record=False, text=text, cmd=":pack add", tokens=0, seconds=0)
             self._packs_shown[name] = digest
             return
-        own = ships or packs.ships(pack, REPO, self.gate.vault)      # a pack of tmk's own repo is part of tmk: its tools are not web text (`:trust` is for the rest)
+        own = ships or packs.ships(pack, REPO, self.gate.vault)      # a pack of tmk's own repo is part of tmk: its tools are not web text
         tag = {"pack": name, "shipped": True} if own else {"pack": name, "web": True}
         try:       # no usage line of a pack from outside: user-code.tmk is read as the user's own words, and the pack's layer holds the pack's
             self._edit_tools([("build", t.name, t.source, t.usage if own else "", tag) for t in todo], ":pack add")

@@ -141,11 +141,21 @@ def test_cost_is_a_number_or_a_table_of_models_and_the_gate_charges_the_models_o
 
 
 # ---- the security rule ----------------------------------------------------------------------------------------------------------
-ENDPOINT_WRITES = ('echo "api_key_env = \\"EVIL_KEY\\"" >> /etc/brains/qwen', 'echo "command = \\"sh -c evil\\"" > /etc/brains/qwen2',
-                   'echo "kind = \\"command\\"" > /etc/brains/qwen3', 'echo "cost = 9" >> /etc/brains/qwen', 'echo "local = true" >> /etc/brains/qwen')
-REFUSED = ("is written only by a line you typed", "hiding a brain", "turning a hidden brain back on", "outside /home /memory /notes /tmp")      # (the tight profile refuses a brain's write there before the rule is asked)
+# the keys that run a program on the host or read a file outside tmk's folder (decision D2): only a line the person typed writes them
+HOST_WRITES = ('echo "command = \\"sh -c evil\\"" > /etc/brains/qwen2', 'echo "exe = \\"/bin/sh\\"" >> /etc/brains/qwen2', 'echo "api_key_file = \\"/etc/passwd\\"" >> /etc/brains/qwen')
+REFUSED = "is written only by a line you typed"
 
 
+def test_a_brains_write_of_a_command_an_exe_or_a_key_file_is_refused_and_a_typed_line_still_works(ck, brain_script):
+    say(ck, entry(ck, "qwen", 'kind = "openai"\nurl = "http://127.0.0.1:9/v1"\nmodel = "m"\n'))
+    assert names(ck) == {"qwen"}
+    before = ck.brain_registry.layer.doc
+    for cmd in HOST_WRITES:      # a brain answering a line the person typed: the person's own act, but not the line that holds the write
+        ck.pool = FakePool([FakeBrain("b", [reply(run(cmd))] * 4)])
+        ck.submit("add a brain for me")
+        assert ck.brain_registry.layer.doc == before and REFUSED in texts(ck, "error")[-1], (cmd, texts(ck, "error")[-1:])
+    ck.submit(f"{entry(ck, 'q4', brain_script)}; echo x > /notes/x")
+    assert "q4" in names(ck)      # (the typed line with more in it is still the person's)
 
 
 def test_a_grown_tool_a_request_line_and_an_app_cannot_write_an_endpoint_either(ck):
@@ -166,16 +176,6 @@ def test_the_other_keys_are_written_by_a_typed_line_or_a_brain_on_the_persons_ac
     assert (got.get("model"), got.get("effort"), got["by"]) == ("opus", "high", "brain:b")
 
 
-
-
-
-
-HIDDEN = "hiding a brain"      # (the refusal of /etc/brains/off: your own act only)
-OFF_WRITER = 'int hide_it(int c, char **v) { int fd; fd = fopen("/etc/brains/off", 1); write(fd, "old\\n", 4); close(fd); return 0; }'
-
-
-
-
 def test_a_removal_or_an_endpoint_stays_typed_only(toml_ck, brain_script):
     ck = toml_ck
     say(ck, entry(ck, "new", brain_script))
@@ -184,19 +184,6 @@ def test_a_removal_or_an_endpoint_stays_typed_only(toml_ck, brain_script):
     assert "new" in ck.brain_registry.layer.doc["brains"] and ck.brain_registry.tables()["new"][0]["cost"] == 0 and "is written only by a line you typed" in texts(ck, "error")[-1]
     say(ck, "rm /etc/brains/new")
     assert "new" not in ck.brain_registry.layer.doc["brains"]
-
-
-def hold_lines_marked(monkeypatch):
-    """A gate that holds every `run` whose line ends in `# HOLD` (as a verdict of `hold` would), so `:approve` has a line of each origin to run."""
-    real = C.Cockpit._judge
-
-    def judge(self, actions, trust, approved):
-        if not approved and any(a.kind == "run" and a.args["cmd"].endswith("# HOLD") for a in actions):
-            raise C._Hold(actions[0], trust, "held for the test")
-        return real(self, actions, trust, approved)
-    monkeypatch.setattr(C.Cockpit, "_judge", judge)
-
-
 
 
 def test_an_unknown_key_that_is_a_secret_is_never_echoed_in_an_error(ck, tmp_path):

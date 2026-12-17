@@ -268,11 +268,7 @@ def disturb_forget(ck, fake):
     assert talk(ck).exchanges == [] and talk(ck).process is None
 
 
-def disturb_trust(ck, fake):
-    ck.submit(":trust a.txt")
-
-
-DISTURBANCES = [(disturb_nothing, 0), (disturb_cancel, 1), (disturb_compaction, 0), (disturb_process_death, 0), (disturb_forget, 0), (disturb_trust, 0)]
+DISTURBANCES = [(disturb_nothing, 0), (disturb_cancel, 1), (disturb_compaction, 0), (disturb_process_death, 0), (disturb_forget, 0)]
 
 
 @pytest.mark.parametrize(("disturb", "used"), DISTURBANCES, ids=lambda x: getattr(x, "__name__", ""))

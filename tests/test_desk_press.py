@@ -1,7 +1,7 @@
 """A brain presses a face (roadmap 3b): `use` words `[Label]` and `(field=v)` reach the controls of a face's page in the real desk (headless chromium, tests/cdp_page.py): the bridge clicks or
 fills the real element, the face's own handlers run, and what they call or set comes back tagged with the press's token and runs at the `use`'s trust. Also what a face can and cannot do with
 the token, and the leftovers of the 3a review (what the bridge measures of a control half or wholly past the left or the top, clipped by a box, or under a sticky header). The server's side of
-the token (windows, epochs, counts) is in tests/test_press_security.py."""
+the token (windows, epochs, counts) is in tests/test_press_token.py."""
 import sys
 import time
 from pathlib import Path

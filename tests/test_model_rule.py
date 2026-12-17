@@ -13,15 +13,3 @@ def test_the_typed_line_that_chooses_the_model_still_works(ck):
     ck.pool = FakePool([FakeBrain("b", [reply(run("echo sonnet low > /etc/model"))] * 4)])
     ck.submit("use sonnet at low effort")      # a brain, on a line the person typed
     assert say(ck, "cat /etc/model") == "sonnet low"
-
-
-
-
-# ---- a page, or a command grown here, is no way round the rule -------------------------------------------------------------------------
-def with_net(ck, text=b"opus max"):
-    """A net that serves `text` for any URL, and the host on the list."""
-    from test_cockpit import FakeNet, Resp
-    ck.net = FakeNet(Resp(body=text))
-    ck.access = None
-    return ck
-
