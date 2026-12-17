@@ -317,7 +317,7 @@ def opened_title(defn) -> str:
 def split_app(name, defn, version="1.0.0") -> dict:
     """{file: text} of a whole spec folder for a new app."""
     head = f"# {defn.get('title', name)}: made inside tmk and exported by tools/tmk-export. Comment what is not plain.\n"
-    app = {"name": name, "version": version, "summary": defn["about"], "title": defn["title"], **({"key": defn["key"]} if "key" in defn else {})}
+    app = {"name": name, "version": version, "summary": defn.get("about", ""), "title": defn["title"], **({"key": defn["key"]} if "key" in defn else {})}
     perms = infer_permissions(defn)
     files = {"app.toml": head + "\n" + _mark_added(T.emit_file({"app": app, "permissions": perms}), {k: v for k, v in perms.items() if isinstance(v, list) and k != "hosts"}),
              "tests.spec": f"# one test that the app opens: add the ones that say what it does (`input | expected`)\n | ~ {opened_title(defn)}\n",

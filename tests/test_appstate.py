@@ -204,16 +204,16 @@ def test_a_click_that_changes_several_variables_is_one_batch_and_one_fsync(box, 
     assert not syncs
 
 
-def test_an_app_that_binds_host_data_or_has_a_line_starts_fresh_and_saves_nothing(box):
+def test_an_app_that_binds_host_data_saves_nothing_and_reads_the_files_a_person_wrote(box):
     host = {"title": "Host", "state": {"n": 0}, "data": {"cpu": "host.cpu"}, "on": {"go": {"do": [{"set": {"n": "=n + 1"}}]}},
             "view": [{"type": "buttons", "items": [{"label": "Go", "on_click": {"on": "go"}}]}]}
     b = box({"host": host})
     wid, inst = b.open("host")
     b.press(wid, "Go")
     assert inst.state["n"] == 1 and b.rt.run("ls /apps")["text"] != "host/\n"
-    b.rt.put_files({"/apps/host/state/n": b"5\n"}, parents=True)
+    b.rt.put_files({"/apps/host/state/n": b"5\n"}, parents=True)      # (a file of the person's: its host data is never written, and a file they wrote is read)
     b = restart(b, {"host": host})
-    assert b.open("host")[1].state["n"] == 0
+    assert b.open("host")[1].state["n"] == 5 and b.cat("/apps/host/state/n") == "5\n"
 
 
 def test_a_state_the_definition_cannot_draw_starts_anew(box):
@@ -655,6 +655,26 @@ def test_a_typed_echo_into_the_state_of_an_open_window_updates_it_with_no_handle
     assert {k: v for k, v in inst.state.items() if k not in ("n", "name")} == {k: v for k, v in before.items() if k not in ("n", "name")}      # `runs` too: the trigger's handler did not run
     assert next(w for w in b.desk.snapshot()["windows"] if w["win"] == wid)["frame"]["blocks"][0]["text"] == "41"
     assert b.desk._named("multi").kept["n"] == "41\n"      # the writer's record of the files is the window's: its next save does not write the file back
+
+
+def test_a_typed_echo_reaches_a_panel_app_a_brain_edited_to_bind_host_data_and_to_keep_a_state_key_of_its_own(box):
+    """The top bar as a brain grew it: the shipped panel (its state files are written at the first start), then an edit that binds host.cpu and adds the state key `right`. The settings are files a
+    typed line writes; the open window takes them, and a restart too. The edited app saves no file of its own (its host data stays out of them)."""
+    shipped = A.bundled()["topbar"]
+    edited = {**shipped, "state": {**shipped["state"], "right": "net,cpu"}, "data": {"cpu": "host.cpu"}}
+    b = box()
+    b.desk.panels()
+    b.desk.flush()
+    inst = b.inst("topbar")
+    assert b.desk._named("topbar").panel == "top" and b.cat("/apps/topbar/state/height") == "28\n"
+    b.desk.put_app("topbar", edited, "user")
+    b.desk.flush()
+    assert b.inst("topbar") is inst and inst.state["right"] == "net,cpu"
+    assert b.ck.submit("echo 40 > /apps/topbar/state/height")["ok"] and b.ck.submit("echo net,mem > /apps/topbar/state/right")["ok"]
+    b.desk.flush()
+    assert (inst.state["height"], inst.state["right"]) == (40, "net,mem")
+    b = restart(b, {"topbar": edited})
+    assert b.open("topbar")[1].state["height"] == 40      # a restart takes the settings again
 
 
 def test_a_reread_that_runs_after_a_click_takes_only_what_the_line_wrote_and_a_removed_file_resets_its_variable(box):

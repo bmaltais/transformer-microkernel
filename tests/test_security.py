@@ -259,6 +259,17 @@ def test_iban_needs_the_check_digits_and_ssn_the_valid_ranges():
     assert kinds("130 692 545") == []                                         # fails Luhn
 
 
+@pytest.mark.parametrize("text", ["M12 345 678 901 L1 2", "d='M130 692 544 130 692 544'", "points='12 130 692 544'", "0 130 692 544 9", "1,130 692 544", "1.130 692 544 2", "130 692 544,5",
+                                  "130 692 545", "M12 345 678"])
+def test_a_run_of_numbers_such_as_svg_path_data_is_no_sin(text):
+    assert "sin" not in kinds(text), text
+
+
+@pytest.mark.parametrize("text", ["SIN 130 692 544", "my number is 130-692-544.", "(130 692 544)", "x=130 692 544, ok", "d='M1 2' 130 692 544"])
+def test_a_luhn_valid_sin_is_still_found_beside_other_words(text):
+    assert kinds(text) == ["sin"], text
+
+
 def test_labelled_ids_need_a_label():
     assert kinds("account number: 12345678") == ["labelled-id"] and kinds("the numbers 12345678") == []
     assert kinds("account number 12") == []

@@ -1283,10 +1283,9 @@ class Instance:
             return ({} if _host(self.defn) else {k: state_text(v, self.state.get(k, v)) for k, v in start.items()}), self.trust
 
     def restore(self, files, trust=None, names=None) -> bool:
-        """Take the state back from the texts of its files ({variable: text}), before `start`: each variable that reads as its declared type (`state_value`) is
-        kept and the rest start from the definition (`_kept`), so a changed type or a damaged file costs that variable only. `trust`: the lowest label of the
-        files, which lowers the instance as what touched the state. Nothing is restored (False) for an app that binds host.* or has a `line`, as for a reload,
-        and when the whole would pass 64 KB. `names`: only these variables are taken (one with no file, or a damaged one, starts anew) and the rest of the state stays as it is."""
+        """Take the state back from the texts of its files ({variable: text}), before `start`: each variable that reads as its declared type (`state_value`) is kept and the rest start from the
+        definition (`_kept`), so a changed type or a damaged file costs that variable only. `trust`: the lowest label of the files, which lowers the instance as what touched the state. Nothing is restored (False)
+        for an app that has a `line` (its output is transient), as for a reload, and when the whole would pass 64 KB. An app that binds host.* takes the files (the person's settings, a typed `echo`) and saves none of its own (`keep`). `names`: only these variables are taken (one with no file, or a damaged one, starts anew) and the rest stays."""
         with self._lock:
             start, got = self.defn.get("state", {}), {}
             for k, text in files.items():
@@ -1301,7 +1300,7 @@ class Instance:
                 _fits(state)
             except ExprError:
                 return False
-            if _host(self.defn) or not (got or names):
+            if "line" in self.defn or not (got or names):
                 return False
             self.state, self._dirty = state, True
             self.lower(trust)
