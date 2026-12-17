@@ -7,7 +7,7 @@ Three crossings, one place each:
   to storage    scrub:  the text of a brain log, of a request log and of what an app reads (tmk.stats) has every secret behind a
                 placeholder (before it is clipped: a clip can cut a secret so that no pattern sees it). A trace or reflex line that holds a
                 credential is refused (`credential`: those files are not encrypted), and so is a pack export.
-  to the web    url_problem / host_problem / net_hosts:  no hard credential in a URL a brain built from web text, the policy's hosts (Net checks them on every hop).
+  to the web    url_problem / host_problem / net_hosts:  the policy's hosts (Net checks them on every hop).
 
 Provenance: an action has the trust min(MODEL, the trust of its prompt); judge() says ok, hold (it needs more trust than it has: shown,
 not run, until the user types :approve) or deny (the policy forbids it, however sure the user is). Typed lines are KEYBOARD: the file
@@ -47,7 +47,6 @@ from .security import (
     VaultFull,
     allowed,
     lift,
-    without_paging,
 )
 from .tokenuse import TokenUse
 
@@ -303,12 +302,9 @@ class Gate:
             return f"{self.policy.name}: {host or 'that host'} is not on the allowlist (--net-allow HOST)"
         return ""
 
-    def url_problem(self, url, web=False) -> str:
-        """Why a URL may not be fetched (a hard credential in it when `web` text shaped the turn, a host or the network the policy forbids), or ''. On
-        the user's own turn nothing in a URL is refused: they chose what to send. A hard credential is a PEM block, a vendor's key prefix or a secret
-        environment value (`Vault.hard_leaks`): a page must not be able to send one off by a fetch."""
-        if web and (kinds := self.vault.hard_leaks(without_paging(url))):
-            return f"the URL holds a secret ({', '.join(kinds)}) and web text shaped this turn: it stays on this machine"
+    def url_problem(self, url) -> str:
+        """Why a URL may not be fetched (a host or the network the policy forbids), or ''. Nothing else in a URL is refused: what it holds is what
+        the person or the brain they asked chose to send."""
         return self.host_problem(urlsplit(url if "://" in url else "https://" + url).hostname or "")
 
     # ---- trust --------------------------------------------------------------------------------------------------------
@@ -341,7 +337,7 @@ class Gate:
                     raise P.Denied(f"{pol.name}: it may not write {a['path']!r}, outside {' '.join(pol.write) or 'every folder'}")
                 need = ["notes"]
             elif k == "fetch":
-                if (why := self.url_problem(a["url"], web)):
+                if (why := self.url_problem(a["url"])):
                     raise P.Denied(why)
                 need = ["fetch"]
                 if a.get("out"):      # the page is written to a file: judged as a `>` is

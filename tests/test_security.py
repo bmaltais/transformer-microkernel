@@ -1107,16 +1107,11 @@ def test_the_table_is_big_and_has_both_sides():
     assert len(ROWS) >= 60 and sum(1 for r in ROWS if r[2] is None) >= 25 and sum(1 for r in ROWS if r[2] is not None) >= 50
 
 
-def test_a_query_credential_is_its_own_kind_and_a_paging_parameter_is_no_secret():
+def test_a_query_credential_is_its_own_kind():
     sig = "a1B2c3D4" + "e5F6g7H8" + "i9J0k1L2"
     v = Vault(env={})
     for url in (f"https://h/f?token={sig}", f"https://h/f?a=1&X-Amz-Signature={sig}", f"https://h/f?api_key={sig}"):
         assert v.leaks(url) == ["query"], url
-    for name in ("page_token", "next_token", "nextPageToken", "pageToken", "continuation-token", "prev_page_token"):
-        url = f"https://h/f?{name}={sig}&q=1"
-        assert S.without_paging(url) == f"https://h/f?{name}=&q=1" and v.leaks(S.without_paging(url)) == [], name
-    assert S.without_paging(f"https://h/f?token={sig}") == f"https://h/f?token={sig}"                        # a credential is not paging
-    assert S.without_paging(f"https://h/f?a=1;x_page_token={sig}#frag") == "https://h/f?a=1;x_page_token=#frag"
 
 
 def test_hard_leaks_find_only_what_no_plain_text_looks_like():
