@@ -66,7 +66,7 @@ A tree of a frame keeps the items in sight, each with its id, and "selected" (an
 The work of an event and of a frame is the app engine's, in the kernel (`app`, kernel/builtins/app.c, run by tmk/applane.py): its token limit bounds each, whatever a definition holds.
 
 An Instance owns what the host must never read in one step and use in another: its `epoch` (it grows when the definition is replaced, the state started anew
-or forgotten, or the instance closed) and its trust (the lower of the entry's, `web` when web text shaped the definition, and `low`, what the state has
+or forgotten, or the instance closed) and its trust (the lower of the one it started at and `low`, what the state has
 touched; `low` goes up only when the state is fresh). Every Effect carries the epoch and the trust of the moment it was made, and what the host asked
 for (readings, a quiet answer) comes back with the epoch it was asked for: anything of an older epoch is dropped, never applied with another trust."""
 
@@ -942,7 +942,7 @@ def _coerce(field, v):
 
 class Instance:
     """One running app. Not a thread of its own: the host calls start/tick/event/result and reads frame(); a lock keeps the calls apart. `trust` is what
-    the entry in ui.tmk says of the definition (WEB when web text shaped it)."""
+    the window starts at (LOCAL)."""
 
     def __init__(self, name, defn, clock=time.time, checked=False, trust=Trust.LOCAL):
         if not checked:      # (the trial, the tests, and the desktop open one that was validated when it was installed: the layer holds no other)

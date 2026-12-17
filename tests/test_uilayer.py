@@ -83,10 +83,10 @@ def test_no_file_is_the_defaults_and_none_is_made(st):
 # ---------------------------------------------------------------- the file and its manifest
 def test_an_app_survives_a_restart_in_a_private_pack_layer_that_describes_itself(st):
     ui = make_ui(st)
-    assert ui.put_app("hi", APP, "user") and ui.put_app("two", {**APP, "title": "Two"}, "brain:claude", web=True)
+    assert ui.put_app("hi", APP, "user") and ui.put_app("two", {**APP, "title": "Two"}, "brain:claude")
     ui.configure({"keys": {"f7": "app:hi", "f8": "none"}, "layout": {"web": "desktop", "panes": ["hi"]}, "autostart": ["hi", "pin:todo"]}, "user")
     again = make_ui(st)
-    assert again.apps()["hi"] == U.Entry(APP, "user", False) and again.apps()["two"].by == "brain:claude" and again.apps()["two"].web
+    assert again.apps()["hi"] == U.Entry(APP, "user") and again.apps()["two"].by == "brain:claude"
     assert again.keys()["f7"] == "app:hi" and again.keys()["f8"] == "none" and again.keys()["f2"] == "app:telemetry"
     assert again.config["layout"] == {"web": "desktop", "side": None, "panes": ["hi"]} and again.config["autostart"] == ["hi", "pin:todo"]
     p = path_of(st, "ui")
@@ -142,6 +142,17 @@ def damage(st, kind, how):
     with open(p, "wb") as f:
         f.write(bytes(data))
     return bytes(data)
+
+
+def test_an_older_entry_with_a_web_key_still_loads(st):
+    """The `web` tag of an app is gone (web text is the person's own text), but a ui.tmk written before still has the key: ignored, never an error."""
+    doc = {"subtype": "ui", "version": 1, "apps": {"old": {"def": APP, "by": "brain:claude", "web": True}, "plain": {"def": APP, "by": "user", "web": False}}, "config": {}}
+    with open(path_of(st, "ui"), "wb") as f:
+        f.write(L.encode_layer(L.LayerType.PACK, J._dump(doc), H))
+    ui = make_ui(st)
+    assert ui.note == "" and set(ui.apps()) == {"old", "plain"} and ui.apps()["old"] == U.Entry(APP, "brain:claude")
+    ui.put_app("new", APP, "user")
+    assert "web" not in ui.doc["apps"]["new"] and make_ui(st).apps()["old"].by == "brain:claude"      # (a new entry has no key; the old ones are kept as they were)
 
 
 @both
@@ -377,9 +388,9 @@ def test_revert_puts_one_app_back_to_its_previous_definition(st):
     ui = make_ui(st)
     ui.put_app("a", {**APP, "title": "one"}, "user")
     ui.put_app("b", APP, "user")
-    ui.put_app("a", {**APP, "title": "two"}, "brain:claude", web=True)
+    ui.put_app("a", {**APP, "title": "two"}, "brain:claude")
     ui.put_app("b", {**APP, "title": "other"}, "user")
-    assert ui.revert("a") and ui.apps()["a"].definition["title"] == "one" and ui.apps()["a"].by == "user" and not ui.apps()["a"].web
+    assert ui.revert("a") and ui.apps()["a"].definition["title"] == "one" and ui.apps()["a"].by == "user"
     assert ui.apps()["b"].definition["title"] == "other"                      # b was not touched
     assert make_ui(st).apps()["a"].definition["title"] == "one"
     assert not ui.revert("nope") and not make_ui(UF.StateDir(str(st.path) + "-z")).revert("a")

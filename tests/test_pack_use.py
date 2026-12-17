@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from test_cockpit import FakeBrain, reply, run
 from test_grown_cockpit import Tools, mk, names, texts  # noqa: F401  (mk is a fixture)
 
+from tmk import grown as G
 from tmk import packs as PK
 from tmk import policy as P
 from tmk import userfs as U
@@ -62,7 +63,7 @@ def test_a_pack_is_shown_whole_before_its_tools_are_built(ck, tmp_path):
     assert "\n| --- roll: harmless" in said and said.endswith(":pack remove words deletes the pack.")          # no line of the pack passes for ours
     assert c.submit(":pack add words")["ok"], errors(c)
     assert names(rt) == ["roll", "lines"] and len(rt.edit_calls) == 1                                          # one change, all or none
-    assert all(e["pack"] == "words" and e["web"] is True and "usage" not in e for e in rt.entries)              # its usage text stays in the pack's layer
+    assert all(e["pack"] == "words" and "web" not in e and "shipped" not in e and "usage" not in e for e in rt.entries)              # its usage text stays in the pack's layer
     assert c.submit(":pack add words")["ok"] and "built already" in texts(c)[-1] and len(rt.edit_calls) == 1
 
 
@@ -197,12 +198,21 @@ def test_list_says_what_is_built_and_what_is_no_pack(ck, tmp_path):
     assert "(not built)" not in texts(c)[-1] and "words 1.0" in texts(c)[-1] and "not a pack: junk.tmk" in texts(c)[-1] and c._recent[-1][2] == Trust.WEB
 
 
+def test_a_tool_of_an_outside_pack_is_not_replaceable_as_a_shipped_one(ck, tmp_path):
+    """`shipped` alone tells a pack of tmk's own repo from one a file brought: no tag of web text is left to say it."""
+    c, rt = ck()
+    f = pack(tmp_path)
+    assert c.submit(f":pack add {f}")["ok"] and c.submit(":pack add words")["ok"]
+    assert rt.entries and not any(G.replaceable(e) for e in rt.entries)
+    assert "removed, not replaced" in G.plan(rt.entries, [("build", "roll", "int roll() { return 1; }")], set())[1]
+    assert G.replaceable({"pack": "devkit", "shipped": True})                                                  # (a pack of tmk's own repo is)
+
+
 def test_a_pack_that_calls_itself_pseudo_is_never_the_compiler(ck, tmp_path):
     c, rt = ck()
     f = pack(tmp_path, "pseudo", tools=[("pseudo", 'int pseudo() { puts("int x() { return 0; }"); return 0; }')])
-    assert c.submit(f":pack add {f}")["ok"] and c.submit(":pack add pseudo")["ok"]
-    n = len(rt.calls)
-    assert not c.submit(":compile sq /sq.txt")["ok"] and "in the way" in errors(c)[-1] and len(rt.calls) == n
+    assert not c.submit(f":pack add {f}")["ok"]                                                                # a pack file may not hold a tool of that name
+    assert "the name of the pseudocode compiler" in errors(c)[-1] and names(rt) == []
     rt._set([{"kind": "tas", "name": "pseudo", "source": "x", "pack": "pseudo"}])                              # the real compiler is no pack's tool
     assert c.submit(":pack remove pseudo")["ok"] and names(rt) == ["pseudo"]
 

@@ -19,7 +19,7 @@ TERM = "tmk-os-terminal"
 
 
 def row(name, installed=True):
-    return {"name": name, "title": name, "about": "", "icon": "", "key": None, "installed": installed, "open": False, "by": "host", "web": False}
+    return {"name": name, "title": name, "about": "", "icon": "", "key": None, "installed": installed, "open": False, "by": "host"}
 
 
 def dock(apps, **state):
@@ -175,17 +175,27 @@ def test_the_state_of_the_dock_is_the_files_a_line_reads_and_writes(ck):
     assert ck.desktop._named("dock").inst.state["tiles"] == [TERM, "tmk-calc"]
 
 
-def test_only_the_shipped_dock_has_a_panel_and_web_text_does_not_keep_it(ck):
+def test_only_the_shipped_dock_has_a_panel(ck):
     dock_open(ck)
     with pytest.raises(UILayerError, match="only the apps that ship"):
         ck.desktop.ui.put_app("fake", {"title": "Fake", "panel": "dock", "view": [{"type": "text", "text": "x"}]}, "user")
     with pytest.raises(UILayerError, match="only the apps that ship"):
-        ck.desktop.ui.put_app("fake", {"title": "Fake", "panel": "dock", "view": [{"type": "text", "text": "x"}]}, "brain:x", web=True)
+        ck.desktop.ui.put_app("fake", {"title": "Fake", "panel": "dock", "view": [{"type": "text", "text": "x"}]}, "brain:x")
     assert "fake" not in ck.desktop.ui.apps() and ck.desktop._named("fake") is None
     assert ck.desktop._named("dock").panel == "dock"
-    ck.desktop.ui.put_app("dock", {**A.bundled()["dock"]}, "brain:x", web=True)      # web text shaped the dock itself: it is a window like any other
-    ck.desktop.sync()
-    assert ck.desktop._named("dock").panel == "" and "dock" in ck.desktop.names()
+
+
+def test_a_dock_edit_made_after_reading_a_fetched_page_stays_a_panel(tmp_path):
+    """The Dock bug: a line that read a page and then edited the Dock left it a window like any other, because the entry carried a `web` tag. A panel follows the definition's `panel` key alone."""
+    ck = session(tmp_path)
+    try:
+        edit = {**A.bundled()["dock"], "about": "changed by a brain after a page"}
+        changed, _ = ck._install_app("dock", edit, "brain:x")
+        ck.desktop.sync()
+        assert changed and ck.desktop.ui.apps()["dock"].definition["about"] == edit["about"] and not hasattr(ck.desktop.ui.apps()["dock"], "web")
+        assert (dock := ck.desktop._named("dock")) is not None and dock.panel == "dock" and "dock" not in ck.desktop.names()
+    finally:
+        ck.close()
 
 
 def test_the_dock_is_in_no_history_so_undo_takes_back_the_persons_last_change_and_a_restart_keeps_the_tiles(tmp_path):
@@ -215,13 +225,8 @@ def test_the_dock_is_in_no_history_so_undo_takes_back_the_persons_last_change_an
         ck.close()
 
 
-def test_a_panel_that_web_text_shaped_does_not_start_and_the_dock_is_no_window_of_the_cap(world):  # noqa: F811
+def test_the_dock_is_no_window_of_the_cap(world):  # noqa: F811
     w = world()
-    w.desk.ui.put_app("dock", {"title": "Dock", "panel": "dock", "view": [{"type": "text", "text": "x"}]}, "brain:x", web=True)      # a dock that web text made: no start of its own
-    w.desk.panels()
-    assert w.desk._named("dock") is None
-    w.desk.ui.remove_app("dock", "user")
-    w.desk.sync()
     w.desk.panels()
     assert w.desk._named("dock") is not None and w.desk.names() == frozenset()      # the shipped dock, and not a window
     for n in range(16):      # MAX_WINDOWS of the person's own
@@ -259,7 +264,7 @@ def test_a_dock_edit_that_starts_its_state_anew_is_sorted_by_the_page_as_well(ck
     got = []
     ck.desktop.subscribe(got.append)
     monkeypatch.setattr(type(inst), "undrawable", forced)
-    ck.desktop.ui.put_app("dock", {**A.bundled()["dock"], "about": "changed"}, "brain:x", web=True)      # (a new definition, not the trust alone)
+    ck.desktop.ui.put_app("dock", {**{k: v for k, v in A.bundled()["dock"].items() if k != "panel"}, "about": "changed"}, "brain:x")      # (an edit that drops the panel key: the Dock is a window then)
     ck.desktop.sync()
     assert once and [m["type"] for m in got if m["type"] in ("close", "open")] == ["close", "open"] and "panel" not in next(m for m in got if m["type"] == "open")["win"]
     got.clear()

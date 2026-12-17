@@ -211,10 +211,10 @@ def test_a_tool_of_a_pack_can_be_removed_but_not_renamed_or_replaced_and_a_text_
 
 
 def test_a_tool_of_a_pack_of_tmks_own_repo_is_replaced_by_a_build_of_the_same_name_with_none_of_its_tags_and_one_of_an_outside_pack_is_not():
-    cur = [tool("peek", pack="devkit", shipped=True, usage="peek FILE TEXT"), tool("roll", pack="words", web=True), tool("both", pack="x", shipped=True, web=True)]
+    cur = [tool("peek", pack="devkit", shipped=True, usage="peek FILE TEXT"), tool("roll", pack="words")]
     new, why = G.plan(cur, [("build", "peek", "S", "peek FILE", None)], BASE)
     assert why == "" and (new[0]["name"], new[0]["source"]) == ("peek", "S") and {"pack", "shipped"}.isdisjoint(new[0]) and new[0]["usage"] == "peek FILE"
-    assert "removed, not replaced" in G.plan(cur, [("build", "roll", "S")], BASE)[1] and "removed, not replaced" in G.plan(cur, [("build", "both", "S")], BASE)[1]
+    assert "removed, not replaced" in G.plan(cur, [("build", "roll", "S")], BASE)[1]
     assert "pack" in G.plan(cur, [("rename", "peek", "p")], BASE)[1]          # (renaming it stays refused)
 
 
@@ -311,11 +311,11 @@ def test_a_name_is_matched_whole_in_a_plan_too_not_up_to_a_trailing_newline():
 
 
 def test_a_rename_keeps_every_key_of_the_entry_with_the_usage_under_the_new_name_and_a_replacement_keeps_none():
-    cur = [tool("a", usage="a FILE", web=True, origin="o", future=[1]), tool("b", usage="b", origin="o")]
+    cur = [tool("a", usage="a FILE", origin="o", future=[1]), tool("b", usage="b", origin="o")]
     new, _ = G.plan(cur, [("rename", "a", "c")], BASE)
-    assert new[0]["usage"] == "c FILE" and new[0]["web"] is True and new[0]["origin"] == "o" and new[0]["future"] == [1] and new[0]["renamed"]
-    new, _ = G.plan(cur, [("build", "b", "int b() { return 1; }", "b -x", {"web": True})], BASE)
-    assert {k: v for k, v in new[1].items() if k != "frame"} == {"kind": "tas", "name": "b", "source": "int b() { return 1; }", "usage": "b -x", "web": True}
+    assert new[0]["usage"] == "c FILE" and new[0]["origin"] == "o" and new[0]["future"] == [1] and new[0]["renamed"]
+    new, _ = G.plan(cur, [("build", "b", "int b() { return 1; }", "b -x", {"pack": "x"})], BASE)
+    assert {k: v for k, v in new[1].items() if k != "frame"} == {"kind": "tas", "name": "b", "source": "int b() { return 1; }", "usage": "b -x", "pack": "x"}
     new, _ = G.plan(cur, [("build", "b", "int b() { return 1; }")], BASE)
     assert set(new[1]) == {"kind", "name", "source"}         # the tool is no longer what the old entry said it was: no usage, no origin, no tag
 

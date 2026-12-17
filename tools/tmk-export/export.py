@@ -524,8 +524,8 @@ def worktree_of(path: Path) -> Path:
 def table(rows) -> str:
     cols = ["KIND", "NAME", "STATUS", "BY", "REPO"]
     body = [[i.kind, i.name, i.status, i.by, ", ".join(i.repo) + (f"  [{i.why}]" if i.why else "")] for i in rows]
-    widths = [max(len(r[c]) for r in [cols, *body]) for c in range(5)]
-    return "\n".join("  ".join(r[c].ljust(widths[c]) for c in range(5)) + "  " + r[5] for r in [cols, *body])
+    widths = [max(len(r[c]) for r in [cols, *body]) for c in range(4)]      # (the last column, the repo files, is not padded)
+    return "\n".join("  ".join(r[c].ljust(widths[c]) for c in range(4)) + "  " + r[4] for r in [cols, *body])
 
 
 def main(argv=None) -> int:

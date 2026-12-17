@@ -3847,8 +3847,7 @@ class Cockpit:
 
     def _pack_add(self, state, what):
         """FILE: installs the file. Then, and for a NAME: the first time the pack is shown whole, the next `:pack add NAME` builds its tools, so no
-        source is built that this session did not show. From outside, they are the pack's and web text's (the tags `pack` and `web`): what they print
-        is web text, and evolution leaves them alone. A pack that tmk's own repo ships (`packs.ships`) is tagged `pack` and `shipped` only: part of tmk, not web text. All of them are built or none."""
+        source is built that this session did not show. Their tag is `pack`, and evolution leaves them alone. A pack that tmk's own repo ships (`packs.ships`) is tagged `pack` and `shipped`: part of tmk, and the only kind that a build of the person's own replaces. All of them are built or none."""
         if why := self.gate.build_problem(":pack add"):
             raise ValueError(why)
         name = what if packs.is_name(what) else packs.import_pack(what, state).name
@@ -3880,7 +3879,7 @@ class Cockpit:
                 self._emit("output", record=False, text=text, cmd=":pack add", tokens=0, seconds=0)
             self._packs_shown[name] = digest
             return
-        own = ships or packs.ships(pack, REPO, self.gate.vault)      # a pack of tmk's own repo is part of tmk: its tools are not web text
+        own = ships or packs.ships(pack, REPO, self.gate.vault)      # a pack of tmk's own repo is part of tmk
         tag = {"pack": name, "shipped": True} if own else {"pack": name}
         try:       # no usage line of a pack from outside: user-code.tmk is read as the user's own words, and the pack's layer holds the pack's
             self._edit_tools([("build", t.name, t.source, t.usage if own else "", tag) for t in todo], ":pack add")

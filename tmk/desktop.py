@@ -53,8 +53,8 @@ Subscribers are called after every lock of the desktop's is let go, except the s
 or a forget came) is started again from the tick thread, at most RETRIES times, each later than the one before, and quietly. Evaluation of an app (up to SLOW seconds) never holds the cockpit's locks.
 
 What a window's trust is made of: the `Instance` owns it (tmk/apps.py), together with its `epoch`, because the host may never read a trust in one step and use
-it in another. Its trust is the lower of `entry` (what ui.tmk says of the app: WEB when the entry is tagged `web`) and `low` (what its state has been touched
-by: a quiet read of a web file lowers it, and so does the entry's trust before a reload changes it). What the state has touched stays with the window: `low`
+it in another. Its trust is the lower of `entry` (the one it started at: LOCAL) and `low` (what its state has been touched
+by: a quiet read of a web file lowers it). What the state has touched stays with the window: `low`
 goes up again only when the state is fresh (the window reset by `:forget`, a hot reload that started the state anew, or a window opened again). An effect an
 app makes carries the epoch and the trust of that moment and is judged by them; what the desktop asks of the world for an app (readings, a quiet line) is
 handed back with the epoch it was asked for. The epoch grows at every replace, reset, `:forget` and close, and anything of an older one is dropped: nothing an
@@ -1728,7 +1728,7 @@ class Desktop:
             self._note(f"{name}: its state files were not removed (the kernel refused or stopped the removal)")
 
     def _draw(self, w):
-        """Send the window's frame when it, or the mark of its trust, changed since the last one sent: an app that turned web-shaped and draws the same
+        """Send the window's frame when it, or the mark of its trust, changed since the last one sent: an app whose state read web text and draws the same
         must still get its `[web]` (a label that tells the user what to trust)."""
         with w.order:      # read and send in one step: a read made before a change (a tick's) can never be sent after the frame that carried the change
             frame, trust, _ = self._view(w)
