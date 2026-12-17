@@ -170,9 +170,9 @@ def test_the_state_of_the_dock_is_the_files_a_line_reads_and_writes(ck):
     assert ck.runtime.run("cat /apps/dock/state/tiles")["text"].strip() == f'["{TERM}"]'
     ck.submit(f"echo '[\"{TERM}\",\"tmk-calc\"]' > /apps/dock/state/tiles")
     assert ck.desktop.flush()
+
+
     assert ck.desktop._named("dock").inst.state["tiles"] == [TERM, "tmk-calc"]
-
-
 
 
 def test_only_the_shipped_dock_has_a_panel_and_web_text_does_not_keep_it(ck):

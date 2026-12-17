@@ -265,13 +265,8 @@ def test_the_trust_numbers_of_the_trace_are_those_of_the_gate():
 
 
 # ---- 3. web text does not shape an installed tool --------------------------------------------------------------------------------------------
-def web_gate(tmp_path, *paths):
-    gate = Gate.for_store(DirStore(tmp_path / f"g{len(os.listdir(tmp_path))}"), P.DEV, env={})      # a store of its own, so no label carries over
-    for path in paths:
-        gate.labels.mark(path, Trust.WEB)
-    return gate
-
-
+def web_gate(tmp_path):
+    return Gate.for_store(DirStore(tmp_path / f"g{len(os.listdir(tmp_path))}"), P.DEV, env={})
 
 
 def test_3_a_turn_that_web_text_shaped_is_no_case_and_an_own_file_from_the_web_is_not_tried(ar, tmp_path):  # noqa: F811
