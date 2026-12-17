@@ -127,16 +127,26 @@ def test_a_killed_undo_whose_journal_a_rebuild_then_changed_still_comes_back(tmp
     assert (c["who"], got, why) == ("host", [b], "")
 
 
-def test_the_record_says_who_what_and_why_and_keeps_the_web_mark(tmp_path):
+def test_the_record_says_who_what_and_why(tmp_path):
     h = hist(tmp_path, [tool("a")])
-    n = made(h, [tool("a")], [tool("a"), tool("w", web=True)], "brain:x", "built the tool w")
+    n = made(h, [tool("a")], [tool("a"), tool("w")], "brain:x", "built the tool w")
     c = h.changes()[0]
-    assert (c["n"], c["who"], c["why"], c["tools"], c["web"], c["undone"]) == (n, "brain:x", "built the tool w", ["w"], True, False)
-    plain = made(h, [tool("a"), tool("w", web=True)], [tool("a"), tool("w", web=True), tool("v")])
-    assert not h.changes()[plain - 1]["web"]
-    gone = made(h, [tool("a"), tool("w", web=True), tool("v")], [tool("a")], renamed=[("w", "x")])
+    assert (c["n"], c["who"], c["why"], c["tools"], c["undone"]) == (n, "brain:x", "built the tool w", ["w"], False) and "web" not in c
+    gone = made(h, [tool("a"), tool("w"), tool("v")], [tool("a")], renamed=[("w", "x")])
     assert h.changes()[gone - 1]["renamed"] == [["w", "x"]] and h.changes()[gone - 1]["tools"] == ["w", "v"]
-    assert h.restore([tool("a")])[1] == [tool("a"), tool("w", web=True), tool("v")]      # put back as it was: still web
+    assert h.restore([tool("a")])[1] == [tool("a"), tool("w"), tool("v")]
+
+
+def test_an_older_row_that_says_web_is_still_read_and_the_file_is_not_discarded(tmp_path):
+    """The `web` tag of a change is gone and no row says it any more, but a history.tmk written before has the key in every tool row: ignored, not a damaged file."""
+    h = hist(tmp_path, [tool("a")])
+    made(h, [tool("a")], [tool("b")], "brain:x", "built the tool b")
+    doc = copy.deepcopy(h._doc)
+    for c in doc["changes"]:
+        c["web"] = True
+    H.JsonLayer(h._file.state, H.NAME, L.LayerType.HISTORY, ABI, lambda d: True, dict, H.SUMMARY, ()).save(doc)
+    again = H.History(h._file.state, ABI)
+    assert again.note == "" and [c["why"] for c in again.changes()] == ["built the tool b"] and again.restore([tool("b")])[1] == [tool("a")]
 
 
 def test_a_journal_that_changed_outside_a_swap_is_recorded_first_so_an_undo_takes_it_back_first(tmp_path):
@@ -587,15 +597,7 @@ def test_undo_n_takes_back_the_newer_changes_in_one_swap_and_an_undone_change_is
 @real
 @pytest.mark.slow
 @pytest.mark.xdist_group("history")
-def test_an_undo_never_loosens_trust_the_web_and_pack_tags_stay_and_a_web_change_says_so(rt):
-    assert rt.edit_tools([("build", "hi", V2, "hi", {"web": True})], "brain:x")["ok"]
-    assert rt.history.changes()[-1]["web"] and next(e for e in rt.tool_entries() if e["name"] == "hi")["web"]
-    assert rt.edit_tools([("build", "hi", V1)], "user")["ok"] and "web" not in next(e for e in rt.tool_entries() if e["name"] == "hi")
-    assert not rt.history.changes()[-1]["web"]
-    assert rt.undo()["ok"] and next(e for e in rt.tool_entries() if e["name"] == "hi")["web"]            # the tool as it was: still web
-    assert rt.edit_tools([("remove", "hi")], "user")["ok"] and rt.undo()["ok"]
-    assert next(e for e in rt.tool_entries() if e["name"] == "hi")["web"] and rt.run("hi")["text"] == "v2\n"
-    assert rt.undo()["ok"] and "web" not in next(e for e in rt.tool_entries() if e["name"] == "hi") and rt.run("hi")["text"] == "v1\n"
+def test_an_undo_puts_a_tool_back_with_its_pack_tag(rt):
     assert rt.edit_tools([("build", "hi", V2, "hi", {"pack": "p"})], "user")["ok"] and rt.edit_tools([("remove", "hi")], "user")["ok"]
     assert rt.undo()["ok"] and next(e for e in rt.tool_entries() if e["name"] == "hi")["pack"] == "p"
     assert rt.undo()["ok"] and rt.undo()["ok"] and "pack" not in next(e for e in rt.tool_entries() if e["name"] == "hi")

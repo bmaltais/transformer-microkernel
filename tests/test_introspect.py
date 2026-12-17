@@ -203,3 +203,17 @@ def test_ui_and_style_are_listed_and_explained_with_no_brain(tmp_path):
         f.truncate(100)
     bad = {i.name: i for i in I.layers(st)}
     assert "damaged or unreadable" in bad["ui"].note and "damaged or unreadable" in I.explain(list(bad.values()), "ui")
+
+
+def test_a_ui_layer_with_an_older_web_key_in_an_entry_is_no_broken_layer_in_sys_layers(tmp_path):
+    """The `web` tag of an app is gone; a ui.tmk written before keeps the key in its entries, and /sys/layers.json (these infos) shows an ordinary layer."""
+    from tmk import jsonlayer as J
+    from tmk import uilayer as UL
+    st = U.StateDir(tmp_path / "state")
+    app = {"title": "Hi", "state": {}, "view": [{"type": "text", "text": "hi"}]}
+    doc = {"subtype": "ui", "version": 1, "apps": {"old": {"def": app, "by": "brain:claude", "web": True}}, "config": {}}
+    Path(st.path, UL.NAME).write_bytes(L.encode_layer(L.LayerType.PACK, J._dump(doc), ABI))
+    ui = UL.UILayer(st, ABI, validate=lambda d: None, trial=lambda d: [])      # a start of the layer, then a change: the file is written again with its manifest
+    assert ui.note == "" and ui.put_app("new", app, "user")
+    row = next(i for i in I.layers(st) if i.name == "ui")
+    assert row.note == "" and row.manifest is not None and "rejected" not in row.manifest.summary and {"old", "new"} <= {c.name for c in row.manifest.capabilities}

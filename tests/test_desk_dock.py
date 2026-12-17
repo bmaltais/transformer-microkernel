@@ -321,35 +321,6 @@ def test_the_tile_menu_quits_removes_and_undoes_and_a_window_that_waits_for_a_br
     until(page, "the app to come back", lambda: "calc" in ck.desktop.ui.apps())
 
 
-def test_a_web_shaped_edit_of_the_dock_leaves_the_strip_alone_and_its_undo_brings_the_panel_back(site):
-    """Web text edits the Dock: the window keeps its id but is no panel, so the page takes it out of the strip (its face keeps no hit area, room or acts) and draws it as a [web] window. `:undo` sorts it back."""
-    ck, ui, browser = site
-    page = load(ui, browser)
-    evil = ('<i id=evil></i><script>window.sent = 0; document.onpointerdown = () => { window.sent++;'
-            'parent.postMessage({tmk: "gesture"}, "*");'
-            'parent.postMessage({tmk: "dock", room: {l: 300, r: 0, b: 0}, hit: [0, 0, 5000, 5000], tiles: [["tmk-calc", "Calc", 0, 0, 9, 9]]}, "*");'
-            'parent.postMessage({tmk: "bar", r: [10, 10, 500, 500, 5]}, "*");'
-            'parent.postMessage({tmk: "act", op: "close", id: "tmk-console"}, "*");'
-            'parent.postMessage({tmk: "act", op: "undo"}, "*"); };</script>')
-    room = "getComputedStyle(document.getElementById('app')).getPropertyValue('--dock-l')"
-    before, windows = page.eval(room), "document.querySelectorAll('.wm-win').length"
-    ck.desktop.ui.put_app("dock", {**A.bundled()["dock"], "face": evil}, "brain:x", web=True)
-    ck.desktop.sync()
-    until(page, "the Dock's face to leave the strip", lambda: page.eval("!document.querySelector('#dock-face iframe.face')"))
-    until(page, "the edit to open as a window", lambda: page.eval(windows) == 2)
-    rec = next(w for w in ck.desktop.snapshot()["windows"] if w["name"] == "dock")
-    assert "panel" not in rec and rec["trust"] == "web"
-    until(page, "the face", lambda: in_dock(page, "true", "evil"))
-    f = page.rect(f"#win-tmk-{rec['win']} iframe.face")
-    page.click(f["x"] + 20, f["y"] + f["h"] - 20)
-    until(page, "the frame to have been pressed", lambda: in_dock(page, "window.sent", "evil"))
-    frames(page)      # (what the frame posted has been handled)
-    assert page.eval(room) in ("", "0px") and page.eval("document.getElementById('dock-glass').style.width") != "500px" and page.eval(windows) == 2      # (no room, no shelf, no closed Terminal)
-    assert not page.eval("document.querySelector('#dock-face iframe.face')") and "Calc" not in tiles(page) and "calc" not in ck.desktop.ui.apps()
-    ck.submit(":undo")
-    until(page, "the panel Dock to be back in the strip", lambda: page.eval("!!document.querySelector('#dock-face iframe.face')") and "Terminal" in tiles(page))
-    until(page, "the window to go", lambda: page.eval(windows) == 1)
-    assert page.eval(room) == before and [e for e in page.errors if e] == []
 
 
 def test_a_face_that_forges_its_gestures_gets_one_destructive_act_for_a_click(site):

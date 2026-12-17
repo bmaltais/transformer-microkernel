@@ -31,7 +31,7 @@ from tmk.manifest import (
     body_digest,
     describe,
 )
-from tmk.security import Trust, Vault
+from tmk.security import Vault
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GHP = "ghp_" + "A1b2" * 9
@@ -151,17 +151,13 @@ def test_the_same_directory_exports_the_same_body(src, tmp_path):
     assert decode_layer(a.read_bytes()).payload == decode_layer(b.read_bytes()).payload
 
 
-def test_a_pack_is_frozen_web_data_with_no_grants(src, tmp_path):
+def test_a_pack_is_frozen_data_with_no_grants(src, tmp_path):
     pack = P.export_pack(str(src), str(tmp_path / "o.tmk"), vault())
-    assert pack.trust == Trust.WEB and pack.grants == ()
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        pack.trust = Trust.KEYBOARD
+    assert pack.grants == ()
     with pytest.raises(dataclasses.FrozenInstanceError):
         pack.name = "other"
-    with pytest.raises(TypeError):
-        P.Pack("a", "1", "s", (), (), Trust.KEYBOARD)       # trust is no argument
     again, _ = P.open_pack((tmp_path / "o.tmk").read_bytes())
-    assert again == pack and again.trust == Trust.WEB
+    assert again == pack
 
 
 def test_a_pack_without_tools_or_files_is_fine(tmp_path):
@@ -407,7 +403,7 @@ def test_import_installs_a_read_only_file_named_after_the_pack(src, tmp_path, st
     m = describe(layer)
     assert m.generation == 2 and m.changelog[0].reason == "imported from out.tmk, unsigned" and m.changelog[0].proposed_by == "host"
     assert m.changelog[1].reason == "exported" and m.summary == pack.summary
-    assert pack.trust == Trust.WEB and pack.grants == ()
+    assert pack.grants == ()
 
 
 def test_import_then_remove_leaves_the_state_dir_byte_identical(src, tmp_path, state):

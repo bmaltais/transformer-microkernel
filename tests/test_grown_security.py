@@ -97,13 +97,6 @@ def test_4_a_source_in_the_prompt_is_shown_as_it_is_and_the_replacement_is_store
     assert KEY in rt.entries[0]["source"] and "return 1" in rt.entries[0]["source"]    # what the replacement stores
 
 
-def test_4_a_tool_that_web_text_shaped_makes_the_prompt_web_and_a_replacement_is_held(make):
-    rt = three()
-    rt.entries[0]["web"] = True
-    brain = FakeBrain("b", [reply(build("htop", src("htop", "v2"), "htop"))])
-    ck, rt = make(brain, rt=rt)
-    assert ck.submit("change htop")["ok"]
-    assert rt.edit_calls == [] and "the tool htop was built from web text" in "\n".join(held(ck))
 
 
 # ---- 6. usage and the web tag in a group -----------------------------------------------------------------------------------------

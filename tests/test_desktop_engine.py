@@ -153,18 +153,18 @@ def test_an_undo_of_a_group_that_removed_a_name_and_renamed_another_to_it_names_
         ck.close()
 
 
-def test_a_brain_reads_the_source_of_a_command_the_line_does_not_name_before_it_changes_it_and_one_that_web_text_shaped_is_not_shown(tmp_path):
+def test_a_brain_reads_the_source_of_a_command_the_line_does_not_name_before_it_changes_it(tmp_path):
     new = 'int old() { puts("quieter"); return 0; }'
-    brain = FakeBrain("b", [more(run("cat /sys/cmd/old"), run("cat /sys/cmd/webby")), reply({"kind": "build", "name": "old", "source": new, "usage": "old"}), reply(say="ok")])
+    brain = FakeBrain("b", [more(run("cat /sys/cmd/old")), reply({"kind": "build", "name": "old", "source": new, "usage": "old"}), reply(say="ok")])
     rt = Runtime(str(tmp_path / "state"))
     ck = C.Cockpit(rt, FakePool([brain]), DirStore(tmp_path / "docs"))
     try:
         rt.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))
-        assert rt.build("old", 'int old() { puts("loud"); return 0; }', "old")["ok"] and rt.build("webby", 'int webby() { puts("page"); return 0; }', "webby", tag={"web": True})["ok"]
+        assert rt.build("old", 'int old() { puts("loud"); return 0; }', "old")["ok"]
         assert ck._command_sources() == {}      # outside a turn of a typed line nothing is shown
         assert ck.submit("make it quieter")["ok"]
         asked = brain.calls[1][1]
-        assert 'puts("loud")' in asked and "webby was shaped by web text: its source is not shown here" in asked and 'puts("page")' not in asked
+        assert 'puts("loud")' in asked
         assert any(e["name"] == "old" and e["source"] == new for e in rt.tool_entries())      # changed from what it read, with the line naming no command
     finally:
         ck.close()

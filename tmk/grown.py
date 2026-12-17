@@ -88,8 +88,8 @@ def owns_name(entry):
 
 
 def replaceable(entry):
-    """A tool of a pack of tmk's own repo (built by the host or `:pack add NAME`), not of an outside pack (web)."""
-    return bool(entry.get("shipped")) and not entry.get("web")
+    """A tool of a pack of tmk's own repo (built by the host or `:pack add NAME`), not of an outside pack."""
+    return bool(entry.get("shipped"))
 
 
 def _of(entry, name):
@@ -103,8 +103,7 @@ def plan(entries, edits, base):
     later rename, a rename chain or a swap of two names through a third works, and a tool built earlier in the list can be renamed or
     removed. Edits: ("remove", name), ("rename", old, new), ("build", name, source) or ("build", name, None, usage, tag, asm) for a tool made from assembly text (`build {from}`: no source, its own `asm`).
     A build of a new name appends an entry that has no frame yet; a build of a grown name replaces it in place, and keeps none of its tags:
-    the entry is the source, the usage and the tag of the edit only. A rename keeps every key of the entry (its usage under the new name, or the new name alone when it has none, the
-    `web` tag, a key a later feature adds).
+    the entry is the source, the usage and the tag of the edit only. A rename keeps every key of the entry (its usage under the new name, or the new name alone when it has none, a key a later feature adds).
     A tool of a pack (`:compile` and `:pack remove` go by that tag) can be removed, not renamed or replaced, except one of a pack of tmk's own repo (`replaceable`): a build
     of that name replaces it, with none of its tags. An older text tool can be removed or replaced."""
     cur = [dict(e) for e in entries]

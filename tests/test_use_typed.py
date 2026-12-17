@@ -53,10 +53,10 @@ def test_the_users_line_that_names_no_app_uses_the_one_open_window(world):  # no
     assert said(w) and inst(w).state["armed"] is False and not texts(w.ck, "error") and inst(w).size == (47, 12)      # done on a test window: theirs is as it was
 
 
-def test_the_request_says_which_window_the_user_used_last_and_labels_one_the_web_made(world):  # noqa: F811
+def test_the_request_says_which_window_the_user_used_last(world):  # noqa: F811
     brain = FakeBrain("b", [reply(say="a"), reply(use("[Arm]")), reply(say="c"), reply(say="d")])
     w = life_world(world, brain)
-    w.ui.put_app("webby", tiny("Webby"), "user", web=True)
+    w.ui.put_app("webby", tiny("Webby"), "user")
     w.desk.open("other")
     w.ck.submit("look at it")
     assert 'Open app windows: life, other. "The app" is other, the one used last;' in asked(brain, "look at it")      # opened last
@@ -66,7 +66,7 @@ def test_the_request_says_which_window_the_user_used_last_and_labels_one_the_web
     assert '"The app" is life, the one used last' in asked(brain, LINE)
     w.desk.open("webby")
     w.ck.submit("and again")
-    assert "life, other, webby (web). " in asked(brain, "and again") and '"The app" is webby' in asked(brain, "and again")
+    assert "life, other, webby. " in asked(brain, "and again") and '"The app" is webby' in asked(brain, "and again")
     w.desk.close("all")
     w.ck.submit("none open")
     assert "Open app windows" not in asked(brain, "none open")      # (no window open: no words)
@@ -157,20 +157,17 @@ def test_the_request_for_a_question_costs_no_more_with_a_window_open(world):  # 
 
 
 
-@pytest.mark.parametrize("web", [False, True])
 @pytest.mark.parametrize("line", [LINE, "resizing the window down break the app look, did you test that?"])
-def test_the_owners_lines_a_brain_reads_the_definition_of_the_app_and_then_fixes_it(world, line, web):  # noqa: F811
+def test_the_owners_lines_a_brain_reads_the_definition_of_the_app_and_then_fixes_it(world, line):  # noqa: F811
     fix = {"kind": "app", "name": "life", "set": FIXED}
     brain = FakeBrain("b", [more(run("cat /sys/ui/life/definition")), reply(fix), reply(say="fixed")])
-    w = reads_files(with_files(life_world(world, brain, web=web)))
+    w = reads_files(with_files(life_world(world, brain)))
     w.desk.open("other")
     w.desk.touch(w.wid)
     assert w.ck.submit(line)["ok"] and "definition of the app" not in asked(brain, line)
     assert '"pause":{"do":[]}' in calls(brain)[1] and not texts(w.ck, "error")      # what the brain reads is the app as stored
     fixed = lambda: w.ui.apps()["life"].definition["on"]["pause"]["do"] == FIXED["on.pause.do"]
-    assert bool(w.ck._held) == web and fixed() != web      # the web's app is read at WEB: the change waits for the user
-    if web:
-        assert w.ck.submit(":approve")["ok"] and fixed()
+    assert not w.ck._held and fixed()
 
 
 

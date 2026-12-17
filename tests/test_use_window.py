@@ -43,9 +43,9 @@ def use(*do, name="life"):
     return {"kind": "use", "name": name, "do": list(do)}
 
 
-def life_world(world, *brains, app=LIFE, web=False, **kw):  # noqa: F811
+def life_world(world, *brains, app=LIFE, **kw):  # noqa: F811
     w = world(*brains, **kw)
-    w.ui.put_app("life", app, "user", web=web)
+    w.ui.put_app("life", app, "user")
     w.ui.put_app("other", tiny("Other"), "user")
     w.wid = w.desk.open("life")
     w.ck._pause = lambda seconds: w.tick(seconds)      # the wait of the turn, on the fake clock: one tick for each second

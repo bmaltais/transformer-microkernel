@@ -277,19 +277,8 @@ def test_3_a_turn_that_web_text_shaped_is_no_case_and_an_own_file_from_the_web_i
     assert not brain.prompts and "nothing in the trace shows how this tool is used" in res.why
 
 
-def test_3_a_tool_built_from_web_text_is_never_evolved(ar, tmp_path):  # noqa: F811
-    ar.rt.entries[0]["web"] = True
-    brain = EvoBrain("a", fenced(src("3 lines\n", 400)))
-    res = evolve(ar, web_gate(tmp_path), brain)
-    assert not brain.prompts and "came from the web" in res.why and ar.live()[0]["source"] == INCUMBENT
 
 
-def test_3_a_build_that_web_text_shaped_and_the_user_approved_is_tagged_and_a_clean_one_is_not(mk):
-    ck, rt = mk(Brain())
-    build = {"name": "roll", "source": "int roll() { return 4; }", "usage": "roll"}
-    ck._perform(Action("build", build), Trust.WEB, approved=True)
-    ck._perform(Action("build", {**build, "name": "dice"}), Trust.MODEL)
-    assert rt.build_tags["roll"][0] == {"web": True} and rt.build_tags["dice"][0] is None
 
 
 def test_3_the_record_of_a_turn_that_a_page_shaped_keeps_that_trust_and_sleep_learns_nothing_from_it(mk):

@@ -20,7 +20,6 @@ from tmk import webui
 from tmk.brains import BrainError
 from tmk.cockpit import Cockpit
 from tmk.security import Trust
-from tmk.uilayer import UILayerError
 
 TERM = {"title": "Term", "state": {"out": "", "n": 0}, "line": {"into": "out", "hint": "type a line"},
         "face": "<pre id=o></pre><script>tmk.on(s=>{o.textContent=s.out})</script>"}
@@ -116,14 +115,6 @@ def test_a_reload_from_a_line_app_to_one_that_can_request_starts_with_fresh_stat
     assert inst.replace({**TERM, "title": "T3", "state": {"out": "", "n": 0}, "line": {"into": "out"}}, keep=True) is False
 
 
-def test_an_app_that_web_text_shaped_gets_no_line_it_would_need_a_face(world):
-    w = world()
-    w.ui.put_app("term", TERM, "user")
-    with pytest.raises(UILayerError, match="web text shaped cannot have a face"):
-        w.ui.put_app("webby", TERM, "brain:x", web=True)
-    web = A.Instance("webby", TERM, trust=Trust.WEB)      # and an instance of an entry that web text shaped refuses one anyway (a second lock on the same door)
-    with pytest.raises(A.AppError, match="web text shaped cannot run a line"):
-        web.line(web.epoch)
 
 
 def test_the_frame_tells_the_page_the_hint_and_a_terminal_gets_the_needs_the_desktop_line(world):

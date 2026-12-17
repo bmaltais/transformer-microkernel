@@ -16,7 +16,7 @@ import web_fixtures as F
 from test_cockpit import FakeBrain, reply
 from test_desk_sees import opened, wait_until, win
 from test_desktop import tiny
-from test_see_window import trust_of, with_files
+from test_see_window import with_files
 from test_webui import home, post  # noqa: F401 - `home` is an autouse fixture: it keeps Omarchy out of the tests
 from web_fixtures import desk_page, dock_ticks
 
@@ -244,10 +244,10 @@ def test_a_page_that_is_seen_says_its_desktop_again_to_a_server_that_it_meets_ag
 
 
 # ---- who may read it, and at which trust --------------------------------------------------------------------------------------------------------------
-def with_scene(world, web):
-    """A cockpit whose desktop has two windows, one with web text if `web`, and a page that has said how it looks; the files mounted as the kernel reads them. Its brain reads the file."""
+def with_scene(world):
+    """A cockpit whose desktop has two windows, and a page that has said how it looks; the files mounted as the kernel reads them. Its brain reads the file."""
     w = with_files(world(FakeBrain("b", [reply({"kind": "run", "cmd": "cat /sys/ui/desktop"})])))
-    w.ui.put_app("pad", tiny("Pad"), "user", web=web)
+    w.ui.put_app("pad", tiny("Pad"), "user")
     w.ui.put_app("clean", tiny("Clean"), "user")
     ids = [w.desk.open("pad"), w.desk.open("clean")]
     w.desk.scene(scene(*[one(f"tmk-{i}", "", 50 * n, 50 * n) for n, i in enumerate(ids)], dock=["Pad"]))
@@ -263,52 +263,18 @@ def reading(w, fn):
         w.ck._turn_thread = None
 
 
-def test_a_window_with_web_text_shows_its_label_in_the_file_and_reading_the_file_lowers_the_turn_to_the_web(cockpit_world):
-    w = with_scene(cockpit_world, web=True)
-    text = reading(w, lambda: w.read("/sys/ui/desktop"))
-    assert 'pad "[web] Pad" at 0,0 ' in text and 'clean "Clean" at 50,50 ' in text
-    low, why = reading(w, lambda: trust_of(w, "cat /sys/ui/desktop"))
-    assert low == Trust.WEB and "window of the app pad" in why                      # what the gate judges before the line runs
-    assert reading(w, lambda: trust_of(w, "cat /sys/ui"))[0] == Trust.WEB and reading(w, lambda: trust_of(w, "cat /"))[0] == Trust.WEB      # a line that may read any of them counts it
-    w.rt.on_run = lambda cmd: w.read("/sys/ui/desktop")                                 # and the turn that reads it is lowered when it does
-    assert w.ck.submit("where is my window")["ok"] and w.ck._ran_low == Trust.WEB and "window of the app pad" in " ".join(w.ck._causes)
 
 
-def test_a_desktop_of_windows_with_no_web_text_lowers_nothing_and_an_app_cannot_take_the_name_of_the_file(cockpit_world):
-    w = with_scene(cockpit_world, web=False)
-    assert reading(w, lambda: trust_of(w, "cat /sys/ui/desktop"))[0] >= Trust.MODEL
-    w.rt.on_run = lambda cmd: w.read("/sys/ui/desktop")
-    assert w.ck.submit("where is my window")["ok"] and w.ck._ran_low >= Trust.MODEL
+def test_an_app_cannot_take_the_name_of_the_file(cockpit_world):
+    w = with_scene(cockpit_world)
     with pytest.raises(Exception, match="name of the file /sys/ui/desktop"):
         w.ui.put_app("desktop", tiny("Desktop"), "user")
 
 
-def test_the_file_is_there_only_for_a_line_the_user_typed_and_a_window_that_is_closed_or_a_tile_with_the_label_cannot_be_trusted(cockpit_world):
-    w = with_scene(cockpit_world, web=False)
+def test_the_file_is_there_only_for_a_line_the_user_typed(cockpit_world):
+    w = with_scene(cockpit_world)
     assert w.read("/sys/ui/desktop") is None                                                  # a callback, sleep or evolve: no file
     assert reading(w, lambda: w.read("/sys/ui/desktop")) is not None
-    ids = [x["win"] for x in w.desk.snapshot()["windows"]]
-    w.desk.scene(scene(*[one(f"tmk-{i}") for i in ids], one("tmk-w99"), page="page-of-a-tab"))
-    assert reading(w, lambda: trust_of(w, "cat /sys/ui/desktop"))[0] == Trust.WEB             # a window that has gone: nothing is known of its title
-    w.desk.scene(scene(*[one(f"tmk-{i}") for i in ids], dock=["[web] Later"], page="page-of-a-tab"))
-    low, why = reading(w, lambda: trust_of(w, "cat /sys/ui/desktop"))
-    assert low == Trust.WEB and "Dock tile" in why
-    w.desk.scene(scene(*[one(f"tmk-{i}") for i in ids], page="page-of-a-tab"))
-    assert reading(w, lambda: trust_of(w, "cat /sys/ui/desktop"))[0] >= Trust.MODEL           # the same windows with a plain Dock: nothing lowered
-
-
-def test_the_trust_of_the_file_is_the_rule_of_its_text_and_is_found_without_making_the_text(cockpit_world, monkeypatch):
-    w = with_scene(cockpit_world, web=True)
-    ids = [x["win"] for x in w.desk.snapshot()["windows"]]
-    for body in (scene(*[one(f"tmk-{i}") for i in ids]), scene(*[one(f"tmk-{i}") for i in ids[1:]]), scene(*[one(f"tmk-{i}") for i in ids], one("tmk-w99")), scene(one("tmk-console")),
-                 scene(*[one(f"tmk-{i}") for i in ids[1:]], dock=["[web] Later"]), scene()):
-        w.desk.scene(body)
-        assert uifiles.desktop_trust(w.desk.scene_view(titles=False)) == uifiles.desktop(w.desk.scene_view())[1:]
-    assert uifiles.desktop_trust(None) == uifiles.desktop(None)[1:]
-    w.desk.scene(scene(*[one(f"tmk-{i}") for i in ids]))
-    monkeypatch.setattr(uifiles, "desktop", lambda view: pytest.fail("the text of the file was made to find its trust"))
-    assert reading(w, lambda: trust_of(w, "cat /sys/ui"))[0] == Trust.WEB and reading(w, lambda: trust_of(w, "cat /"))[0] == Trust.WEB
-    assert reading(w, lambda: trust_of(w, "cat /sys/ui/desktop"))[0] == Trust.WEB
 
 
 # ---- the page: a window moved over another by the mouse --------------------------------------------------------------------------------------------
@@ -377,21 +343,6 @@ def test_opening_an_open_window_raises_it_and_the_answer_says_what_the_page_did(
     scene_text(w, lambda x: x[1].startswith("alpha") and "minimized" not in x[1], "alpha shown again")
 
 
-@web
-def test_a_page_error_and_a_window_with_web_text_are_in_the_file_and_the_page_says_it_all_again_to_a_server_that_forgot(live, page):
-    w, ui = live
-    w.ui.put_app("webby", {"title": "Webby", "view": [{"type": "text", "text": "hi"}]}, "user", web=True)
-    desk_page(page, ui, (1100, 700))
-    opened(page, w, "webby")
-    got = scene_text(w, lambda x: any(y.startswith("webby") for y in x), "webby listed")
-    assert any(y.startswith('webby "[web] Webby"') for y in got) and "page errors: none" in got
-    page.eval("window.KW.report('exception', 'a made up fault <b>')")                                  # (as the page's own handlers do for a script that threw)
-    got = scene_text(w, lambda x: any(y.startswith("page error:") for y in x), "the error to be said")
-    assert 'page error: "a made up fault <b>"' in got
-    with w.desk._lock:
-        w.desk._scenes.clear()                                                                           # a server that forgot what the page said
-    page.eval("Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
-    scene_text(w, lambda x: any(y.startswith('webby "[web] Webby"') for y in x), "the page to say it again when it is seen again")
 
 
 @web

@@ -387,18 +387,18 @@ def test_what_is_out_for_a_state_that_is_gone_does_not_block_an_equal_request(wo
 def test_the_service_gets_the_trust_the_attended_flag_the_files_and_the_hosts_of_the_window(world):
     w = world()
     w.ui.put_app("a", app(on={"go": {"do": [{"ask": "q", "into": "got", "attach": ["/n.txt"]}]}}, hosts=["wttr.in", "x.example"]), "user")
-    w.ui.put_app("b", app(), "brain:x", web=True)
+    w.ui.put_app("b", app(), "brain:x")
     wa, wb = w.desk.open("a"), w.desk.open("b")
     w.press(wa, "Go")
     w.press(wb, "Go")
     a, b = (s.request for s in w.svc.sent)
     assert (a.client, a.text, a.attach, a.hosts, a.attended, a.trust) == ("a", "q", ("/n.txt",), ("wttr.in", "x.example"), True, Trust.LOCAL)
-    assert b.hosts is None and b.trust == Trust.WEB and b.attended and b.live()
+    assert b.hosts is None and b.attended and b.live()
     w.desk.close(wb)
     assert not b.live()
 
 
-def test_a_reply_chain_is_unattended_and_a_reply_of_web_text_marks_the_window(world):
+def test_a_reply_chain_is_unattended(world):
     w = world()
     w.ui.put_app("a", app(on={"back": {"args": ["text", "tag"], "do": [{"ask": "again", "into": "got"}]}}), "user")
     wid = w.desk.open("a")
@@ -406,7 +406,7 @@ def test_a_reply_chain_is_unattended_and_a_reply_of_web_text_marks_the_window(wo
     assert [s.request.attended for s in w.svc.sent] == [True, True]
     w.svc.sent[0].reply("x", Trust.WEB)
     assert w.svc.sent[2].request.text == "again" and not w.svc.sent[2].request.attended
-    assert w.win(wid)["trust"] == "web" and w.win(wid)["frame"]["error"] is None
+    assert w.win(wid)["frame"]["error"] is None
 
 
 def test_a_reply_chain_stays_within_the_unattended_budget_of_the_real_service(tmp_path):

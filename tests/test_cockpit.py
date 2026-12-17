@@ -33,7 +33,6 @@ class FakeRuntime:
         self.closed, self.grown, self.writes, self.limit, self.unmounted = False, set(), set(), 511, set()     # writes: the grown tools that may change files; unmounted: the roots a folder of the user hides
         self.watch = None                                              # the gate.Watch the line in flight runs with (on_run may call its write and move)
         self.build_tags = {}                                           # name -> (the tag, the source) of the last build
-        self.run_tags = []                                             # the tag each line was run with (a frame it splices gets it)
         self.parents, self.where = {}, "/"
         self.on_run, self.on_write = None, None
         self.dirs, self.abort = {"/", "/sub"}, None                    # the folders it holds; why a line is aborted (None: it is not)
@@ -47,11 +46,10 @@ class FakeRuntime:
         if len(cmd.encode()) > self.limit:
             raise ValueError(f"a line is at most {self.limit} bytes")
 
-    def run(self, cmd, tag=None, watch=None, before_retry=None):
+    def run(self, cmd, watch=None, before_retry=None):
         self.check_line(cmd)
         self.watch = watch
         self.calls.append(cmd)
-        self.run_tags.append(tag)
         if self.on_run:
             self.on_run(cmd)
         self.started.set()

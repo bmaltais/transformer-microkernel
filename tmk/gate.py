@@ -286,8 +286,6 @@ class Gate:
             elif k in UI_KINDS:
                 if k == "app" and web and self.vault.hard_leaks(json.dumps(a.get("def", a.get("set")))):     # the user's own turn may keep one (ui.tmk is 0600): a page may not
                     raise P.Denied("web text shaped this turn and it holds a credential (a vendor key, a PEM block, a secret environment value), which it must not copy into a layer; nothing was changed")
-                if k == "app" and trust < Trust.MODEL and not self.lv.web_faces and "face" in (a.get("def") or {}):      # (a page of HTML and JS is code: the level that holds web text hardest gives it none)
-                    raise P.Denied("an app that web text shaped cannot have a face at this security level (it is code; make it with blocks)")
                 need = ["show" if k == "open_app" else "ui"]      # (an installed app that opens changes nothing)
             elif k == "remember" and web:       # it cannot be held: the quote rule needs the line of this turn
                 raise P.Denied("a fact cannot be remembered by an answer that text from the web shaped: type :remember TEXT yourself")

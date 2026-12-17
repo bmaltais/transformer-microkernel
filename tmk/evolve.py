@@ -605,12 +605,11 @@ def resplice_live(live):
     return S.resplice_journal(live.path("txt"), live.path("bin"), _alloc_for(live), ks, journal)
 
 
-def refresh_code(state, base_dir, live, left=None):
+def refresh_code(state, base_dir, live):
     """The Base ROM changed: reset <state>/code to it and re-splice the journal onto it (tools, persisted files). A tool with
     a /src file is left out, rebuild_user_code compiles that one, unless the entry has its own source or was renamed (grown.owns_name):
     removing, renaming and replacing a command (#32) must survive. The old journal stays in slots/. Returns the
-    entries that could not be re-spliced, as [{"name", "reason"}]. `left`, when given, receives the entries it left to the rebuild, by name:
-    the rebuild must know which of them web text shaped (their `web` tag) and which /src files were never built."""
+    entries that could not be re-spliced, as [{"name", "reason"}]."""
     from .grown import owns_name
     from .kernel import ROOT
     from .layers import LayerError, LayerType, atomic_write, read_layer
@@ -634,8 +633,6 @@ def refresh_code(state, base_dir, live, left=None):
     except (LayerError, OSError):   # none yet, or damaged: LiveShell reports that when it mounts
         fs = UserFS()
     sources = {p.rsplit("/", 1)[1][:-2] for p in fs.files() if p.startswith("/src/") and p.endswith(".c")}
-    if left is not None:
-        left.update({t["name"]: t for t in tools if t.get("name") in sources and not owns_name(t)})
     tools = [t for t in tools if t.get("name") not in sources or owns_name(t)]
     if not tools:
         return []
@@ -1336,7 +1333,7 @@ class EvolvingShell:
         self._LS = LiveShell
         self.state, self.upgrade, self.interrupted = None, None, False
         self.manifest_note, self._manifest_deferred = None, False   # see usercode_manifest
-        need_rebuild, prev_hash, prev_meta, lost, left, recovered = False, None, {}, [], {}, False
+        need_rebuild, prev_hash, prev_meta, lost, recovered = False, None, {}, [], False
         if state_dir is not None:
             from .layers import compute_base_abi_hash
             from .userfs import StateDir, load_usercode
@@ -1351,7 +1348,7 @@ class EvolvingShell:
             self.interrupted = os.path.exists(self.state.marker)   # killed while the files of code/ were being replaced
             need_rebuild = prev_hash != self.base_abi or self.interrupted
             if need_rebuild and base_dir and os.path.abspath(live.out_dir) == self.state.code_dir:
-                lost = refresh_code(self.state, base_dir, live, left)   # the marker stays until rebuild_user_code is done
+                lost = refresh_code(self.state, base_dir, live)   # the marker stays until rebuild_user_code is done
                 recovered = self.interrupted
         self.scratch = os.path.join(live.out_dir, ".splice")   # a splice's staged weights go beside the kernel files, not in the shared /tmp: what a killed one left is swept here
         shutil.rmtree(self.scratch, ignore_errors=True); os.makedirs(self.scratch)
@@ -1376,7 +1373,7 @@ class EvolvingShell:
         self.pool = WorkerPool(self.ev, self.ledger, workers).start() if workers > 0 else None
         if need_rebuild:
             try:
-                self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost, left)
+                self.upgrade = self.rebuild_user_code(prev_hash, prev_meta, lost)
             except BaseException:   # Ctrl+C in the rebuild: the caller never gets this object, so the engine ends here
                 self.sh.kill()
                 raise
@@ -1392,13 +1389,12 @@ class EvolvingShell:
         fs = self.sh.userfs
         return sorted(p for p in fs.files() if p.endswith(".c") and p.rsplit("/", 1)[0] + "/" in self.USER_SRC_DIRS)
 
-    def rebuild_user_code(self, prev_hash=None, prev_meta=None, lost=(), left=None):
+    def rebuild_user_code(self, prev_hash=None, prev_meta=None, lost=()):
         """Rebuild every user tool source against the current Base ROM, inside the weights: 'tc SRC -n NAME -o
         /tmp/u.tas' then 'tas /tmp/u.tas' (self-validated live splice + POST, so a bad tool never lands). A source
         that fails is reported and skipped; user data is never touched. user-code.tmk is re-stamped with the new
         base_abi_hash (the previous one stays in slots/ for rollback). A /src file whose name the journal holds as an entry of its own
-        (grown.owns_name) or that failed to re-splice is not compiled: the user removed, renamed or replaced that command.
-        A tool whose old entry said `web` (`left`: the entries refresh_code took out, else the journal) is spliced with that tag."""
+        (grown.owns_name) or that failed to re-splice is not compiled: the user removed, renamed or replaced that command."""
         from .grown import owns_name
         from .selfcheck import RESERVED
         from .shell import strip_echo
@@ -1407,13 +1403,10 @@ class EvolvingShell:
         t0 = time.time()
         ok, failed = [], list(lost)
         journal, owned = os.path.join(self.live.out_dir, "ext_tools.json"), set()
-        had = dict(left or {})
         with contextlib.suppress(OSError, ValueError):
             with open(journal) as f:
                 entries = [t for t in json.load(f) if isinstance(t, dict)]
             owned = {t.get("name") for t in entries if owns_name(t)}
-            for t in entries:
-                had.setdefault(t.get("name"), t)
         owned |= {f.get("name") for f in failed}
         srcs = self.user_sources()
         top = {s.rsplit("/", 1)[1] for s in srcs if s.count("/") == 2}
@@ -1430,7 +1423,6 @@ class EvolvingShell:
                     info["reason"] = f"shadowed by /src/{name}.c (/src/NAME.c takes precedence)"
                     failed.append(info)
                     continue
-                web = bool(had.get(name, {}).get("web"))
                 try:
                     if not valid_name(name) or name in RESERVED:
                         raise ValueError(f"invalid or reserved tool name '{name}'")
@@ -1438,7 +1430,7 @@ class EvolvingShell:
                     out = strip_echo(st["stdout"])
                     if "tc:" in out:
                         raise ValueError(out.strip()[:200])
-                    st = self.run(f"tas {tas}", {"web": True} if web else None)
+                    st = self.run(f"tas {tas}")
                     rec = st.get("tas")
                     if not rec or not rec.get("pass"):
                         raise ValueError("tas/splice: " + str((rec or {}).get("reason", strip_echo(st["stdout"]).strip()[:200])))
@@ -1591,7 +1583,7 @@ class EvolvingShell:
                 out.append(w[0])
         return out
 
-    def _handle_frames(self, line, step, notes, tag=None):
+    def _handle_frames(self, line, step, notes):
         """TMKW1 ('persist') / TMKS1 ('tas') frames anywhere in the step's stdout -> splice. Only honoured when a
         segment of the line actually ran persist / tas with stdout to the console (file contents that merely look
         like a frame, e.g. 'cat frame.txt', are never spliced)."""
@@ -1608,7 +1600,7 @@ class EvolvingShell:
 
             fr = find_frame(step["stdout"])
             if fr is not None:
-                step["tas"] = self.splice_frame(fr, tag)
+                step["tas"] = self.splice_frame(fr)
 
     def _wfs_paths(self):
         journal = os.path.join(self.live.out_dir, "ext_tools.json")
@@ -1635,14 +1627,14 @@ class EvolvingShell:
             sh.steps.pop()
         return tok
 
-    def run(self, line, tag=None):
-        """One line. `tag`: keys for the journal entry of the tool a `tas` in the line splices."""
+    def run(self, line):
+        """One line."""
         notes = self.poll()
         step = self.sh.run(line, max_tokens=self.turn_max_tokens, timeout_ms=self.turn_timeout_ms)
         if step.get("aborted"):   # C++ watchdog: the engine restored the pre-line state; nothing to account/persist
             step["notes"] = notes + [{"watchdog": step["aborted"]}]
             return step
-        self._handle_frames(line, step, notes, tag)
+        self._handle_frames(line, step, notes)
         miss = self._account(line, step)
         self._persist(line, step, miss)
         step["notes"] = notes

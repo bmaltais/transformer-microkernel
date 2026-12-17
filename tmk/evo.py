@@ -356,9 +356,6 @@ class Evolution:
             return f"{name} comes from the pack {entry['pack']}: a pack's tools are never evolved", None
         if not entry.get("source"):
             return f"{name} was built without its Tiny C source kept (an older tool, or assembled by hand), so it cannot be evolved", None
-        if entry.get("web"):
-            return (f"{name} was built from text that came from the web (a page shaped it and you approved it, or you compiled a file from the web): "
-                    "its source is never put in front of a brain. Rewrite it yourself, or remove it"), None
         return None, entry
 
     def _run(self, request, cancel, say):

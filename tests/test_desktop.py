@@ -221,7 +221,7 @@ def test_the_calculator_opens_installs_by_host_with_its_key_and_computes(world):
     assert w.ui.apps() == {} and w.desk.snapshot()["windows"] == []
     wid = w.desk.open("calc")
     entry = w.ui.apps()["calc"]
-    assert entry.by == "host" and not entry.web and w.ui.keys()["f9"] == "app:calc"          # installed with its suggested key, which was free
+    assert entry.by == "host" and w.ui.keys()["f9"] == "app:calc"          # installed with its suggested key, which was free
     for label in ("7", "+", "5", "="):
         w.press(wid, label)
     assert w.text(wid).startswith("12")
@@ -715,7 +715,7 @@ def forget(w, text):
     w.desk.scrub(lambda v: text in json.dumps(v))
 
 
-@pytest.mark.parametrize("gap", ["forget", "reload", "web reload", "closed and opened again"])
+@pytest.mark.parametrize("gap", ["forget", "reload", "closed and opened again"])
 def test_r1_an_effect_is_dropped_when_its_app_is_forgotten_replaced_or_closed_between_the_event_and_its_effects(world, gap):
     w = world()
     turns = w.ck.app_event = Turns()
@@ -723,7 +723,6 @@ def test_r1_an_effect_is_dropped_when_its_app_is_forgotten_replaced_or_closed_be
     wid = w.desk.open("a")
     hooks = {"forget": lambda: forget(w, "plum"),
              "reload": lambda: (w.ui.put_app("a", asker("plum", title="Ask 2"), "user"), w.desk.sync()),
-             "web reload": lambda: (w.ui.put_app("a", asker("plum", title="Ask 2"), "brain:x", web=True), w.desk.sync()),
              "closed and opened again": lambda: (w.desk.close(wid), w.desk.open("a"))}
     pause(w.desk._wins[wid].inst, "event", hooks[gap])
     click(w, wid)
@@ -735,56 +734,15 @@ def test_r1_a_turn_that_replaces_its_app_ends_the_turns_after_it_and_each_turn_h
     turns = w.ck.app_event = Turns()
     w.ui.put_app("a", {**asker("plum"), "on": {"go": {"do": [{"ask": "first {note}"}, {"run": "rm f"}, {"ask": "third"}]}}}, "user")
     wid = w.desk.open("a")
-    turns.each = lambda n: (w.ui.put_app("a", asker("plum", title="Ask 2"), "brain:x", web=True), w.desk.sync()) if n == 1 else None      # the brain's answer
+    turns.each = lambda n: (w.ui.put_app("a", asker("plum", title="Ask 2"), "brain:x"), w.desk.sync()) if n == 1 else None      # the brain's answer
     click(w, wid)
     assert turns.started == [("ask", "first plum", Trust.LOCAL)]       # the brain's answer changed the app: the rest of what the old one asked is not its
 
 
 
 
-def test_an_open_app_that_turns_web_shaped_and_draws_the_same_is_told_so_and_a_repeat_is_not_told_again(world):
-    w = world()
-    w.ui.put_app("a", tiny(), "user")
-    wid = w.desk.open("a")
-    assert w.win(wid)["trust"] == ""
-    sent = len(w.frames(wid))
-    w.ui.put_app("a", tiny(), "brain:x", web=True)      # the same definition, now one that web text shaped: the frame is the same, the label is not
-    w.desk.sync()
-    [msg] = w.frames(wid)[sent:]
-    assert msg["trust"] == "web" and w.win(wid)["trust"] == "web"
-    w.desk.sync()
-    w.tick(1)
-    assert len(w.frames(wid)) == sent + 1
 
 
-def test_a_frame_read_before_an_app_turned_web_shaped_is_never_sent_after_the_frame_that_says_so(world):
-    """The tick thread reads the window, an app changes to web-shaped and the sync sends its mark, then the tick would send what it read: `[web]` is gone."""
-    w = world()
-    w.ui.put_app("a", tiny(), "user")
-    wid = w.desk.open("a")
-    win = w.desk._wins[wid]
-    real, read, go, first = win.inst.shown, threading.Event(), threading.Event(), [True]
-
-    def slow():      # the tick's read, taken before the change and held until the test lets it go
-        got = real()
-        if first[0] and threading.current_thread().name == "tick":
-            first[0] = False
-            read.set()
-            go.wait(5)
-        return got
-    win.inst.shown = slow
-    tick = threading.Thread(target=lambda: w.desk._draw(win), name="tick")
-    tick.start()
-    assert read.wait(5)
-    w.ui.put_app("a", tiny(), "brain:x", web=True)      # the same definition, web-shaped: the sync sends the mark
-    sync = threading.Thread(target=w.desk.sync)
-    sync.start()
-    time.sleep(0.2)      # (the sync's frame waits for the tick's, which read first; unfixed, it goes out at once)
-    go.set()
-    tick.join(5)
-    sync.join(5)
-    marks = [m["trust"] for m in w.frames(wid)]
-    assert marks[-1] == "web" and w.win(wid)["trust"] == "web", marks
 
 
 def test_only_a_line_the_user_typed_asks_the_frontends_to_bring_a_window_forward(world):
@@ -797,55 +755,8 @@ def test_only_a_line_the_user_typed_asks_the_frontends_to_bring_a_window_forward
     assert ["focus" in m for m in w.got if m["type"] == "open"] == [False, False, True, True]
 
 
-def test_r1_the_trust_an_effect_has_is_the_one_of_the_moment_it_was_made(world):
-    """A web-shaped app is asked, then forgotten and replaced by a clean one before the effect is applied: it is dropped, never sent as LOCAL."""
-    w = world()
-    turns = w.ck.app_event = Turns()
-    w.ui.put_app("a", asker("W"), "brain:x", web=True)
-    wid = w.desk.open("a")
-    click(w, wid)
-    assert turns.started == [("ask", "say W", Trust.WEB)]
 
 
-def test_r1_under_threads_a_web_text_is_never_asked_with_more_trust_than_it_had(world):
-    """Two clicking threads, one that swaps a web-shaped and a clean definition and forgets, and a switch interval of 10 microseconds."""
-    w = world()
-    turns = w.ck.app_event = Turns()
-    web, clean = asker("W", title="Web"), asker("L", title="Clean")
-    w.ui.put_app("a", web, "brain:x", web=True)
-    wid = w.desk.open("a")
-    inst, stop, errors = w.desk._wins[wid].inst, threading.Event(), []
-
-    def clicks():
-        try:
-            while not stop.is_set():
-                w.desk.event(wid, inst.frame()["rev"], block=0)
-        except Exception as e:   # noqa: BLE001
-            errors.append(repr(e))
-
-    def swaps():
-        try:
-            for _ in range(25):
-                w.ui.put_app("a", web, "brain:x", web=True)
-                w.desk.sync()
-                w.ui.put_app("a", clean, "user")
-                w.desk.sync()
-                forget(w, "W")
-        except Exception as e:   # noqa: BLE001
-            errors.append(repr(e))
-        stop.set()
-    old = sys.getswitchinterval()
-    sys.setswitchinterval(1e-5)
-    try:
-        threads = [threading.Thread(target=f, daemon=True) for f in (clicks, clicks, swaps)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(20)
-    finally:
-        sys.setswitchinterval(old)
-    assert not any(t.is_alive() for t in threads) and errors == []
-    assert all(trust == Trust.WEB for _, text, trust in turns.started if text == "say W")
 
 
 def test_r2_readings_asked_for_one_definition_are_not_handed_to_the_next_under_the_same_name(world):
@@ -1026,7 +937,7 @@ def test_c1_the_window_closes_when_the_last_turn_starts_and_not_when_a_turn_befo
     assert [t[1] for t in turns.started] == ["one", "two"] and w.desk.snapshot()["windows"] == []
     wid = w.desk.open("a")
     turns.started.clear()
-    turns.each = lambda n: (w.ui.put_app("a", asker("plum", title="Ask 2"), "brain:x", web=True), w.desk.sync()) if n == 1 else None
+    turns.each = lambda n: (w.ui.put_app("a", asker("plum", title="Ask 2"), "brain:x"), w.desk.sync()) if n == 1 else None
     click(w, wid)
     assert [t[1] for t in turns.started] == ["one"]            # the first turn replaced the app: the rest, the close with them, is not the new app's
     assert [x["name"] for x in w.desk.snapshot()["windows"]] == ["a"]

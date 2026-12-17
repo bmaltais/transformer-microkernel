@@ -66,7 +66,7 @@ A tree of a frame keeps the items in sight, each with its id, and "selected" (an
 The work of an event and of a frame is the app engine's, in the kernel (`app`, kernel/builtins/app.c, run by tmk/applane.py): its token limit bounds each, whatever a definition holds.
 
 An Instance owns what the host must never read in one step and use in another: its `epoch` (it grows when the definition is replaced, the state started anew
-or forgotten, or the instance closed) and its trust (the lower of the entry's, `web` when web text shaped the definition, and `low`, what the state has
+or forgotten, or the instance closed) and its trust (the lower of the one it started at and `low`, what the state has
 touched; `low` goes up only when the state is fresh). Every Effect carries the epoch and the trust of the moment it was made, and what the host asked
 for (readings, a quiet answer) comes back with the epoch it was asked for: anything of an older epoch is dropped, never applied with another trust."""
 
@@ -235,7 +235,7 @@ SOURCES = {
 
 # The OS facts (tmk/cockpit.py `_fact_producers`, a test holds the two together): `tmk.NAME` reads the file /sys/NAME.json, as a line does. `"/PATH"` is the text of any file.
 FACT_SOURCES = tuple(f"tmk.{n}" for n in ("apps", "brains", "calls", "changes", "engines", "evolution", "layers", "net", "requests", "scores", "security", "stats", "telemetry"))
-PRIVATE_FACTS = {"calls": "the brain trace", "net": "the hosts the user allowed", "requests": "what the apps asked the brains"}      # an app that web text shaped is given none, a line only on the user's own act
+PRIVATE_FACTS = {"calls": "the brain trace", "net": "the hosts the user allowed", "requests": "what the apps asked the brains"}      # a line reads them only on the user's own act
 # What the OS facts that the shipped panel apps draw (packs/apps: brains, layers, calls, dock) and `engines` (the next app) look like, for their tests and trials: not in SOURCES, so a brain is not told their shapes (it reads the file
 # /sys/NAME.json for them). The other facts have none: an app of theirs is tried with no reading.
 FACT_SAMPLES = {
@@ -246,8 +246,8 @@ FACT_SAMPLES = {
                               {"task": "ask", "brain": "other", "tries": 2, "passes": 0, "corrected": 2, "down": 1, "avg_seconds": 0.5}],
                    "settings": [{"brain": "sample", "model": "default", "effort": "default"}],
                    "talks": [{"brain": "sample", "questions": 3, "tokens": 1200, "limit": 200_000, "web": False, "summary": False}]},
-    "tmk.apps": [{"name": "calc", "title": "Calculator", "about": "", "icon": "calc", "key": "f9", "installed": True, "open": False, "by": "host", "web": False},
-                 {"name": "sysmon", "title": "System monitor", "about": "", "icon": "", "key": None, "installed": False, "open": False, "by": "host", "web": False}],
+    "tmk.apps": [{"name": "calc", "title": "Calculator", "about": "", "icon": "calc", "key": "f9", "installed": True, "open": False, "by": "host"},
+                 {"name": "sysmon", "title": "System monitor", "about": "", "icon": "", "key": None, "installed": False, "open": False, "by": "host"}],
     "tmk.layers": [{"name": "user-fs", "type": "user", "summary": "Your files.", "explain": "user-fs: user-fs.tmk, user layer\nYour files."},
                    {"name": "packs/notes", "type": "pack", "summary": "A pack of notes.", "explain": "packs/notes: notes.tmk, pack layer\nA pack of notes."}],
     "tmk.calls": [{"id": 1, "turn": 1, "label": "turn", "brain": "sample", "started": _SAMPLE_NOW - 30, "asked": "list my files", "sent": 900, "status": "ok", "seconds": 1.5,
@@ -942,7 +942,7 @@ def _coerce(field, v):
 
 class Instance:
     """One running app. Not a thread of its own: the host calls start/tick/event/result and reads frame(); a lock keeps the calls apart. `trust` is what
-    the entry in ui.tmk says of the definition (WEB when web text shaped it)."""
+    the window starts at (LOCAL)."""
 
     def __init__(self, name, defn, clock=time.time, checked=False, trust=Trust.LOCAL):
         if not checked:      # (the trial, the tests, and the desktop open one that was validated when it was installed: the layer holds no other)
@@ -972,11 +972,6 @@ class Instance:
         """(epoch, bindings): the host asks the sources for these names and hands the readings back with the epoch."""
         with self._lock:
             return self.epoch, bindings(self.defn)
-
-    @property
-    def shaped(self) -> bool:
-        """Web text shaped the definition (its entry's trust, not what the state has touched)."""
-        return self._entry < Trust.MODEL
 
     def live(self, epoch=None) -> bool:
         """False when the instance was replaced, reset or closed since `epoch`: what was made or asked for then is not for this instance."""
@@ -1170,16 +1165,13 @@ class Instance:
             self._dirty = True
             return (self._event("fire ", "tick", False, fire=True) if self.defn.get("triggers") else []), skipped
 
-    def line(self, epoch, lifted=False) -> str:
-        """The state variable that a line typed in this window's bar goes into (`line_out`), when the window may run one: the app has a `line`, the entry is not web
-        (web text never gives a face, so never a line: checked again here, unless the security level lifts it: `lifted`), the instance is open and `epoch` is the one the page was drawn in (a stale page is
-        refused, as for `call`). AppError says why not."""
+    def line(self, epoch) -> str:
+        """The state variable that a line typed in this window's bar goes into (`line_out`), when the window may run one: the app has a `line`, the instance is open and `epoch` is
+        the one the page was drawn in (a stale page is refused, as for `call`). AppError says why not."""
         with self._lock:
             self._face_epoch(epoch)
             if "line" not in self.defn:
                 raise AppError("this app has no input line")
-            if self._entry < Trust.MODEL and not lifted:
-                raise AppError("an app that web text shaped cannot run a line")
             return self.defn["line"]["into"]
 
     def line_out(self, text, epoch, trust) -> bool:
@@ -1648,7 +1640,7 @@ _SOURCE_NOTES = {
 }
 
 
-_FACTS_NOTE = f'tmk.NAME ({" ".join(s[4:] for s in FACT_SOURCES if s not in SOURCES)}): /sys/NAME.json (a web-shaped app gets no {", ".join(PRIVATE_FACTS)}). "/PATH": the file text.'
+_FACTS_NOTE = f'tmk.NAME ({" ".join(s[4:] for s in FACT_SOURCES if s not in SOURCES)}): /sys/NAME.json ({", ".join(PRIVATE_FACTS)}: only on your own act). "/PATH": the file text.'
 
 
 def _shape(v) -> str:

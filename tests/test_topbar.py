@@ -70,10 +70,6 @@ def test_the_desktop_opens_the_topbar_as_a_panel_that_is_in_no_list_and_cannot_b
     assert {w["name"]: w["panel"] for w in desk.snapshot()["windows"] if w.get("panel")} == {"dock": "dock", "topbar": "top"}
 
 
-def test_a_topbar_that_web_text_shaped_is_a_plain_window(ck):
-    ck.desktop.ui.put_app("topbar", {**A.bundled()["topbar"]}, "brain:x", web=True)
-    ck.desktop.sync()
-    assert ck.desktop._named("topbar").panel == "" and "topbar" in ck.desktop.names()
 
 
 # ---- what a panel that shows the machine can still do (AGENTS.md rule 16: an app that binds host.* cannot ask, fetch or run a visible line) ----------------------------------------------------

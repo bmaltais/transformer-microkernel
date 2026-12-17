@@ -19,13 +19,13 @@ from .security import Trust
 class Folder(NamedTuple):
     names: Callable | None     # the paths of its files (None: /sys/ui, a mount of its own)
     text: Callable | None      # (text, trust) of a path
-    apply: Callable            # ({path: text, None for a removed file}, who, dry, web): change the layer or ValueError; `dry` only checks; `web`: web text shaped the line
-    code: bool = False         # runs in every face or is read as instructions: never from web text
+    apply: Callable            # ({path: text, None for a removed file}, who, dry): change the layer or ValueError; `dry` only checks
+    code: bool = False         # runs in every face or is read as instructions: only a typed line writes it
     free: bool = False         # its own writer says who may write it (the level): the OS-file rule of the cockpit does not hold it
 
 
 def _style(desk) -> Folder:
-    def apply(writes, by, dry, web):
+    def apply(writes, by, dry):
         if patch := style.patch_of({k: t for k, t in writes.items() if k != "accent"}):
             desk.style.configure(patch, by, dry)
         if "accent" in writes:
@@ -40,7 +40,7 @@ def _style(desk) -> Folder:
 
 
 def _keys(desk) -> Folder:
-    def apply(writes, by, dry, web):
+    def apply(writes, by, dry):
         desk.ui.configure({"keys": {k: None if style.blank(t) else t.strip() for k, t in writes.items()}}, by, dry)
     return Folder(lambda: sorted(desk.ui.keys()), lambda name: (desk.ui.keys().get(name, "none") + "\n", None), apply)
 
@@ -49,7 +49,7 @@ def _desk_config(desk) -> Folder:
     """/etc/desk/layout (desktop | split: how the page lays out the windows) and /etc/desk/autostart (the apps that open at start, a word each, `pin:NAME` too): `rm` or an empty file is the default."""
     text = {"layout": lambda: desk.ui.config["layout"]["web"], "autostart": lambda: "\n".join(desk.ui.config["autostart"])}
 
-    def apply(writes, by, dry, web):
+    def apply(writes, by, dry):
         if set(writes) - set(text):
             raise ValueError("/etc/desk has the files layout and autostart")
         patch = {k: None if style.blank(t) else t.split() for k, t in writes.items()}
@@ -72,7 +72,7 @@ def _named(items, layer, key, label, parse, view=lambda o: o) -> Folder:
         got = files(o).get(path) if (o := items().get(name)) else None
         return None if got is None else (got, None if view(o).trust >= Trust.KEYBOARD else view(o).trust)
 
-    def apply(writes, by, dry, web):
+    def apply(writes, by, dry):
         groups, now = {}, items()
         for path, t in writes.items():
             name, _, rest = path.partition("/")
@@ -101,14 +101,14 @@ def _named(items, layer, key, label, parse, view=lambda o: o) -> Folder:
 
 def _apps(desk) -> Folder:
     """/sys/ui/NAME/definition is an app: a write makes or changes it, `rm -r /sys/ui/NAME` removes it with its keys (`:undo` and `:undo-ui` bring it back with its saved state: removing keeps /apps/NAME/state, and a new app that takes the name erases it)."""
-    def apply(writes, by, dry, web):
+    def apply(writes, by, dry):
         for path, t in writes.items():
             name, _, rest = path.partition("/")
             try:
                 if rest != "definition":
                     raise ValueError(f"an app is its file /sys/ui/NAME/definition, not {path}")
                 if t is not None:
-                    desk.ui.put_app(name, json.loads(t), by, web, dry=dry)
+                    desk.ui.put_app(name, json.loads(t), by, dry=dry)
                 elif name not in desk.ui.apps():
                     raise ValueError(f"there is no app called {name}")
                 elif not dry:
@@ -119,7 +119,7 @@ def _apps(desk) -> Folder:
 
 
 def _security(read, write) -> Folder:
-    """/etc/security/level: the security level (`read()` its word; `write(writes, by, dry, web)` changes it by the cockpit's rule of who may lower it). `rm` is the default level."""
+    """/etc/security/level: the security level (`read()` its word; `write(writes, by, dry)` changes it by the cockpit's rule of who may lower it). `rm` is the default level."""
     return Folder(lambda: ["level"], lambda name: (read() + "\n", None), write, free=True)
 
 
@@ -136,7 +136,7 @@ def _brains(reg, may, secret, say) -> Folder:
             return bl.show_refresh(reg.layer.doc), None
         return bl.show(*reg.tables()[name]), None
 
-    def apply(writes, by, dry, web):
+    def apply(writes, by, dry):
         now, own, new, off, roles, refresh = reg.tables(), reg.layer.doc["brains"], {}, None, None, ...      # (refresh: ... is untouched, None is the default, "" is none)
         for name, t in writes.items():
             if name == "off":
@@ -196,10 +196,10 @@ def folders(desk, skills, level=None, brains=None) -> dict[str, Folder]:
         return skilllib.parse(name, {**files, "skill.md": complib.unfill(files.get("skill.md", ""), desk.components.elements())})
     skill_folder = _named(lambda: skills.skills(only_on=False), skills, "skills", "skill", parse_skill, lambda s: complib.fill_skill(s, desk.components.elements()))
 
-    def skill_apply(writes, by, dry, web):      # `core` is the system prompt of every brain: a brain does not write its own (the person's typed line does)
+    def skill_apply(writes, by, dry):      # `core` is the system prompt of every brain: a brain does not write its own (the person's typed line does)
         if own_rules() and by.startswith("brain:") and any(p.partition("/")[0] == skilllib.CORE for p in writes):
             raise ValueError(f"/skills/{skilllib.CORE} is the system prompt of every brain: only a line you typed changes it, not a brain's answer")
-        skill_folder.apply(writes, by, dry, web)
+        skill_folder.apply(writes, by, dry)
     return {**({"/etc/security": _security(*level[:2])} if level else {}), **({"/etc/brains": _brains(*brains)} if brains else {}), "/etc/style": _style(desk), "/etc/keys": _keys(desk), "/etc/desk": _desk_config(desk), "/sys/ui": _apps(desk),
             "/components": _named(lambda: desk.components.elements(only_on=False), desk.components, "elements", "component", complib.parse),
             "/skills": skill_folder._replace(apply=skill_apply)}

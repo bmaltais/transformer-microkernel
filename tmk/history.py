@@ -39,7 +39,7 @@ SUMMARY = ("The changes made to your grown tools and to your apps, looks, elemen
            "A tool's source may hold a value you typed. Private: never exported.")
 CAPABILITIES = (Capability("command", "undo", ":undo", "takes back the last change, to a tool or a layer"),
                 Capability("store", "changes", "cat /sys/changes.json", "lists the changes made to the tools and the layers"))
-_TYPES = {"n": int, "time": int, "who": str, "why": str, "web": bool, "undone": bool, "tools": list, "renamed": list, "before": list, "layer": str}
+_TYPES = {"n": int, "time": int, "who": str, "why": str, "undone": bool, "tools": list, "renamed": list, "before": list, "layer": str}
 BUSY = "another change is under way"
 
 
@@ -67,7 +67,9 @@ def _strs(v):
 
 
 def _change(c):
-    """A change of this build, or of #93 (no `layer`: a tool change)."""
+    """A change of this build, or of #93 (no `layer`: a tool change). An older row also says `web`: ignored."""
+    if isinstance(c, dict) and "web" in c:
+        c = {k: v for k, v in c.items() if k != "web"}
     keys = set(_TYPES) if isinstance(c, dict) and "layer" in c else set(_TYPES) - {"layer"}
     return (isinstance(c, dict) and c.keys() == keys and all(type(c[k]) is _TYPES[k] for k in keys) and _strs(c["tools"] + c["before"])
             and all(_strs(p) and len(p) == 2 for p in c["renamed"]) and (c.get("layer", "") == "" or len(c["before"]) <= 1))
@@ -416,11 +418,11 @@ class History:
         new = [e for e, x in zip(after, ad) if came[x]]
         left = [json.loads(pool[x]) for x in dict.fromkeys(before) if gone[x] and x in pool]
         tools = dict.fromkeys(e.get("name") or e.get("path") or "" for e in (*left, *new))
-        return {"n": self._next(), "time": int(time.time()), "who": who, "why": why[:200], "tools": [t for t in tools if t], "web": any(e.get("web") for e in new),
+        return {"n": self._next(), "time": int(time.time()), "who": who, "why": why[:200], "tools": [t for t in tools if t],
                 "undone": False, "renamed": [list(p) for p in renamed], "before": before, "layer": ""}
 
     def _layer_change(self, who, why, name, before):
-        return {"n": self._next(), "time": int(time.time()), "who": who, "why": why[:200], "tools": [], "web": False, "undone": False, "renamed": [],
+        return {"n": self._next(), "time": int(time.time()), "who": who, "why": why[:200], "tools": [], "undone": False, "renamed": [],
                 "before": _as_list(before), "layer": name}
 
     def _next(self):

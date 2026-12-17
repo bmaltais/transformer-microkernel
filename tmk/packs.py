@@ -20,10 +20,10 @@ tools' source and the text files. Both ends treat the other as hostile.
     not a PACK or is marked private (a private layer renamed to a pack), then writes it again from the validated data as a read-only
     (FLAG_READ_ONLY, 0444) file with one more changelog line: "imported from <file>, unsigned". The pack's name is the file name, so
     it is validated strictly. A pack already installed under that name is never replaced: remove it first.
-A Pack is frozen data with web trust (Trust.WEB) and no grants. Nothing in this module splices, compiles or runs a pack's tools: the cockpit
+A Pack is frozen data with no grants. Nothing in this module splices, compiles or runs a pack's tools: the cockpit
 does, on a typed `:pack add NAME` after it showed the sources (Cockpit._pack_add). `remove` here deletes the file only; `:pack remove` the tools too.
 Signatures are not checked yet: a pack is "unsigned" and the changelog says so. Detectors are not run on import (the exporter's job):
-the text of a pack reaches a brain only through the Vault, as any web text does."""
+the text of a pack reaches a brain only through the Vault."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ from .manifest import (
     body_digest,
     check,
 )
-from .security import Trust, Vault
+from .security import Vault
 from .selfcheck import RESERVED
 
 MAX_IMPORT = 4 * 1024 * 1024    # the largest pack file that is read at all
@@ -163,13 +163,12 @@ class PackFile:
 
 @dataclass(frozen=True)
 class Pack:
-    """What a pack is once it has been validated. Frozen; web trust; no grants (nothing a pack holds is allowed to do anything)."""
+    """What a pack is once it has been validated. Frozen; no grants (nothing a pack holds is allowed to do anything)."""
     name: str
     version: str
     summary: str
     tools: tuple[Tool, ...]
     files: tuple[PackFile, ...]
-    trust: Trust = field(default=Trust.WEB, init=False)
     grants: tuple = field(default=(), init=False)
 
     def __post_init__(self):
@@ -488,7 +487,7 @@ def offer(state_dir, names) -> None:
 
 def ships(pack, root, vault) -> bool:
     """Is `pack` the very pack that <root>/packs/<its name> makes: a pack of tmk's own repo, part of tmk like the shipped apps and skills (its
-    tools are not web text)? Compared by content, so a file from anywhere else that only has the same name is not."""
+    tools are tmk's own)? Compared by content, so a file from anywhere else that only has the same name is not."""
     try:
         return pack_from_dir(os.path.join(root, "packs", pack.name), vault).body() == pack.body()
     except (PackError, OSError):
@@ -520,7 +519,7 @@ def main(argv=None, out=None, err=None, env=None) -> int:
         sd = a.state_dir or default_state_dir()
         if a.cmd == "import":
             p = import_pack(a.file, sd)
-            print(f"imported {p.name} {p.version} (unsigned, web trust, nothing runs): {len(p.tools)} tools, {len(p.files)} files",
+            print(f"imported {p.name} {p.version} (unsigned, nothing runs): {len(p.tools)} tools, {len(p.files)} files",
                   file=out)
         elif a.cmd == "remove":
             remove_pack(a.name, sd)
