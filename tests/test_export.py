@@ -139,6 +139,16 @@ def test_a_new_app_gets_a_whole_spec_folder_that_loads_and_equals_the_app_inside
     assert " new " in out or "new" in out
 
 
+def test_a_new_app_a_brain_made_with_no_about_line_is_exported_with_an_empty_summary(world, repo, capsys):
+    inside = {k: v for k, v in appspec.load(ROOT / "examples/apps/counter", P.DEV).definition.items() if k != "about"}
+    put_app(world, "bare", inside, by="brain:claude")
+    code, out, err = run(capsys, *args(world, repo), "--no-build")
+    assert code == 0, out + err
+    folder = repo[1] / "packs/apps/src/bare"
+    loaded = appspec.load(folder, P.DEV)
+    assert same_json(loaded.definition, inside) and "bare" in out
+
+
 def test_a_new_app_that_runs_a_command_and_asks_a_brain_says_so_in_its_permissions(world, repo):
     inside = {"title": "Ask", "about": "asks", "state": {"q": ""}, "view": [{"type": "button", "label": "Go", "on": "go"}],
               "on": {"go": {"do": [{"run": "cat /sys/apps.json"}, {"ask": "hello"}]}}}

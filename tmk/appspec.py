@@ -74,7 +74,7 @@ def load(folder, policy, writers=(), host_problem=None) -> Spec:
     if extra := sorted(f for f in there if f.endswith(".toml") and f != "app.toml" and f not in PARTS):
         raise SpecError(f"{extra[0]}: not a file of an app; the files are app.toml, {', '.join(PARTS)}")
     app, permissions = _manifest(folder)
-    definition = {"title": app["title"], "about": app["summary"], **({"key": app["key"]} if "key" in app else {}),
+    definition = {"title": app["title"], **({"about": app["summary"]} if app["summary"] else {}), **({"key": app["key"]} if "key" in app else {}),
                   **({"hosts": list(permissions["hosts"])} if permissions["ask"] else {})}      # an app that does not ask has no use for hosts
     for file, keys in PARTS.items():
         if file in NEEDED or file in there:

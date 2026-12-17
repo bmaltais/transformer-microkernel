@@ -340,7 +340,7 @@ DETECTORS: tuple[Detector, ...] = (
        r"(?![0-9A-Za-z])", _card_ok),
     _d("iban", r"(?<![A-Za-z0-9])(?P<v>[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?)(?![A-Za-z0-9])", _iban_ok),
     _d("ssn", r"(?<![\d-])(?P<v>\d{3}(?P<s>[- ])\d{2}(?P=s)\d{4})(?![\d-])", _ssn_ok),
-    _d("sin", r"(?<![\d-])(?P<v>\d{3}(?P<s>[- ])\d{3}(?P=s)\d{3})(?![\d-]|[ ]\d)", _sin_ok),
+    _d("sin", r"(?<![\d-])(?<!\d[ .,])(?P<v>\d{3}(?P<s>[- ])\d{3}(?P=s)\d{3})(?![\d-]|[ ]\d|[.,]\d)", _sin_ok),      # 3-3-3 that passes Luhn, and no part of a longer run of numbers (SVG path data, a list of coordinates)
     _d("labelled-id",
        rf"(?<![A-Za-z]){_ID_LABEL}(?![A-Za-z])[ \t]*(?:(?:[:=#]|\bis\b|\bno\.?|\bnumber)[ \t]*)?"
        r"(?P<v>(?:[A-Z]{1,3}[ -]?)?\d(?:[ -]?\d){5,24})(?![0-9A-Za-z])", _id_ok, re.IGNORECASE),

@@ -2055,13 +2055,13 @@ def test_keep_and_restore_make_the_same_state_and_a_damaged_variable_costs_only_
     assert not d.restore({"n": "seven", "gone": "1"}) and d.state == STATE_APP["state"]      # nothing readable: nothing restored
 
 
-def test_restore_lowers_the_instance_by_the_trust_of_the_files_and_an_app_with_host_data_or_a_line_starts_fresh():
+def test_restore_lowers_the_instance_by_the_trust_of_the_files_and_an_app_with_a_line_starts_fresh_and_one_with_host_data_saves_nothing():
     from tmk.security import Trust
     a = Instance("s", STATE_APP)
     assert a.trust >= Trust.LOCAL and a.restore({"n": "3"}, Trust.WEB) and a.trust == Trust.WEB and a.state["n"] == 3
     host = {**STATE_APP, "data": {"cpu": "host.cpu"}}
     h = Instance("s", host)
-    assert h.keep()[0] == {} and not h.restore({"n": "3"}) and h.state["n"] == 0
+    assert h.keep()[0] == {} and h.restore({"n": "3"}) and h.state["n"] == 3 and h.keep()[0] == {}      # (it saves nothing, and takes the files a person wrote)
     line = {"title": "S", "state": {"out": ""}, "face": "<p>x</p>", "line": {"into": "out"}}
     assert Instance("s", line).keep()[0] == {}
 
