@@ -3,7 +3,8 @@
 # at the next frame. The look is the elements' tokens (--fg, --line, --sans, --t-small): the person's style and hue restyle it.
 # The face reads the state (the settings and `time`) and, from the page, `desk`: {apps: {id: {t: title, s: glyph svg, v: viewBox, c: [colour, colour]}}, wins: [{id, a: app id, t, m: minimized, f: focused, s: status}], max, compact, launcher}.
 # It tells the page where it is (`dock`: the room the workspace leaves as {t}, the part that takes the pointer as `hit` [x, y, w, h], so a menu that drops below the strip widens it while it is open; `bar`: the strip as [x, y, w, h, radius],
-# for the blur under it) and, after a click, what to do with a window (`act`: open, show, min, close, quit, undo, remove, launcher).
+# for the blur under it) and, after a click, what to do with a window (`act`: open, show, min, close, quit, undo, remove, launcher;
+# `open` names a tmk app as "tmk-" + its name, e.g. tmk-quickset). The `hit` covers an open menu's shadow too (the page clips the face to it).
 panel = "top"
 face = '''
 <style>
@@ -21,7 +22,7 @@ let st={},W=innerWidth,H=28,auto=false,revealed=false,hideT=0,last="";      // s
 // the room, the part that takes the pointer and the strip's glass, told to the page when one of them changes
 function report(){
   if(menuOpen&&!tip.hidden)tip.hide();
-  const hid=auto&&!revealed,mh=Math.max(menuOpen?Math.ceil(menu.getBoundingClientRect().height):0,tip.hidden?0:Math.ceil(tip.getBoundingClientRect().bottom-all.getBoundingClientRect().top-H)),key=[W,H,hid,auto,mh].join();
+  const hid=auto&&!revealed,mh=Math.max(menuOpen?Math.ceil(menu.getBoundingClientRect().height):0,tip.hidden?0:Math.ceil(tip.getBoundingClientRect().bottom-all.getBoundingClientRect().top-H))+(menuOpen?40:0),key=[W,H,hid,auto,mh].join();
   all.classList.toggle("hid",hid);strip.style.height=H+"px";strip.style.setProperty("--bar-height",H+"px");
   if(key===last)return;last=key;
   post({tmk:"dock",room:{t:auto?0:H},hit:hid?[0,0,W,3]:[0,0,W,H+mh]});
@@ -40,7 +41,7 @@ const tip=$("#status-tip");tip.addEventListener('tooltipbeforeopen',e=>{if(menuO
 // state.menus defaults to File,Edit,View,Window.
 function names(value,map){return [...new Set(String(value).split(",").map(x=>x.trim().toLowerCase()).filter(x=>Object.prototype.hasOwnProperty.call(map,x)))]}
 function configureMenus(value){if(value===lastMenus)return;lastMenus=value;const order=names(value,plain);if(menuOpen&&plain[menuOpen])closeMenu();Object.values(plain).forEach(el=>el.hidden=true);for(const name of order){const el=plain[name];el.hidden=false;$("#left").appendChild(el)}}
-quicksettings.addEventListener("click",()=>{if(menuOpen)closeMenu();post({tmk:"act",op:"open",id:"quickset"})});
+quicksettings.addEventListener("click",()=>{if(menuOpen)closeMenu();post({tmk:"act",op:"open",id:"tmk-quickset"})});
 function layoutIndicators(){layoutPending=false;const left=titleGroup(),order=names(st.right,modules),menus=names(setting(st.menusfile,st.menus),plain),full=typeof st.time==='string'?st.time:'';clock.textContent=full;Object.values(plain).forEach(el=>el.hidden=true);for(const name of menus){plain[name].hidden=false;left.appendChild(plain[name])}focusButton.hidden=!(st.desk&&Array.isArray(st.desk.wins)&&st.desk.wins.some(w=>w.f));Object.values(modules).forEach(el=>el.hidden=true);for(const name of order){right.appendChild(modules[name]);modules[name].hidden=false}const width=el=>{const children=[...el.children].filter(x=>!x.hidden),gap=parseFloat(getComputedStyle(el).columnGap)||0;return children.reduce((n,x)=>n+x.getBoundingClientRect().width,0)+Math.max(0,children.length-1)*gap},over=()=>{const available=Math.max(0,(strip.clientWidth-clock.getBoundingClientRect().width)/2-16);return width(left)>available||width(right)>available};for(const name of ['window','view','edit','file'])if(over())plain[name].hidden=true;for(let i=order.length-1;i>=0;i--)if(over()&&order[i]!=='qs')modules[order[i]].hidden=true;if(over())clock.textContent=full.slice(-5);if(over())focusButton.hidden=true;if(tip.target&&tip.target.hidden)tip.hide();if(menuOpen&&((titles[menuOpen]&&titles[menuOpen].hidden)||(menuOpen.startsWith('panel-')&&modules[menuOpen.slice(6)].hidden)))closeMenu()}
 function titleGroup(){return document.querySelector('#left')}
 function scheduleIndicators(){if(!layoutPending){layoutPending=true;requestAnimationFrame(layoutIndicators)}}
