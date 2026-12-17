@@ -1,0 +1,6 @@
+tick = 1000
+
+[data]
+accentfile = "/etc/style/accent"
+densityfile = "/etc/style/density"
+themefile = "/etc/style/theme"

@@ -1,0 +1,4 @@
+tmk-tooltip{position:absolute;z-index:10;box-sizing:border-box;display:block;padding:4px 8px;border:1px solid color-mix(in srgb,var(--line) 55%,transparent);border-radius:6px;background:color-mix(in srgb,var(--bg) 82%,transparent);backdrop-filter:blur(24px) saturate(1.8);box-shadow:0 4px 14px color-mix(in srgb,var(--fg) 20%,transparent);color:var(--fg);font:400 12px/1.2 system-ui,sans-serif;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .12s}
+tmk-tooltip.visible{opacity:1}
+tmk-tooltip[hidden]{display:none}
+@media (prefers-reduced-motion:reduce){tmk-tooltip{transition:none}}

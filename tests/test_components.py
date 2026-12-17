@@ -54,7 +54,7 @@ def test_every_element_that_ships_checks_and_the_tokens_and_the_base_are_first(l
         assert not e.own and e.on and e.by == "host" and e.trust == Trust.KEYBOARD and e.use and e.css, e.name
         assert C.css_fault(e.css) is None and (e.js is None or C.js_fault(e.js) is None), e.name
         assert len(e.files()["element.md"]) > 0 and ("element.js" in e.files()) == bool(e.js)
-    assert {n for n, e in layer.elements().items() if e.js} == {"switch", "slider", "seg"}      # the elements with behaviour
+    assert {n for n, e in layer.elements().items() if e.js} == {"switch", "slider", "seg", "tooltip"}      # the elements with behaviour
     assert sum(len(e.css) + len(e.js or "") for e in layer.elements().values()) <= C.ALL_MAX
     assert "--accent" in layer.elements()["tokens"].css and "--sw" in layer.elements()["switch"].css
 

@@ -1,0 +1,11 @@
+[on.setaccent]
+args = [ "value" ]
+do = [ { run = "echo {value} > /etc/style/accent" } ]
+
+[on.setdensity]
+args = [ "value" ]
+do = [ { run = "echo {value} > /etc/style/density" } ]
+
+[on.settheme]
+args = [ "value" ]
+do = [ { run = "echo {value} > /etc/style/theme" } ]

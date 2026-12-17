@@ -38,7 +38,7 @@ def test_one_table_names_the_panel_apps_and_the_kind_of_each():
 
 def test_the_shipped_topbar_passes_its_own_checks():
     assert A.trial(A.bundled()["topbar"]) == []
-    assert set(A.bundled()["topbar"]["state"]) == {"height", "clockfmt", "autohide", "time"}      # (`clock` is a function of the language: it cannot be the name of a variable)
+    assert set(A.bundled()["topbar"]["state"]) == {"height", "clockfmt", "autohide", "time", "right", "menus"}      # (`clock` is a function of the language: it cannot be the name of a variable)
 
 
 def test_the_clock_is_the_os_clock_in_the_format_of_the_state_file():

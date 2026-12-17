@@ -5,3 +5,5 @@ height = 28
 clockfmt = "%a %d %b %H:%M"
 autohide = false
 time = ""
+menus = "File,Edit,View,Window"
+right = "net,cpu,mem,brain,cost,qs"

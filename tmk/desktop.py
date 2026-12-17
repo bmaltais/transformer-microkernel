@@ -1625,7 +1625,11 @@ class Desktop:
         """The state variables of `w` that differ from what was last written for it, as one `put_files` call (one batch, one fsync). A refused save is told once and is not tried again
         until the state is another one (a policy that keeps /apps out of the write scope would make every frame try it)."""
         now = keep[0]
-        changed = {k: t for k, t in now.items() if w.kept.get(k) != t}
+        if now:
+            changed = {k: t for k, t in now.items() if w.kept.get(k) != t}
+        else:      # an app that binds host.* saves none of its own state, but a variable with no file yet gets the definition's value, for the person to edit
+            now = w.inst.declared()
+            changed = {k: t for k, t in now.items() if k not in w.kept}
         if not changed or now == w.failed:
             return
         where = f"/apps/{w.name}/state"

@@ -34,7 +34,7 @@ NOW = 1_700_000_000.0
 
 
 
-SHIPPED_APPS = ["brains", "calc", "calls", "dock", "files", "hood", "layers", "mdview", "security", "sysmon", "telemetry", "topbar"]      # packs/apps/*.json, sorted
+SHIPPED_APPS = ["brains", "calc", "calls", "dock", "files", "hood", "layers", "mdview", "quickset", "security", "sysmon", "telemetry", "topbar"]      # packs/apps/*.json, sorted
 
 def app(**kw):
     return {"title": "T", "view": [{"type": "text", "text": "hi"}], **kw}

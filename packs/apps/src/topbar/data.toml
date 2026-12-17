@@ -1,2 +1,12 @@
 # The clock: one tick a second (the lowest a face needs for a format with seconds).
 tick = 1000
+
+[data]
+brains = "tmk.brains"
+cpu = "host.cpu"
+heightfile = "/apps/topbar/state/height"
+mem = "host.mem"
+menusfile = "/apps/topbar/state/menus"
+net = "host.net"
+rightfile = "/apps/topbar/state/right"
+telemetry = "tmk.telemetry"
