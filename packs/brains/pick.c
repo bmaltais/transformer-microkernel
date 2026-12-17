@@ -17,7 +17,7 @@ void brains() {
   d = opendir("/etc/brains");
   if (d < 0) return;
   while (n < 32 && (t = readdir(d, name(n), 64)) > 0)
-    if (t == 1 && strcmp(name(n), "off") && strcmp(name(n), "roles")) n++;
+    if (t == 1 && strcmp(name(n), "off") && strcmp(name(n), "roles") && strcmp(name(n), "refresh")) n++;
   close(d);
   fd = open("/etc/brains/off");
   if (fd < 0) return;

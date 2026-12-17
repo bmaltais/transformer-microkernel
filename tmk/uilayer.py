@@ -25,6 +25,7 @@ from dataclasses import dataclass
 
 from .jsonlayer import same_json
 from .livelayer import (
+    BY,
     LiveError,
     LiveLayer,
     digest,
@@ -128,7 +129,7 @@ def _check(doc):
         if not APP_NAME.fullmatch(str(n)):
             raise ValueError("an app name is a lowercase letter and up to 15 letters, digits or _")
         keys_in(f"app {n}", e, ("def", "by", "web"))
-        if not (isinstance(e.get("def"), dict) and isinstance(e.get("by"), str) and re.fullmatch(r"user|host|brain:[A-Za-z0-9_.-]{1,40}", e["by"])
+        if not (isinstance(e.get("def"), dict) and isinstance(e.get("by"), str) and BY.fullmatch(e["by"])
                 and type(e.get("web")) is bool):
             raise ValueError(f"app {n} needs a def (an object), by (user, host or brain:NAME) and web (true or false)")
     if not isinstance(doc["config"], dict):

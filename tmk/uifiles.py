@@ -515,11 +515,19 @@ def sources(vfs, get):
     return _Dir(vfs, lambda: sorted(get()), lambda name: _File(vfs, lambda: (get().get(name, ""), None), lambda low: None))
 
 
+def tree(vfs, paths, read, top=()):
+    """A read-only folder for `vfs`, the host's own (no line writes, removes or renames in it): the files `paths()` names (`a/b` is the file b of the folder a), each with the text `read(path)` gives
+    when it is opened, and the folders `top` even when they are empty."""
+    def folder(prefix):
+        def names():
+            return sorted({p[len(prefix):].split("/")[0] for p in paths() if p.startswith(prefix)} | (set(top) if not prefix else set()))
+        return _Dir(vfs, names, lambda name: _File(vfs, lambda: (read(prefix + name), None), lambda low: None) if prefix + name in set(paths()) else folder(f"{prefix}{name}/"))
+    return folder("")
+
+
 def brain_log(vfs, files):
-    """The folder /var/brains for `vfs`: `log` and `days/DATE`, read-only (no line writes, removes or clears them: they are the host's), as `files()` has them when one is opened."""
-    def one(name):
-        return _File(vfs, lambda: (files().get(name, ""), None), lambda low: None)
-    return _Dir(vfs, lambda: ["days", "log"], lambda name: one("log") if name == "log" else _Dir(vfs, lambda: sorted(n[5:] for n in files() if n.startswith("days/")), lambda day: one(f"days/{day}")))
+    """The folder /var/brains for `vfs`: `log`, `days/DATE` and `found`, as `files()` has them when one is opened."""
+    return tree(vfs, lambda: files().keys(), lambda path: files().get(path, ""), ("days",))
 
 
 class Place:

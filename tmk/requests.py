@@ -18,6 +18,7 @@ APP_KEYS = {"run": ("tpl", "slots", "into", "failed", "then", "trigger"), "ask":
 _WORDS = {"fetch": ("url", "out"), "open": ("app",), "close": (), "ask": ()}      # the words of a verb, in order (`@run` takes the rest of the line)
 LINE = re.compile(r"@([a-z]+)(?:\s+(.*))?", re.DOTALL)
 ROLE = re.compile(r"[a-z][a-z0-9_]{0,23}")      # a role's name (/etc/brains/roles)
+BRAIN = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,62}")      # a brain's name: 63 is what the 64-byte name slot of the tool `pick` holds (a found one is `HOST-RECIPE`, up to about 50)
 
 
 def _text(v):

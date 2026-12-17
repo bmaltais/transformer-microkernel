@@ -96,6 +96,7 @@ from .evolve import (
 )
 from .gate import local_brain
 from .hostos import group_kwargs
+from .requests import BRAIN
 from .shell import DEFAULT_MODEL, MODEL_FILE
 
 MAX_TEXT = 20_000                   # chars of one inlined text attachment
@@ -386,6 +387,7 @@ def _ended(p):
 
 
 class Brain:
+    found = ""             # where a brain that the host found came from (`Registry.brains`): "" for one that was declared
     streams = False         # True: `ask` and `chat` take `on_event(kind, text)` and tell it what the brain does as it goes (kinds: thinking, text, usage)
 
     def __init__(self, name, vision=False, cost=0.0, timeout=120.0, local=False, context=32_000):
@@ -1321,8 +1323,8 @@ _ENV_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
 def _brain_from(table, number, seen):
     name = table.get("name")
-    if not isinstance(name, str) or not re.match(r"^[A-Za-z0-9_.-]{1,40}$", name):
-        raise BrainError(f"brain #{number}: 'name' must be a short word (letters, digits, _ . -)")
+    if not isinstance(name, str) or not BRAIN.fullmatch(name):
+        raise BrainError(f"brain #{number}: 'name' must be a short word (letters, digits, _ . -, up to 63)")
     if name in seen:
         raise BrainError(f"brain {name!r}: name is used twice")
 

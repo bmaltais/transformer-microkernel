@@ -27,10 +27,11 @@ from . import history as H
 from .jsonlayer import MAX_DEPTH, JsonLayer, _depth, _dump, same_json
 from .layers import LayerError, LayerType, atomic_write
 from .manifest import TEXT_MAX
+from .requests import BRAIN
 
 VERSION = 1
 SEEN, SEEN_KEEP = "shipped-seen", 8      # in the state dir: {layer: {name: [digest, ...]}}, the shipped versions this world was offered (at most SEEN_KEEP each), so a copy of one is known for a copy
-BY = re.compile(r"user|host|brain:[A-Za-z0-9_.-]{1,40}")
+BY = re.compile(rf"user|host|brain:{BRAIN.pattern}")
 
 
 class LiveError(ValueError):

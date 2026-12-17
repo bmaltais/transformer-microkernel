@@ -95,13 +95,15 @@ from .brains import (
 )
 from .brainservice import BrainService, Read
 from .conversation import UNFINISHED, Conversation
+from .evolve import sanitize_text
 from .gate import Gate, defang, full_events
 from .gate import _show as gate_show
 from .gate import clip as _clip
 from .grown import followed_commands, replaceable
 from .manifest import body_digest
 from .memory import PLAIN
-from .outcomes import Outcomes
+from .omarchy import Omarchy
+from .outcomes import FOUND_MAX, Outcomes
 from .prompting import ACTIONS_MAX, REPAIRS, ROUNDS, attachment_part, page_feedback
 from .prompting import data as _data
 from .prompting import is_image as _is_image
@@ -168,6 +170,7 @@ PREVIEW_WAIT = 0.25                # seconds `beside_problem` waits for a quiet 
 COMMIT_WAIT = 2.0                  # seconds a turn waits for the commit of an idle pass that holds the turn lock (a few milliseconds)
 READ_WAIT = 0.1                    # seconds a request that attaches files waits for the turn lock before it looks at its cancel again
 PICK_TOKENS = 20_000_000          # kernel tokens the tool `pick` may use (a full log of 300 calls takes about 4M, 90 ms); past it the first brain answers
+REFRESH_TOKENS = 100_000_000      # kernel tokens the refresh hook may use (a scan of Omarchy's files, about 2 s); it runs when a file of Omarchy changed, never in a loop
 QUIET_TOKENS = 4_000_000           # kernel tokens a quiet line of an app may use (about 80 ms): it holds the turn lock meanwhile
 DRAW_WAIT = 1.0                    # seconds the host waits for a frontend to draw the app a brain made or changed
 APP_CHARS = 70_000                 # characters of the definitions of the apps a request names, in a prompt and in a read of one or a source (a definition is at most 64 KB)
@@ -494,6 +497,7 @@ class Cockpit:
         self._admit = threading.Lock()         # a turn takes the turn lock and says _running under it, so one that finds the lock taken can tell a turn from a commit
         self._events, self._subs, self._seq, self._turn = deque(maxlen=EVENTS_MAX), [], 0, 0
         self._recent, self._context = deque(maxlen=12), []   # (role, text, trust) of what was said; the prompt's slice of it
+        self._found_key = None                               # what the refresh hook last ran for (`_refresh_found`)
         self._one_shot, self._talks = one_shot, {}           # brain name -> its Conversation, made at its first question until :clear
         self._uis, self._ui_n, self._last_ui = OrderedDict(), 0, None
         self._cancel, self._running, self._brain, self._closed = threading.Event(), False, None, False
@@ -1974,19 +1978,46 @@ class Cockpit:
 
     def _chosen(self, left, task, vision, tried):
         """The answer of the tool `pick` (told the role) when it checks out (`pick_answer`), else the first brain left that was reached a moment ago."""
-        if "pick" in self.runtime.tools() and "pick" not in self._web_tools() and "pick" not in self.runtime.writers():      # a tool that web text shaped, or one that writes, is not run
-            cmd = f"pick {self._role} {task} {'vision' if vision else 'text'} {int(time.time())} {random.randrange(10**6)}" + (f" {','.join(tried)}" if tried else "")
-            held = dict(self._outbox)
-            try:
-                with contextlib.suppress(Exception):      # a tool that is gone, killed or too slow: the first brain answers, never a failed turn
-                    self.runtime.check_line(cmd)
-                    got = self.runtime.run_apart(cmd, PICK_TOKENS, "read")
-                    if got.get("ok") and (answer := pick_answer(got["text"], left)):
-                        return answer
-            finally:      # a write of `pick` into a folder of the OS lands in the outbox: dropped, never applied
-                self._outbox.clear()
-                self._outbox.update(held)
+        self._refresh_found()
+        cmd = f"pick {self._role} {task} {'vision' if vision else 'text'} {int(time.time())} {random.randrange(10**6)}" + (f" {','.join(tried)}" if tried else "")
+        if (got := self._quiet_tool(cmd, PICK_TOKENS)) is not None and (answer := pick_answer(got, left)):
+            return answer
         return next((b for b in left if not self.outcomes.recently_down(b.name)), left[0]), None, None      # a brain that was not reached a moment ago is passed over: no connect timeout in every turn
+
+    def _quiet_tool(self, cmd, tokens):
+        """The output of the kernel line `cmd`, whose first word is a grown tool, run apart (read-only, undone) with at most `tokens`; None when the tool is not installed, was shaped by web text, writes files, or the run failed, was
+        cut or was too slow: the caller has a fallback, never a failed turn."""
+        tool = cmd.split()[0]
+        if tool not in self.runtime.tools() or tool in self._web_tools() or tool in self.runtime.writers():
+            return None
+        held = dict(self._outbox)
+        try:
+            with contextlib.suppress(Exception):
+                self.runtime.check_line(cmd)
+                got = self.runtime.run_apart(cmd, tokens, "read")
+                return got["text"] if got.get("ok") else None
+        finally:      # a write of the tool into a folder of the OS lands in the outbox: dropped, never applied
+            self._outbox.clear()
+            self._outbox.update(held)
+        return None
+
+    def _refresh_found(self):
+        """P7: the refresh hook (/etc/brains/refresh, `brains-scan` when it is not set), run before a pick when it has not run in this session, what Omarchy's files say changed (`Omarchy.poll`: content, not a write of the file) or the file was written (`Omarchy.reload`). It
+        makes capability data and no endpoint (the brains the host finds come from Omarchy's files alone): its output, cut and with no control bytes, is `/var/brains/found`. A run that fails leaves it as it was, with one note."""
+        if (reg := self.brain_registry) is None or reg.omarchy is None:
+            return
+        line, om = reg.refresh(), reg.omarchy
+        ready = bool(line) and line in self.runtime.tools()      # (a tool installed later makes the hook run then)
+        if (key := (om.poll(), line, ready)) == self._found_key:      # (`poll`: the content of Omarchy's files, which the hook is about, not the times a file was written)
+            return
+        self._found_key = key
+        if ready:
+            om.reload()      # (the accounts are asked again, and the found brains made again: only when the hook really runs)
+            self._found_key = (om.poll(), line, ready)
+            if (out := self._quiet_tool(line, REFRESH_TOKENS)) is None:
+                self._status(f"the refresh hook ({line}) could not run, was cut off, or is shaped by web text or writes files: the brains found stay as they were")
+            else:
+                self.outcomes.set_found(sanitize_text(out)[:FOUND_MAX])
 
     def _no_brain(self, task, vision):
         if vision and self.pool.brains:
@@ -2198,6 +2229,9 @@ class Cockpit:
         """The conversation with `brain` (made at its first question), or None: one-shot, or a brain that cannot keep one."""
         if self._one_shot or not hasattr(brain, "chat"):
             return None
+        live = self.pool.brains
+        for gone in [k for k, t in self._talks.items() if getattr(t.brain, "found", "") and not any(t.brain is b for b in live)]:      # a found model that stopped is no more: nor is its conversation
+            self._talks.pop(gone).close()
         talk = self._talks.get(key := self._tkey(brain.name))
         if talk is None or talk.brain is not brain:
             talk = self._talks[key] = Conversation(brain, self._system())
@@ -4125,7 +4159,7 @@ class Cockpit:
             shown = [(b, b.model_shown() if hasattr(b, "model_shown") else "") for b in sorted(self.pool.brains, key=lambda b: b.name)]
             with self._lock:
                 talks = sorted(self._talks.items())
-            return ({"scores": self.outcomes.tallies(), "settings": [{"brain": b.name, "model": model or "default", "effort": b.effort_shown() if hasattr(b, "effort_shown") else "default"} for b, model in shown],
+            return ({"scores": self.outcomes.tallies(), "settings": [{"brain": b.name, "model": model or "default", "effort": b.effort_shown() if hasattr(b, "effort_shown") else "default", **({"found": b.found} if getattr(b, "found", "") else {})} for b, model in shown],
                      "talks": [{"brain": n, "questions": t.count, "tokens": t.tokens(), "limit": t.brain.context, "web": t.low < Trust.MODEL, "summary": bool(t.recap)} for n, t in talks]},
                     None)      # (no text in a row: the log holds names and numbers)
 
@@ -4241,7 +4275,8 @@ def open_cockpit(opts):
     net = Net(allow=tuple(opts.net_allow or ()), hosts=gate.net_hosts()) if gate.policy.net != "off" else None      # always there: `:net on`, `:net-allow` and a typed `curl` turn it on
     access = NA.NetAccess.open(runtime.state, abi, gate, net, flag=opts.net_allow or (), on=bool(opts.net))
     reflexes, memory, trace = Reflexes(runtime.state, abi), Memory(runtime.state, abi), Trace(runtime.state, abi)
-    ck_registry = Registry(read_tables(brains_file), BrainLayer(runtime.state, abi), os.path.join(runtime.state.path, "agent-checks"))      # (brains.toml was read above: a typo fails at once)
+    omarchy = Omarchy(None if os.environ.get("TMK_OMARCHY") == "0" else os.path.expanduser("~"))      # (a test sets TMK_OMARCHY=0: no file of the real Omarchy is read)
+    ck_registry = Registry(read_tables(brains_file), BrainLayer(runtime.state, abi), os.path.join(runtime.state.path, "agent-checks"), omarchy)      # (brains.toml was read above: a typo fails at once)
     pool = Pool(ck_registry.brains(), ck_registry)
     ck = Cockpit(runtime, pool, store, net, reflexes, memory, trace, lambda: (Reflexes(runtime.state, abi), Memory(runtime.state, abi)),
                  gate=gate, one_shot=getattr(opts, "one_shot", False))
@@ -4268,6 +4303,7 @@ def open_cockpit(opts):
         where = f"/sys/{name}.json"
         runtime.mount(where, lambda vfs, name=name, where=where: uifiles.fact(vfs, ck.facts, name, lambda low: ck._window_note(low, where), (lambda: ck._reading(where)) if name in PRIVATE_FACTS else None))
     runtime.mount("/var/brains", lambda vfs: uifiles.brain_log(vfs, ck.outcomes.files), displace=True)      # the outcome log: read-only to lines, the host's alone
+    runtime.mount("/host/omarchy", lambda vfs: uifiles.tree(vfs, lambda: ck.brain_registry.omarchy.paths(), lambda path: ck.brain_registry.omarchy.read(path)), displace=True)      # what the host shows of Omarchy: read-only, an allowlist (tmk/omarchy.py)
     runtime.mount("/sys/cmd", lambda vfs: uifiles.sources(vfs, ck._command_sources))      # the sources of the grown commands (`cat /sys/cmd/NAME`)
     runtime.mount("/sys/ui", lambda vfs: uifiles.mount(vfs, ck._seeing, lambda name: ck.desktop.seen(name), ck._window_note, lambda: ck._seeing(True), ck._definition, ck._desk_file, ck._outbox, live, ck.desktop.picture))      # what a brain reads of every open window on the user's own act (`cat /sys/ui/NAME/layout`)
     gate.windows = ck._window_trust
